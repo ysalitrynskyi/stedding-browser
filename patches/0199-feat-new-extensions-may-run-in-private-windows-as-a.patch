@@ -1,0 +1,1028 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Sat, 28 Nov 2026 11:43:04 -0500
+Subject: feat: new extensions may run in private windows, as a setting
+
+GitHub issue 143 asked for a way to let new extensions run in private
+windows without turning on each one's Allow in Incognito switch. Settings >
+Stedding > Privacy now ends with "Allow new extensions in private windows"
+(stedding.extensions.allow_new_in_private, profile, off by default; settings
+sync carries it). With it on, an extension the person installs from then on
+-- from the Web Store or a .crx file, or with Load Unpacked -- has its switch
+turned on (private V11, settings T76). The switch is written in
+ChromeExtensionRegistrarDelegate::OnAddNewOrUpdatedExtension, before the
+extension first loads, so nothing reloads.
+
+An update keeps the switch it has; its old version is still in the registry
+at that point. So does an extension whose manifest says "incognito":
+"not_allowed", a component, policy, default or OEM install, one another
+program registered, a theme, an app, and one --load-extension loads at each
+launch (kCommandLine: UnpackedInstaller::LoadFromCommandLine runs at every
+launch with an empty registry, so it would look new each time). Turning the
+setting on or off changes no extension the person has now. The command bar
+has the same on/off row, and "incognito" finds the row in Settings' search
+and the bar.
+
+Tests: PrivateExtensionsTest.OnlyANewExtensionThePersonInstalledTakesTheSetting
+(unit_tests); PrivateExtensionsTest.ANewExtensionRunsInPrivateWindowsOnlyWithTheSetting,
+.AnUpdateOrReEnableLeavesTheSwitchAlone, .ANotAllowedOrPolicyExtensionIsLeftAlone,
+FindWordsTest.IncognitoFindsTheExtensionsRow (stedding_browser_tests); the
+setting added to SteddingPrefsTest.EveryPreferenceRegistersWithItsDefault,
+CommandBarViewTest.APreferenceRowCyclesItsValue and
+SettingsSpacesTest.ThePageBindsEveryControl.
+
+Why: the owner approved issue 143 for 0.7.3 on 2026-11-28 (PLAN.md
+decision 29, BACKLOG S-568); the setting is off because an extension in a
+private window can see the pages it opens (docs/PRIVACY.md).
+Removable when: never; this is Stedding's own setting.
+---
+ chrome/browser/extensions/BUILD.gn            |   4 +
+ .../api/settings_private/prefs_util.cc        |   3 +
+ .../chrome_extension_registrar_delegate.cc    |  29 +-
+ .../chrome_extension_registrar_delegate.h     |  10 +
+ .../stedding_page/stedding_page.html.ts       |   9 +
+ .../browser/ui/spaces/sidebar_sync_parts.cc   |   2 +
+ chrome/browser/ui/stedding/BUILD.gn           |  20 ++
+ chrome/browser/ui/stedding/find_words.cc      |   3 +
+ .../browser/ui/stedding/private_extensions.cc |  88 ++++++
+ .../browser/ui/stedding/private_extensions.h  |  89 ++++++
+ .../stedding/private_extensions_unittest.cc   |  90 ++++++
+ chrome/browser/ui/stedding/stedding_prefs.cc  |   3 +
+ chrome/browser/ui/stedding/stedding_prefs.h   |   6 +
+ .../ui/stedding/stedding_prefs_unittest.cc    |   3 +-
+ .../ui/views/commandbar/command_bar_view.cc   |   3 +
+ .../commandbar/command_bar_view_unittest.cc   |   7 +
+ .../browser/ui/webui/settings/settings_ui.cc  |   9 +
+ chrome/test/stedding/BUILD.gn                 |   1 +
+ .../test/stedding/find_words_browsertest.cc   |   6 +
+ .../private_extensions_browsertest.cc         | 296 ++++++++++++++++++
+ .../stedding/settings_spaces_browsertest.cc   |   8 +-
+ 21 files changed, 686 insertions(+), 3 deletions(-)
+ create mode 100644 chrome/browser/ui/stedding/private_extensions.cc
+ create mode 100644 chrome/browser/ui/stedding/private_extensions.h
+ create mode 100644 chrome/browser/ui/stedding/private_extensions_unittest.cc
+ create mode 100644 chrome/test/stedding/private_extensions_browsertest.cc
+
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+index 57737d55c4906..7958fc8f2caf0 100644
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -501,6 +501,10 @@ source_set("extensions") {
+     # Stedding (docs/features/peek.md P24, BACKLOG S-469): a peek's page,
+     # reached by its tab id.
+     "//chrome/browser/ui/stedding:extension_visible_page",
++
++    # Stedding (docs/features/private.md V11, GitHub issue 143): a new
++    # extension may run in private windows, as a setting.
++    "//chrome/browser/ui/stedding:private_extensions",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:browser_process_platform_part",
+     "//chrome/browser:chrome_content_browser_client_parts",
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index 354a28eb2183e..d8370f815e12a 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -395,6 +395,9 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   // clean-links Cl7, settings T31.
+   (*s_allowlist)[stedding::prefs::kCleanLinks] =
+       settings_api::PrefType::kBoolean;
++  // private V11, settings T76 (GitHub issue 143).
++  (*s_allowlist)[stedding::prefs::kExtensionsAllowNewInPrivate] =
++      settings_api::PrefType::kBoolean;
+   // copy-link L7, settings T28.
+   (*s_allowlist)[stedding::prefs::kCopyLinkButton] =
+       settings_api::PrefType::kBoolean;
+diff --git a/chrome/browser/extensions/chrome_extension_registrar_delegate.cc b/chrome/browser/extensions/chrome_extension_registrar_delegate.cc
+index 7ff5fb309529d..218dd375a4285 100644
+--- a/chrome/browser/extensions/chrome_extension_registrar_delegate.cc
++++ b/chrome/browser/extensions/chrome_extension_registrar_delegate.cc
+@@ -26,6 +26,7 @@
+ #include "chrome/browser/extensions/profile_util.h"
+ #include "chrome/browser/extensions/updater/extension_updater.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/stedding/private_extensions.h"
+ #include "chrome/browser/ui/webui/favicon_source.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "components/favicon_base/favicon_url_parser.h"
+@@ -98,7 +99,13 @@ ChromeExtensionRegistrarDelegate::ChromeExtensionRegistrarDelegate(
+       system_(ExtensionSystem::Get(profile_)),
+       extension_prefs_(ExtensionPrefs::Get(profile_)),
+       registry_(ExtensionRegistry::Get(profile_)),
+-      component_loader_(ComponentLoader::Get(profile_)) {}
++      component_loader_(ComponentLoader::Get(profile_)) {
++  // Stedding (docs/features/private.md V11).
++  if (registry_ && extension_prefs_) {
++    private_extensions_ = std::make_unique<stedding::PrivateExtensionsInstalls>(
++        *registry_, *extension_prefs_);
++  }
++}
+ 
+ ChromeExtensionRegistrarDelegate::~ChromeExtensionRegistrarDelegate() = default;
+ 
+@@ -107,6 +114,8 @@ void ChromeExtensionRegistrarDelegate::Init(ExtensionRegistrar* registrar) {
+ }
+ 
+ void ChromeExtensionRegistrarDelegate::Shutdown() {
++  // Stedding (V11): it watches the registry, which goes after this.
++  private_extensions_.reset();
+   // Avoid dangling pointers.
+   profile_ = nullptr;
+   extension_prefs_ = nullptr;
+@@ -138,6 +147,19 @@ void ChromeExtensionRegistrarDelegate::OnAddNewOrUpdatedExtension(
+     InstallVerifierFactory::GetForBrowserContext(profile_)->VerifyExtension(
+         extension->id());
+   }
++  // Stedding (docs/features/private.md V11, GitHub issue 143): a new
++  // extension the person installs may run in private windows, as a setting.
++  // FinishInstallation loads it after this, so nothing reloads. Not new, and
++  // keeping its switch: an update, whose old version is still in the
++  // registry here, and an extension the profile already had, put back by
++  // Repair or loaded again after it failed to load (PrivateExtensionsInstalls).
++  const bool already_had =
++      private_extensions_ &&
++      private_extensions_->TakeAlreadyHad(extension->id());
++  stedding::MaybeAllowNewExtensionInPrivate(
++      *profile_->GetPrefs(), *extension_prefs_, *extension,
++      /*is_update=*/already_had ||
++          registry_->GetInstalledExtension(extension->id()) != nullptr);
+ }
+ 
+ void ChromeExtensionRegistrarDelegate::PostActivateExtension(
+@@ -388,6 +410,11 @@ void ChromeExtensionRegistrarDelegate::OnExtensionInstalled(
+     int install_flags,
+     base::DictValue ruleset_install_prefs) {
+   const std::string& id = extension->id();
++  // Stedding (docs/features/private.md V11): whether the extension had a
++  // record before this install writes one.
++  if (private_extensions_) {
++    private_extensions_->WillInstall(id);
++  }
+   std::string install_parameter;
+   auto* pending_extension_manager = PendingExtensionManager::Get(profile_);
+   const PendingExtensionInfo* pending_extension_info =
+diff --git a/chrome/browser/extensions/chrome_extension_registrar_delegate.h b/chrome/browser/extensions/chrome_extension_registrar_delegate.h
+index 3c4784f0c2b72..4b6ed411b280b 100644
+--- a/chrome/browser/extensions/chrome_extension_registrar_delegate.h
++++ b/chrome/browser/extensions/chrome_extension_registrar_delegate.h
+@@ -5,6 +5,8 @@
+ #ifndef CHROME_BROWSER_EXTENSIONS_CHROME_EXTENSION_REGISTRAR_DELEGATE_H_
+ #define CHROME_BROWSER_EXTENSIONS_CHROME_EXTENSION_REGISTRAR_DELEGATE_H_
+ 
++#include <memory>
++
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "extensions/browser/extension_registrar.h"
+@@ -14,6 +16,10 @@ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ class Profile;
+ 
++namespace stedding {
++class PrivateExtensionsInstalls;
++}
++
+ namespace base {
+ class FilePath;
+ }
+@@ -109,6 +115,10 @@ class ChromeExtensionRegistrarDelegate : public ExtensionRegistrar::Delegate {
+   raw_ptr<ExtensionRegistrar> extension_registrar_ = nullptr;
+   raw_ptr<ComponentLoader> component_loader_ = nullptr;
+ 
++  // Stedding (docs/features/private.md V11): the installs that bring back an
++  // extension the profile already had, which are not new.
++  std::unique_ptr<stedding::PrivateExtensionsInstalls> private_extensions_;
++
+   base::WeakPtrFactory<ChromeExtensionRegistrarDelegate> weak_factory_{this};
+ };
+ 
+diff --git a/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts b/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
+index 63116c957028b..d3f5133fd96f9 100644
+--- a/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
++++ b/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
+@@ -1026,6 +1026,15 @@ export function getHtml(this: SettingsSteddingPageElement) {
+       label="$i18n{steddingSuggestLabel}"
+       sub-label="$i18n{steddingSuggestSubLabel}">
+   </settings-toggle-button>
++  <!-- private V11, settings T76 (GitHub issue 143). -->
++  <settings-toggle-button
++      id="extensionsInPrivate"
++      class="hr"
++      search-hint=" $i18n{steddingFindExtensionsInPrivate}"
++      pref-key="stedding.extensions.allow_new_in_private"
++      label="$i18n{steddingExtensionsInPrivateLabel}"
++      sub-label="$i18n{steddingExtensionsInPrivateSubLabel}">
++  </settings-toggle-button>
+ </settings-section>
+ <settings-section id="updatesSection" class="cr-centered-card-container"
+     page-title="$i18n{steddingUpdatesTitle}">
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_parts.cc b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+index 0dbbf96a90fad..264e992f641ca 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_parts.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+@@ -72,6 +72,8 @@ constexpr SettingRule kRules[] = {
+     {p::kCopyStripTracking, kP, kPlain, ""},
+     {p::kCleanLinks, kP, kPlain, ""},
+     {p::kCleanLinksKeptSites, kP, kPlain, ""},
++    // private V11 (GitHub issue 143).
++    {p::kExtensionsAllowNewInPrivate, kP, kPlain, ""},
+     {p::kDrmNoticeDismissedSites, kP, kPlain, ""},
+     {p::kCopyLinkButton, kP, kPlain, ""},
+     {p::kUiAnimate, kP, kPlain, ""},
+diff --git a/chrome/browser/ui/stedding/BUILD.gn b/chrome/browser/ui/stedding/BUILD.gn
+index 14ab736c26c74..69212dcba6ad4 100644
+--- a/chrome/browser/ui/stedding/BUILD.gn
++++ b/chrome/browser/ui/stedding/BUILD.gn
+@@ -580,6 +580,21 @@ source_set("extension_visible_page") {
+   ]
+ }
+ 
++# docs/features/private.md V11 (GitHub issue 143): a new extension the person
++# installs may run in private windows, as a setting. Nothing above
++# //extensions/browser, so //chrome/browser/extensions can depend on it.
++source_set("private_extensions") {
++  public = [ "private_extensions.h" ]
++  sources = [ "private_extensions.cc" ]
++  deps = [
++    ":prefs",
++    "//base",
++    "//components/prefs",
++    "//extensions/browser",
++    "//extensions/common",
++  ]
++}
++
+ # docs/features/updates.md Up24 (ADR 0031): the bar that says an important
+ # update waits.
+ source_set("important_update_bar") {
+@@ -1139,6 +1154,7 @@ source_set("unit_tests") {
+     "new_documents_unittest.cc",
+     "pin_lifecycle_unittest.cc",
+     "privacy_defaults_unittest.cc",
++    "private_extensions_unittest.cc",
+     "private_window_unittest.cc",
+     "screenshot/screenshot_file_unittest.cc",
+     "shortcut_catalog_unittest.cc",
+@@ -1193,6 +1209,10 @@ source_set("unit_tests") {
+     ":prefs",
+     ":tidy_names",
+     ":privacy_defaults",
++    # private V11 (GitHub issue 143).
++    ":private_extensions",
++    "//extensions:test_support",
++    "//extensions/common",
+     ":private_window",
+     ":site_controls",
+     "//chrome/browser/ui/spaces:isolation_mark",
+diff --git a/chrome/browser/ui/stedding/find_words.cc b/chrome/browser/ui/stedding/find_words.cc
+index a14f372d64b8b..bb9895fddd01a 100644
+--- a/chrome/browser/ui/stedding/find_words.cc
++++ b/chrome/browser/ui/stedding/find_words.cc
+@@ -27,6 +27,9 @@ constexpr FindWords kFindWords[] = {
+     // player Mp10 (BACKLOG S-95): the card's other names.
+     {u"Show What\u2019s Playing in the Sidebar", "pages",
+      "steddingFindPlayerAudioStrip", u"now playing audio card"},
++    // private V11 (GitHub issue 143): Chromium's name for a private window.
++    {u"Allow New Extensions in Private Windows", "privacy",
++     "steddingFindExtensionsInPrivate", u"incognito"},
+ };
+ 
+ }  // namespace
+diff --git a/chrome/browser/ui/stedding/private_extensions.cc b/chrome/browser/ui/stedding/private_extensions.cc
+new file mode 100644
+index 0000000000000..6c19a34602e40
+--- /dev/null
++++ b/chrome/browser/ui/stedding/private_extensions.cc
+@@ -0,0 +1,88 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/stedding/private_extensions.h"
++
++#include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "components/prefs/pref_service.h"
++#include "extensions/browser/extension_prefs.h"
++#include "extensions/browser/extension_util.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/mojom/manifest.mojom-shared.h"
++
++namespace stedding {
++
++bool TakesPrivateWindowsSetting(const extensions::Extension& extension,
++                                bool is_update) {
++  using extensions::mojom::ManifestLocation;
++  if (is_update || !extension.is_extension() ||
++      extension.was_installed_by_default() ||
++      extension.was_installed_by_oem()) {
++    return false;
++  }
++  const ManifestLocation location = extension.location();
++  if (location != ManifestLocation::kInternal &&
++      location != ManifestLocation::kUnpacked) {
++    return false;
++  }
++  // "incognito": "not_allowed" in the manifest.
++  return extensions::util::CanBeIncognitoEnabled(&extension);
++}
++
++void MaybeAllowNewExtensionInPrivate(
++    const PrefService& profile_prefs,
++    extensions::ExtensionPrefs& extension_prefs,
++    const extensions::Extension& extension,
++    bool is_update) {
++  // A profile that registers no Stedding preferences, as some tests' do, has
++  // the setting off.
++  const PrefService::Preference* const setting =
++      profile_prefs.FindPreference(prefs::kExtensionsAllowNewInPrivate);
++  if (!setting || !setting->GetValue()->GetIfBool().value_or(false) ||
++      !TakesPrivateWindowsSetting(extension, is_update)) {
++    return;
++  }
++  extension_prefs.SetIsIncognitoEnabled(extension.id(), true);
++}
++
++PrivateExtensionsInstalls::PrivateExtensionsInstalls(
++    extensions::ExtensionRegistry& registry,
++    const extensions::ExtensionPrefs& extension_prefs)
++    : extension_prefs_(extension_prefs) {
++  observation_.Observe(&registry);
++}
++
++PrivateExtensionsInstalls::~PrivateExtensionsInstalls() = default;
++
++void PrivateExtensionsInstalls::WillInstall(
++    const extensions::ExtensionId& id) {
++  // A record from before this install: the extension is the profile's
++  // already, only not loaded.
++  if (extension_prefs_->GetInstalledExtensionInfo(id).has_value()) {
++    already_had_.insert(id);
++  }
++}
++
++bool PrivateExtensionsInstalls::TakeAlreadyHad(
++    const extensions::ExtensionId& id) {
++  return already_had_.erase(id) > 0;
++}
++
++void PrivateExtensionsInstalls::OnExtensionUninstalled(
++    content::BrowserContext* browser_context,
++    const extensions::Extension* extension,
++    extensions::UninstallReason reason) {
++  if (!extension) {
++    return;
++  }
++  // Repair takes the extension away to put it straight back. Any other
++  // uninstall ends it: installed again later, it is new (V11).
++  if (reason == extensions::UNINSTALL_REASON_REINSTALL) {
++    already_had_.insert(extension->id());
++  } else {
++    already_had_.erase(extension->id());
++  }
++}
++
++}  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/private_extensions.h b/chrome/browser/ui/stedding/private_extensions.h
+new file mode 100644
+index 0000000000000..68ace66acb5c0
+--- /dev/null
++++ b/chrome/browser/ui/stedding/private_extensions.h
+@@ -0,0 +1,89 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_STEDDING_PRIVATE_EXTENSIONS_H_
++#define CHROME_BROWSER_UI_STEDDING_PRIVATE_EXTENSIONS_H_
++
++#include <set>
++
++#include "base/memory/raw_ref.h"
++#include "base/scoped_observation.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_registry_observer.h"
++#include "extensions/browser/uninstall_reason.h"
++#include "extensions/common/extension_id.h"
++
++class PrefService;
++
++namespace content {
++class BrowserContext;
++}
++
++namespace extensions {
++class Extension;
++class ExtensionPrefs;
++}  // namespace extensions
++
++namespace stedding {
++
++// docs/features/private.md V11 (GitHub issue 143): whether `extension`, being
++// installed, is one "Allow new extensions in private windows" applies to: a
++// new install (not `is_update`) of an extension the person installed, from
++// the Web Store or a .crx file (kInternal) or with Load Unpacked (kUnpacked),
++// that may run in private windows at all ("incognito": "not_allowed" may
++// not). Not a component, policy or default install, not one another program
++// registered, not one --load-extension loads at each launch (kCommandLine),
++// and not a theme or an app.
++bool TakesPrivateWindowsSetting(const extensions::Extension& extension,
++                                bool is_update);
++
++// V11: with the setting on (`profile_prefs`), turns on the Allow in Incognito
++// switch of an extension that takes it, before the extension is first loaded,
++// so nothing reloads. Every other extension's switch is left as it is.
++// `is_update`: not a new install -- an update, or an extension the profile
++// already had (PrivateExtensionsInstalls).
++void MaybeAllowNewExtensionInPrivate(
++    const PrefService& profile_prefs,
++    extensions::ExtensionPrefs& extension_prefs,
++    const extensions::Extension& extension,
++    bool is_update);
++
++// V11: which installs bring back an extension the profile already had, so
++// they are not new even though the extension is not in the registry: an
++// unpacked extension that failed to load at startup and is loaded again
++// (Retry, Load Unpacked), whose record ExtensionPrefs kept; and one
++// uninstalled a moment ago to be installed again (Repair,
++// UNINSTALL_REASON_REINSTALL), whose record the uninstall took. One per
++// profile, owned by its ChromeExtensionRegistrarDelegate.
++class PrivateExtensionsInstalls : public extensions::ExtensionRegistryObserver {
++ public:
++  PrivateExtensionsInstalls(extensions::ExtensionRegistry& registry,
++                            const extensions::ExtensionPrefs& extension_prefs);
++  PrivateExtensionsInstalls(const PrivateExtensionsInstalls&) = delete;
++  PrivateExtensionsInstalls& operator=(const PrivateExtensionsInstalls&) =
++      delete;
++  ~PrivateExtensionsInstalls() override;
++
++  // An install of `id` begins, before it writes the extension's record.
++  void WillInstall(const extensions::ExtensionId& id);
++  // Whether the install of `id` now being added brings back an extension
++  // the profile already had. Asked once an install: it forgets the answer.
++  bool TakeAlreadyHad(const extensions::ExtensionId& id);
++
++  // extensions::ExtensionRegistryObserver:
++  void OnExtensionUninstalled(content::BrowserContext* browser_context,
++                              const extensions::Extension* extension,
++                              extensions::UninstallReason reason) override;
++
++ private:
++  const raw_ref<const extensions::ExtensionPrefs> extension_prefs_;
++  std::set<extensions::ExtensionId> already_had_;
++  base::ScopedObservation<extensions::ExtensionRegistry,
++                          extensions::ExtensionRegistryObserver>
++      observation_{this};
++};
++
++}  // namespace stedding
++
++#endif  // CHROME_BROWSER_UI_STEDDING_PRIVATE_EXTENSIONS_H_
+diff --git a/chrome/browser/ui/stedding/private_extensions_unittest.cc b/chrome/browser/ui/stedding/private_extensions_unittest.cc
+new file mode 100644
+index 0000000000000..eaa9853065ab9
+--- /dev/null
++++ b/chrome/browser/ui/stedding/private_extensions_unittest.cc
+@@ -0,0 +1,90 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/stedding/private_extensions.h"
++
++#include <utility>
++
++#include "base/memory/scoped_refptr.h"
++#include "base/values.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/extension_builder.h"
++#include "extensions/common/mojom/manifest.mojom-shared.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace stedding {
++namespace {
++
++using extensions::Extension;
++using extensions::ExtensionBuilder;
++using extensions::mojom::ManifestLocation;
++
++scoped_refptr<const Extension> Built(ExtensionBuilder builder,
++                                     ManifestLocation location) {
++  return builder.SetLocation(location).Build();
++}
++
++// docs/features/private.md V11 (GitHub issue 143): the setting turns on the
++// Allow in Incognito switch of a new extension the person installed -- from
++// the Web Store or a .crx file, or with Load Unpacked -- and of nothing else.
++TEST(PrivateExtensionsTest, OnlyANewExtensionThePersonInstalledTakesTheSetting) {
++  EXPECT_TRUE(TakesPrivateWindowsSetting(
++      *Built(ExtensionBuilder("From the store"), ManifestLocation::kInternal),
++      /*is_update=*/false));
++  EXPECT_TRUE(TakesPrivateWindowsSetting(
++      *Built(ExtensionBuilder("Unpacked"), ManifestLocation::kUnpacked),
++      /*is_update=*/false));
++  ExtensionBuilder split("Split");
++  split.SetManifestKey("incognito", "split");
++  EXPECT_TRUE(TakesPrivateWindowsSetting(
++      *Built(std::move(split), ManifestLocation::kInternal),
++      /*is_update=*/false));
++
++  // An update keeps the switch it has.
++  EXPECT_FALSE(TakesPrivateWindowsSetting(
++      *Built(ExtensionBuilder("Updated"), ManifestLocation::kInternal),
++      /*is_update=*/true));
++
++  // Not the browser's own, not policy's, not one another program registered,
++  // and not --load-extension, which loads its extension at every launch.
++  for (ManifestLocation location :
++       {ManifestLocation::kComponent, ManifestLocation::kExternalComponent,
++        ManifestLocation::kExternalPolicy,
++        ManifestLocation::kExternalPolicyDownload,
++        ManifestLocation::kExternalPref,
++        ManifestLocation::kExternalPrefDownload,
++        ManifestLocation::kExternalRegistry, ManifestLocation::kCommandLine}) {
++    SCOPED_TRACE(static_cast<int>(location));
++    EXPECT_FALSE(TakesPrivateWindowsSetting(
++        *Built(ExtensionBuilder("Elsewhere"), location), /*is_update=*/false));
++  }
++
++  // "incognito": "not_allowed" never runs in a private window.
++  ExtensionBuilder not_allowed("Not allowed");
++  not_allowed.SetManifestKey("incognito", "not_allowed");
++  EXPECT_FALSE(TakesPrivateWindowsSetting(
++      *Built(std::move(not_allowed), ManifestLocation::kInternal),
++      /*is_update=*/false));
++
++  // A theme and an app are not extensions.
++  ExtensionBuilder theme("A theme");
++  theme.SetManifestKey("theme", base::DictValue());
++  EXPECT_FALSE(TakesPrivateWindowsSetting(
++      *Built(std::move(theme), ManifestLocation::kInternal),
++      /*is_update=*/false));
++  EXPECT_FALSE(TakesPrivateWindowsSetting(
++      *Built(ExtensionBuilder("An app", ExtensionBuilder::Type::PLATFORM_APP),
++             ManifestLocation::kInternal),
++      /*is_update=*/false));
++
++  // One the browser installed by default.
++  ExtensionBuilder by_default("By default");
++  by_default.AddFlags(Extension::WAS_INSTALLED_BY_DEFAULT);
++  EXPECT_FALSE(TakesPrivateWindowsSetting(
++      *Built(std::move(by_default), ManifestLocation::kInternal),
++      /*is_update=*/false));
++}
++
++}  // namespace
++}  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/stedding_prefs.cc b/chrome/browser/ui/stedding/stedding_prefs.cc
+index eea6e43c88d57..0a1a547813c41 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs.cc
++++ b/chrome/browser/ui/stedding/stedding_prefs.cc
+@@ -59,6 +59,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   // until the user adds one.
+   registry->RegisterBooleanPref(kCleanLinks, false);
+   registry->RegisterListPref(kCleanLinksKeptSites);
++  // private V11, settings T76 (GitHub issue 143): off; each extension keeps
++  // its own switch.
++  registry->RegisterBooleanPref(kExtensionsAllowNewInPrivate, false);
+   // drm-notice Dn6.
+   registry->RegisterListPref(kDrmNoticeDismissedSites);
+   registry->RegisterBooleanPref(kCopyLinkButton, true);
+diff --git a/chrome/browser/ui/stedding/stedding_prefs.h b/chrome/browser/ui/stedding/stedding_prefs.h
+index 68769c853b79b..034611833e9b1 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs.h
++++ b/chrome/browser/ui/stedding/stedding_prefs.h
+@@ -141,6 +141,12 @@ inline constexpr char kCopyStripTracking[] = "stedding.copy.strip_tracking";
+ inline constexpr char kCleanLinks[] = "stedding.privacy.clean_links";
+ inline constexpr char kCleanLinksKeptSites[] =
+     "stedding.privacy.clean_links_kept_sites";
++// private V11, settings T76 (GitHub issue 143): an extension the person
++// installs from now on also runs in private windows, as if its Allow in
++// Incognito switch were on. Off by default: it can see the pages a private
++// window opens.
++inline constexpr char kExtensionsAllowNewInPrivate[] =
++    "stedding.extensions.allow_new_in_private";
+ // drm-notice Dn6: the sites whose bar "Don't show again" has hidden, as the
+ // table writes them. Dn8: Settings lists them, and takes them off.
+ inline constexpr char kDrmNoticeDismissedSites[] =
+diff --git a/chrome/browser/ui/stedding/stedding_prefs_unittest.cc b/chrome/browser/ui/stedding/stedding_prefs_unittest.cc
+index e4f3f1cad6aa9..4b4dd3c7db637 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs_unittest.cc
++++ b/chrome/browser/ui/stedding/stedding_prefs_unittest.cc
+@@ -43,7 +43,8 @@ TEST(SteddingPrefsTest, EveryPreferenceRegistersWithItsDefault) {
+         kSpaceNotices, kFullscreenHint, kNestChildTabs, kSpacesOwnSession,
+         kMarkDriftedPins, kSidebarAddressInSidebar, kCameraRowFullscreen,
+         kTabsTidyTitles, kDownloadsTidyNames, kLittleAsPeek,
+-        kCollapseKeepsOpenPins, kPlayerPopOut, kToolbarHideInCompact}) {
++        kCollapseKeepsOpenPins, kPlayerPopOut, kToolbarHideInCompact,
++        kExtensionsAllowNewInPrivate}) {
+     ASSERT_TRUE(service.FindPreference(name)) << name;
+     EXPECT_FALSE(service.GetBoolean(name)) << name;
+   }
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view.cc b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+index 37794f108e213..8898a02a91d33 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+@@ -1524,6 +1524,9 @@ void CommandBarView::BuildActions() {
+            u"Copy links without tracking parameters"},
+           // clean-links Cl7.
+           {stedding::prefs::kCleanLinks, u"Clean links you open"},
++          // private V11 (GitHub issue 143).
++          {stedding::prefs::kExtensionsAllowNewInPrivate,
++           u"Allow new extensions in private windows"},
+           {stedding::prefs::kPinsCloseSleeps,
+ #if BUILDFLAG(IS_MAC)
+            u"\u2318W on a pinned tab puts it to sleep"},
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+index 9c38d3b75bb41..7556680f31de4 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+@@ -1579,6 +1579,13 @@ TEST_F(CommandBarViewTest, APreferenceRowCyclesItsValue) {
+        {u"Tidy the names of downloaded files: Off",
+         u"Tidy the names of downloaded files: On",
+         u"Tidy the names of downloaded files: Off"}},
++      // private V11 (GitHub issue 143): off by default, on, and off again.
++      {"new extensions in private windows turn on and off",
++       u"new extensions in private", nullptr,
++       stedding::prefs::kExtensionsAllowNewInPrivate, 3, {0, 1, 0},
++       {u"Allow new extensions in private windows: Off",
++        u"Allow new extensions in private windows: On",
++        u"Allow new extensions in private windows: Off"}},
+       // tabs R39 (BACKLOG S-111): the four choices, wrapping back to Never.
+       {"Never, then 5 minutes, then 30 minutes", u"put tabs to sleep",
+        stedding::prefs::kTabsIdleSleepMinutes, nullptr, 3, {0, 5, 30},
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+index 2b8d6cff26415..91a82fa203f10 100644
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -1471,6 +1471,15 @@ std::make_unique<SteddingLiveFoldersHandler>(profile));
+   html_source->AddString(
+       "steddingSuggestSubLabel",
+       "Off, what you type stays on this computer until you press Enter.");
++  // private V11, settings T76 (GitHub issue 143).
++  html_source->AddString("steddingExtensionsInPrivateLabel",
++                         "Allow new extensions in private windows");
++  html_source->AddString(
++      "steddingExtensionsInPrivateSubLabel",
++      "An extension you install from now on also runs in private windows, "
++      "where it can see the pages you open, as if its Allow in Incognito "
++      "switch were on. Extensions you have now keep their own switch, at "
++      "chrome://extensions.");
+   // updates Up1, Up6, Up10 (docs/features/updates.md).
+   html_source->AddString("steddingUpdatesTitle", "Updates");
+   html_source->AddString(
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 6468bd54bfb49..caad2b79188bc 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -119,6 +119,7 @@ test("stedding_browser_tests") {
+     "pins_every_window_browsertest.cc",
+     "privacy_defaults_browsertest.cc",
+     "private_coat_browsertest.cc",
++    "private_extensions_browsertest.cc",
+     "quiet_start_browsertest.cc",
+     "restore_browsertest.cc",
+     "restored_page_state_browsertest.cc",
+diff --git a/chrome/test/stedding/find_words_browsertest.cc b/chrome/test/stedding/find_words_browsertest.cc
+index a64e00dc951f9..e3e2642cc086d 100644
+--- a/chrome/test/stedding/find_words_browsertest.cc
++++ b/chrome/test/stedding/find_words_browsertest.cc
+@@ -138,6 +138,12 @@ IN_PROC_BROWSER_TEST_F(FindWordsTest, ArcsWordsFindTheArchiveAndTheAddress) {
+   EXPECT_TRUE(MarksRow(Search("url bar"), "addressInSidebar"));
+ }
+ 
++// private V11, settings T76 (GitHub issue 143): Chromium's word for a private
++// window finds the switch for new extensions there.
++IN_PROC_BROWSER_TEST_F(FindWordsTest, IncognitoFindsTheExtensionsRow) {
++  EXPECT_TRUE(MarksRow(Search("incognito"), "extensionsInPrivate"));
++}
++
+ // settings T58: the word is nowhere on the page and the page is long, so the
+ // first mark comes into view. On the real build the page stayed at its top.
+ IN_PROC_BROWSER_TEST_F(FindWordsTest, TheFirstMarkComesIntoView) {
+diff --git a/chrome/test/stedding/private_extensions_browsertest.cc b/chrome/test/stedding/private_extensions_browsertest.cc
+new file mode 100644
+index 0000000000000..7b6a6e2d24811
+--- /dev/null
++++ b/chrome/test/stedding/private_extensions_browsertest.cc
+@@ -0,0 +1,296 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// docs/features/private.md V11, settings T76 (GitHub issue 143): with "Allow
++// new extensions in private windows" on (Settings > Stedding > Privacy), an
++// extension the person installs from then on runs in private windows too, as
++// if its Allow in Incognito switch were on. The switch is written before the
++// extension first loads, so nothing reloads. An update, a re-enable, an
++// extension that may not run in private windows and one policy installs keep
++// the switch they have. Off, nothing changes.
++
++#include <string>
++
++#include "base/files/file_path.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/scoped_observation.h"
++#include "base/strings/stringprintf.h"
++#include "base/test/run_until.h"
++#include "chrome/browser/extensions/chrome_test_extension_loader.h"
++#include "chrome/browser/extensions/extension_util.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/prefs/pref_service.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "extensions/browser/disable_reason.h"
++#include "extensions/browser/extension_prefs.h"
++#include "extensions/browser/extension_registrar.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_registry_observer.h"
++#include "extensions/browser/extension_util.h"
++#include "extensions/browser/test_extension_registry_observer.h"
++#include "extensions/browser/uninstall_reason.h"
++#include "extensions/browser/unloaded_extension_reason.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/mojom/manifest.mojom-shared.h"
++#include "extensions/test/test_extension_dir.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "url/gurl.h"
++
++namespace {
++
++// Counts the extensions unloaded while it lives: a reload unloads first.
++class UnloadCounter : public extensions::ExtensionRegistryObserver {
++ public:
++  explicit UnloadCounter(Profile* profile) {
++    observation_.Observe(extensions::ExtensionRegistry::Get(profile));
++  }
++
++  int unloads() const { return unloads_; }
++
++  // extensions::ExtensionRegistryObserver:
++  void OnExtensionUnloaded(content::BrowserContext* browser_context,
++                           const extensions::Extension* extension,
++                           extensions::UnloadedExtensionReason reason) override {
++    ++unloads_;
++  }
++
++ private:
++  int unloads_ = 0;
++  base::ScopedObservation<extensions::ExtensionRegistry,
++                          extensions::ExtensionRegistryObserver>
++      observation_{this};
++};
++
++class PrivateExtensionsTest : public InProcessBrowserTest {
++ protected:
++  Profile* profile() { return browser()->GetProfile(); }
++
++  void SetSetting(bool on) {
++    profile()->GetPrefs()->SetBoolean(
++        stedding::prefs::kExtensionsAllowNewInPrivate, on);
++  }
++
++  bool SwitchOf(const extensions::ExtensionId& id) {
++    return extensions::ExtensionPrefs::Get(profile())->IsIncognitoEnabled(id);
++  }
++
++  // Writes an extension named `name` at `version` into `dir`. Its content
++  // script marks every page it runs on with data-<name> on the root element.
++  static void Write(extensions::TestExtensionDir& dir,
++                    const std::string& name,
++                    const std::string& version,
++                    const std::string& incognito = "spanning") {
++    dir.WriteManifest(base::StringPrintf(
++        R"({
++          "name": "%s",
++          "version": "%s",
++          "manifest_version": 3,
++          "incognito": "%s",
++          "content_scripts": [{
++            "matches": ["<all_urls>"],
++            "js": ["mark.js"],
++            "run_at": "document_end"
++          }]
++        })",
++        name.c_str(), version.c_str(), incognito.c_str()));
++    dir.WriteFile(
++        FILE_PATH_LITERAL("mark.js"),
++        base::StringPrintf("document.documentElement.dataset['%s'] = 'ran';",
++                           name.c_str()));
++  }
++
++  // Installs the .crx at `crx` as the Web Store would: a kInternal install.
++  scoped_refptr<const extensions::Extension> Install(
++      const base::FilePath& crx,
++      extensions::mojom::ManifestLocation location =
++          extensions::mojom::ManifestLocation::kInternal) {
++    extensions::ChromeTestExtensionLoader loader(profile());
++    loader.set_install_immediately(true);
++    loader.set_location(location);
++    if (location != extensions::mojom::ManifestLocation::kInternal) {
++      loader.set_ignore_manifest_warnings(true);
++    }
++    return loader.LoadExtension(crx);
++  }
++};
++
++// V11: off, a new extension keeps Chromium's default, off in private windows.
++// On, a new one runs there, its content script on a private window's page,
++// and nothing was unloaded to get it there.
++IN_PROC_BROWSER_TEST_F(PrivateExtensionsTest,
++                       ANewExtensionRunsInPrivateWindowsOnlyWithTheSetting) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  ASSERT_FALSE(profile()->GetPrefs()->GetBoolean(
++      stedding::prefs::kExtensionsAllowNewInPrivate))
++      << "the setting is on by default";
++
++  extensions::TestExtensionDir before_dir;
++  Write(before_dir, "before", "1");
++  scoped_refptr<const extensions::Extension> before =
++      Install(before_dir.Pack());
++  ASSERT_TRUE(before);
++  EXPECT_FALSE(SwitchOf(before->id())) << "the setting is off";
++
++  SetSetting(true);
++  extensions::TestExtensionDir after_dir;
++  Write(after_dir, "after", "1");
++  UnloadCounter unloads(profile());
++  scoped_refptr<const extensions::Extension> after = Install(after_dir.Pack());
++  ASSERT_TRUE(after);
++  EXPECT_TRUE(SwitchOf(after->id()));
++  EXPECT_TRUE(extensions::util::IsIncognitoEnabled(after->id(), profile()));
++  EXPECT_EQ(0, unloads.unloads()) << "the extension was reloaded";
++  EXPECT_FALSE(SwitchOf(before->id()))
++      << "an extension installed before the setting changed";
++
++  BrowserWindowInterface* const incognito = CreateIncognitoBrowser();
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      incognito, embedded_test_server()->GetURL("/title1.html")));
++  content::WebContents* const page =
++      incognito->GetTabStripModel()->GetActiveWebContents();
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return content::EvalJs(page,
++                           "document.documentElement.dataset['after'] || ''")
++               .ExtractString() == "ran";
++  })) << "the new extension did not run in the private window";
++  EXPECT_EQ("", content::EvalJs(
++                    page, "document.documentElement.dataset['before'] || ''")
++                    .ExtractString())
++      << "the older extension ran in the private window";
++}
++
++// V11: the setting is read at install, once. An update installed with it on
++// keeps the switch the person turned off, and so does a disable and enable.
++IN_PROC_BROWSER_TEST_F(PrivateExtensionsTest,
++                       AnUpdateOrReEnableLeavesTheSwitchAlone) {
++  SetSetting(true);
++  extensions::TestExtensionDir dir;
++  Write(dir, "updated", "1");
++  const base::FilePath first = dir.Pack("first.crx");
++  Write(dir, "updated", "2");
++  const base::FilePath second = dir.Pack("second.crx");
++
++  scoped_refptr<const extensions::Extension> extension = Install(first);
++  ASSERT_TRUE(extension);
++  const extensions::ExtensionId id = extension->id();
++  ASSERT_TRUE(SwitchOf(id)) << "the premise: a new install takes the setting";
++
++  {
++    extensions::TestExtensionRegistryObserver reloaded(
++        extensions::ExtensionRegistry::Get(profile()), id);
++    extensions::util::SetIsIncognitoEnabled(id, profile(), false);
++    reloaded.WaitForExtensionLoaded();
++  }
++  ASSERT_FALSE(SwitchOf(id));
++
++  extension = Install(second);
++  ASSERT_TRUE(extension);
++  EXPECT_EQ(id, extension->id());
++  EXPECT_EQ("2", extension->version().GetString());
++  EXPECT_FALSE(SwitchOf(id)) << "the update turned the switch back on";
++
++  extensions::ExtensionRegistrar* const registrar =
++      extensions::ExtensionRegistrar::Get(profile());
++  registrar->DisableExtension(
++      id, {extensions::disable_reason::DISABLE_USER_ACTION});
++  registrar->EnableExtension(id);
++  EXPECT_TRUE(extensions::ExtensionRegistry::Get(profile())
++                  ->enabled_extensions()
++                  .Contains(id));
++  EXPECT_FALSE(SwitchOf(id)) << "turning it on again turned the switch on";
++}
++
++// V11: an extension whose manifest says "incognito": "not_allowed" never runs
++// in a private window, and one installed by policy is the administrator's.
++IN_PROC_BROWSER_TEST_F(PrivateExtensionsTest,
++                       ANotAllowedOrPolicyExtensionIsLeftAlone) {
++  SetSetting(true);
++  extensions::TestExtensionDir not_allowed_dir;
++  Write(not_allowed_dir, "notallowed", "1", "not_allowed");
++  scoped_refptr<const extensions::Extension> not_allowed =
++      Install(not_allowed_dir.Pack());
++  ASSERT_TRUE(not_allowed);
++  EXPECT_FALSE(SwitchOf(not_allowed->id()));
++  EXPECT_FALSE(
++      extensions::util::IsIncognitoEnabled(not_allowed->id(), profile()));
++
++  extensions::TestExtensionDir policy_dir;
++  Write(policy_dir, "policy", "1");
++  scoped_refptr<const extensions::Extension> policy =
++      Install(policy_dir.Pack(),
++              extensions::mojom::ManifestLocation::kExternalPolicyDownload);
++  ASSERT_TRUE(policy);
++  EXPECT_EQ(extensions::mojom::ManifestLocation::kExternalPolicyDownload,
++            policy->location());
++  EXPECT_FALSE(SwitchOf(policy->id()));
++}
++
++// V11: Repair takes an extension away and puts it straight back
++// (UNINSTALL_REASON_REINSTALL), and an unpacked extension that failed to load
++// is loaded again (Retry, Load Unpacked): the profile had both already, so
++// neither is new, and the setting turns no switch on. An uninstall the person
++// makes ends the extension: installed again, it is new.
++IN_PROC_BROWSER_TEST_F(PrivateExtensionsTest, ARepairOrARetryIsNotNew) {
++  extensions::ExtensionRegistrar* const registrar =
++      extensions::ExtensionRegistrar::Get(profile());
++  extensions::ExtensionRegistry* const registry =
++      extensions::ExtensionRegistry::Get(profile());
++  {
++    SCOPED_TRACE("Repair");
++    extensions::TestExtensionDir dir;
++    Write(dir, "repaired", "1");
++    const base::FilePath crx = dir.Pack();
++    scoped_refptr<const extensions::Extension> extension = Install(crx);
++    ASSERT_TRUE(extension);
++    const extensions::ExtensionId id = extension->id();
++    ASSERT_FALSE(SwitchOf(id)) << "the premise: installed with the setting off";
++    SetSetting(true);
++    ASSERT_TRUE(registrar->UninstallExtension(
++        id, extensions::UNINSTALL_REASON_REINSTALL, /*error=*/nullptr));
++    extension = Install(crx);
++    ASSERT_TRUE(extension);
++    EXPECT_FALSE(SwitchOf(id)) << "Repair turned the switch on";
++
++    ASSERT_TRUE(registrar->UninstallExtension(
++        id, extensions::UNINSTALL_REASON_USER_INITIATED, /*error=*/nullptr));
++    extension = Install(crx);
++    ASSERT_TRUE(extension);
++    EXPECT_TRUE(SwitchOf(id)) << "an install after an uninstall is not new";
++    SetSetting(false);
++  }
++  {
++    SCOPED_TRACE("loaded again after a failed load");
++    extensions::TestExtensionDir dir;
++    Write(dir, "retried", "1");
++    scoped_refptr<const extensions::Extension> extension =
++        extensions::ChromeTestExtensionLoader(profile()).LoadExtension(
++            dir.UnpackedPath());
++    ASSERT_TRUE(extension);
++    ASSERT_EQ(extensions::mojom::ManifestLocation::kUnpacked,
++              extension->location());
++    const extensions::ExtensionId id = extension->id();
++    ASSERT_FALSE(SwitchOf(id));
++    // As a load that failed at startup leaves it (InstalledLoader): its
++    // record kept, the extension in no set of the registry.
++    registrar->RemoveExtension(id,
++                               extensions::UnloadedExtensionReason::DISABLE);
++    ASSERT_FALSE(registry->GetInstalledExtension(id));
++    SetSetting(true);
++    extension = extensions::ChromeTestExtensionLoader(profile()).LoadExtension(
++        dir.UnpackedPath());
++    ASSERT_TRUE(extension);
++    EXPECT_FALSE(SwitchOf(id)) << "loading it again turned the switch on";
++  }
++}
++
++}  // namespace
+diff --git a/chrome/test/stedding/settings_spaces_browsertest.cc b/chrome/test/stedding/settings_spaces_browsertest.cc
+index 6feb1f544c703..1a709986eaded 100644
+--- a/chrome/test/stedding/settings_spaces_browsertest.cc
++++ b/chrome/test/stedding/settings_spaces_browsertest.cc
+@@ -450,6 +450,11 @@ IN_PROC_BROWSER_TEST_F(SettingsSpacesTest, ThePageBindsEveryControl) {
+     // toolbar T64, settings T75 (GitHub issue 120): the row only on hover.
+     EXPECT_NE(std::string::npos, keys.find("stedding.toolbar.hide_in_compact"))
+         << keys;
++    // private V11, settings T76 (GitHub issue 143): new extensions in private
++    // windows.
++    EXPECT_NE(std::string::npos,
++              keys.find("stedding.extensions.allow_new_in_private"))
++        << keys;
+     // settings T17, T23, T24: the hints' switches. T25's warning went with
+     // sessions S33 (2026-10-22).
+     for (const char* key :
+@@ -536,7 +541,8 @@ IN_PROC_BROWSER_TEST_F(SettingsSpacesTest, ThePageBindsEveryControl) {
+          {"stedding.tabs.undo_toast", "stedding.spaces.notices",
+           "stedding.window.fullscreen_hint", "stedding.pins.mark_drifted",
+           "stedding.window.camera_row_fullscreen", "stedding.tabs.tidy_titles",
+-          "stedding.downloads.tidy_names", "stedding.player.pop_out"}) {
++          "stedding.downloads.tidy_names", "stedding.player.pop_out",
++          "stedding.extensions.allow_new_in_private"}) {
+       EXPECT_EQ(false,
+                 content::EvalJs(
+                     page, content::JsReplace("chrome.settingsPrivate.getPref($1)"

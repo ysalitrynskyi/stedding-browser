@@ -24,14 +24,16 @@ Keys: ⌘ Command, ⌥ Option, ⇧ Shift, ⌃ Control, ⇥ Tab.
 | New Blank Window: a window with Spaces of its own | ⌥⇧⌘N | Ctrl+Alt+Shift+N |
 | In a little window or a peek: move the page into your window as a tab, as Open in Stedding or Open as Tab does. A new window opens when none is open | ⌘O | Ctrl+O |
 | In a little window or a peek: send the page into a split of your window (the page's menu, and on the Mac the File menu: Open in Split View). The page opens as its own tab when the tab it would join is an essential, already in a split, or outside the active Space, or when that window has no tab yet | ⇧⌘O | Ctrl+Shift+O |
-| In a little window or a peek: close it. The page gets Escape first when it uses that key | Esc | Esc |
+| In a little window or a peek: close it. The page gets Escape first when it uses that key. With Settings › Stedding › Peek and little windows › Hold Esc to close a peek on, a peek over the page closes only on Esc held for a second; a quick press lights its close button | Esc | Esc |
 | Open a link in a peek, from any tab (Settings › Stedding › Peek and little windows › Shift-click a link to peek at it) | ⇧-click | Shift+click |
+| Open a link in split view beside the page (Settings › Stedding › Peek and little windows › Option-click a link to open it in split view, off at first). The split comes half a second after the click. With the setting off, this downloads the link, as in Chromium | ⌥-click | Alt+click |
+| Open a link in split view beside the page, with no setting: Chromium's own. A middle click with ⌥ / Alt does it too | ⌘⌥-click | Ctrl+Alt+click |
 
 In a private window, which has no Spaces, ⌥⌘→ / ⌥⌘← step through the tabs and ⌘D makes a bookmark, as in Chromium.
 
 ### Switching Spaces with the mouse
 
-Over the sidebar, or over its icons, scroll sideways. With a wheel, and with a sideways swipe on Windows, to the right is the next Space and to the left the one before. On the Mac, two fingers follow the hand, so a swipe to the left is the next Space and a swipe to the right the one before. Scrolling up and down still scrolls the tabs. After each change the wheel waits a moment, so a fast spin does not run through every Space.
+Over the sidebar, or over its icons, scroll sideways. With a wheel, and with a sideways swipe on Windows, to the right is the next Space and to the left the one before. On the Mac, two fingers follow the hand, so a swipe to the left is the next Space and a swipe to the right the one before. Scrolling up and down still scrolls the tabs, except over the Space icons at the sidebar's foot, where down is the next Space and up the one before. After each change the wheel waits a moment, so a fast spin does not run through every Space. Over the sidebar the mouse's back and forward buttons switch Spaces too; over the page they still go back and forward.
 
 | How | macOS | Windows |
 |---|---|---|
@@ -39,6 +41,8 @@ Over the sidebar, or over its icons, scroll sideways. With a wheel, and with a s
 | A mouse that tilts its wheel, or has a second wheel for sideways | one Space for each notch | one Space for each notch |
 | Shift with the wheel (down is to the right) | one Space for each notch | one Space for each notch |
 | Ctrl with the wheel (down for the next Space) | — | one Space for each notch. Over the page, Ctrl with the wheel still zooms |
+| The wheel up and down over the Space icons, the rail's too (down for the next Space) | one Space for each notch; one for each scroll of two fingers | one Space for each notch; one for each scroll of two fingers |
+| The mouse's back and forward buttons over the sidebar (back for the Space before). With one Space, or with Settings → Stedding → Spaces → "Mouse back and forward buttons switch Spaces over the sidebar" off, they go back and forward as in Chrome | one Space for each click | one Space for each click |
 
 ## Tabs and the bar
 
@@ -47,6 +51,7 @@ Over the sidebar, or over its icons, scroll sideways. With a wheel, and with a s
 | Open the bar: search, a URL, or any open tab | ⌘T | Ctrl+T |
 | Open the bar in actions mode. ⇥ switches to actions mode and keeps what you typed as the filter. When the bar offers to search a site and the caret is at the end of what you typed, ⇥ makes a search chip for that site instead | ⇧⌘P | Ctrl+Shift+P |
 | Open the bar with the page's address in it, selected | ⌘L | Ctrl+L |
+| In the bar, with a row chosen with ↓ ↑ and the caret at the end: put that row's address in the field to edit, or a search row's words. Enter then opens what you edited | → | → |
 | Run an extension. The bar lists your extensions. Keep the keys down and press the chord again, or ↓ ↑, to choose. Let go to run it. Esc runs none; on the Mac ⌘. does too | ⌘E | Ctrl+Alt+E |
 | Jump to one of the first eight rows you can see, or to the last one with 9. Hold ⌘ / Ctrl a moment to see the numbers | ⌘1 – ⌘9 | Ctrl+1 – Ctrl+9 |
 | Next tab / previous tab | ⇧⌘] / ⇧⌘[ | Ctrl+PgDn / Ctrl+PgUp |
@@ -57,6 +62,8 @@ Over the sidebar, or over its icons, scroll sideways. With a wheel, and with a s
 | Collapse the Space's folders, or expand them all when none is open | ⇧⌘E | Ctrl+Shift+E |
 | Split the current tab with a new one. ⌥⌘N does it too, unless Arc is running | ⌃⌘N | Alt+Shift+N |
 | Split with the page on screen: drag a tab onto the page's left or right half, and let go when that half lights | drag | drag |
+| Split two tabs: drag a tab onto the middle of another tab's row, and let go when that row is ringed. The row's tab is the first pane | drag | drag |
+| With the sidebar hidden: drag a link, text, a file or a tab to the window's sidebar edge and hold it there; the sidebar slides in. A link, text or a file resting on a row for half a second shows its tab; let go on the row to open it there | drag | drag |
 | Mute the tab or unmute it. A split's two panes go together | ⌃M | Ctrl+M |
 | Go to the tab playing sound in the background, the one the card above Archived shows, in its Space | ⌥⇧⌘M | Ctrl+Alt+Shift+M |
 | Reopen closed tabs, one at a time, each in its Space and folder. With Settings → Stedding → Tabs → Offer Undo after closing tabs on, the toast's Undo brings back a whole close | ⇧⌘T | Ctrl+Shift+T |

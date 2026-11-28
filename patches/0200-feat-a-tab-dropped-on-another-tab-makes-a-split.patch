@@ -1,0 +1,2175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Sat, 28 Nov 2026 11:47:11 -0500
+Subject: feat: a tab dropped on another tab makes a split
+
+A lone sidebar row dragged onto the middle half of another row now makes
+a split of the two, as in Arc (GitHub issue 131; splits J17). The row
+under the pointer is ringed, with the split icon at its trailing end, and
+a screen reader hears what letting go there does. The split takes that
+row's place, its folder and its pinned run; the row's tab is the first
+pane and the dropped tab the second, and the active one. A row takes
+exactly what the page's split drop takes (J13): one plain tab, not an
+essential, a Space pin or a split's pane, onto a row in the same window
+and Space that is not the tab itself, not an essential, not already a
+split and not a browser page other than the New Tab page. Chrome's split
+view drag and drop switch turns it off with the rest (J15).
+
+RowSplitDragTarget sits inside the tab strip beside the folder headers'
+target, so the dragged tab stays attached and no window opens; the split
+is made once the drag is over, as the page's is. The drag controller now
+hands the drag's session and its strip to
+BrowserView::GetTabDragTargetInsideTabStrip, so a row lights only for a
+tab already in its window. Next to a row it could split with, the reorder
+follows the pointer and crosses that row at the far edge of its middle
+band (J18): under Chromium's rule the row slid away as soon as the dragged
+row's middle passed its near edge, and its middle never came under the
+pointer. Its outer quarters still reorder. The split drop's rules, with
+the browser page check, move to a target of their own so the sidebar's
+code can ask them.
+
+Tests that dropped a row on another row's middle to reorder it now aim at
+that row's edge.
+
+Why: the owner approved issue 131 for 0.7.3 on 2026-11-28 (PLAN.md
+decision 29, BACKLOG S-566).
+Removable when: Chromium's vertical tabs make a split from a tab dropped
+on another tab.
+---
+ chrome/app/stedding_strings.grdp              |   5 +
+ chrome/browser/ui/views/frame/browser_view.cc |   4 +-
+ chrome/browser/ui/views/frame/browser_view.h  |  10 +-
+ .../frame/vertical_tab_strip_region_view.cc   |  14 +
+ .../frame/vertical_tab_strip_region_view.h    |  19 +-
+ chrome/browser/ui/views/spaces/BUILD.gn       |  17 +-
+ .../ui/views/spaces/page_split_drag_target.cc |  14 +-
+ .../ui/views/spaces/split_drop_rules.cc       |  10 +
+ .../ui/views/spaces/split_drop_rules.h        |   9 +
+ .../views/spaces/split_drop_rules_unittest.cc |  16 +
+ chrome/browser/ui/views/tabs/common/BUILD.gn  |   4 +
+ .../tabs/common/dragged_tabs_container.cc     |  51 +-
+ .../tabs/common/dragged_tabs_container.h      |   7 +-
+ .../tabs/common/row_split_drag_target.cc      | 291 +++++++++
+ .../views/tabs/common/row_split_drag_target.h | 103 +++
+ .../tabs/common/stedding_tab_row_rules.cc     |  25 +
+ .../tabs/common/stedding_tab_row_rules.h      |  19 +
+ .../common/stedding_tab_row_rules_unittest.cc |  61 ++
+ .../common/unpinned_tab_container_view.cc     |  68 ++
+ .../tabs/common/unpinned_tab_container_view.h |  12 +
+ .../tabs/dragging/tab_drag_controller.cc      |   8 +-
+ .../stedding/sidebar_click_browsertest.cc     |  42 +-
+ chrome/test/stedding/tab_drop_browsertest.cc  | 596 +++++++++++++++++-
+ 23 files changed, 1348 insertions(+), 57 deletions(-)
+ create mode 100644 chrome/browser/ui/views/tabs/common/row_split_drag_target.cc
+ create mode 100644 chrome/browser/ui/views/tabs/common/row_split_drag_target.h
+
+diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
+index c41198a4aec19..7d9e8e6b32920 100644
+--- a/chrome/app/stedding_strings.grdp
++++ b/chrome/app/stedding_strings.grdp
+@@ -352,4 +352,9 @@
+   <message name="IDS_STEDDING_MOVE_SIDEBAR_LEFT" desc="In Title Case: The menu item, in the sidebar's own menu and the Mac View menu, that moves the sidebar (the vertical list of tabs) to the left edge of the window.">
+     Move Sidebar to the Left
+   </message>
++
++  <!-- A tab dropped on another sidebar row makes a split (docs/features/splits.md J17). -->
++  <message name="IDS_STEDDING_SPLIT_DROP_ON_ROW" is_accessibility_with_no_ui="true" desc="Announced by a screen reader while a dragged sidebar row (a tab in the vertical list of tabs) is held over the middle of another row; letting go there shows the two tabs side by side in a split view. $1 is the name of the row under the pointer.">
++    Let go to view in a split with <ph name="ROW_NAME">$1<ex>Inbox</ex></ph>
++  </message>
+ </grit-part>
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index 18b85b4ec0a5c..698bd924feef1 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -2618,10 +2618,12 @@ void BrowserView::TabDraggingStatusChanged(bool is_dragging) {
+ }
+ 
+ TabDragTarget* BrowserView::GetTabDragTargetInsideTabStrip(
++    const DragSessionData& session,
++    const TabDragContext* attached,
+     const gfx::Point& point_in_screen) {
+   if (ShouldDrawVerticalTabStrip() && vertical_tab_strip_region_view_) {
+     return vertical_tab_strip_region_view_->GetTabDragTargetInsideTabStrip(
+-        point_in_screen);
++        session, attached, point_in_screen);
+   }
+   return nullptr;
+ }
+diff --git a/chrome/browser/ui/views/frame/browser_view.h b/chrome/browser/ui/views/frame/browser_view.h
+index e4005b57d1870..c4fc1bd09ae69 100644
+--- a/chrome/browser/ui/views/frame/browser_view.h
++++ b/chrome/browser/ui/views/frame/browser_view.h
+@@ -88,6 +88,7 @@ class BrowserViewLayout;
+ class ContentsContainerView;
+ class ContentsWebView;
+ class CustomFloatingCorner;
++struct DragSessionData;
+ struct DropData;
+ class ExclusiveAccessBubbleViews;
+ class ExclusiveAccessBubbleViewsContext;
+@@ -99,6 +100,7 @@ class OrganizerTrayView;
+ class ScrimView;
+ class SidePanel;
+ class SidePanelAnimationContentView;
++class TabDragContext;
+ class TabDragTarget;
+ class TabSearchBubbleHost;
+ class TabStrip;
+@@ -870,9 +872,13 @@ class BrowserView : public BrowserWindow,
+   TabDragTarget* GetTabDragTarget(const gfx::Point& point_in_screen);
+ 
+   // Stedding: a drop target that sits inside the tab strip's own bounds and
+-  // takes precedence over attaching to the strip (a folder header). Null
+-  // when the point is over ordinary tabs.
++  // takes precedence over attaching to the strip: a folder header, or the
++  // middle of a row the drag would make a split with (splits J17). Null when
++  // the point is over ordinary tabs. `session` is what the drag carries and
++  // `attached` the strip it is attached to.
+   TabDragTarget* GetTabDragTargetInsideTabStrip(
++      const DragSessionData& session,
++      const TabDragContext* attached,
+       const gfx::Point& point_in_screen);
+ 
+   // Stedding (tabs R61, BACKLOG S-285): while a row that was not on screen is
+diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+index f41b6e553efa7..7d9077618b624 100644
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -2631,6 +2631,9 @@ void VerticalTabStripRegionView::AddTabStripView(
+   // it hit-tests live under the tab strip view.
+   folder_drag_target_ = std::make_unique<FolderDragTarget>(
+       *browser_view()->browser()->tab_strip_model(), tab_strip_view());
++  // splits J17: so does the middle of a row, which makes a split.
++  row_split_drag_target_ = std::make_unique<RowSplitDragTarget>(
++      *browser_view()->browser()->tab_strip_model(), tab_strip_view());
+ 
+   // sidebar panels: a strip rebuilt while a panel is open stays under it.
+   if (sidebar_panel_view_) {
+@@ -3125,6 +3128,8 @@ void VerticalTabStripRegionView::OnSpaceSwipeEnd(float offset, bool flick) {
+ }
+ 
+ TabDragTarget* VerticalTabStripRegionView::GetTabDragTargetInsideTabStrip(
++    const DragSessionData& session,
++    const TabDragContext* attached,
+     const gfx::Point& point_in_screen) {
+   if (!folder_drag_target_) {
+     return nullptr;
+@@ -3132,6 +3137,14 @@ TabDragTarget* VerticalTabStripRegionView::GetTabDragTargetInsideTabStrip(
+   FolderView* const view =
+       folder_drag_target_->FolderViewAtScreenPoint(point_in_screen);
+   if (!view) {
++    // splits J17 (GitHub issue 131): the middle of a row the dragged tab can
++    // make a split with, a folder's row included. A tab from another window
++    // is attached to this strip first, by the strip, and lights a row from
++    // the next step on: a split is made of tabs of one window.
++    if (row_split_drag_target_ && attached && attached == GetDragContext() &&
++        row_split_drag_target_->RowAt(session, point_in_screen)) {
++      return row_split_drag_target_.get();
++    }
+     // folders F40 (GitHub issue 27): over an open folder's rows the target
+     // places the dragged tabs among them.
+     return folder_drag_target_->IsOverFolderRows(point_in_screen)
+@@ -3187,6 +3200,7 @@ std::unique_ptr<views::View> VerticalTabStripRegionView::RemoveTabStripView(
+   // builds them again with the new strip.
+   space_tab_visibility_.reset();
+   folder_drag_target_.reset();
++  row_split_drag_target_.reset();
+   // The outgoing Space's layers hang under the strip view's.
+   DropOutgoingSpace();
+   on_animation_update_subscription_.reset();
+diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+index ebf71b86fdb91..59e97de1db08c 100644
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+@@ -29,6 +29,7 @@
+ #include "chrome/browser/ui/views/frame/base_tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/stedding/sidebar_resize_handle.h"
+ #include "chrome/browser/ui/views/tabs/common/folder_drag_target.h"
++#include "chrome/browser/ui/views/tabs/common/row_split_drag_target.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
+ #include "chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h"
+ #include "chrome/browser/ui/views/tabs/organizer/organizer_panel_host.h"
+@@ -50,6 +51,8 @@
+ 
+ class GURL;
+ class BrowserView;
++struct DragSessionData;
++class TabDragContext;
+ 
+ namespace spaces {
+ class PageSplitDragTarget;
+@@ -98,10 +101,19 @@ class VerticalTabStripRegionView final
+   TabDragTarget* GetTabDragTarget(const gfx::Point& point_in_screen) override;
+ 
+   // Stedding: the drop target for a point inside the tab strip itself, which
+-  // the drag controller asks about before it attaches to the strip. Today
+-  // that is a folder header, or nothing.
++  // the drag controller asks about before it attaches to the strip: a folder
++  // header, the middle of a row the drag would make a split with (splits
++  // J17), an open folder's rows, or nothing. `session` is what the drag
++  // carries and `attached` the strip it is attached to.
+   TabDragTarget* GetTabDragTargetInsideTabStrip(
++      const DragSessionData& session,
++      const TabDragContext* attached,
+       const gfx::Point& point_in_screen);
++  // splits J17: the target of a tab dropped on another row, while the strip
++  // is shown.
++  RowSplitDragTarget* row_split_drag_target_for_testing() {
++    return row_split_drag_target_.get();
++  }
+ 
+   DECLARE_CLASS_CUSTOM_ELEMENT_EVENT_TYPE(kAnimationCompletedEvent);
+ 
+@@ -686,6 +698,9 @@ class VerticalTabStripRegionView final
+   std::unique_ptr<spaces::PageSplitDragTarget> page_split_drag_target_;
+   // A tab dropped on a folder header joins the folder (folders F7).
+   std::unique_ptr<FolderDragTarget> folder_drag_target_;
++  // splits J17 (GitHub issue 131): a tab dropped on the middle of another
++  // row makes a split with it.
++  std::unique_ptr<RowSplitDragTarget> row_split_drag_target_;
+   raw_ptr<VerticalTabStripTopContainer> top_button_container_ = nullptr;
+   raw_ptr<views::Separator> top_button_separator_ = nullptr;
+   raw_ptr<VerticalTabStripBottomContainer> bottom_button_container_ = nullptr;
+diff --git a/chrome/browser/ui/views/spaces/BUILD.gn b/chrome/browser/ui/views/spaces/BUILD.gn
+index b7ad24258f5f9..5a1d309ebee54 100644
+--- a/chrome/browser/ui/views/spaces/BUILD.gn
++++ b/chrome/browser/ui/views/spaces/BUILD.gn
+@@ -11,7 +11,6 @@ source_set("spaces") {
+     "space_switcher_rules.h",
+     "space_switcher_view.h",
+     "space_tab_visibility_controller.h",
+-    "split_drop_rules.h",
+   ]
+   sources = [
+     "edit_space_view.cc",
+@@ -21,10 +20,10 @@ source_set("spaces") {
+     "space_switcher_rules.cc",
+     "space_switcher_view.cc",
+     "space_tab_visibility_controller.cc",
+-    "split_drop_rules.cc",
+   ]
+ 
+   public_deps = [
++    ":split_drop_rules",
+     "//base",
+     "//chrome/browser/ui/spaces",
+     "//ui/views",
+@@ -71,6 +70,19 @@ source_set("spaces") {
+   ]
+ }
+ 
++# splits J13, J17: the rules of a split drop, a target of its own so the
++# sidebar's rows (chrome/browser/ui/views/tabs/common) can ask them as the
++# page does without depending on the rest of this directory.
++source_set("split_drop_rules") {
++  public = [ "split_drop_rules.h" ]
++  sources = [ "split_drop_rules.cc" ]
++  deps = [
++    "//chrome/common",
++    "//content/public/common",
++    "//url",
++  ]
++}
++
+ source_set("unit_tests") {
+   testonly = true
+   sources = [
+@@ -87,5 +99,6 @@ source_set("unit_tests") {
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/test:test_support",
+     "//testing/gtest",
++    "//url",
+   ]
+ }
+diff --git a/chrome/browser/ui/views/spaces/page_split_drag_target.cc b/chrome/browser/ui/views/spaces/page_split_drag_target.cc
+index 0c3eace2ed1dd..a7f2c87622f81 100644
+--- a/chrome/browser/ui/views/spaces/page_split_drag_target.cc
++++ b/chrome/browser/ui/views/spaces/page_split_drag_target.cc
+@@ -25,14 +25,12 @@
+ #include "chrome/browser/ui/views/tabs/dragging/drag_session_data.h"
+ #include "chrome/browser/ui/views/tabs/dragging/tab_drag_context.h"
+ #include "chrome/common/pref_names.h"
+-#include "chrome/common/webui_url_constants.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/split_tabs/split_tab_id.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+ #include "components/tabs/public/split_tab_data.h"
+ #include "content/public/browser/web_contents.h"
+-#include "content/public/common/url_constants.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+@@ -48,7 +46,6 @@
+ #include "ui/views/layout/box_layout.h"
+ #include "ui/views/view.h"
+ #include "ui/views/widget/widget.h"
+-#include "url/gurl.h"
+ 
+ namespace spaces {
+ 
+@@ -110,14 +107,6 @@ class SplitDropHighlight : public views::View {
+ BEGIN_METADATA(SplitDropHighlight)
+ END_METADATA
+ 
+-// A browser page other than the New Tab page, which Chromium's own split
+-// drop refuses as well (MultiContentsView::IsDragAndDropEnabled).
+-bool IsBrowserPage(const GURL& url) {
+-  return url.SchemeIs(content::kChromeUIScheme) &&
+-         url.host() != chrome::kChromeUINewTabHost &&
+-         url.host() != chrome::kChromeUINewTabPageHost;
+-}
+-
+ }  // namespace
+ 
+ DEFINE_USER_DATA(PageSplitDragTarget);
+@@ -218,7 +207,8 @@ TabDragContext* PageSplitDragTarget::OnTabDragUpdated(
+     candidate.page_split = page->IsSplit();
+     candidate.page_browser_page =
+         page->GetContents() &&
+-        IsBrowserPage(page->GetContents()->GetLastCommittedURL());
++        stedding::IsBrowserPageForSplit(
++            page->GetContents()->GetLastCommittedURL());
+   }
+ 
+   // J13: a drag the page does not take lights nothing, nor does a point off
+diff --git a/chrome/browser/ui/views/spaces/split_drop_rules.cc b/chrome/browser/ui/views/spaces/split_drop_rules.cc
+index 3734bab32a2ee..330023467ba94 100644
+--- a/chrome/browser/ui/views/spaces/split_drop_rules.cc
++++ b/chrome/browser/ui/views/spaces/split_drop_rules.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "chrome/browser/ui/views/spaces/split_drop_rules.h"
+ 
++#include "chrome/common/webui_url_constants.h"
++#include "content/public/common/url_constants.h"
++#include "url/gurl.h"
++
+ namespace stedding {
+ 
+ SplitDropSide SplitDropSideAt(int x_in_page, int page_width, bool rtl) {
+@@ -22,4 +26,10 @@ bool PageTakesSplitDrop(const SplitDropCandidate& candidate) {
+          !candidate.page_browser_page;
+ }
+ 
++bool IsBrowserPageForSplit(const GURL& url) {
++  return url.SchemeIs(content::kChromeUIScheme) &&
++         url.host() != chrome::kChromeUINewTabHost &&
++         url.host() != chrome::kChromeUINewTabPageHost;
++}
++
+ }  // namespace stedding
+diff --git a/chrome/browser/ui/views/spaces/split_drop_rules.h b/chrome/browser/ui/views/spaces/split_drop_rules.h
+index 85f223f87303f..c3f60ab0adf79 100644
+--- a/chrome/browser/ui/views/spaces/split_drop_rules.h
++++ b/chrome/browser/ui/views/spaces/split_drop_rules.h
+@@ -5,6 +5,8 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_SPACES_SPLIT_DROP_RULES_H_
+ #define CHROME_BROWSER_UI_VIEWS_SPACES_SPLIT_DROP_RULES_H_
+ 
++class GURL;
++
+ namespace stedding {
+ 
+ // docs/features/splits.md J10-J15 (BACKLOG S-113, GitHub issue 7): a tab
+@@ -50,8 +52,15 @@ struct SplitDropCandidate {
+ // included -- dragged onto a page that is not that tab, not already a split,
+ // and not a browser page other than the New Tab page. Essentials and Space
+ // pins are refused on either side for now (splits J5; the owner, 2026-10-20).
++// A row a tab is dropped on takes exactly the same (J17), the row's tab
++// standing for the page.
+ bool PageTakesSplitDrop(const SplitDropCandidate& candidate);
+ 
++// J13, J17: whether `url` is a browser page (chrome://) other than the New
++// Tab page, which Chromium's own split drop refuses as well
++// (MultiContentsView::IsDragAndDropEnabled).
++bool IsBrowserPageForSplit(const GURL& url);
++
+ }  // namespace stedding
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_SPACES_SPLIT_DROP_RULES_H_
+diff --git a/chrome/browser/ui/views/spaces/split_drop_rules_unittest.cc b/chrome/browser/ui/views/spaces/split_drop_rules_unittest.cc
+index 80752ec63ae5a..5be47cc317d0f 100644
+--- a/chrome/browser/ui/views/spaces/split_drop_rules_unittest.cc
++++ b/chrome/browser/ui/views/spaces/split_drop_rules_unittest.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/views/spaces/split_drop_rules.h"
+ 
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "url/gurl.h"
+ 
+ namespace stedding {
+ namespace {
+@@ -70,5 +71,20 @@ TEST(SplitDropRulesTest, WhichDragsThePageTakes) {
+   }
+ }
+ 
++// splits J13, J17 (GitHub issue 131): the browser pages a split drop
++// refuses, on the page or on a row, are chrome:// pages other than the New
++// Tab page, which Chromium's own split drop refuses too. A web page, a blank
++// one and the New Tab page by either of its hosts take one.
++TEST(SplitDropRulesTest, WhichPagesAreBrowserPages) {
++  EXPECT_TRUE(IsBrowserPageForSplit(GURL("chrome://settings/")));
++  EXPECT_TRUE(IsBrowserPageForSplit(GURL("chrome://history/")));
++  EXPECT_TRUE(IsBrowserPageForSplit(GURL("chrome://extensions/")));
++  EXPECT_FALSE(IsBrowserPageForSplit(GURL("chrome://newtab/")));
++  EXPECT_FALSE(IsBrowserPageForSplit(GURL("chrome://new-tab-page/")));
++  EXPECT_FALSE(IsBrowserPageForSplit(GURL("https://example.com/")));
++  EXPECT_FALSE(IsBrowserPageForSplit(GURL("about:blank")));
++  EXPECT_FALSE(IsBrowserPageForSplit(GURL()));
++}
++
+ }  // namespace
+ }  // namespace stedding
+diff --git a/chrome/browser/ui/views/tabs/common/BUILD.gn b/chrome/browser/ui/views/tabs/common/BUILD.gn
+index 2c29b44af983e..680f41e156b13 100644
+--- a/chrome/browser/ui/views/tabs/common/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/common/BUILD.gn
+@@ -12,6 +12,7 @@ source_set("common") {
+     "root_tab_collection_node.h",
+     "folder_drag_target.h",
+     "folder_view.h",
++    "row_split_drag_target.h",
+     "split_tab_view.h",
+     "tab_collection_animating_layout_manager.h",
+     "tab_collection_node.h",
+@@ -62,6 +63,7 @@ source_set("impl") {
+     "root_tab_collection_node.cc",
+     "folder_drag_target.cc",
+     "folder_view.cc",
++    "row_split_drag_target.cc",
+     "sidebar_symbols.cc",
+     "sidebar_symbols.h",
+     "split_tab_view.cc",
+@@ -168,6 +170,8 @@ source_set("impl") {
+     "//chrome/browser/ui/views/stedding:glyph_ink",
+     "//chrome/browser/ui/views/stedding:isolation_mark",
+     "//chrome/browser/ui/views/stedding:rename_field_watcher",
++    # splits J17: a row takes a split drop as the page does.
++    "//chrome/browser/ui/views/spaces:split_drop_rules",
+     "//chrome/browser/ui/views/tabs:base",
+     "//chrome/browser/ui/views/tabs:tab",
+     "//chrome/browser/ui/views/tabs:tab_group",
+diff --git a/chrome/browser/ui/views/tabs/common/dragged_tabs_container.cc b/chrome/browser/ui/views/tabs/common/dragged_tabs_container.cc
+index 3674ef0fcde3a..a08e3d371f29d 100644
+--- a/chrome/browser/ui/views/tabs/common/dragged_tabs_container.cc
++++ b/chrome/browser/ui/views/tabs/common/dragged_tabs_container.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <memory>
+ #include <optional>
++#include <variant>
+ 
+ #include "base/auto_reset.h"
+ #include "base/callback_list.h"
+@@ -21,13 +22,16 @@
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/tabs/common/folder_view.h"
++#include "chrome/browser/ui/views/tabs/common/row_split_drag_target.h"
+ #include "chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_drag_handler.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_utils.h"
+ #include "chrome/browser/ui/views/tabs/dragging/drag_session_data.h"
++#include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
+ #include "chrome/browser/ui/views/tabs/dragging/tab_drag_target.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "ui/compositor/layer.h"
+ #include "ui/gfx/geometry/point.h"
+@@ -787,8 +791,18 @@ void DraggedTabsContainer::HandleTabDragInContainer(
+ 
+   TabDragHandler& drag_handler = GetDragHandler();
+   const views::ProposedLayout& drag_layout = GetLayoutForDrag();
+-  const auto* target =
+-      GetTargetForTabDrag(drag_layout, dragged_tab_bounds, point_in_container);
++  // Stedding (splits J18): the lone tab the drag carries that a row's middle
++  // would make a split with (J17), or null.
++  tabs::TabInterface* splittable = nullptr;
++  if (!IsHorizontalDragSupported()) {
++    if (TabDragController* const controller =
++            drag_handler.GetDragController()) {
++      splittable = RowSplitDragTarget::SplittableDraggedTab(
++          controller->GetSessionData());
++    }
++  }
++  const auto* target = GetTargetForTabDrag(
++      drag_layout, dragged_tab_bounds, point_in_container, splittable);
+ 
+   // A null target implies the drag is at the end of the container. We
+   // intentionally invalidate layout here to support resizing the container as
+@@ -806,7 +820,8 @@ void DraggedTabsContainer::HandleTabDragInContainer(
+ const TabCollectionNode* DraggedTabsContainer::GetTargetForTabDrag(
+     const views::ProposedLayout& layout,
+     const gfx::Rect& dragged_tab_bounds,
+-    const gfx::Point& point_in_container) const {
++    const gfx::Point& point_in_container,
++    tabs::TabInterface* splittable_tab) const {
+   // Whether the loop below saw the dragged view(s). Once the dragged view
+   // was seen, the bounds of the later views must be adjusted to discount the
+   // size of the dragged view.
+@@ -888,6 +903,26 @@ const TabCollectionNode* DraggedTabsContainer::GetTargetForTabDrag(
+       continue;
+     }
+ 
++    // Stedding (splits J18, GitHub issue 131): a row the dragged tab could
++    // make a split with is crossed by the pointer, at the far edge of its
++    // middle band, so it stays under a pointer on its way to that band
++    // (J17). Its outer quarters still reorder.
++    if (folders_are_units && splittable_tab &&
++        child_node->type() == TabCollectionNode::Type::TAB) {
++      const tabs::TabInterface* const row =
++          std::get<tabs::ConstDanglingUntriagedTabInterface>(
++              child_node->GetNodeData())
++              .get();
++      if (row && RowSplitDragTarget::RowTakes(*splittable_tab, *row)) {
++        if (stedding::KeepsDraggedRowBeforeSplitRow(
++                is_after_dragged_views, pointer_y, child_layout.bounds.y(),
++                child_layout.bounds.bottom())) {
++          return child_node;
++        }
++        continue;
++      }
++    }
++
+     // If horizontal dragging is supported, then only look for the row that the
+     // drag falls on. Once the row is found, delegate to
+     // `GetTargetForTabDragInRow` to find the exact node within the row.
+@@ -905,7 +940,15 @@ const TabCollectionNode* DraggedTabsContainer::GetTargetForTabDrag(
+     // If the dragged view was already seen, then discount its size from
+     // the candidate's position to represent where it would move to.
+     const int dragged_height = dragged_tab_bounds.height();
+-    const int dragged_center_y = dragged_tab_bounds.CenterPoint().y();
++    // Stedding (splits J18): while a row's middle can take the drag, every
++    // row is crossed by the pointer, these too. The dragged row's middle
++    // sits off the pointer by where the row was grabbed: grabbed near its
++    // bottom edge and taken up onto a row's middle, its middle passed the
++    // row above, one that takes no split, while the pointer was still on
++    // that middle, and the row slid out from under the pointer.
++    const int dragged_center_y = folders_are_units && splittable_tab
++                                     ? pointer_y
++                                     : dragged_tab_bounds.CenterPoint().y();
+     const int child_center_y = child_layout.bounds.CenterPoint().y();
+     const int adjusted_child_center_y = is_after_dragged_views
+                                             ? child_center_y - dragged_height
+diff --git a/chrome/browser/ui/views/tabs/common/dragged_tabs_container.h b/chrome/browser/ui/views/tabs/common/dragged_tabs_container.h
+index 0336e727e1c92..0a87dd3bb8f58 100644
+--- a/chrome/browser/ui/views/tabs/common/dragged_tabs_container.h
++++ b/chrome/browser/ui/views/tabs/common/dragged_tabs_container.h
+@@ -22,6 +22,7 @@ class TabCollectionNode;
+ class TabDragHandler;
+ 
+ namespace tabs {
++class TabInterface;
+ enum class VerticalTabStripCollapseState;
+ }  // namespace tabs
+ 
+@@ -219,10 +220,14 @@ class DraggedTabsContainer : public TabDragTarget,
+   // the end of the this container).
+   // Stedding (folders F7): `point_in_container` is the pointer. In a vertical
+   // list the dragged rows cross a folder only once it has crossed the folder.
++  // Stedding (splits J18): `splittable_tab` is the lone tab the drag carries
++  // that a row may make a split with, or null; a row that would take it is
++  // crossed by the pointer too, at the far edge of its middle band.
+   const TabCollectionNode* GetTargetForTabDrag(
+       const views::ProposedLayout& layout,
+       const gfx::Rect& dragged_tab_bounds,
+-      const gfx::Point& point_in_container) const;
++      const gfx::Point& point_in_container,
++      tabs::TabInterface* splittable_tab) const;
+ 
+   // This is a helper method for grid-like layout (i.e. when horizontal
+   // dragging in the tab strip is supported), which finds the node that
+diff --git a/chrome/browser/ui/views/tabs/common/row_split_drag_target.cc b/chrome/browser/ui/views/tabs/common/row_split_drag_target.cc
+new file mode 100644
+index 0000000000000..69eece8c2d5c7
+--- /dev/null
++++ b/chrome/browser/ui/views/tabs/common/row_split_drag_target.cc
+@@ -0,0 +1,291 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/tabs/common/row_split_drag_target.h"
++
++#include <set>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/task/single_thread_task_runner.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/tabs/split_tab_metrics.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/spaces/split_drop_rules.h"
++#include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h"
++#include "chrome/browser/ui/views/tabs/common/split_tab_view.h"
++#include "chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.h"
++#include "chrome/browser/ui/views/tabs/common/tab_view.h"
++#include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
++#include "chrome/browser/ui/views/tabs/dragging/drag_session_data.h"
++#include "chrome/common/pref_names.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/prefs/pref_service.h"
++#include "components/split_tabs/split_tab_id.h"
++#include "components/split_tabs/split_tab_visual_data.h"
++#include "components/tabs/public/split_tab_data.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/gfx/geometry/point.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/view.h"
++#include "ui/views/view_utils.h"
++
++namespace {
++
++// The list that draws `view`'s rows, or null.
++UnpinnedTabContainerView* ListOf(views::View* view) {
++  for (; view; view = view->parent()) {
++    if (auto* const list = views::AsViewClass<UnpinnedTabContainerView>(view)) {
++      return list;
++    }
++  }
++  return nullptr;
++}
++
++// The shown row under `parent`, at any depth, whose bounds hold
++// `point_in_screen`, or null. A split's panes and the essentials are no
++// targets (J13), nor are the rows the drag carries, which follow the pointer.
++TabView* FindRow(views::View& parent,
++                 const gfx::Point& point_in_screen,
++                 const std::set<const views::View*>& dragged) {
++  for (views::View* const child : parent.children()) {
++    if (!child->GetVisible() || dragged.contains(child) ||
++        views::IsViewClass<SplitTabView>(child) ||
++        views::IsViewClass<PinnedTabContainerView>(child)) {
++      continue;
++    }
++    if (auto* const row = views::AsViewClass<TabView>(child)) {
++      if (row->GetBoundsInScreen().Contains(point_in_screen)) {
++        return row;
++      }
++      continue;
++    }
++    if (TabView* const nested = FindRow(*child, point_in_screen, dragged)) {
++      return nested;
++    }
++  }
++  return nullptr;
++}
++
++}  // namespace
++
++RowSplitDragTarget::RowSplitDragTarget(TabStripModel& tabs,
++                                       views::View* tab_strip_root)
++    : tabs_(tabs), tab_strip_root_(tab_strip_root) {}
++
++RowSplitDragTarget::~RowSplitDragTarget() {
++  Light(nullptr);
++  will_destroy_callbacks_.Notify();
++}
++
++// static
++tabs::TabInterface* RowSplitDragTarget::SplittableDraggedTab(
++    const DragSessionData& session) {
++  // As the page's target counts them (spaces::PageSplitDragTarget).
++  stedding::SplitDropCandidate candidate;
++  candidate.dragged_group_header = session.group_header_id().has_value();
++  tabs::TabInterface* dragged = nullptr;
++  bool pinned = false;
++  for (const TabDragData& data : session.tab_drag_data_) {
++    if (data.is_group_header) {
++      candidate.dragged_group_header = true;
++      continue;
++    }
++    if (!data.contents) {
++      continue;
++    }
++    ++candidate.dragged_tabs;
++    // Read from the session too: detaching clears the tab's own flag.
++    pinned = pinned || data.pinned;
++    dragged = tabs::TabInterface::MaybeGetFromContents(data.contents);
++  }
++  BrowserWindowInterface* const window =
++      dragged ? dragged->GetBrowserWindowInterface() : nullptr;
++  // J15: Chrome's "split view drag and drop" switch turns this off too.
++  if (!window || !window->GetProfile()->GetPrefs()->GetBoolean(
++                     prefs::kSplitViewDragAndDropEnabled)) {
++    return nullptr;
++  }
++  // A private window has no Spaces, and so no Space pins.
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(window);
++  candidate.dragged_essential = pinned || dragged->IsPinned();
++  candidate.dragged_space_pin = model && model->IsSpacePinned(dragged);
++  candidate.dragged_split = dragged->IsSplit();
++  // The page's side is the row's, which RowTakes judges; here it is left as
++  // a page that takes anything.
++  return stedding::PageTakesSplitDrop(candidate) ? dragged : nullptr;
++}
++
++// static
++bool RowSplitDragTarget::RowTakes(tabs::TabInterface& dragged,
++                                  const tabs::TabInterface& row) {
++  stedding::SplitDropCandidate candidate;
++  candidate.dragged_tabs = 1;
++  // A split's panes are in one window and one Space, and move together
++  // (splits J4, spaces B12).
++  spaces::SpaceModel* const model =
++      spaces::SpaceModel::From(dragged.GetBrowserWindowInterface());
++  candidate.page_missing =
++      row.GetBrowserWindowInterface() !=
++          std::as_const(dragged).GetBrowserWindowInterface() ||
++      (model && model->FindSpaceForTab(&row) != model->FindSpaceForTab(&dragged));
++  candidate.page_is_dragged = &row == &dragged;
++  candidate.page_essential = row.IsPinned();
++  candidate.page_split = row.IsSplit();
++  candidate.page_browser_page =
++      row.GetContents() &&
++      stedding::IsBrowserPageForSplit(row.GetContents()->GetLastCommittedURL());
++  return stedding::PageTakesSplitDrop(candidate);
++}
++
++TabView* RowSplitDragTarget::RowAt(const DragSessionData& session,
++                                   const gfx::Point& point_in_screen) const {
++  if (!tab_strip_root_) {
++    return nullptr;
++  }
++  tabs::TabInterface* const dragged = SplittableDraggedTab(session);
++  if (!dragged) {
++    return nullptr;
++  }
++  std::set<const views::View*> dragged_views;
++  for (const TabDragData& data : session.tab_drag_data_) {
++    if (data.attached_view) {
++      dragged_views.insert(data.attached_view.get());
++    }
++  }
++  TabView* const row = FindRow(*tab_strip_root_, point_in_screen, dragged_views);
++  // A row the list's edge cuts off is where the list scrolls under a drag.
++  if (!row || !row->IsDrawn() || row->IsClosing() ||
++      row->GetVisibleBounds() != row->GetLocalBounds()) {
++    return nullptr;
++  }
++  const gfx::Rect bounds = row->GetBoundsInScreen();
++  if (!stedding::IsInRowSplitBand(point_in_screen.y() - bounds.y(),
++                                  bounds.height())) {
++    return nullptr;
++  }
++  const tabs::TabInterface* const tab = row->GetTabInterface();
++  return tab && RowTakes(*dragged, *tab) ? row : nullptr;
++}
++
++void RowSplitDragTarget::OnTabDragEntered() {}
++
++TabDragContext* RowSplitDragTarget::OnTabDragUpdated(
++    TabDragTarget::DragController& controller,
++    const gfx::Point& point_in_screen) {
++  const DragSessionData& session = controller.GetSessionData();
++  TabView* const row = RowAt(session, point_in_screen);
++  tabs::TabInterface* const dragged =
++      row ? SplittableDraggedTab(session) : nullptr;
++  const tabs::TabInterface* const tab = row ? row->GetTabInterface() : nullptr;
++  if (!row || !dragged || !tab) {
++    Clear();
++  } else {
++    Light(row);
++    dragged_ = dragged->GetHandle();
++    row_ = tab->GetHandle();
++  }
++  // Keep the tab where it is. The row is inside the strip the tab is already
++  // attached to; returning null here would pop it out into a window of its
++  // own for as long as the row is lit.
++  return const_cast<TabDragContext*>(controller.GetAttachedContext());
++}
++
++void RowSplitDragTarget::OnTabDragExited(const gfx::Point& point_in_screen) {
++  Clear();
++}
++
++void RowSplitDragTarget::OnTabDragEnded() {
++  Clear();
++}
++
++bool RowSplitDragTarget::CanDropTab() {
++  return lit_row_.view() && dragged_.Get() && row_.Get();
++}
++
++void RowSplitDragTarget::HandleTabDrop(DragController& controller) {
++  const tabs::TabHandle dragged = dragged_;
++  const tabs::TabHandle row = row_;
++  Clear();
++  // The split is made once the drag is over: the strip's views still hold
++  // the dragged row as dragged until then, as for the page's split (J11).
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&RowSplitDragTarget::MakeSplit,
++                                weak_factory_.GetWeakPtr(), dragged, row));
++}
++
++base::CallbackListSubscription RowSplitDragTarget::RegisterWillDestroyCallback(
++    base::OnceClosure callback) {
++  return will_destroy_callbacks_.Add(std::move(callback));
++}
++
++void RowSplitDragTarget::Light(TabView* row) {
++  if (lit_row_.view() == row) {
++    return;
++  }
++  if (auto* const list =
++          views::AsViewClass<UnpinnedTabContainerView>(lit_list_.view())) {
++    list->SetSplitDropRow(nullptr);
++  }
++  lit_list_.SetView(nullptr);
++  lit_row_.SetView(row);
++  if (!row) {
++    return;
++  }
++  if (UnpinnedTabContainerView* const list = ListOf(row)) {
++    list->SetSplitDropRow(row);
++    lit_list_.SetView(list);
++  }
++  // J17: what a release does, for a screen reader, which sees no light.
++  row->GetViewAccessibility().AnnouncePolitely(l10n_util::GetStringFUTF16(
++      IDS_STEDDING_SPLIT_DROP_ON_ROW,
++      row->GetViewAccessibility().GetCachedName()));
++}
++
++void RowSplitDragTarget::Clear() {
++  Light(nullptr);
++  dragged_ = tabs::TabHandle();
++  row_ = tabs::TabHandle();
++}
++
++void RowSplitDragTarget::MakeSplit(tabs::TabHandle dragged_handle,
++                                   tabs::TabHandle row_handle) {
++  tabs::TabInterface* const dragged = dragged_handle.Get();
++  tabs::TabInterface* const row = row_handle.Get();
++  if (!dragged || !row || dragged == row) {
++    return;
++  }
++  const int dragged_index = tabs_->GetIndexOfTab(dragged);
++  const int row_index = tabs_->GetIndexOfTab(row);
++  if (dragged_index == TabStripModel::kNoTab ||
++      row_index == TabStripModel::kNoTab || dragged->IsSplit() ||
++      dragged->IsPinned() || !RowTakes(*dragged, *row)) {
++    return;
++  }
++  // J17: the row dropped on is the pivot, so the split takes its place, its
++  // folder (J8) and its pinned run (J5). The dragged tab leaves its own.
++  const split_tabs::SplitTabId split = tabs_->AddToNewSplit(
++      {row_index, dragged_index},
++      split_tabs::SplitTabVisualData(split_tabs::SplitTabLayout::kSideBySide),
++      split_tabs::SplitTabCreatedSource::kDragAndDropTab);
++  // The row's tab is the first pane, the dropped tab the second (the owner,
++  // 2026-11-28), whichever of them stood higher in the list.
++  if (split_tabs::SplitTabData* const data = tabs_->GetSplitData(split)) {
++    const std::vector<tabs::TabInterface*> panes = data->ListTabs();
++    if (!panes.empty() && panes.front() != row) {
++      tabs_->ReverseTabsInSplit(split);
++    }
++  }
++  // The dropped tab is the active pane.
++  const int shown = tabs_->GetIndexOfTab(dragged);
++  if (shown != TabStripModel::kNoTab) {
++    tabs_->ActivateTabAt(shown);
++  }
++}
+diff --git a/chrome/browser/ui/views/tabs/common/row_split_drag_target.h b/chrome/browser/ui/views/tabs/common/row_split_drag_target.h
+new file mode 100644
+index 0000000000000..c2bb392ce068e
+--- /dev/null
++++ b/chrome/browser/ui/views/tabs/common/row_split_drag_target.h
+@@ -0,0 +1,103 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_TABS_COMMON_ROW_SPLIT_DRAG_TARGET_H_
++#define CHROME_BROWSER_UI_VIEWS_TABS_COMMON_ROW_SPLIT_DRAG_TARGET_H_
++
++#include "base/callback_list.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/raw_ref.h"
++#include "base/memory/weak_ptr.h"
++#include "chrome/browser/ui/views/tabs/dragging/tab_drag_target.h"
++#include "components/tabs/public/tab_interface.h"
++#include "ui/views/view_tracker.h"
++
++struct DragSessionData;
++class TabStripModel;
++class TabView;
++
++namespace gfx {
++class Point;
++}  // namespace gfx
++
++namespace views {
++class View;
++}  // namespace views
++
++// docs/features/splits.md J17, J18 (GitHub issue 131): a lone tab dragged
++// onto the middle half of another sidebar row makes a split of the two, as
++// in Arc. The split takes the row's place -- its folder (J8) and its pinned
++// run (J5) -- with the row's tab the first pane and the dropped tab the
++// second, and the active one.
++//
++// It lives inside the tab strip, as FolderDragTarget does, so the drag
++// controller asks for it before it asks the strip itself: while a row is lit
++// the tab stays attached to the strip, and no window opens. The drop makes
++// the split once the drag is over, with nothing detached, as the page's
++// split target does (J11). It takes exactly what that target takes (J13),
++// the row's tab standing for the page, and Chrome's "split view drag and
++// drop" switch turns it off with the rest (J15).
++class RowSplitDragTarget : public TabDragTarget {
++ public:
++  // `tab_strip_root` is the view whose descendants include the rows.
++  RowSplitDragTarget(TabStripModel& tabs, views::View* tab_strip_root);
++  RowSplitDragTarget(const RowSplitDragTarget&) = delete;
++  RowSplitDragTarget& operator=(const RowSplitDragTarget&) = delete;
++  ~RowSplitDragTarget() override;
++
++  // J13's dragged side: the one tab `session` carries, if a split may be made
++  // of it -- not a selection of two, a group, an essential, a Space pin or a
++  // split's pane -- and the switch is on (J15); else null.
++  static tabs::TabInterface* SplittableDraggedTab(
++      const DragSessionData& session);
++  // J13's page side, with the row's tab for the page: whether `row` takes
++  // `dragged` for a split. Not the tab itself, not an essential, not already
++  // a split, not a browser page other than the New Tab page, and in the
++  // dragged tab's window and Space. A Space pin takes it (J5).
++  static bool RowTakes(tabs::TabInterface& dragged,
++                       const tabs::TabInterface& row);
++
++  // The row whose middle half (stedding::IsInRowSplitBand) holds
++  // `point_in_screen` and takes the tab `session` carries, or null. Rows
++  // the drag carries, a split's panes, the essentials and a row the list's
++  // edge cuts off are passed over; the last keeps the list scrolling under a
++  // drag near its ends.
++  TabView* RowAt(const DragSessionData& session,
++                 const gfx::Point& point_in_screen) const;
++
++  // The row lit as the drop's target, or null.
++  const views::View* lit_row_for_testing() const { return lit_row_.view(); }
++
++  // TabDragTarget:
++  void OnTabDragEntered() override;
++  TabDragContext* OnTabDragUpdated(TabDragTarget::DragController& controller,
++                                   const gfx::Point& point_in_screen) override;
++  void OnTabDragExited(const gfx::Point& point_in_screen) override;
++  void OnTabDragEnded() override;
++  bool CanDropTab() override;
++  void HandleTabDrop(DragController& controller) override;
++  base::CallbackListSubscription RegisterWillDestroyCallback(
++      base::OnceClosure callback) override;
++
++ private:
++  // Lights `row`, or nothing when null, and says what a release does to a
++  // screen reader as a row lights.
++  void Light(TabView* row);
++  void Clear();
++  // J17: the split of the two, in `row_handle`'s place.
++  void MakeSplit(tabs::TabHandle dragged_handle, tabs::TabHandle row_handle);
++
++  const raw_ref<TabStripModel> tabs_;
++  const raw_ptr<views::View> tab_strip_root_;
++  // Tracked, not held: a row can go while the pointer rests on it.
++  views::ViewTracker lit_row_;
++  // The list that draws the light around `lit_row_`.
++  views::ViewTracker lit_list_;
++  tabs::TabHandle dragged_;
++  tabs::TabHandle row_;
++  base::OnceClosureList will_destroy_callbacks_;
++  base::WeakPtrFactory<RowSplitDragTarget> weak_factory_{this};
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_TABS_COMMON_ROW_SPLIT_DRAG_TARGET_H_
+diff --git a/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.cc b/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.cc
+index 6cd5181b6615d..4cf15cf5f7551 100644
+--- a/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.cc
++++ b/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.cc
+@@ -8,6 +8,7 @@
+ #include <cmath>
+ #include <numbers>
+ 
++#include "base/numerics/safe_conversions.h"
+ #include "ui/gfx/color_utils.h"
+ 
+ namespace stedding {
+@@ -131,4 +132,28 @@ bool KeepsDraggedRowsBeforeFolder(bool rows_above_folder,
+   return pointer_y < (rows_above_folder ? folder_bottom : folder_top);
+ }
+ 
++namespace {
++// The height of each of a row's outer quarters, the edges that reorder.
++int RowSplitEdge(int row_height) {
++  return base::ClampRound(row_height * kRowSplitEdgeShare);
++}
++}  // namespace
++
++bool IsInRowSplitBand(int y_in_row, int row_height) {
++  const int edge = RowSplitEdge(row_height);
++  return row_height > 0 && y_in_row >= edge && y_in_row < row_height - edge;
++}
++
++bool KeepsDraggedRowBeforeSplitRow(bool rows_above_row,
++                                   int pointer_y,
++                                   int row_top,
++                                   int row_bottom) {
++  // The pointer, not the dragged row's middle: the row's own target asks
++  // where the pointer is. Under Chromium's rule the row slid away as soon as
++  // the dragged row's middle passed its near edge, and its middle never came
++  // under the pointer (as a folder's header did not, BACKLOG S-232).
++  const int edge = RowSplitEdge(row_bottom - row_top);
++  return pointer_y < (rows_above_row ? row_bottom - edge : row_top + edge);
++}
++
+ }  // namespace stedding
+diff --git a/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.h b/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.h
+index ce1180750bbfb..d6cc2fbf77b9f 100644
+--- a/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.h
++++ b/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.h
+@@ -145,6 +145,25 @@ bool KeepsDraggedRowsBeforeFolder(bool rows_above_folder,
+                                   int folder_top,
+                                   int folder_bottom);
+ 
++// splits J17 (GitHub issue 131): a tab dropped on the middle half of a row
++// makes a split with it; its outer quarters, above and below, still reorder.
++// `y_in_row` is the pointer's distance from the row's top edge, in a row
++// `row_height` tall.
++inline constexpr float kRowSplitEdgeShare = 0.25f;
++bool IsInRowSplitBand(int y_in_row, int row_height);
++
++// splits J18: whether a drag's reorder keeps the dragged row before a row it
++// could split with (`row_top` to `row_bottom`, the bottom edge outside it),
++// judged by the pointer, as KeepsDraggedRowsBeforeFolder judges a folder. A
++// row coming from above crosses it only once the pointer is past the far
++// edge of its middle band, in its bottom quarter; one from below once the
++// pointer is in its top quarter. While the pointer is on the band the row
++// under it stays there to take the drop.
++bool KeepsDraggedRowBeforeSplitRow(bool rows_above_row,
++                                   int pointer_y,
++                                   int row_top,
++                                   int row_bottom);
++
+ }  // namespace stedding
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_TABS_COMMON_STEDDING_TAB_ROW_RULES_H_
+diff --git a/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules_unittest.cc b/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules_unittest.cc
+index fad21ce4c8e05..4d1b87d724c0b 100644
+--- a/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules_unittest.cc
++++ b/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules_unittest.cc
+@@ -533,6 +533,67 @@ TEST(TabRowRulesTest, ADragCrossesAFolderOnlyWhenThePointerHas) {
+   }
+ }
+ 
++// splits J17, J18 (GitHub issue 131): the middle half of a row is where a
++// dropped tab makes a split, at each density's row height (44, 36 and 30
++// DIP); its quarters above and below still reorder. A row the dragged tab
++// could split with is crossed by the pointer at the far edge of that band:
++// from above in its bottom quarter, from below in its top quarter, so the
++// row stays under a pointer on its way to the band.
++TEST(TabRowRulesTest, TheMiddleOfARowSplitsAndItsEdgesReorder) {
++  struct BandCase {
++    int row_height;
++    int first_in_band;
++    int first_below_band;
++  };
++  // A quarter of 30 DIP, 7.5, rounds to 8.
++  const BandCase bands[] = {{44, 11, 33}, {36, 9, 27}, {30, 8, 22}};
++  for (const BandCase& each : bands) {
++    SCOPED_TRACE(testing::Message() << "a row " << each.row_height << " tall");
++    EXPECT_FALSE(IsInRowSplitBand(0, each.row_height));
++    EXPECT_FALSE(IsInRowSplitBand(each.first_in_band - 1, each.row_height));
++    EXPECT_TRUE(IsInRowSplitBand(each.first_in_band, each.row_height));
++    EXPECT_TRUE(IsInRowSplitBand(each.row_height / 2, each.row_height));
++    EXPECT_TRUE(IsInRowSplitBand(each.first_below_band - 1, each.row_height));
++    EXPECT_FALSE(IsInRowSplitBand(each.first_below_band, each.row_height));
++    EXPECT_FALSE(IsInRowSplitBand(each.row_height - 1, each.row_height));
++    EXPECT_FALSE(IsInRowSplitBand(-1, each.row_height));
++    EXPECT_FALSE(IsInRowSplitBand(each.row_height, each.row_height));
++  }
++  EXPECT_FALSE(IsInRowSplitBand(0, 0)) << "a row with no height";
++
++  // A 44 DIP row from 200 to 244: its band runs from 211 to 233.
++  constexpr int kTop = 200;
++  constexpr int kBottom = 244;
++  struct CrossCase {
++    const char* trace;
++    bool rows_above_row;
++    int pointer_y;
++    bool keeps_before;
++  };
++  const CrossCase crossings[] = {
++      {"from above, still on its own row", true, 190, true},
++      {"from above, in the row's top quarter", true, 204, true},
++      {"from above, on the band", true, 222, true},
++      {"from above, on the band's last line", true, 232, true},
++      {"from above, past the band", true, 233, false},
++      {"from above, in the row's bottom quarter", true, 240, false},
++      {"from above, below the row", true, 250, false},
++      {"from below, still on its own row", false, 250, false},
++      {"from below, in the row's bottom quarter", false, 240, false},
++      {"from below, on the band", false, 222, false},
++      {"from below, on the band's first line", false, 211, false},
++      {"from below, past the band", false, 210, true},
++      {"from below, in the row's top quarter", false, 204, true},
++      {"from below, above the row", false, 190, true},
++  };
++  for (const CrossCase& each : crossings) {
++    SCOPED_TRACE(each.trace);
++    EXPECT_EQ(each.keeps_before,
++              KeepsDraggedRowBeforeSplitRow(each.rows_above_row,
++                                            each.pointer_y, kTop, kBottom));
++  }
++}
++
+ using ClearLineTest = ChromeViewsTestBase;
+ 
+ // spaces B17, sidebar Y8: in the rail's column the Clear line has no room
+diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
+index ad26c48f193f1..a749737820cca 100644
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
+@@ -10,7 +10,10 @@
+ #include <vector>
+ 
+ #include "base/feature_list.h"
++#include "base/i18n/rtl.h"
++#include "base/numerics/safe_conversions.h"
+ #include "cc/paint/paint_flags.h"
++#include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/stedding_ui_metrics.h"
+@@ -40,6 +43,10 @@
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/gfx/geometry/vector2d.h"
++#include "ui/gfx/paint_vector_icon.h"
++#include "ui/gfx/scoped_canvas.h"
+ #include "ui/views/controls/scroll_view.h"
+ #include "ui/views/layout/layout_types.h"
+ #include "ui/views/layout/proposed_layout.h"
+@@ -239,6 +246,54 @@ gfx::Rect RowDropIndicatorBounds(const views::View& container, int y) {
+                    std::max(0, container.width() - 2 * inset),
+                    kRowDropIndicatorThickness);
+ }
++
++// splits J17 (GitHub issue 131): a row a dragged tab would make a split with
++// is ringed in the rows' text colour, with the row's corners, and carries the
++// split icon at its trailing end; unlike a folder header's fill (folders F7)
++// and the bar between rows (F38, F40), it says "onto this row". The rail's
++// square rows have no room for the icon.
++constexpr float kSplitDropRingStroke = 2.f;
++constexpr SkAlpha kSplitDropRingAlpha = 0xE6;
++constexpr int kSplitDropIconSize = 16;
++constexpr int kSplitDropIconInset = 10;
++
++void PaintSplitDropRing(const views::View& list,
++                        const views::View& row,
++                        const views::PaintInfo& info) {
++  gfx::RectF ring = views::View::ConvertRectToTarget(
++      &row, &list, gfx::RectF(row.GetLocalBounds()));
++  if (ring.IsEmpty()) {
++    return;
++  }
++  ui::PaintRecorder recorder(info.context(), list.size());
++  const ui::ColorProvider* const provider = list.GetColorProvider();
++  const SkColor text =
++      provider ? provider->GetColor(kColorTabForegroundActiveFrameActive)
++               : SK_ColorWHITE;
++  cc::PaintFlags flags;
++  flags.setAntiAlias(true);
++  flags.setStyle(cc::PaintFlags::kStroke_Style);
++  flags.setStrokeWidth(kSplitDropRingStroke);
++  flags.setColor(SkColorSetA(text, kSplitDropRingAlpha));
++  ring.Inset(kSplitDropRingStroke / 2);
++  recorder.canvas()->DrawRoundRect(ring, stedding::SidebarCornerRadius(),
++                                   flags);
++  if (ring.width() <= VerticalTabStripRegionView::kCollapsedWidth) {
++    return;
++  }
++  // The trailing end is on the left in a right-to-left window; the list's
++  // canvas is not flipped, and the row's bounds above are as drawn.
++  const int x = base::i18n::IsRTL()
++                    ? base::ClampRound(ring.x()) + kSplitDropIconInset
++                    : base::ClampRound(ring.right()) - kSplitDropIconInset -
++                          kSplitDropIconSize;
++  const int y =
++      base::ClampRound(ring.CenterPoint().y()) - kSplitDropIconSize / 2;
++  gfx::ScopedCanvas scoped(recorder.canvas());
++  recorder.canvas()->Translate(gfx::Vector2d(x, y));
++  gfx::PaintVectorIcon(recorder.canvas(), kSplitSceneIcon, kSplitDropIconSize,
++                       SkColorSetA(text, kSplitDropRingAlpha));
++}
+ }  // namespace
+ 
+ namespace {
+@@ -383,6 +438,14 @@ UnpinnedTabContainerView::GetRowDropIndicatorBoundsInScreenForTesting() const {
+   return bounds;
+ }
+ 
++void UnpinnedTabContainerView::SetSplitDropRow(views::View* row) {
++  if (split_drop_row_.view() == row) {
++    return;
++  }
++  split_drop_row_.SetView(row);
++  SchedulePaint();
++}
++
+ void UnpinnedTabContainerView::SetListRoom(int list_room) {
+   if (list_room_ == list_room) {
+     return;
+@@ -437,6 +500,11 @@ void UnpinnedTabContainerView::PaintSeparators(const views::PaintInfo& info) {
+ void UnpinnedTabContainerView::PaintChildren(const views::PaintInfo& info) {
+   TabCollectionZOrderManager::PaintChildren(info);
+   PaintSeparators(info);
++  // splits J17: over the rows, as the bar below is.
++  if (const views::View* const row = split_drop_row_.view();
++      row && row->IsDrawn()) {
++    PaintSplitDropRing(*this, *row, info);
++  }
+   if (!row_drop_indicator_y_) {
+     return;
+   }
+diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
+index f17dd709eae66..a0f38ddb5ca17 100644
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
+@@ -20,6 +20,7 @@
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/views/layout/layout_manager_base.h"
+ #include "ui/views/view.h"
++#include "ui/views/view_tracker.h"
+ 
+ namespace gfx {
+ class Point;
+@@ -162,6 +163,14 @@ class UnpinnedTabContainerView
+   // The bar's bounds in screen coordinates, or nothing while none is shown.
+   std::optional<gfx::Rect> GetRowDropIndicatorBoundsInScreenForTesting() const;
+ 
++  // Stedding (splits J17, GitHub issue 131): the row a dragged tab would
++  // make a split with, ringed as the drop's target, or null for none. A row
++  // of this list, or of a folder in it.
++  void SetSplitDropRow(views::View* row);
++  const views::View* split_drop_row_for_testing() const {
++    return split_drop_row_.view();
++  }
++
+   // sidebar Y30: the height the list is shown in, so a list taller than it
+   // scrolls half of it past its last row (ListTrailingRoom). Set by the strip
+   // after its layout; a change lays the rows out again.
+@@ -238,6 +247,9 @@ class UnpinnedTabContainerView
+ 
+   // folders F38: where the drop indicator's bar is centred, if shown.
+   std::optional<int> row_drop_indicator_y_;
++  // splits J17: the row ringed as a split drop's target. Tracked, not held:
++  // the row can go while the drag rests on it.
++  views::ViewTracker split_drop_row_;
+ 
+   const raw_ref<TabCollectionAnimatingLayoutManager> layout_manager_;
+ 
+diff --git a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
+index 8a54a534ad8f3..6d0e80d0e3ea6 100644
+--- a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
++++ b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
+@@ -1456,9 +1456,11 @@ TabDragController::GetDragTargetForPoint(gfx::Point point_in_screen) {
+         browser_view->tab_strip_view()->GetDragContext();
+     if (destination_tab_strip) {
+       // Stedding: a folder header inside the strip takes the drop before the
+-      // strip does; see BrowserView::GetTabDragTargetInsideTabStrip.
+-      if (TabDragTarget* inside =
+-              browser_view->GetTabDragTargetInsideTabStrip(point_in_screen)) {
++      // strip does, and so does the middle of a row the drag would make a
++      // split with (splits J17); see
++      // BrowserView::GetTabDragTargetInsideTabStrip.
++      if (TabDragTarget* inside = browser_view->GetTabDragTargetInsideTabStrip(
++              drag_data_, attached_context_.get(), point_in_screen)) {
+         return std::tuple(Liveness::kAlive, nullptr, inside);
+       }
+       if (DoesTabStripContain(destination_tab_strip, point_in_screen)) {
+diff --git a/chrome/test/stedding/sidebar_click_browsertest.cc b/chrome/test/stedding/sidebar_click_browsertest.cc
+index a54894074422d..30e67f67f72c3 100644
+--- a/chrome/test/stedding/sidebar_click_browsertest.cc
++++ b/chrome/test/stedding/sidebar_click_browsertest.cc
+@@ -861,28 +861,52 @@ IN_PROC_BROWSER_TEST_F(SidebarClickTest, EachPartOfTheStripAnswersItsOwnPress) {
+       EXPECT_GE(clicks, rail ? count : count + 2 * (count - 1));
+     }
+ 
+-    // The strip still takes a drag: the last row, dragged over the one above
+-    // it, lands above it.
++    // The strip still takes a drag: the last row, dragged over the top of
++    // the one above it, lands above it. The top eighth: the row's middle half
++    // makes a split, its top quarter reorders (splits J17, J18). The window
++    // lays out between two moves, as it does between two moves of a real
++    // pointer, and the release is in the top eighth of the row above as it
++    // is drawn by then, not at a point measured before the drag.
+     ASSERT_NO_FATAL_FAILURE(ExpandSidebar());
+     ASSERT_NO_FATAL_FAILURE(WaitForRowsToSettle());
+     tabs::TabInterface* const dragged =
+         tab_strip_model()->GetTabAtIndex(count - 1);
+-    const gfx::Rect from = RowFor(count - 1)->GetBoundsInScreen();
+-    const gfx::Rect over = RowFor(count - 2)->GetBoundsInScreen();
++    tabs::TabInterface* const above =
++        tab_strip_model()->GetTabAtIndex(count - 2);
+     views::Widget* const widget = browser_view()->GetWidget();
+-    const gfx::Point start = from.CenterPoint();
+-    const gfx::Point end(over.CenterPoint().x(), over.y() + over.height() / 4);
++    const auto top_eighth = [&]() {
++      TabView* const row =
++          stedding::test::FindDrawnRow(widget->GetRootView(), above);
++      CHECK(row);
++      const gfx::Rect over = row->GetBoundsInScreen();
++      return gfx::Point(over.CenterPoint().x(), over.y() + over.height() / 8);
++    };
++    const gfx::Point start =
++        RowFor(count - 1)->GetBoundsInScreen().CenterPoint();
++    const gfx::Point end = top_eighth();
+     stedding::test::SendLeftMouse(widget, ui::EventType::kMousePressed, start);
+     for (int step = 1; step <= 8; ++step) {
+       stedding::test::SendLeftMouse(
+           widget, ui::EventType::kMouseDragged,
+           gfx::Point(start.x() + (end.x() - start.x()) * step / 8,
+                      start.y() + (end.y() - start.y()) * step / 8));
+-    }
+-    stedding::test::SendLeftMouse(widget, ui::EventType::kMouseReleased, end);
++      // Every step is sent, settled or not, so the drag always ends.
++      EXPECT_TRUE(stedding::test::WaitForRowsToSettle(widget))
++          << "the rows still moved after step " << step;
++    }
++    const gfx::Point release = top_eighth();
++    stedding::test::SendLeftMouse(widget, ui::EventType::kMouseDragged,
++                                  release);
++    EXPECT_TRUE(stedding::test::WaitForRowsToSettle(widget));
++    stedding::test::SendLeftMouse(widget, ui::EventType::kMouseReleased,
++                                  release);
+     ASSERT_TRUE(base::test::RunUntil([&]() {
+       return tab_strip_model()->GetIndexOfTab(dragged) == count - 2;
+-    })) << "the dragged row did not move";
++    })) << "the dragged row did not move: it is at "
++        << tab_strip_model()->GetIndexOfTab(dragged)
++        << (dragged->IsSplit() ? ", in a split" : "") << "; the release at "
++        << release.ToString() << ", aimed at " << end.ToString();
++    EXPECT_FALSE(dragged->IsSplit()) << "the drop made a split";
+ 
+     BrowserWindowInterface* const window = browser();
+     widget->Close();
+diff --git a/chrome/test/stedding/tab_drop_browsertest.cc b/chrome/test/stedding/tab_drop_browsertest.cc
+index fbb1060a0c68f..494fbe9394211 100644
+--- a/chrome/test/stedding/tab_drop_browsertest.cc
++++ b/chrome/test/stedding/tab_drop_browsertest.cc
+@@ -52,10 +52,12 @@
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_router.h"
+ #include "chrome/browser/ui/stedding/pin_lifecycle.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/tab_separators.h"
+ #include "chrome/browser/ui/stedding/theme/page_theme_color_controller.h"
+ #include "chrome/browser/ui/tabs/public/tab_features.h"
++#include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+@@ -75,8 +77,10 @@
+ #include "chrome/browser/ui/views/spaces/split_drop_rules.h"
+ #include "chrome/browser/ui/views/spaces/space_switcher_view.h"
+ #include "chrome/browser/ui/views/tabs/common/folder_view.h"
++#include "chrome/browser/ui/views/tabs/common/row_split_drag_target.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_group_header_view.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view.h"
++#include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
+ #include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
+ #include "chrome/browser/ui/views/tabs/tab.h"
+ #include "chrome/browser/ui/views/tabs/tab_strip.h"
+@@ -84,10 +88,12 @@
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
+ #include "content/public/test/browser_test_utils.h"
++#include "chrome/common/chrome_switches.h"
+ #include "chrome/common/pref_names.h"
+ #include "chrome/test/stedding/sidebar_test_util.h"
+ #include "components/omnibox/browser/location_bar_model.h"
+ #include "components/prefs/pref_service.h"
++#include "components/split_tabs/split_tab_visual_data.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "components/tabs/public/folder_tab_collection.h"
+ #include "components/tabs/public/split_tab_data.h"
+@@ -116,6 +122,7 @@
+ #include "ui/gfx/geometry/vector2d.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/background.h"
++#include "ui/views/controls/scroll_view.h"
+ #include "ui/views/test/views_test_utils.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_utils.h"
+@@ -221,6 +228,54 @@ class TabDropTest : public VerticalTabsBrowserTestMixin<InProcessBrowserTest> {
+     return view->GetHeaderBoundsInScreen().CenterPoint();
+   }
+ 
++  // splits J17, J18 (GitHub issue 131): a point a tenth of `tab`'s row inside
++  // its top edge, or its bottom one when `below`. A row's middle half makes
++  // a split; its outer quarters reorder, and a drop there takes the place
++  // above the row, or below it.
++  gfx::Point RowEdge(const tabs::TabInterface* tab, bool below) {
++    EXPECT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++    TabView* const row = stedding::test::FindDrawnRow(root(), tab);
++    CHECK(row);
++    const gfx::Rect bounds = row->GetBoundsInScreen();
++    const int inside = std::max(2, bounds.height() / 10);
++    return gfx::Point(bounds.CenterPoint().x(),
++                      below ? bounds.bottom() - 1 - inside
++                            : bounds.y() + inside);
++  }
++
++  // The point `share` of the way down `tab`'s row, at its middle across.
++  gfx::Point RowDown(const tabs::TabInterface* tab, float share) {
++    EXPECT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++    TabView* const row = stedding::test::FindDrawnRow(root(), tab);
++    CHECK(row);
++    const gfx::Rect bounds = row->GetBoundsInScreen();
++    return gfx::Point(bounds.CenterPoint().x(),
++                      bounds.y() + static_cast<int>(bounds.height() * share));
++  }
++
++  // splits J17: the row a release would make a split with, as the drag lit
++  // it; null while none is lit.
++  const views::View* SplitLitRow() {
++    VerticalTabStripRegionView* const region =
++        browser_view()->vertical_tab_strip_region_view_for_testing();
++    RowSplitDragTarget* const target =
++        region ? region->row_split_drag_target_for_testing() : nullptr;
++    return target ? target->lit_row_for_testing() : nullptr;
++  }
++
++  // splits J17: whether the list that draws `tab`'s row rings that row as a
++  // split drop's target.
++  bool Ringed(const tabs::TabInterface* tab) {
++    TabView* const row = stedding::test::FindDrawnRow(root(), tab);
++    for (views::View* view = row; view; view = view->parent()) {
++      if (const auto* const list =
++              views::AsViewClass<UnpinnedTabContainerView>(view)) {
++        return row && list->split_drop_row_for_testing() == row;
++      }
++    }
++    return false;
++  }
++
+   // Whether the rows of `tabs` are drawn whole, none of them scrolled out of
+   // the list or cut off by the window. The pointer-way drags aim at points
+   // measured before they start, and a list that scrolls under a drag carries
+@@ -908,12 +963,13 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, ARestOnAChipSwitchesToItsSpaceForTheDrop) {
+   EXPECT_EQ(1u, WindowCount()) << "a window tore off";
+ 
+   {
+-    // Into Work's list, the pointer's way, onto its middle row. No rest on
+-    // the way switches again.
++    // Into Work's list, the pointer's way, onto the top of its middle row:
++    // its middle would make a split (splits J17). No rest on the way
++    // switches again.
+     const base::AutoReset<base::TimeDelta> no_rest = HoverDelay(base::Hours(1));
+     ASSERT_TRUE(ShownWhole({w1, w2, w3}))
+         << "the window is too short for Work's rows";
+-    const gfx::Point to = RowCentre(w2);
++    const gfx::Point to = RowEdge(w2, /*below=*/false);
+     PointerMove(chip, to);
+     Release(to);
+   }
+@@ -924,6 +980,7 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, ARestOnAChipSwitchesToItsSpaceForTheDrop) {
+       << "the row did not land below Work's first row";
+   EXPECT_LT(Index(dragged), Index(w3))
+       << "the row did not land above Work's last row";
++  EXPECT_FALSE(dragged->IsSplit()) << "the drop made a split";
+   ExpectKept(dragged, kept);
+   EXPECT_EQ(1u, WindowCount()) << "a window tore off";
+ }
+@@ -942,6 +999,9 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, LeavingAChipBeforeTheRestSwitchesNothing) {
+   ASSERT_TRUE(ChipCentre(work));
+   const gfx::Point chip = *ChipCentre(work);
+   const gfx::Point row = RowCentre(dragged);
++  // splits J17, J18: back at the top of the row's place, which the row
++  // below took on the way to the chip. Its middle there would make a split.
++  const gfx::Point back = RowEdge(dragged, /*below=*/false);
+ 
+   {
+     SCOPED_TRACE("the wait runs on the chip and stops off it");
+@@ -950,10 +1010,10 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, LeavingAChipBeforeTheRestSwitchesNothing) {
+     spaces::SpaceDragTarget* const target = SpaceTargetAt(chip);
+     EXPECT_TRUE(target && target->hover_switch_pending_for_testing())
+         << "no wait started on Work's chip";
+-    MoveHeld(chip, row);
++    MoveHeld(chip, back);
+     EXPECT_FALSE(target && target->hover_switch_pending_for_testing())
+         << "the wait went on with the pointer off the chip";
+-    Release(row);
++    Release(back);
+     EXPECT_EQ(home, m->active_id());
+     EXPECT_EQ(home, m->SpaceForTab(dragged));
+   }
+@@ -967,12 +1027,13 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, LeavingAChipBeforeTheRestSwitchesNothing) {
+         HoverDelay(base::TimeDelta());
+     stedding::test::SendLeftMouse(widget(), ui::EventType::kMousePressed, row);
+     SendMoves(row, chip);
+-    SendMoves(chip, row);
++    SendMoves(chip, back);
+     base::RunLoop().RunUntilIdle();
+     EXPECT_EQ(home, m->active_id()) << "a pass over Work's chip switched to it";
+-    Release(row);
++    Release(back);
+     EXPECT_EQ(home, m->active_id());
+     EXPECT_EQ(home, m->SpaceForTab(dragged));
++    EXPECT_FALSE(dragged->IsSplit()) << "the drop back made a split";
+     EXPECT_EQ(1u, WindowCount()) << "a window tore off";
+   }
+ }
+@@ -1140,6 +1201,10 @@ IN_PROC_BROWSER_TEST_F(TabDropTest,
+   };
+   ASSERT_EQ(spaces::kSwitcherDot, box(order[1]).width()) << "no dots";
+   const gfx::Point from = RowCentre(dragged);
++  // splits J17, J18: back at the top of the row's place, which the row
++  // below took on the way to the switcher. Its middle there would make a
++  // split.
++  const gfx::Point back = RowEdge(dragged, /*below=*/false);
+ 
+   {
+     SCOPED_TRACE("the pointer along the row");
+@@ -1185,8 +1250,8 @@ IN_PROC_BROWSER_TEST_F(TabDropTest,
+         }
+       }
+     }
+-    MoveHeld(gfx::Point(x, y), from);
+-    Release(from);
++    MoveHeld(gfx::Point(x, y), back);
++    Release(back);
+     EXPECT_TRUE(lit == order)
+         << "the chips did not light one by one, each once, in their order: "
+         << lit.size() << " changes of the lit chip for " << order.size()
+@@ -1282,6 +1347,9 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, InTheRailsGridTheLitDotStaysInPlace) {
+   }
+   const gfx::Point on_dot = box(lit).CenterPoint();
+   const gfx::Point from = RowCentre(dragged);
++  // splits J17, J18: back at the top of the row's place, which the row
++  // below took on the way to the stack. Its middle there would make a split.
++  const gfx::Point back = RowEdge(dragged, /*below=*/false);
+   const auto others_in_place = [&]() {
+     std::vector<size_t> moved;
+     for (size_t i = 0; i < order.size(); ++i) {
+@@ -1310,8 +1378,8 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, InTheRailsGridTheLitDotStaysInPlace) {
+     MoveHeld(left_half, on_dot);
+     views::test::RunScheduledLayout(widget());
+     EXPECT_EQ(lit, switcher->drop_target_for_testing());
+-    MoveHeld(on_dot, from);
+-    Release(from);
++    MoveHeld(on_dot, back);
++    Release(back);
+     views::test::RunScheduledLayout(widget());
+     EXPECT_EQ(home, m->SpaceForTab(dragged));
+     EXPECT_EQ(spaces::kSwitcherDot, box(lit).width())
+@@ -1689,9 +1757,12 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, RowsFromAboveJoinTheFolderAtItsHeader) {
+ 
+   {
+     SCOPED_TRACE("a row dragged on past the header lands after the folder");
+-    PointerDrag(RowCentre(past), RowCentre(below));
++    // At the bottom of the row below: its middle would make a split (splits
++    // J17).
++    PointerDrag(RowCentre(past), RowEdge(below, /*below=*/true));
+     ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
+     EXPECT_FALSE(IsIn(past, folder)) << "a drop below the folder joined it";
++    EXPECT_FALSE(past->IsSplit()) << "the drop made a split";
+     for (tabs::TabInterface* const inside : {f1, a, b, c}) {
+       EXPECT_LT(Index(inside), Index(past))
+           << "the row stayed above the folder";
+@@ -1700,9 +1771,10 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, RowsFromAboveJoinTheFolderAtItsHeader) {
+ 
+   {
+     SCOPED_TRACE("a row dragged up past the header lands before the folder");
+-    PointerDrag(RowCentre(up), RowCentre(first));
++    PointerDrag(RowCentre(up), RowEdge(first, /*below=*/false));
+     ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
+     EXPECT_FALSE(IsIn(up, folder)) << "a drop above the folder joined it";
++    EXPECT_FALSE(up->IsSplit()) << "the drop made a split";
+     EXPECT_LT(Index(up), Index(f1)) << "the row stayed below the folder";
+   }
+ }
+@@ -1829,7 +1901,9 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, AFoldersMiddleRowDraggedOutLeavesIt) {
+   {
+     SCOPED_TRACE("a middle row dragged up lands before the folder");
+     const Kept kept = KeptOf(m1);
+-    const gfx::Point to = RowCentre(first);
++    // At the top of the row above: its middle would make a split (splits
++    // J17).
++    const gfx::Point to = RowEdge(first, /*below=*/false);
+     PointerPressAndMove(RowCentre(m1), to);
+     TabView* const row = stedding::test::FindDrawnRow(root(), m1);
+     ASSERT_TRUE(row);
+@@ -1839,6 +1913,7 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, AFoldersMiddleRowDraggedOutLeavesIt) {
+     ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
+     EXPECT_FALSE(IsIn(m1, folder)) << "the row stayed in its folder";
+     EXPECT_LT(Index(m1), Index(f1)) << "the row did not land above the folder";
++    EXPECT_FALSE(m1->IsSplit()) << "the drop made a split";
+     ExpectKept(m1, kept);
+     EXPECT_EQ(1u, WindowCount()) << "a window tore off";
+   }
+@@ -1846,7 +1921,7 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, AFoldersMiddleRowDraggedOutLeavesIt) {
+   {
+     SCOPED_TRACE("a middle row dragged down lands after the folder");
+     const Kept kept = KeptOf(m2);
+-    const gfx::Point to = RowCentre(after);
++    const gfx::Point to = RowEdge(after, /*below=*/true);
+     PointerPressAndMove(RowCentre(m2), to);
+     TabView* const row = stedding::test::FindDrawnRow(root(), m2);
+     ASSERT_TRUE(row);
+@@ -1856,6 +1931,7 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, AFoldersMiddleRowDraggedOutLeavesIt) {
+     ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
+     EXPECT_FALSE(IsIn(m2, folder)) << "the row stayed in its folder";
+     EXPECT_LT(Index(f4), Index(m2)) << "the row did not land below the folder";
++    EXPECT_FALSE(m2->IsSplit()) << "the drop made a split";
+     ExpectKept(m2, kept);
+     EXPECT_EQ(1u, WindowCount()) << "a window tore off";
+   }
+@@ -1944,16 +2020,22 @@ void MoveWithTheButtonDown(views::Widget* widget,
+ // nothing and open no window. Chrome's "split view drag and drop" switch
+ // turns the page's target off.
+ IN_PROC_BROWSER_TEST_F(TabDropTest, ARowOverThePageLightsTheHalfUnderIt) {
++  tabs::TabInterface* const first = tab_strip_model()->GetActiveTab();
+   tabs::TabInterface* const dragged = Open("dragged.test");
+   tabs::TabInterface* const other = Open("other.test");
+   tabs::TabInterface* const shown = Open("shown.test");
+-  ASSERT_TRUE(ShownWhole({dragged, other, shown}))
++  ASSERT_TRUE(ShownWhole({first, dragged, other, shown}))
+       << "the window is too short for the test's rows";
+   spaces::PageSplitDragTarget* const target =
+       spaces::PageSplitDragTarget::From(browser());
+   ASSERT_TRUE(target);
+   const PageHalves halves = HalvesOf(browser_view());
+   const gfx::Point from = RowCentre(dragged);
++  // Back in the sidebar the drag ends a tenth inside the bottom edge of the
++  // window's first row, which the dragged row never passes: on its way to
++  // the page the drag crossed the rows below it, and where it began may now
++  // be another row's middle, where a release makes a split (splits J17).
++  const gfx::Point back = RowEdge(first, /*below=*/true);
+ 
+   PressAndMove(from, halves.left);
+   {
+@@ -1977,15 +2059,16 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, ARowOverThePageLightsTheHalfUnderIt) {
+     EXPECT_GE(lit.x(), halves.page.CenterPoint().x());
+     EXPECT_LE(lit.right(), halves.page.right());
+   }
+-  MoveWithTheButtonDown(widget(), halves.right, from);
++  MoveWithTheButtonDown(widget(), halves.right, back);
+   {
+     SCOPED_TRACE("back in the sidebar");
+     EXPECT_EQ(std::nullopt, target->lit_side());
+     EXPECT_TRUE(target->GetHighlightBoundsInScreenForTesting().IsEmpty());
+     EXPECT_EQ(dragged, tab_strip_model()->GetActiveTab())
+         << "the dragged row is not on screen again";
++    EXPECT_EQ(nullptr, SplitLitRow()) << "a row is lit for a split";
+   }
+-  Release(from);
++  Release(back);
+   EXPECT_FALSE(dragged->IsSplit());
+   EXPECT_FALSE(shown->IsSplit());
+ 
+@@ -2327,7 +2410,8 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, ARailRowDraggedOntoThePageLeavesTheRail) {
+     ASSERT_TRUE(open_on_hover()) << "the sidebar did not open on hover";
+     ASSERT_LT(Index(dragged), Index(last));
+     const gfx::Point from = RowCentre(last);
+-    const gfx::Point to = RowCentre(dragged);
++    // At the top of the row: its middle would make a split (splits J17).
++    const gfx::Point to = RowEdge(dragged, /*below=*/false);
+     PointerPressAndMove(from, to);
+     EXPECT_TRUE(region->is_expanded_on_hover())
+         << "the sidebar closed under a drag inside it";
+@@ -2777,8 +2861,9 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, APressWaitsAndADragKeepsThePage) {
+   {
+     SCOPED_TRACE("a drag in the list");
+     tab_strip_model()->ActivateTabAt(Index(shown));
+-    const gfx::Point below_middle(RowCentre(middle).x(),
+-                                  RowCentre(middle).y() + 6);
++    // In the bottom quarter of the middle row, which the dragged row passes
++    // to land after it: the row's middle would make a split (splits J17).
++    const gfx::Point below_middle = RowEdge(middle, /*below=*/true);
+     ASSERT_TRUE(star()) << "the page on screen shows no star to keep";
+     PressAndMove(RowCentre(pressed), below_middle);
+     EXPECT_EQ(shown->GetContents(), on_screen())
+@@ -2875,4 +2960,473 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, ARowsSeparatorStaysPutWhileItIsDragged) {
+   EXPECT_EQ(four_before.y(), RowCentre(four).y());
+ }
+ 
++
++// splits J17, J18 (GitHub issue 131): the panes of `tab`'s split, or the tab
++// alone.
++std::vector<tabs::TabInterface*> PanesOf(TabStripModel* strip,
++                                         tabs::TabInterface* tab) {
++  return tab->IsSplit() ? strip->GetSplitData(*tab->GetSplit())->ListTabs()
++                        : std::vector<tabs::TabInterface*>{tab};
++}
++
++// splits J17, J18 (GitHub issue 131): a lone row dragged the pointer's way
++// onto the middle of another row lights that row, which stays under the
++// pointer, and a release there makes one split of the two in that row's
++// place: the row's tab the first pane, the dropped tab the second and the
++// active one, with nothing detached and no window opened. From above and
++// from below; a folder's row dropped on a loose row leaves its folder; a row
++// dropped on a folder's row joins the folder (J8); a row dropped on a Space
++// pin is pinned with it (J5); and in the rail.
++IN_PROC_BROWSER_TEST_F(TabDropTest,
++                       ARowOnAnotherRowsMiddleMakesASplitInItsPlace) {
++  tabs::TabInterface* const top = Open("top-onto.test");
++  tabs::TabInterface* const a = Open("a-onto.test");
++  tabs::TabInterface* const b = Open("b-onto.test");
++  tabs::TabInterface* const c = Open("c-onto.test");
++  tabs::TabInterface* const d = Open("d-onto.test");
++  tabs::TabInterface* const f1 = Open("f1-onto.test");
++  tabs::TabInterface* const f2 = Open("f2-onto.test");
++  tabs::TabInterface* const pin = Open("pin-onto.test");
++  // The folder is made once every tab is open: a tab opened while the
++  // folder's last tab is active lands inside the folder (folders F25).
++  tabs::FolderTabCollection* const folder =
++      tab_strip_model()->AddToNewFolder({Index(f1), Index(f2)});
++  ASSERT_TRUE(folder);
++  ASSERT_TRUE(ShownWhole({top, a, b, c, d, f1, f2, pin}))
++      << "the window is too short for the test's rows";
++  const spaces::SpaceId space = model()->SpaceForTab(a);
++
++  // Drags `dragged`'s row the pointer's way onto the middle of `target`'s,
++  // checks what the drag lights there, and drops it; then checks what every
++  // such drop does.
++  const auto split_onto = [&](tabs::TabInterface* dragged,
++                              tabs::TabInterface* target) {
++    const Kept kept = KeptOf(dragged);
++    const gfx::Point to = RowCentre(target);
++    PointerPressAndMove(RowCentre(dragged), to);
++    TabView* const row = stedding::test::FindDrawnRow(root(), target);
++    ASSERT_TRUE(row);
++    EXPECT_EQ(row, SplitLitRow()) << "the row under the pointer is not lit";
++    EXPECT_TRUE(Ringed(target)) << "the list draws no ring round the row";
++    EXPECT_FALSE(HeaderLit(folder)) << "the folder's header is lit";
++    EXPECT_TRUE(row->GetBoundsInScreen().Contains(to))
++        << "the drag moved the row away from the pointer";
++    EXPECT_EQ(1u, WindowCount()) << "a window tore off over the row";
++    Release(to);
++    ASSERT_TRUE(base::test::RunUntil([&]() { return dragged->IsSplit(); }))
++        << "the drop made no split";
++    EXPECT_EQ(dragged->GetSplit(), target->GetSplit());
++    EXPECT_EQ((std::vector<tabs::TabInterface*>{target, dragged}),
++              PanesOf(tab_strip_model(), target))
++        << "the row dropped on is not the first pane";
++    EXPECT_EQ(dragged, tab_strip_model()->GetActiveTab())
++        << "the dropped tab is not the active pane";
++    EXPECT_EQ(nullptr, SplitLitRow()) << "a row stays lit after the drop";
++    EXPECT_FALSE(Ringed(target)) << "the ring stays after the drop";
++    ExpectKept(dragged, kept);
++    EXPECT_EQ(space, model()->SpaceForTab(dragged));
++    EXPECT_EQ(1u, WindowCount()) << "a window tore off";
++  };
++  const auto unsplit = [&](tabs::TabInterface* tab) {
++    tab_strip_model()->RemoveSplit(*tab->GetSplit());
++    ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++  };
++
++  {
++    SCOPED_TRACE("from above");
++    ASSERT_NO_FATAL_FAILURE(split_onto(a, b));
++    EXPECT_LT(Index(top), Index(b)) << "the split is not in the row's place";
++    EXPECT_LT(Index(a), Index(c)) << "the split is not in the row's place";
++    EXPECT_TRUE(base::EndsWith(RowName(root(), b), u" - Left view"))
++        << RowName(root(), b);
++    EXPECT_TRUE(base::EndsWith(RowName(root(), a), u" - Right view"))
++        << RowName(root(), a);
++    ASSERT_NO_FATAL_FAILURE(unsplit(b));
++  }
++  // [top, b, a, c, d, [f1, f2], pin]
++  {
++    SCOPED_TRACE("from below");
++    ASSERT_NO_FATAL_FAILURE(split_onto(d, b));
++    EXPECT_LT(Index(top), Index(b)) << "the split is not in the row's place";
++    EXPECT_LT(Index(d), Index(a)) << "the split is not in the row's place";
++    ASSERT_NO_FATAL_FAILURE(unsplit(b));
++  }
++  // [top, b, d, a, c, [f1, f2], pin]
++  {
++    SCOPED_TRACE("a folder's row onto a loose row");
++    ASSERT_NO_FATAL_FAILURE(split_onto(f1, c));
++    EXPECT_FALSE(IsIn(f1, folder)) << "the dropped row stayed in its folder";
++    EXPECT_FALSE(IsIn(c, folder));
++    EXPECT_TRUE(IsIn(f2, folder)) << "the folder lost a tab that stayed";
++    EXPECT_EQ(1u, folder->TabCountRecursive());
++    EXPECT_LT(Index(a), Index(c)) << "the split is not in the row's place";
++    EXPECT_LT(Index(f1), Index(f2)) << "the split is not in the row's place";
++    ASSERT_NO_FATAL_FAILURE(unsplit(c));
++  }
++  // [top, b, d, a, c, f1, [f2], pin]
++  {
++    SCOPED_TRACE("a loose row onto a folder's row");
++    ASSERT_TRUE(ShownWhole({top, f2}));
++    ASSERT_NO_FATAL_FAILURE(split_onto(top, f2));
++    EXPECT_TRUE(IsIn(top, folder)) << "the split left the folder (J8)";
++    EXPECT_TRUE(IsIn(f2, folder)) << "the split left the folder (J8)";
++    ASSERT_NO_FATAL_FAILURE(unsplit(f2));
++  }
++  {
++    SCOPED_TRACE("onto a Space pin");
++    model()->SetSpacePinned(pin, true);
++    ASSERT_TRUE(ShownWhole({pin, b}));
++    ASSERT_NO_FATAL_FAILURE(split_onto(b, pin));
++    EXPECT_TRUE(base::test::RunUntil(
++        [&]() { return model()->IsSpacePinned(b); }))
++        << "the tab that joined the pin in a split is not pinned (J5)";
++    EXPECT_TRUE(model()->IsSpacePinned(pin)) << "the pin left the run";
++    ASSERT_NO_FATAL_FAILURE(unsplit(pin));
++  }
++  {
++    SCOPED_TRACE("in the rail");
++    ASSERT_NO_FATAL_FAILURE(CollapseToTheRail());
++    ASSERT_TRUE(ShownWhole({d, a, c}));
++    ASSERT_NO_FATAL_FAILURE(split_onto(c, d));
++    EXPECT_TRUE(vertical_tab_strip_state_controller()->IsCollapsed())
++        << "the drop opened the sidebar";
++  }
++}
++
++// splits J17, J18 (GitHub issue 131): a row's outer quarters still reorder.
++// A row dropped a tenth inside another row's bottom edge, from above, lands
++// after it, and one dropped a tenth inside its top edge, from below, lands
++// before it; neither lights the row or makes a split. From above, the row
++// under the pointer stays where it is, lit, while the pointer is on its
++// middle half -- at 60% of its height nothing has moved -- and the dragged
++// row crosses it once the pointer is past that band, at 80%, where nothing
++// is lit.
++IN_PROC_BROWSER_TEST_F(TabDropTest, ARowsEdgesStillReorder) {
++  tabs::TabInterface* const a = Open("a-edges.test");
++  tabs::TabInterface* const b = Open("b-edges.test");
++  tabs::TabInterface* const c = Open("c-edges.test");
++  tabs::TabInterface* const d = Open("d-edges.test");
++  ASSERT_TRUE(ShownWhole({a, b, c, d}))
++      << "the window is too short for the test's rows";
++  const auto no_split = [&]() {
++    for (tabs::TabInterface* const tab : {a, b, c, d}) {
++      EXPECT_FALSE(tab->IsSplit()) << "the drop made a split";
++    }
++    EXPECT_EQ(1u, WindowCount()) << "a window tore off";
++  };
++
++  {
++    SCOPED_TRACE("from above, a tenth inside the bottom edge");
++    const gfx::Point to = RowEdge(b, /*below=*/true);
++    PointerPressAndMove(RowCentre(a), to);
++    EXPECT_EQ(nullptr, SplitLitRow()) << "an edge lit the row";
++    Release(to);
++    ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++    EXPECT_LT(Index(b), Index(a)) << "the row did not cross the one below";
++    EXPECT_LT(Index(a), Index(c));
++    no_split();
++  }
++  // [b, a, c, d]
++  {
++    SCOPED_TRACE("from below, a tenth inside the top edge");
++    const gfx::Point to = RowEdge(b, /*below=*/false);
++    PointerPressAndMove(RowCentre(d), to);
++    EXPECT_EQ(nullptr, SplitLitRow()) << "an edge lit the row";
++    Release(to);
++    ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++    EXPECT_LT(Index(d), Index(b)) << "the row did not cross the one above";
++    no_split();
++  }
++  // [d, b, a, c]
++  {
++    SCOPED_TRACE("from above, on the band and past it");
++    const gfx::Point on_band = RowDown(b, 0.6f);
++    const gfx::Point past_band = RowDown(b, 0.8f);
++    PointerPressAndMove(RowCentre(d), on_band);
++    EXPECT_LT(Index(d), Index(b)) << "the row moved with the pointer on the band";
++    EXPECT_EQ(stedding::test::FindDrawnRow(root(), b), SplitLitRow())
++        << "the row under the pointer is not lit";
++    PointerMove(on_band, past_band);
++    EXPECT_LT(Index(b), Index(d))
++        << "the row did not cross with the pointer past the band";
++    EXPECT_EQ(nullptr, SplitLitRow()) << "a row stays lit past the band";
++    Release(past_band);
++    ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++    EXPECT_LT(Index(b), Index(d));
++    EXPECT_LT(Index(d), Index(a));
++    no_split();
++  }
++}
++
++// splits J17, J18 (GitHub issue 131): a row grabbed near its bottom edge,
++// its middle well above the pointer, and dragged up from below onto the
++// middle of a row that has a browser page's row above it -- a row that takes
++// no split -- leaves both rows where they are while the pointer is on that
++// middle: the row stays under the pointer, lit, and the release makes the
++// split. Every row is crossed by the pointer while a split is possible.
++// Crossed by the dragged row's middle, the browser page's row was passed
++// while the pointer was still on the middle below it, and the row there slid
++// out from under the pointer.
++IN_PROC_BROWSER_TEST_F(TabDropTest, ARowGrabbedNearItsEdgeKeepsTheRowItIsOn) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), GURL("chrome://settings/"),
++      WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  tabs::TabInterface* const settings = tab_strip_model()->GetActiveTab();
++  tabs::TabInterface* const target = Open("target-grabbed.test");
++  tabs::TabInterface* const dragged = Open("dragged-grabbed.test");
++  ASSERT_TRUE(ShownWhole({settings, target, dragged}))
++      << "the window is too short for the test's rows";
++  ASSERT_LT(Index(settings), Index(target));
++  ASSERT_LT(Index(target), Index(dragged));
++
++  // Grabbed at 95% of its height, the dragged row's middle is 45% of a row
++  // above the pointer; at 35% down the target's row the pointer is on its
++  // middle half, and the dragged row's middle above the target's top edge.
++  const gfx::Point grab = RowDown(dragged, 0.95f);
++  const gfx::Point to = RowDown(target, 0.35f);
++  PointerPressAndMove(grab, to);
++  TabView* const row = stedding::test::FindDrawnRow(root(), target);
++  ASSERT_TRUE(row);
++  EXPECT_LT(Index(settings), Index(dragged))
++      << "the dragged row passed the browser page's row";
++  EXPECT_TRUE(row->GetBoundsInScreen().Contains(to))
++      << "the drag moved the row away from the pointer";
++  EXPECT_EQ(row, SplitLitRow()) << "the row under the pointer is not lit";
++  EXPECT_EQ(1u, WindowCount()) << "a window tore off over the row";
++  Release(to);
++  ASSERT_TRUE(base::test::RunUntil([&]() { return dragged->IsSplit(); }))
++      << "the drop made no split";
++  EXPECT_EQ(dragged->GetSplit(), target->GetSplit());
++  EXPECT_FALSE(settings->IsSplit());
++  EXPECT_LT(Index(settings), Index(target))
++      << "the split is not in the row's place";
++  EXPECT_EQ(1u, WindowCount()) << "a window tore off";
++}
++
++// splits J13, J15, J17 (GitHub issue 131): a row takes exactly the drops the
++// page does. None of these lights a row or makes a split, and none opens a
++// window: a selection of two, a Space pin or an essential dragged, a row
++// dropped on a split's pane, on a browser page or on itself, and any drag
++// with Chrome's "split view drag and drop" switch off.
++IN_PROC_BROWSER_TEST_F(TabDropTest, ARowSplitTakesOnlyWhatThePageTakes) {
++  tabs::TabInterface* const target = Open("target-refused.test");
++  tabs::TabInterface* const plain = Open("plain-refused.test");
++  tabs::TabInterface* const other = Open("other-refused.test");
++  tabs::TabInterface* const pin = Open("pin-refused.test");
++  tabs::TabInterface* const s1 = Open("s1-refused.test");
++  tabs::TabInterface* const s2 = Open("s2-refused.test");
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), GURL("chrome://settings/"),
++      WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  tabs::TabInterface* const settings = tab_strip_model()->GetActiveTab();
++  ASSERT_TRUE(ShownWhole({target, plain, other, pin, s1, s2, settings}))
++      << "the window is too short for the test's rows";
++
++  // Drags `dragged`'s row the pointer's way to `to` and drops it there.
++  const auto refused = [&](tabs::TabInterface* dragged, const gfx::Point& to) {
++    PointerPressAndMove(RowCentre(dragged), to);
++    EXPECT_EQ(nullptr, SplitLitRow()) << "a row lit for a drop it refuses";
++    EXPECT_EQ(1u, WindowCount()) << "a window tore off";
++    Release(to);
++    ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++    EXPECT_FALSE(dragged->IsSplit()) << "the drop made a split";
++    EXPECT_EQ(1u, WindowCount()) << "a window tore off";
++  };
++
++  {
++    SCOPED_TRACE("a selection of two");
++    tab_strip_model()->ActivateTabAt(Index(plain));
++    tab_strip_model()->SelectTabAt(Index(other));
++    ASSERT_EQ(2u, tab_strip_model()->selection_model().size());
++    ASSERT_NO_FATAL_FAILURE(refused(plain, RowCentre(target)));
++    EXPECT_FALSE(target->IsSplit());
++    tab_strip_model()->ActivateTabAt(Index(settings));
++  }
++  {
++    SCOPED_TRACE("onto a split's pane");
++    tab_strip_model()->ActivateTabAt(Index(s2));
++    tab_strip_model()->AddToNewSplit(
++        {Index(s1)}, split_tabs::SplitTabVisualData(),
++        split_tabs::SplitTabCreatedSource::kTabContextMenu);
++    ASSERT_TRUE(s1->IsSplit());
++    ASSERT_TRUE(ShownWhole({plain, s1}));
++    const std::optional<split_tabs::SplitTabId> split = s1->GetSplit();
++    ASSERT_NO_FATAL_FAILURE(refused(plain, RowCentre(s1)));
++    EXPECT_EQ(split, s1->GetSplit()) << "the split changed";
++    EXPECT_EQ(2u, PanesOf(tab_strip_model(), s1).size()) << "a third pane";
++    tab_strip_model()->RemoveSplit(*s1->GetSplit());
++    ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++  }
++  {
++    SCOPED_TRACE("onto a browser page");
++    ASSERT_NO_FATAL_FAILURE(refused(plain, RowCentre(settings)));
++    EXPECT_FALSE(settings->IsSplit());
++  }
++  {
++    SCOPED_TRACE("onto itself");
++    const gfx::Point from = RowCentre(plain);
++    ASSERT_NO_FATAL_FAILURE(refused(plain, from + gfx::Vector2d(30, 0)));
++  }
++  {
++    SCOPED_TRACE("a Space pin");
++    model()->SetSpacePinned(pin, true);
++    ASSERT_TRUE(ShownWhole({pin, target}));
++    ASSERT_NO_FATAL_FAILURE(refused(pin, RowCentre(target)));
++    EXPECT_FALSE(target->IsSplit());
++  }
++  {
++    SCOPED_TRACE("the switch off");
++    PrefService* const prefs = browser()->GetProfile()->GetPrefs();
++    prefs->SetBoolean(prefs::kSplitViewDragAndDropEnabled, false);
++    ASSERT_TRUE(ShownWhole({plain, target}));
++    ASSERT_NO_FATAL_FAILURE(refused(plain, RowCentre(target)));
++    EXPECT_FALSE(target->IsSplit());
++    prefs->SetBoolean(prefs::kSplitViewDragAndDropEnabled, true);
++  }
++  {
++    SCOPED_TRACE("an essential");
++    tab_strip_model()->SetTabPinned(Index(other), true);
++    ASSERT_TRUE(other->IsPinned());
++    ASSERT_TRUE(ShownWhole({other, target}));
++    ASSERT_NO_FATAL_FAILURE(refused(other, RowCentre(target)));
++    EXPECT_FALSE(target->IsSplit());
++  }
++}
++
++// splits J17 (GitHub issue 131): a row dropped on a sleeping row makes the
++// split, and the sleeping page wakes in its pane, on screen with the other.
++IN_PROC_BROWSER_TEST_F(TabDropTest, ASleepingRowSplitsAndBothPanesWake) {
++  tabs::TabInterface* const sleeping = Open("sleeping-onto.test");
++  tabs::TabInterface* const dragged = Open("awake-onto.test");
++  Open("shown-onto.test");
++  stedding::UnloadTabNow(sleeping);
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return sleeping->GetContents()->WasDiscarded(); }))
++      << "the row did not go to sleep";
++  ASSERT_TRUE(ShownWhole({sleeping, dragged}))
++      << "the window is too short for the test's rows";
++
++  const gfx::Point to = RowCentre(sleeping);
++  PointerPressAndMove(RowCentre(dragged), to);
++  EXPECT_EQ(stedding::test::FindDrawnRow(root(), sleeping), SplitLitRow())
++      << "the sleeping row is not lit";
++  Release(to);
++  ASSERT_TRUE(base::test::RunUntil([&]() { return dragged->IsSplit(); }))
++      << "the drop made no split";
++  EXPECT_EQ((std::vector<tabs::TabInterface*>{sleeping, dragged}),
++            PanesOf(tab_strip_model(), sleeping));
++  EXPECT_EQ(dragged, tab_strip_model()->GetActiveTab());
++  EXPECT_TRUE(base::test::RunUntil(
++      [&]() { return !sleeping->GetContents()->WasDiscarded(); }))
++      << "the sleeping pane did not wake on screen";
++  EXPECT_TRUE(content::WaitForLoadStop(sleeping->GetContents()));
++  EXPECT_EQ(Url("sleeping-onto.test"),
++            sleeping->GetContents()->GetLastCommittedURL());
++  EXPECT_EQ(1u, WindowCount());
++}
++
++// splits J17 (GitHub issue 131): a drag at the edge of a list longer than
++// the sidebar still scrolls it. A row the list's edge cuts off lights
++// nothing, so the list moves under the pointer and the drop there splits
++// nothing.
++IN_PROC_BROWSER_TEST_F(TabDropTest,
++                       AListLongerThanTheSidebarStillScrollsUnderARow) {
++  std::vector<tabs::TabInterface*> rows;
++  rows.push_back(Open("long-0.test"));
++  // Until the first row is out of view: the list follows the active row,
++  // the last one opened, to its end (sidebar Y58).
++  while (ShownWhole({rows.front()})) {
++    ASSERT_LT(rows.size(), 80u) << "the list never grew past the sidebar";
++    rows.push_back(
++        Open(base::StrCat({"long-", base::NumberToString(rows.size()), ".test"})));
++  }
++  tabs::TabInterface* const dragged = rows.back();
++  ASSERT_TRUE(ShownWhole({dragged}));
++  views::ScrollView* list = nullptr;
++  for (views::View* view = stedding::test::FindDrawnRow(root(), dragged); view;
++       view = view->parent()) {
++    if ((list = views::AsViewClass<views::ScrollView>(view))) {
++      break;
++    }
++  }
++  ASSERT_TRUE(list) << "the rows are in no scrolled list";
++  const int scrolled = list->GetVisibleRect().y();
++  ASSERT_GT(scrolled, 0) << "the list is not scrolled to its end";
++
++  // Up to the list's top edge, the button held there.
++  const gfx::Point to(RowCentre(dragged).x(),
++                      list->GetBoundsInScreen().y() + 2);
++  PressAndMove(RowCentre(dragged), to);
++  EXPECT_TRUE(base::test::RunUntil(
++      [&]() { return list->GetVisibleRect().y() < scrolled; }))
++      << "the list did not scroll under the drag";
++  EXPECT_EQ(nullptr, SplitLitRow()) << "a row lit at the list's edge";
++  Release(to);
++  ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++  for (tabs::TabInterface* const tab : rows) {
++    EXPECT_FALSE(tab->IsSplit()) << "the drop at the edge made a split";
++  }
++  EXPECT_EQ(1u, WindowCount()) << "a window tore off";
++}
++
++// splits J17 right to left (GitHub issue 131): a row's middle is lit and
++// takes the drop as it does left to right, the row dropped on the first
++// pane.
++IN_PROC_BROWSER_TEST_F(TabDropRtlTest, ARowsMiddleIsLitRightToLeft) {
++  ASSERT_TRUE(base::i18n::IsRTL());
++  tabs::TabInterface* const dragged = Open("dragged-rtl-onto.test");
++  tabs::TabInterface* const target = Open("target-rtl-onto.test");
++  Open("shown-rtl-onto.test");
++  ASSERT_TRUE(ShownWhole({dragged, target}))
++      << "the window is too short for the test's rows";
++  const gfx::Point to = RowCentre(target);
++  PointerPressAndMove(RowCentre(dragged), to);
++  EXPECT_EQ(stedding::test::FindDrawnRow(root(), target), SplitLitRow())
++      << "the row under the pointer is not lit";
++  EXPECT_TRUE(Ringed(target)) << "the list draws no ring round the row";
++  Release(to);
++  ASSERT_TRUE(base::test::RunUntil([&]() { return dragged->IsSplit(); }))
++      << "the drop made no split";
++  EXPECT_EQ((std::vector<tabs::TabInterface*>{target, dragged}),
++            PanesOf(tab_strip_model(), target));
++  EXPECT_EQ(dragged, tab_strip_model()->GetActiveTab());
++  EXPECT_EQ(1u, WindowCount());
++}
++
++// splits J17 in a private window (GitHub issue 131), which has no Spaces: a
++// row dropped on another row's middle makes the split there too.
++class TabDropPrivateTest : public TabDropTest {
++ protected:
++  void SetUpCommandLine(base::CommandLine* command_line) override {
++    TabDropTest::SetUpCommandLine(command_line);
++    // The first and only window is private.
++    command_line->AppendSwitch(switches::kIncognito);
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(TabDropPrivateTest, ARowsMiddleSplits) {
++  ASSERT_TRUE(browser()->GetProfile()->IsOffTheRecord());
++  ASSERT_FALSE(model()) << "a private window has Spaces";
++  tabs::TabInterface* const dragged = Open("dragged-private-onto.test");
++  tabs::TabInterface* const target = Open("target-private-onto.test");
++  Open("shown-private-onto.test");
++  ASSERT_TRUE(ShownWhole({dragged, target}))
++      << "the window is too short for the test's rows";
++  const Kept kept = KeptOf(dragged);
++  const gfx::Point to = RowCentre(target);
++  PointerPressAndMove(RowCentre(dragged), to);
++  EXPECT_EQ(stedding::test::FindDrawnRow(root(), target), SplitLitRow())
++      << "the row under the pointer is not lit";
++  Release(to);
++  ASSERT_TRUE(base::test::RunUntil([&]() { return dragged->IsSplit(); }))
++      << "the drop made no split";
++  EXPECT_EQ((std::vector<tabs::TabInterface*>{target, dragged}),
++            PanesOf(tab_strip_model(), target));
++  EXPECT_EQ(dragged, tab_strip_model()->GetActiveTab());
++  ExpectKept(dragged, kept);
++  EXPECT_EQ(1u, WindowCount());
++}
++
+ }  // namespace

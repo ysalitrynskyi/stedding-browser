@@ -1,0 +1,365 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Sat, 28 Nov 2026 12:22:11 -0500
+Subject: feat: Right arrow edits the chosen row's address in the command bar
+
+GitHub issue 135: in the command bar a row chosen with the arrow keys
+could only be opened as it was; there was no way to take its address and
+add a path before Enter. Now Right, with the caret at the end of the field
+(Left in right-to-left text), puts the chosen row's address in the field as
+Cmd-L shows an address to edit, the caret after it (commandbar K47): an
+open tab's page, a page from history or a bookmark, an archived tab's page,
+a blank document's address; a search suggestion puts its words. The rows
+read again for that text with the typed row first and chosen, so Enter
+opens what was edited, in Cmd-L's bar in the tab as before.
+
+Right does what it did -- the field moves the caret, and a completion shown
+for the typed row is taken first (K23) -- when no row was chosen with the
+arrows (K42), for the typed row, a command, a site search, a place of
+Settings or the site information row, with a modifier, with the caret short
+of the end, and while text is being composed. A tab closed since its row
+was drawn has nothing to put. Tab is unchanged: it still switches to the
+commands (K13) and makes a site search's chip (K27). There is no setting:
+it is a key of the bar, as Tab is.
+
+Tests: CommandBarViewTest.RightAtTheEndEditsTheChosenSuggestion,
+.RightAtTheEndEditsATabsAddress, .RightLeavesRowsWithNoAddress
+(unit_tests); CommandBarViewTest.ACaretKeyKeepsTheCompletedText still
+passes Right to the completion.
+
+Why: the owner approved issue 135 for 0.7.3 on 2026-11-28 (PLAN.md
+decision 29, BACKLOG S-564), on Right rather than Tab.
+Removable when: never; this is Stedding's own command bar.
+---
+ .../ui/views/commandbar/command_bar_view.cc   |  95 ++++++++++-
+ .../ui/views/commandbar/command_bar_view.h    |  10 ++
+ .../commandbar/command_bar_view_unittest.cc   | 147 ++++++++++++++++++
+ 3 files changed, 251 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view.cc b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+index 8898a02a91d33..b673a5e9302a9 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+@@ -16,8 +16,10 @@
+ #include "base/functional/callback.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/i18n/case_conversion.h"
++#include "base/i18n/rtl.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/notreached.h"
++#include "base/strings/escape.h"
+ #include "base/strings/string_split.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/strcat.h"
+@@ -145,6 +147,8 @@
+ #include "ui/views/view_decoration.h"
+ #include "ui/views/view_utils.h"
+ #include "ui/views/widget/widget.h"
++#include "url/gurl.h"
++#include "url/url_constants.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include <windows.h>
+@@ -2479,7 +2483,9 @@ void CommandBarView::ShowSuggestions(const AutocompleteResult& result) {
+          .icon_page = AutocompleteMatch::IsSearchType(match.type)
+                           ? GURL()
+                           : match.destination_url,
+-         .is_search = AutocompleteMatch::IsSearchType(match.type)});
++         .is_search = AutocompleteMatch::IsSearchType(match.type),
++         // K47: a search's words; with a chip, the chip's query alone.
++         .edit_text = chip_ ? match.contents : match.fill_into_edit});
+     ++suggestion_rows;
+   }
+   // Where the chosen page is now, or the typed row when it is gone: never
+@@ -3457,11 +3463,98 @@ void CommandBarView::OnHeldEscapeHotKey() {
+ }
+ #endif
+ 
++namespace {
++
++// K47: `url` as Cmd-L puts an address in the field to edit
++// (LocationBarModelImpl::GetFormattedFullURL); nothing for a script.
++std::u16string AddressForEditing(const GURL& url) {
++  if (!url.is_valid() || url.SchemeIs(url::kJavaScriptScheme)) {
++    return std::u16string();
++  }
++  return url_formatter::FormatUrl(url, url_formatter::kFormatUrlOmitDefaults,
++                                  base::UnescapeRule::NORMAL,
++                                  /*new_parsed=*/nullptr,
++                                  /*prefix_end=*/nullptr,
++                                  /*offset_for_adjustment=*/nullptr);
++}
++
++}  // namespace
++
++std::u16string CommandBarView::EditTextFor(const Row& row) const {
++  switch (row.kind) {
++    case RowKind::kSuggestion:
++      return row.is_search ? row.edit_text : AddressForEditing(row.url);
++    case RowKind::kTab: {
++      // A tab closed since the row was drawn has nothing (K2); a sleeping
++      // tab its last page.
++      tabs::TabInterface* const tab = row.tab.Get();
++      content::WebContents* const contents = tab ? tab->GetContents() : nullptr;
++      if (!contents) {
++        return std::u16string();
++      }
++      const GURL& committed = contents->GetLastCommittedURL();
++      return AddressForEditing(committed.is_empty()
++                                   ? contents->GetVisibleURL()
++                                   : committed);
++    }
++    case RowKind::kArchived:
++      return AddressForEditing(row.icon_page);
++    case RowKind::kNewDocument:
++      return AddressForEditing(row.url);
++    case RowKind::kTyped:
++    case RowKind::kAction:
++    case RowKind::kSiteSearch:
++    case RowKind::kSiteInformation:
++    case RowKind::kPlace:
++      return std::u16string();
++  }
++  return std::u16string();
++}
++
++bool CommandBarView::FillFromChosenRow(const ui::KeyEvent& event) {
++  // K42: a row an arrow key chose, not the first row an empty bar lights.
++  if (!field_ || mode_ != Mode::kTabs || !row_chosen_ ||
++      selected_ >= rows_.size() || field_->IsIMEComposing() ||
++      event.IsShiftDown() || event.IsControlDown() || event.IsAltDown() ||
++      event.IsCommandDown()) {
++    return false;
++  }
++  // The arrow toward the end of the text, as the field moves the caret.
++  const bool rtl =
++      field_->GetTextDirection() == base::i18n::RIGHT_TO_LEFT;
++  if (event.key_code() != (rtl ? ui::VKEY_LEFT : ui::VKEY_RIGHT)) {
++    return false;
++  }
++  // At the end: the caret there, or a selection that reaches it (Cmd-L's
++  // address, selected whole).
++  if (field_->GetSelectedRange().GetMax() != field_->GetText().size()) {
++    return false;
++  }
++  const std::u16string text = EditTextFor(rows_[selected_]);
++  if (text.empty()) {
++    return false;
++  }
++  inline_completion_.clear();
++  prefill_untouched_ = false;
++  field_->SetText(text);
++  text_before_edit_ = text;
++  selection_before_edit_ = field_->GetSelectedRange();
++  // The rows re-read for the text, the typed row first and chosen.
++  UpdateResults(text, /*allow_inline=*/false);
++  return true;
++}
++
+ bool CommandBarView::HandleKeyEvent(views::Textfield* sender,
+                                     const ui::KeyEvent& event) {
+   if (event.type() != ui::EventType::kKeyPressed) {
+     return false;
+   }
++  // K47 (GitHub issue 135): Right at the end edits the chosen row's
++  // address. A completion is only shown while the typed row is chosen, which
++  // has nothing to put, so the completion is still taken first (K23).
++  if (FillFromChosenRow(event)) {
++    return true;
++  }
+   // K23: a caret key takes the completed text as typed, as the address bar
+   // does when the selection changes; the field still moves the caret.
+   // Backspace and Delete are the field's: its deletion takes the selected
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view.h b/chrome/browser/ui/views/commandbar/command_bar_view.h
+index d4cf7cfa48b50..83c379504c735 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view.h
++++ b/chrome/browser/ui/views/commandbar/command_bar_view.h
+@@ -300,6 +300,9 @@ class CommandBarView : public views::View,
+     // opened as one, so it follows no "contains" route (routing D11). False
+     // once a completion has made the typed row a site (K23).
+     bool is_search = false;
++    // K47 (GitHub issue 135): a search suggestion's words, which Right at the
++    // end puts in the field; its address is not what was searched for.
++    std::u16string edit_text;
+   };
+ 
+   // K27: the site search a chip names. The keyword is the key: the engine
+@@ -396,6 +399,13 @@ class CommandBarView : public views::View,
+   // Whether the caret is at the end of the field. A completion shown counts:
+   // it is the rest of the text, selected after the caret (K23).
+   bool CaretAtEnd() const;
++  // K47 (GitHub issue 135): Right at the end of the field (Left in
++  // right-to-left text) puts the chosen row's address in the field, to edit
++  // before Enter. False when the key is not that, or the row has none.
++  bool FillFromChosenRow(const ui::KeyEvent& event);
++  // The text Right puts in the field for `row`: an address as Cmd-L shows
++  // one, a search suggestion's words, or nothing.
++  std::u16string EditTextFor(const Row& row) const;
+   // Draws `rows_`.
+   void RebuildRows();
+   // Redraws the text of row `index` without rebuilding the list.
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+index 7556680f31de4..a37107a51815e 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+@@ -72,6 +72,7 @@
+ #include "ui/base/dragdrop/drop_target_event.h"
+ #include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
+ #include "ui/base/dragdrop/os_exchange_data.h"
++#include "ui/base/ime/composition_text.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/models/image_model.h"
+ #include "ui/base/window_open_disposition.h"
+@@ -2238,6 +2239,152 @@ TEST_F(CommandBarViewTest, ACaretKeyKeepsTheCompletedText) {
+   EXPECT_EQ(u"github.com", pressed->field_for_testing()->GetText());
+ }
+ 
++// commandbar K47 (GitHub issue 135): the omnibox's answers, a page from
++// history and a search, neither completing the typed text.
++ACMatches PageAndSearch() {
++  AutocompleteMatch page(/*provider=*/nullptr, /*relevance=*/900,
++                         /*deletable=*/false,
++                         omnibox::AutocompleteMatchType::kHistoryUrl);
++  page.destination_url = GURL("https://docs.example.org/guide/start");
++  page.fill_into_edit = u"docs.example.org/guide/start";
++  page.contents = u"docs.example.org/guide/start";
++  AutocompleteMatch search(/*provider=*/nullptr, /*relevance=*/800,
++                           /*deletable=*/false,
++                           omnibox::AutocompleteMatchType::kSearchSuggest);
++  search.destination_url = GURL("https://duckduckgo.com/?q=guide+start");
++  search.fill_into_edit = u"guide start";
++  search.contents = u"guide start";
++  return {page, search};
++}
++
++// commandbar K47 (GitHub issue 135): Right at the end of the field, with a
++// suggestion chosen by the arrow keys, puts its address in the field to edit
++// -- a page's as Cmd-L shows one, a search's words -- and the typed row is
++// chosen, so Enter opens what was edited.
++TEST_F(CommandBarViewTest, RightAtTheEndEditsTheChosenSuggestion) {
++  AddTab(browser(), GURL("https://example.com/"));
++  {
++    SCOPED_TRACE("a page from history");
++    auto bar = std::make_unique<CommandBarView>(browser());
++    views::Textfield* const field = bar->field_for_testing();
++    TypeInto(*bar, u"guide");
++    bar->SetAutocompleteResultForTesting(ResultOf(PageAndSearch()));
++    ASSERT_EQ(u"guide", field->GetText()) << "the text completed";
++    const size_t page = RowIndex(*bar, u"docs.example.org/guide/start");
++    ASSERT_LT(page, bar->row_count_for_testing());
++    ASSERT_GT(page, 0u);
++    Down(*bar, static_cast<int>(page));
++    ASSERT_EQ(page, bar->selected_row_for_testing());
++    EXPECT_TRUE(bar->HandleKeyEvent(field, Press(ui::VKEY_RIGHT)));
++    EXPECT_EQ(u"https://docs.example.org/guide/start", field->GetText());
++    EXPECT_EQ(field->GetText().size(), field->GetSelectedRange().start())
++        << "the caret is not after the address";
++    EXPECT_TRUE(field->GetSelectedRange().is_empty());
++    EXPECT_EQ(0u, bar->selected_row_for_testing())
++        << "the typed row is not the one Enter runs";
++  }
++  {
++    SCOPED_TRACE("a search");
++    auto bar = std::make_unique<CommandBarView>(browser());
++    views::Textfield* const field = bar->field_for_testing();
++    TypeInto(*bar, u"guide");
++    bar->SetAutocompleteResultForTesting(ResultOf(PageAndSearch()));
++    const size_t search = RowIndex(*bar, u"guide start");
++    ASSERT_LT(search, bar->row_count_for_testing());
++    Down(*bar, static_cast<int>(search));
++    ASSERT_EQ(search, bar->selected_row_for_testing());
++    EXPECT_TRUE(bar->HandleKeyEvent(field, Press(ui::VKEY_RIGHT)));
++    EXPECT_EQ(u"guide start", field->GetText()) << "not the search's words";
++  }
++}
++
++// K47: an open tab's row puts the tab's address in the field. With no row
++// chosen yet (K42), Right is the field's.
++TEST_F(CommandBarViewTest, RightAtTheEndEditsATabsAddress) {
++  AddTab(browser(), GURL("https://example.org/budget/q3"));
++  stedding::SetTabName(browser(), tabs().GetActiveTab(), u"Budget 2026");
++  auto bar = std::make_unique<CommandBarView>(browser());
++  views::Textfield* const field = bar->field_for_testing();
++  TypeInto(*bar, u"budget");
++  EXPECT_FALSE(bar->HandleKeyEvent(field, Press(ui::VKEY_RIGHT)))
++      << "Right filled with no row chosen";
++  EXPECT_EQ(u"budget", field->GetText());
++  const size_t row = RowIndex(*bar, u"Budget 2026");
++  ASSERT_LT(row, bar->row_count_for_testing());
++  ASSERT_GT(row, 0u);
++  Down(*bar, static_cast<int>(row));
++  ASSERT_EQ(row, bar->selected_row_for_testing());
++  EXPECT_TRUE(bar->HandleKeyEvent(field, Press(ui::VKEY_RIGHT)));
++  EXPECT_EQ(u"https://example.org/budget/q3", field->GetText());
++  EXPECT_EQ(0u, bar->selected_row_for_testing());
++}
++
++// K47: Right is the field's for a row with no address -- the typed row, a
++// command -- with the caret short of the end, with a modifier, and while a
++// composition is under way.
++TEST_F(CommandBarViewTest, RightLeavesRowsWithNoAddress) {
++  AddTab(browser(), GURL("https://example.org/budget/q3"));
++  stedding::SetTabName(browser(), tabs().GetActiveTab(), u"Budget 2026");
++  const auto tab_row_chosen = [&](CommandBarView& bar) {
++    TypeInto(bar, u"budget");
++    const size_t row = RowIndex(bar, u"Budget 2026");
++    ASSERT_LT(row, bar.row_count_for_testing());
++    Down(bar, static_cast<int>(row));
++    ASSERT_EQ(row, bar.selected_row_for_testing());
++  };
++  {
++    SCOPED_TRACE("the typed row, chosen with the arrows");
++    auto bar = std::make_unique<CommandBarView>(browser());
++    views::Textfield* const field = bar->field_for_testing();
++    TypeInto(*bar, u"budget");
++    Down(*bar);
++    bar->HandleKeyEvent(field, Press(ui::VKEY_UP));
++    ASSERT_EQ(0u, bar->selected_row_for_testing());
++    EXPECT_FALSE(bar->HandleKeyEvent(field, Press(ui::VKEY_RIGHT)));
++    EXPECT_EQ(u"budget", field->GetText());
++  }
++  {
++    SCOPED_TRACE("a command");
++    auto bar = std::make_unique<CommandBarView>(browser());
++    views::Textfield* const field = bar->field_for_testing();
++    bar->SetModeForTesting(CommandBarView::Mode::kActions);
++    TypeInto(*bar, u"short");
++    Down(*bar);
++    EXPECT_FALSE(bar->HandleKeyEvent(field, Press(ui::VKEY_RIGHT)));
++    EXPECT_EQ(u"short", field->GetText());
++  }
++  {
++    SCOPED_TRACE("the caret short of the end");
++    auto bar = std::make_unique<CommandBarView>(browser());
++    views::Textfield* const field = bar->field_for_testing();
++    ASSERT_NO_FATAL_FAILURE(tab_row_chosen(*bar));
++    field->SetSelectedRange(gfx::Range(2));
++    EXPECT_FALSE(bar->HandleKeyEvent(field, Press(ui::VKEY_RIGHT)));
++    EXPECT_EQ(u"budget", field->GetText());
++  }
++  {
++    SCOPED_TRACE("Shift-Right");
++    auto bar = std::make_unique<CommandBarView>(browser());
++    views::Textfield* const field = bar->field_for_testing();
++    ASSERT_NO_FATAL_FAILURE(tab_row_chosen(*bar));
++    EXPECT_FALSE(bar->HandleKeyEvent(
++        field, Press(ui::VKEY_RIGHT, ui::EF_SHIFT_DOWN)));
++    EXPECT_EQ(u"budget", field->GetText());
++  }
++  {
++    SCOPED_TRACE("a composition under way");
++    auto bar = std::make_unique<CommandBarView>(browser());
++    views::Textfield* const field = bar->field_for_testing();
++    ASSERT_NO_FATAL_FAILURE(tab_row_chosen(*bar));
++    ui::CompositionText composition;
++    composition.text = u"x";
++    field->SetCompositionText(composition);
++    ASSERT_TRUE(field->IsIMEComposing());
++    EXPECT_FALSE(bar->HandleKeyEvent(field, Press(ui::VKEY_RIGHT)));
++    EXPECT_NE(u"https://example.org/budget/q3", field->GetText());
++  }
++}
++
+ // folders F30, commandbar K9: actions mode lists "Collapse All Folders"
+ // while a folder of the Space is open on screen and "Expand All Folders"
+ // while one is collapsed, the chord drawn on the row the chord would run.

@@ -1,0 +1,1412 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Sat, 28 Nov 2026 12:10:52 -0500
+Subject: feat: Option-click a link opens it in split view, as a setting
+
+Discussion 125 asked for Arc's Option-click (Alt-click) on a link to open
+it in split view. Option-click is Chromium's "download this link", so it
+is a setting, off by default: Settings > Stedding > Peek and little
+windows, "Option-click a link to open it in split view" (Alt-click on
+Windows; stedding.split.option_click, profile; settings sync carries it;
+splits J19, settings T77). On, the link opens beside the page as the page
+menu's Open Link in Split View opens it: a new tab paired with the page and
+made active, or, when the page is already in a split, the other pane loads
+the link. A link with target=_blank alike, and nothing is downloaded.
+
+Blink does not send an Option-click to the browser as a navigation. It asks
+for a download of the link (DownloadURL), half a second after the click,
+which a double click cancels. So PeekPress, which sees the page's input
+before the page does, notes an Option-click (Alt and no other modifier, one
+left click, or Return on a focused link), and the download's check
+(ChromeDownloadManagerDelegate::CheckDownloadAllowed) hands the download to
+stedding::TakeOptionClickDownload first: a GET of an http(s) address the
+page itself asked for, from a tab of a normal window, within a second and a
+half of such a click, opens the split, and the download is dropped. Nothing
+in the renderer changes. Option-Shift-click is a Shift-click to Blink and
+peeks (peek P27); Chromium's own Cmd-Option-click (Ctrl+Alt-click) split is
+unchanged.
+
+On Windows, letting go of Alt alone moves the focus to the app menu: the
+Alt key-down and key-up the page does not take go to DefWindowProc
+(UnhandledKeyboardEventHandler), whose SC_KEYMENU becomes the Alt
+accelerator and IDC_FOCUS_MENU_BAR. Nothing in Chromium's code cancels that
+for a click made while Alt was held, so with the setting on the first
+IDC_FOCUS_MENU_BAR within five seconds of an Option-click is not run.
+
+Tests: OptionClickSplitTest.Decisions (unit_tests);
+PeekOverPageTest.AnOptionClickOpensTheLinkInSplitView
+(stedding_browser_tests); the setting added to
+SteddingPrefsTest.EveryPreferenceRegistersWithItsDefault and
+SettingsSpacesTest.ThePageBindsEveryControl.
+
+Why: the owner approved discussion 125 for 0.7.3 on 2026-11-28 (PLAN.md
+decision 29, BACKLOG S-563), as a setting off by default.
+Removable when: never; this is Stedding's own setting.
+---
+ chrome/browser/download/BUILD.gn              |   3 +
+ .../chrome_download_manager_delegate.cc       |  21 ++
+ .../api/settings_private/prefs_util.cc        |   3 +
+ .../stedding_page/stedding_page.html.ts       |   8 +
+ chrome/browser/ui/BUILD.gn                    |   2 +
+ .../browser/ui/browser_command_controller.cc  |  17 ++
+ .../browser/ui/spaces/sidebar_sync_parts.cc   |   2 +
+ chrome/browser/ui/stedding/BUILD.gn           |  18 ++
+ chrome/browser/ui/stedding/option_click.cc    | 102 +++++++
+ chrome/browser/ui/stedding/option_click.h     | 101 +++++++
+ .../ui/stedding/option_click_unittest.cc      |  69 +++++
+ chrome/browser/ui/stedding/stedding_prefs.cc  |   3 +
+ chrome/browser/ui/stedding/stedding_prefs.h   |   4 +
+ .../ui/stedding/stedding_prefs_unittest.cc    |   2 +-
+ chrome/browser/ui/views/peek/BUILD.gn         |   5 +
+ .../ui/views/peek/option_click_split.cc       | 165 ++++++++++++
+ .../ui/views/peek/option_click_split.h        |  47 ++++
+ chrome/browser/ui/views/peek/peek_press.cc    |  81 ++++++
+ chrome/browser/ui/views/peek/peek_press.h     |   9 +
+ chrome/browser/ui/views/peek/peek_unittest.cc |  47 ++++
+ .../browser/ui/webui/settings/settings_ui.cc  |  10 +
+ .../stedding/peek_over_page_browsertest.cc    | 250 ++++++++++++++++++
+ .../stedding/settings_spaces_browsertest.cc   |   6 +-
+ 23 files changed, 973 insertions(+), 2 deletions(-)
+ create mode 100644 chrome/browser/ui/stedding/option_click.cc
+ create mode 100644 chrome/browser/ui/stedding/option_click.h
+ create mode 100644 chrome/browser/ui/stedding/option_click_unittest.cc
+ create mode 100644 chrome/browser/ui/views/peek/option_click_split.cc
+ create mode 100644 chrome/browser/ui/views/peek/option_click_split.h
+
+diff --git a/chrome/browser/download/BUILD.gn b/chrome/browser/download/BUILD.gn
+index 37e0c013ba7c9..770d3d2de659b 100644
+--- a/chrome/browser/download/BUILD.gn
++++ b/chrome/browser/download/BUILD.gn
+@@ -186,6 +186,9 @@ source_set("impl") {
+     # Stedding sidebar-panels Pn17: tidy download names.
+     "//chrome/browser/ui/stedding:prefs",
+     "//chrome/browser/ui/stedding:tidy_names",
++    # Stedding splits J19 (discussion 125): an Option-click's download may
++    # open the link in split view instead.
++    "//chrome/browser/ui/stedding:option_click",
+     ":status_text_builder_utils",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:primitives",
+diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
+index ef34eed137be9..20238945cde2e 100644
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -55,6 +55,7 @@
+ #include "chrome/browser/tab_group_sync/tab_group_sync_tab_state.h"
+ #include "chrome/browser/ui/chrome_pages.h"
+ #include "chrome/browser/ui/scoped_tabbed_browser_displayer.h"
++#include "chrome/browser/ui/stedding/option_click.h"
+ #include "chrome/common/buildflags.h"
+ #include "chrome/common/chrome_constants.h"
+ #include "chrome/common/chrome_features.h"
+@@ -2552,6 +2553,26 @@ void ChromeDownloadManagerDelegate::CheckDownloadAllowed(
+     return;
+   }
+ 
++  // Stedding (docs/features/splits.md J19, discussion 125): with "Option-click
++  // a link to open it in split view" on, the download Blink asks for half a
++  // second after an Option-click (Alt-click) opens the link in split view
++  // instead, and is dropped.
++  {
++    stedding::OptionClickDownload option_click;
++    option_click.source = web_contents;
++    option_click.url = url;
++    option_click.method = request_method;
++    option_click.initiator = request_initiator;
++    option_click.content_initiated = content_initiated;
++    option_click.mime_type = mime_type;
++    option_click.transition = page_transition;
++    option_click.cross_origin_redirect = from_download_cross_origin_redirect;
++    if (stedding::TakeOptionClickDownload(option_click)) {
++      OnCheckDownloadAllowedFailed(std::move(check_download_allowed_cb));
++      return;
++    }
++  }
++
+   // Check whether download is restricted for saved tab groups.
+   if (tab_groups::RestrictDownloadOnSyncedTabs() &&
+       TabGroupSyncTabState::FromWebContents(web_contents)) {
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index d8370f815e12a..edc3c4acc5362 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -382,6 +382,9 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   // peek P27, settings T63.
+   (*s_allowlist)[stedding::prefs::kPeekShiftClick] =
+       settings_api::PrefType::kBoolean;
++  // splits J19, settings T77 (discussion 125).
++  (*s_allowlist)[stedding::prefs::kSplitOptionClick] =
++      settings_api::PrefType::kBoolean;
+   (*s_allowlist)[stedding::prefs::kPeekStyle] =
+       settings_api::PrefType::kNumber;
+   (*s_allowlist)[stedding::prefs::kPeekEdge] =
+diff --git a/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts b/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
+index d3f5133fd96f9..419d42af22037 100644
+--- a/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
++++ b/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
+@@ -499,6 +499,14 @@ export function getHtml(this: SettingsSteddingPageElement) {
+       label="$i18n{steddingPeekShiftClickLabel}"
+       sub-label="$i18n{steddingPeekShiftClickSubLabel}">
+   </settings-toggle-button>
++  <!-- splits J19, settings T77 (discussion 125). -->
++  <settings-toggle-button
++      id="splitOptionClick"
++      class="hr"
++      pref-key="stedding.split.option_click"
++      label="$i18n{steddingSplitOptionClickLabel}"
++      sub-label="$i18n{steddingSplitOptionClickSubLabel}">
++  </settings-toggle-button>
+   <div class="hr settings-box">
+     <div class="start" id="peekStyleLabel">
+       <div class="label">$i18n{steddingPeekStyleLabel}</div>
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+index c4f0a39a3267b..acfc860af257a 100644
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -770,6 +770,8 @@ if (!is_android) {
+       "//chrome/browser/ui/stedding:dark_pages",
+       # web apps Wa1, Wa4: the make-an-app command's rule and run.
+       "//chrome/browser/ui/stedding:make_app",
++      # splits J19: no menu focus from the Alt of an Option-click.
++      "//chrome/browser/ui/stedding:option_click",
+       # sidebar-panels Pn1-Pn3: History and Downloads open in the sidebar.
+       "//chrome/browser/ui/stedding:sidebar_panels",
+       "//chrome/browser/ui/tabs:features",
+diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
+index e6a0da820c931..2408b5ff73b18 100644
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -104,6 +104,7 @@
+ #include "chrome/browser/ui/stedding/sidebar_panels.h"
+ #include "chrome/browser/ui/stedding/site_cookies.h"
+ #include "chrome/browser/ui/stedding/stedding_command_ids.h"
++#include "chrome/browser/ui/stedding/option_click.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding_ui_metrics.h"
+ #include "chrome/browser/ui/tabs/features.h"
+@@ -1427,6 +1428,22 @@ void BrowserCommandController::HandleCommandWithDisposition(
+       FocusSearch(browser_);
+       break;
+     case IDC_FOCUS_MENU_BAR:
++#if BUILDFLAG(IS_WIN)
++      // Stedding (docs/features/splits.md J19, discussion 125): with
++      // Option-click opening links in split view, letting go of the Alt an
++      // Alt-click on the active page was made with ends the click, not Alt
++      // pressed alone, which Windows makes the menu's key (SC_KEYMENU). Only
++      // that release's, once; a later Alt tap, or F10, focuses the menu.
++      if (profile()->GetPrefs()->GetBoolean(
++              stedding::prefs::kSplitOptionClick)) {
++        stedding::OptionClickAltRelease* const alt =
++            stedding::FindOptionClickAltRelease(
++                browser_->tab_strip_model()->GetActiveWebContents());
++        if (alt && alt->TakeMenuFocus(base::TimeTicks::Now())) {
++          break;
++        }
++      }
++#endif
+       FocusAppMenu(browser_);
+       break;
+     case IDC_FOCUS_BOOKMARKS:
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_parts.cc b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+index 264e992f641ca..dca559e4906c1 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_parts.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+@@ -49,6 +49,8 @@ constexpr SettingRule kRules[] = {
+     {p::kNewTabShowShortcuts, kP, kPlain, ""},
+     {p::kPeekEnabled, kP, kPlain, ""},
+     {p::kPeekShiftClick, kP, kPlain, ""},
++    // splits J19 (discussion 125).
++    {p::kSplitOptionClick, kP, kPlain, ""},
+     {p::kPeekHoldDelayMs, kP, kPlain, ""},
+     {p::kPeekStyle, kP, kPlain, ""},
+     {p::kPeekEdge, kP, kPlain, ""},
+diff --git a/chrome/browser/ui/stedding/BUILD.gn b/chrome/browser/ui/stedding/BUILD.gn
+index 3b9355df2735a..f084c8630f85d 100644
+--- a/chrome/browser/ui/stedding/BUILD.gn
++++ b/chrome/browser/ui/stedding/BUILD.gn
+@@ -585,6 +585,21 @@ source_set("extension_visible_page") {
+   ]
+ }
+ 
++# docs/features/splits.md J19 (discussion 125): the download an Option-click
++# asks for may open the link in split view. Nothing above //ui/base, so the
++# download code and //chrome/browser/ui can depend on it.
++source_set("option_click") {
++  public = [ "option_click.h" ]
++  sources = [ "option_click.cc" ]
++  public_deps = [
++    "//base",
++    "//ui/base",
++    "//url",
++  ]
++  # J19: the Alt of an Option-click, one for each page.
++  deps = [ "//content/public/browser" ]
++}
++
+ # docs/features/private.md V11 (GitHub issue 143): a new extension the person
+ # installs may run in private windows, as a setting. Nothing above
+ # //extensions/browser, so //chrome/browser/extensions can depend on it.
+@@ -1157,6 +1172,7 @@ source_set("unit_tests") {
+     "sidebar_panels_unittest.cc",
+     "find_words_unittest.cc",
+     "new_documents_unittest.cc",
++    "option_click_unittest.cc",
+     "pin_lifecycle_unittest.cc",
+     "privacy_defaults_unittest.cc",
+     "private_extensions_unittest.cc",
+@@ -1214,6 +1230,8 @@ source_set("unit_tests") {
+     ":prefs",
+     ":tidy_names",
+     ":privacy_defaults",
++    # splits J19 (discussion 125).
++    ":option_click",
+     # private V11 (GitHub issue 143).
+     ":private_extensions",
+     "//extensions:test_support",
+diff --git a/chrome/browser/ui/stedding/option_click.cc b/chrome/browser/ui/stedding/option_click.cc
+new file mode 100644
+index 0000000000000..05ff050b5dfe1
+--- /dev/null
++++ b/chrome/browser/ui/stedding/option_click.cc
+@@ -0,0 +1,102 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/stedding/option_click.h"
++
++#include <utility>
++
++#include "base/no_destructor.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_user_data.h"
++
++namespace stedding {
++
++namespace {
++
++// How long after Alt's release its SC_KEYMENU can come: the page hands the
++// key back, and Windows answers it, in a moment.
++constexpr base::TimeDelta kMenuKeyComesWithin = base::Seconds(1);
++
++OptionClickHandler& Handler() {
++  static base::NoDestructor<OptionClickHandler> handler;
++  return *handler;
++}
++
++// A page's OptionClickAltRelease.
++class AltReleaseOfPage : public content::WebContentsUserData<AltReleaseOfPage> {
++ public:
++  ~AltReleaseOfPage() override = default;
++
++  OptionClickAltRelease& alt() { return alt_; }
++
++ private:
++  friend WebContentsUserData;
++
++  explicit AltReleaseOfPage(content::WebContents* page)
++      : content::WebContentsUserData<AltReleaseOfPage>(*page) {}
++
++  OptionClickAltRelease alt_;
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(AltReleaseOfPage);
++
++}  // namespace
++
++OptionClickDownload::OptionClickDownload() = default;
++OptionClickDownload::OptionClickDownload(const OptionClickDownload&) = default;
++OptionClickDownload& OptionClickDownload::operator=(
++    const OptionClickDownload&) = default;
++OptionClickDownload::~OptionClickDownload() = default;
++
++void SetOptionClickHandler(OptionClickHandler handler) {
++  Handler() = std::move(handler);
++}
++
++bool TakeOptionClickDownload(const OptionClickDownload& download) {
++  const OptionClickHandler& handler = Handler();
++  return download.source && !handler.is_null() && handler.Run(download);
++}
++
++void OptionClickAltRelease::OnAltClick() {
++  state_ = State::kHeld;
++}
++
++void OptionClickAltRelease::OnKeyDown(bool alt) {
++  // Alt's repeats while it is held keep the click's; any other key with it
++  // (Option-Return), or any key at all after its release (a new Alt tap
++  // among them), ends it.
++  if (state_ == State::kHeld && alt) {
++    return;
++  }
++  state_ = State::kNone;
++}
++
++void OptionClickAltRelease::OnAltUp(base::TimeTicks at) {
++  if (state_ == State::kHeld) {
++    state_ = State::kReleased;
++    released_ = at;
++  }
++}
++
++bool OptionClickAltRelease::TakeMenuFocus(base::TimeTicks now) {
++  if (state_ != State::kReleased) {
++    return false;
++  }
++  state_ = State::kNone;
++  return now >= released_ && now - released_ <= kMenuKeyComesWithin;
++}
++
++OptionClickAltRelease& OptionClickAltReleaseFor(content::WebContents& page) {
++  return AltReleaseOfPage::GetOrCreateForWebContents(&page)->alt();
++}
++
++OptionClickAltRelease* FindOptionClickAltRelease(content::WebContents* page) {
++  AltReleaseOfPage* const of_page =
++      page ? AltReleaseOfPage::FromWebContents(page) : nullptr;
++  return of_page ? &of_page->alt() : nullptr;
++}
++
++}  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/option_click.h b/chrome/browser/ui/stedding/option_click.h
+new file mode 100644
+index 0000000000000..151bedaba9504
+--- /dev/null
++++ b/chrome/browser/ui/stedding/option_click.h
+@@ -0,0 +1,101 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_STEDDING_OPTION_CLICK_H_
++#define CHROME_BROWSER_UI_STEDDING_OPTION_CLICK_H_
++
++#include <optional>
++#include <string>
++
++#include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
++#include "base/time/time.h"
++#include "ui/base/page_transition_types.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++
++namespace content {
++class WebContents;
++}
++
++namespace stedding {
++
++// docs/features/splits.md J19 (discussion 125): Blink sends an Option-click
++// (Alt-click) on a link to the browser as a download of the link, half a
++// second after the click (its double-click guard), not as a navigation.
++// The download's check (ChromeDownloadManagerDelegate::CheckDownloadAllowed)
++// hands it here first, and the handler the peek code registers may take it
++// and open the link in split view instead. This target sits below the
++// download code and the views, so both can depend on it.
++struct OptionClickDownload {
++  OptionClickDownload();
++  OptionClickDownload(const OptionClickDownload&);
++  OptionClickDownload& operator=(const OptionClickDownload&);
++  ~OptionClickDownload();
++
++  // The page whose frame asked for the download.
++  raw_ptr<content::WebContents> source = nullptr;
++  GURL url;
++  std::string method;
++  std::optional<url::Origin> initiator;
++  // Asked for by the page (DownloadURL), not a navigation that turned out to
++  // be a file.
++  bool content_initiated = false;
++  std::string mime_type;
++  std::optional<ui::PageTransition> transition;
++  bool cross_origin_redirect = false;
++};
++
++using OptionClickHandler =
++    base::RepeatingCallback<bool(const OptionClickDownload&)>;
++
++// The handler that may take a download; one at a time.
++void SetOptionClickHandler(OptionClickHandler handler);
++
++// True when the handler took `download`: it opened the link, and the
++// download is to be dropped. False with no handler.
++bool TakeOptionClickDownload(const OptionClickDownload& download);
++
++// J19 (Windows): letting go of Alt alone moves the focus to the app menu,
++// when Windows turns the release into the menu's key (SC_KEYMENU, then
++// IDC_FOCUS_MENU_BAR). An Option-click with the mouse is Alt held for a
++// click, so the release that ends it is not that. This follows the one Alt
++// held for a click, from the click to its release, and answers once, for the
++// menu's command that release makes: never for a later Alt tap, for Alt held
++// with another key (Option-Return), or for the menu's other keys. One per
++// page (PeekPress feeds it from the page's keys); the window asks its active
++// page's. Pure, so it is tested with no page.
++class OptionClickAltRelease {
++ public:
++  // An Option-click with the mouse, Alt still down.
++  void OnAltClick();
++  // A key went down; `alt` when it is Alt itself: its repeats while it is
++  // held, or a new press.
++  void OnKeyDown(bool alt);
++  // Alt came up, at the key event's time.
++  void OnAltUp(base::TimeTicks at);
++  // IDC_FOCUS_MENU_BAR at `now`: true, once, when it comes of the release of
++  // the very Alt a click was made with, a moment before.
++  bool TakeMenuFocus(base::TimeTicks now);
++
++ private:
++  enum class State {
++    kNone,
++    // Alt down for an Option-click.
++    kHeld,
++    // That Alt came up; its SC_KEYMENU, if Windows sends one, is next.
++    kReleased,
++  };
++  State state_ = State::kNone;
++  base::TimeTicks released_;
++};
++
++// `page`'s, made when it is first asked for.
++OptionClickAltRelease& OptionClickAltReleaseFor(content::WebContents& page);
++// `page`'s, or null when it never had an Option-click.
++OptionClickAltRelease* FindOptionClickAltRelease(content::WebContents* page);
++
++}  // namespace stedding
++
++#endif  // CHROME_BROWSER_UI_STEDDING_OPTION_CLICK_H_
+diff --git a/chrome/browser/ui/stedding/option_click_unittest.cc b/chrome/browser/ui/stedding/option_click_unittest.cc
+new file mode 100644
+index 0000000000000..8585a7a7e804b
+--- /dev/null
++++ b/chrome/browser/ui/stedding/option_click_unittest.cc
+@@ -0,0 +1,69 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/stedding/option_click.h"
++
++#include "base/time/time.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace stedding {
++namespace {
++
++// docs/features/splits.md J19 (discussion 125), on Windows: the menu's key
++// that the release of an Option-click's Alt makes is the click's, and is not
++// run; once. A later Alt tap of its own, Alt held with another key
++// (Option-Return), and a release that came long before are the menu's.
++TEST(OptionClickAltReleaseTest, OnlyTheClicksOwnAltReleaseIsTaken) {
++  const base::TimeTicks now = base::TimeTicks::Now();
++  {
++    SCOPED_TRACE("the click's own Alt, its repeats while held, its release");
++    OptionClickAltRelease alt;
++    alt.OnAltClick();
++    alt.OnKeyDown(/*alt=*/true);
++    alt.OnAltUp(now);
++    EXPECT_TRUE(alt.TakeMenuFocus(now + base::Milliseconds(50)));
++    EXPECT_FALSE(alt.TakeMenuFocus(now + base::Milliseconds(60)))
++        << "taken twice";
++  }
++  {
++    SCOPED_TRACE("Alt and no click");
++    OptionClickAltRelease alt;
++    alt.OnKeyDown(/*alt=*/true);
++    alt.OnAltUp(now);
++    EXPECT_FALSE(alt.TakeMenuFocus(now));
++  }
++  {
++    SCOPED_TRACE("Alt+Enter after the click");
++    OptionClickAltRelease alt;
++    alt.OnAltClick();
++    alt.OnKeyDown(/*alt=*/false);
++    alt.OnAltUp(now);
++    EXPECT_FALSE(alt.TakeMenuFocus(now));
++  }
++  {
++    SCOPED_TRACE("no menu key after the click's release; then an Alt tap");
++    OptionClickAltRelease alt;
++    alt.OnAltClick();
++    alt.OnAltUp(now);
++    alt.OnKeyDown(/*alt=*/true);
++    alt.OnAltUp(now + base::Milliseconds(300));
++    EXPECT_FALSE(alt.TakeMenuFocus(now + base::Milliseconds(310)));
++  }
++  {
++    SCOPED_TRACE("a menu key long after the release");
++    OptionClickAltRelease alt;
++    alt.OnAltClick();
++    alt.OnAltUp(now);
++    EXPECT_FALSE(alt.TakeMenuFocus(now + base::Seconds(3)));
++  }
++  {
++    SCOPED_TRACE("the menu's command while Alt is still held");
++    OptionClickAltRelease alt;
++    alt.OnAltClick();
++    EXPECT_FALSE(alt.TakeMenuFocus(now));
++  }
++}
++
++}  // namespace
++}  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/stedding_prefs.cc b/chrome/browser/ui/stedding/stedding_prefs.cc
+index 0a1a547813c41..19ca40ca8e3c0 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs.cc
++++ b/chrome/browser/ui/stedding/stedding_prefs.cc
+@@ -23,6 +23,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterBooleanPref(kPeekEnabled, true);
+   // peek P27: on, as Arc's Shift-click is (GitHub discussion 115).
+   registry->RegisterBooleanPref(kPeekShiftClick, true);
++  // splits J19, settings T77 (discussion 125): off; Option-click downloads,
++  // as in Chromium.
++  registry->RegisterBooleanPref(kSplitOptionClick, false);
+   // peek P18: a click peeks until the user asks for a held press.
+   registry->RegisterIntegerPref(kPeekHoldDelayMs, 0);
+   registry->RegisterIntegerPref(kPeekStyle, kPeekStyleOverPage);
+diff --git a/chrome/browser/ui/stedding/stedding_prefs.h b/chrome/browser/ui/stedding/stedding_prefs.h
+index 034611833e9b1..f26ef55a6b4e6 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs.h
++++ b/chrome/browser/ui/stedding/stedding_prefs.h
+@@ -29,6 +29,10 @@ inline constexpr char kPeekEnabled[] = "stedding.peek.enabled";
+ // normal window, opens it in a peek, as Arc does; off, Shift-click opens a
+ // window, as in Chromium.
+ inline constexpr char kPeekShiftClick[] = "stedding.peek.shift_click";
++// splits J19, settings T77 (discussion 125): Option-click (Alt-click) on a
++// link opens it in split view beside the page, as Arc did; off, Option-click
++// downloads it, as in Chromium. Off by default.
++inline constexpr char kSplitOptionClick[] = "stedding.split.option_click";
+ // peek P18: how long the mouse button must be held down on a link from a
+ // pinned tab for it to peek, in milliseconds; 0, a click peeks. The values
+ // Settings and the welcome flow offer.
+diff --git a/chrome/browser/ui/stedding/stedding_prefs_unittest.cc b/chrome/browser/ui/stedding/stedding_prefs_unittest.cc
+index 4b4dd3c7db637..40117f751d622 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs_unittest.cc
++++ b/chrome/browser/ui/stedding/stedding_prefs_unittest.cc
+@@ -44,7 +44,7 @@ TEST(SteddingPrefsTest, EveryPreferenceRegistersWithItsDefault) {
+         kMarkDriftedPins, kSidebarAddressInSidebar, kCameraRowFullscreen,
+         kTabsTidyTitles, kDownloadsTidyNames, kLittleAsPeek,
+         kCollapseKeepsOpenPins, kPlayerPopOut, kToolbarHideInCompact,
+-        kExtensionsAllowNewInPrivate}) {
++        kExtensionsAllowNewInPrivate, kSplitOptionClick}) {
+     ASSERT_TRUE(service.FindPreference(name)) << name;
+     EXPECT_FALSE(service.GetBoolean(name)) << name;
+   }
+diff --git a/chrome/browser/ui/views/peek/BUILD.gn b/chrome/browser/ui/views/peek/BUILD.gn
+index 62c04fcf9099a..34c048ff986f4 100644
+--- a/chrome/browser/ui/views/peek/BUILD.gn
++++ b/chrome/browser/ui/views/peek/BUILD.gn
+@@ -6,11 +6,13 @@ import("//extensions/buildflags/buildflags.gni")
+ 
+ source_set("peek") {
+   public = [
++    "option_click_split.h",
+     "peek_navigation_throttle.h",
+     "peek_overlay.h",
+     "peek_press.h",
+   ]
+   sources = [
++    "option_click_split.cc",
+     "peek_navigation_throttle.cc",
+     "peek_overlay.cc",
+     "peek_press.cc",
+@@ -34,6 +36,8 @@ source_set("peek") {
+     "//chrome/browser/ui/stedding:extension_visible_page",
+     "//chrome/browser/ui/stedding:little_window",
+     "//chrome/browser/ui/stedding:motion",
++    # splits J19 (discussion 125): an Option-click's download opens a split.
++    "//chrome/browser/ui/stedding:option_click",
+     "//chrome/browser/ui/stedding:pin_lifecycle",
+     "//chrome/browser/ui/stedding:prefs",
+     "//chrome/browser/ui/stedding:shortcut_overrides",
+@@ -43,6 +47,7 @@ source_set("peek") {
+     "//components/javascript_dialogs",
+     "//components/prefs",
+     "//components/sessions",
++    "//components/split_tabs",
+     "//components/tabs:public",
+     "//components/vector_icons",
+     "//components/web_modal",
+diff --git a/chrome/browser/ui/views/peek/option_click_split.cc b/chrome/browser/ui/views/peek/option_click_split.cc
+new file mode 100644
+index 0000000000000..de0dd0220e4a2
+--- /dev/null
++++ b/chrome/browser/ui/views/peek/option_click_split.cc
+@@ -0,0 +1,165 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/peek/option_click_split.h"
++
++#include <optional>
++
++#include "base/functional/bind.h"
++#include "base/time/time.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/spaces/new_tab_space.h"
++#include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/stedding/option_click.h"
++#include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/tabs/split_tab_metrics.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/peek/peek_press.h"
++#include "components/prefs/pref_service.h"
++#include "components/split_tabs/split_tab_id.h"
++#include "components/split_tabs/split_tab_visual_data.h"
++#include "components/tabs/public/split_tab_data.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/page_navigator.h"
++#include "content/public/common/referrer.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/page_transition_types.h"
++#include "ui/base/window_open_disposition.h"
++
++namespace stedding {
++
++namespace {
++
++// J19: the link opens as the page menu's Open Link in Split View opens it
++// (RenderViewContextMenu::OpenLinkInSplitView): in a split already, the other
++// pane loads it; otherwise a new tab beside the page, and the two a split,
++// the new pane active. No referrer: whether the link said rel=noreferrer is
++// not known here, so none is the private choice. True when the link opened;
++// false when nothing did, and the download is to go on as with the setting
++// off rather than the click doing nothing.
++bool OpenLinkInSplit(tabs::TabInterface& source,
++                     TabStripModel& strip,
++                     const GURL& url,
++                     const std::optional<url::Origin>& initiator) {
++  if (source.IsSplit()) {
++    const std::optional<split_tabs::SplitTabId> split = source.GetSplit();
++    split_tabs::SplitTabData* const data =
++        split ? strip.GetSplitData(*split) : nullptr;
++    if (!data) {
++      return false;
++    }
++    for (tabs::TabInterface* const pane : data->ListTabs()) {
++      if (pane == &source || !pane->GetContents()) {
++        continue;
++      }
++      content::NavigationController::LoadURLParams params(url);
++      params.initiator_origin = initiator;
++      params.transition_type = ui::PAGE_TRANSITION_LINK;
++      params.has_user_gesture = true;
++      pane->GetContents()->GetController().LoadURLWithParams(params);
++      return true;
++    }
++    return false;
++  }
++  content::OpenURLParams params(url, content::Referrer(),
++                                WindowOpenDisposition::kNewBackgroundTab,
++                                ui::PAGE_TRANSITION_LINK,
++                                /*is_renderer_initiated=*/false);
++  params.initiator_origin = initiator;
++  params.user_gesture = true;
++  // The new pane is made and filed in the Space of the page it is paired
++  // with, as the page menu's Open Link in Space files its tab (menus M14):
++  // a route for the link's site would have filed it in another Space, and
++  // the split would have held a tab of each.
++  std::optional<spaces::ScopedNewTabSpace> in_pages_space;
++  if (const spaces::SpaceModel* const model =
++          spaces::SpaceModel::From(source.GetBrowserWindowInterface())) {
++    if (const std::optional<spaces::SpaceId> space =
++            model->FindSpaceForTab(&source)) {
++      in_pages_space.emplace(*space);
++    }
++  }
++  content::WebContents* const opened =
++      source.GetContents()->OpenURL(params, /*navigation_handle_callback=*/{});
++  in_pages_space.reset();
++  if (!opened) {
++    return false;
++  }
++  const int opened_index = strip.GetIndexOfWebContents(opened);
++  const int source_index = strip.GetIndexOfTab(&source);
++  if (opened_index == TabStripModel::kNoTab ||
++      source_index == TabStripModel::kNoTab) {
++    // The link opened, if not beside the page.
++    return true;
++  }
++  // The split pairs the new tab with the active one: the page clicked on.
++  if (strip.active_index() != source_index) {
++    strip.ActivateTabAt(source_index);
++  }
++  strip.AddToNewSplit(
++      {strip.GetIndexOfWebContents(opened)},
++      split_tabs::SplitTabVisualData(split_tabs::SplitTabLayout::kSideBySide),
++      split_tabs::SplitTabCreatedSource::kLinkClick);
++  const int pane_index = strip.GetIndexOfWebContents(opened);
++  if (pane_index != TabStripModel::kNoTab) {
++    strip.ActivateTabAt(pane_index);
++  }
++  return true;
++}
++
++}  // namespace
++
++bool IsOptionClickSplit(const OptionClickSignals& signals) {
++  return signals.setting_on && signals.fresh_click &&
++         signals.tab_of_normal_strip && signals.web_url && signals.get &&
++         signals.from_renderer_download;
++}
++
++bool SplitOptionClick(const OptionClickDownload& download) {
++  content::WebContents* const source = download.source;
++  if (!source) {
++    return false;
++  }
++  tabs::TabInterface* const tab =
++      tabs::TabInterface::MaybeGetFromContents(source);
++  BrowserWindowInterface* const window =
++      tab ? tab->GetBrowserWindowInterface() : nullptr;
++  TabStripModel* const strip = window ? window->GetTabStripModel() : nullptr;
++  const PrefService* const profile_prefs =
++      Profile::FromBrowserContext(source->GetBrowserContext())->GetPrefs();
++
++  OptionClickSignals signals;
++  signals.setting_on = profile_prefs->GetBoolean(prefs::kSplitOptionClick);
++  signals.tab_of_normal_strip =
++      strip && window->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      strip->GetIndexOfWebContents(source) != TabStripModel::kNoTab;
++  signals.web_url = download.url.SchemeIsHTTPOrHTTPS();
++  signals.get = download.method == "GET";
++  signals.from_renderer_download =
++      download.content_initiated && !download.transition.has_value() &&
++      download.mime_type.empty() && !download.cross_origin_redirect;
++  // Asked only with the setting on, so an Option-click with it off is not
++  // used up by a download it does not split.
++  PeekPress* const press = PeekPress::FromWebContents(source);
++  signals.fresh_click = signals.setting_on && press &&
++                        press->TakeOptionClick(base::TimeTicks::Now());
++  if (!IsOptionClickSplit(signals)) {
++    return false;
++  }
++  // The download is dropped only for a link that opened.
++  return OpenLinkInSplit(*tab, *strip, download.url, download.initiator);
++}
++
++void RegisterOptionClickSplit() {
++  static bool registered = false;
++  if (registered) {
++    return;
++  }
++  registered = true;
++  SetOptionClickHandler(base::BindRepeating(&SplitOptionClick));
++}
++
++}  // namespace stedding
+diff --git a/chrome/browser/ui/views/peek/option_click_split.h b/chrome/browser/ui/views/peek/option_click_split.h
+new file mode 100644
+index 0000000000000..8c51c1f95c28a
+--- /dev/null
++++ b/chrome/browser/ui/views/peek/option_click_split.h
+@@ -0,0 +1,47 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_PEEK_OPTION_CLICK_SPLIT_H_
++#define CHROME_BROWSER_UI_VIEWS_PEEK_OPTION_CLICK_SPLIT_H_
++
++namespace stedding {
++
++struct OptionClickDownload;
++
++// docs/features/splits.md J19 (discussion 125): what decides whether the
++// download an Option-click (Alt-click) asked for opens the link in split
++// view instead. Pure data, so the rule is tested with no window.
++struct OptionClickSignals {
++  // "Option-click a link to open it in split view" is on.
++  bool setting_on = false;
++  // The page's last input was an Option-click on it, a moment ago
++  // (PeekPress::TakeOptionClick).
++  bool fresh_click = false;
++  // The page is a tab of a normal window: not a peek's page, a little
++  // window's, an app's or a popup's.
++  bool tab_of_normal_strip = false;
++  // An http or https address.
++  bool web_url = false;
++  // A GET, as a link's is.
++  bool get = false;
++  // The page asked for the download itself, as Blink does for an
++  // Option-click: not a navigation whose response turned out to be a file.
++  bool from_renderer_download = false;
++};
++
++bool IsOptionClickSplit(const OptionClickSignals& signals);
++
++// J19: opens `download`'s link in split view beside its page when it is an
++// Option-click's; true when the link opened, and the download is to be
++// dropped. False when nothing opened: the link downloads, as with the
++// setting off.
++bool SplitOptionClick(const OptionClickDownload& download);
++
++// Hands SplitOptionClick to the download's check (SetOptionClickHandler).
++// Safe to call more than once.
++void RegisterOptionClickSplit();
++
++}  // namespace stedding
++
++#endif  // CHROME_BROWSER_UI_VIEWS_PEEK_OPTION_CLICK_SPLIT_H_
+diff --git a/chrome/browser/ui/views/peek/peek_press.cc b/chrome/browser/ui/views/peek/peek_press.cc
+index 02bb70cfaf25a..ffd0a16ced612 100644
+--- a/chrome/browser/ui/views/peek/peek_press.cc
++++ b/chrome/browser/ui/views/peek/peek_press.cc
+@@ -4,6 +4,11 @@
+ 
+ #include "chrome/browser/ui/views/peek/peek_press.h"
+ 
++#include <utility>
++
++#include "build/build_config.h"
++#include "chrome/browser/ui/stedding/option_click.h"
++#include "chrome/browser/ui/views/peek/option_click_split.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "third_party/blink/public/common/input/web_input_event.h"
+@@ -19,6 +24,30 @@ namespace {
+ // this is not the one a link is being followed for.
+ constexpr base::TimeDelta kPressFreshFor = base::Seconds(1);
+ 
++// splits J19: Blink sends an Option-click's download half a second after the
++// click (kDoubleClickTimeMs); a click older than this is not the one.
++constexpr base::TimeDelta kOptionClickFreshFor = base::Milliseconds(1500);
++
++// J19: Alt itself, the key.
++bool IsAltKey(const blink::WebInputEvent& event) {
++  switch (static_cast<const blink::WebKeyboardEvent&>(event).windows_key_code) {
++    case ui::VKEY_MENU:
++    case ui::VKEY_LMENU:
++    case ui::VKEY_RMENU:
++      return true;
++    default:
++      return false;
++  }
++}
++
++// J19: Alt held, and no other modifier: Option on the Mac.
++bool AltAlone(const blink::WebInputEvent& event) {
++  constexpr int kModifiers =
++      blink::WebInputEvent::kShiftKey | blink::WebInputEvent::kControlKey |
++      blink::WebInputEvent::kAltKey | blink::WebInputEvent::kMetaKey;
++  return (event.GetModifiers() & kModifiers) == blink::WebInputEvent::kAltKey;
++}
++
+ bool IsLeftButton(const blink::WebInputEvent& event) {
+   return static_cast<const blink::WebMouseEvent&>(event).button ==
+          blink::WebPointerProperties::Button::kLeft;
+@@ -49,6 +78,8 @@ bool IsModifierKey(const blink::WebInputEvent& event) {
+ PeekPress::PeekPress(content::WebContents* contents)
+     : content::WebContentsObserver(contents),
+       content::WebContentsUserData<PeekPress>(*contents) {
++  // splits J19: the download an Option-click asks for may open a split.
++  RegisterOptionClickSplit();
+   // The page may hold its frames already: contents made before the tab.
+   contents->ForEachRenderFrameHost(
+       [this](content::RenderFrameHost* host) { Watch(host); });
+@@ -64,6 +95,11 @@ std::optional<base::TimeDelta> PeekPress::LastPressBefore(
+   return up_ - down_;
+ }
+ 
++bool PeekPress::TakeOptionClick(base::TimeTicks now) {
++  const base::TimeTicks at = std::exchange(option_click_, base::TimeTicks());
++  return !at.is_null() && now >= at && now - at <= kOptionClickFreshFor;
++}
++
+ void PeekPress::OnInputEvent(const content::RenderWidgetHost& widget,
+                              const blink::WebInputEvent& event,
+                              input::InputEventSource source) {
+@@ -78,15 +114,60 @@ void PeekPress::OnInputEvent(const content::RenderWidgetHost& widget,
+       if (IsLeftButton(event) && !down_.is_null() && up_.is_null()) {
+         up_ = base::TimeTicks::Now();
+       }
++      // splits J19: an Option-click, one click of the left button; any other
++      // click replaces it. A double click is two, and Blink downloads
++      // nothing for it.
++      if (IsLeftButton(event) && AltAlone(event) &&
++          static_cast<const blink::WebMouseEvent&>(event).click_count == 1) {
++        option_click_ = base::TimeTicks::Now();
++#if BUILDFLAG(IS_WIN)
++        // J19: on Windows the release of this Alt is the click's, not the
++        // menu's key.
++        if (content::WebContents* const page = web_contents()) {
++          OptionClickAltReleaseFor(*page).OnAltClick();
++        }
++#endif
++      } else {
++        option_click_ = base::TimeTicks();
++      }
+       break;
+     case blink::WebInputEvent::Type::kRawKeyDown:
+     case blink::WebInputEvent::Type::kKeyDown:
++      // J19: any key, Alt's own included, for the Alt of an Option-click.
++      if (event.GetType() == blink::WebInputEvent::Type::kRawKeyDown) {
++        if (OptionClickAltRelease* const alt =
++                FindOptionClickAltRelease(web_contents())) {
++          alt->OnKeyDown(IsAltKey(event));
++        }
++      }
+       // peek P18 (BACKLOG S-319): a key after the press -- Enter on a focused
+       // link -- is what follows the link, not the press: a press held to
+       // select text, then an Enter within the second, had peeked.
+       if (!IsModifierKey(event)) {
+         down_ = base::TimeTicks();
+         up_ = base::TimeTicks();
++        // J19: Option-Return on a focused link is an Option-click too; any
++        // other key ends one.
++        const bool option_return =
++            event.GetType() == blink::WebInputEvent::Type::kRawKeyDown &&
++            AltAlone(event) &&
++            static_cast<const blink::WebKeyboardEvent&>(event)
++                    .windows_key_code == ui::VKEY_RETURN;
++        if (option_return) {
++          option_click_ = base::TimeTicks::Now();
++        } else if (event.GetType() ==
++                   blink::WebInputEvent::Type::kRawKeyDown) {
++          option_click_ = base::TimeTicks();
++        }
++      }
++      break;
++    case blink::WebInputEvent::Type::kKeyUp:
++      // J19: the release of the Alt an Option-click was made with.
++      if (IsAltKey(event)) {
++        if (OptionClickAltRelease* const alt =
++                FindOptionClickAltRelease(web_contents())) {
++          alt->OnAltUp(event.TimeStamp());
++        }
+       }
+       break;
+     default:
+diff --git a/chrome/browser/ui/views/peek/peek_press.h b/chrome/browser/ui/views/peek/peek_press.h
+index 084c40259484c..f7c4908a27e2d 100644
+--- a/chrome/browser/ui/views/peek/peek_press.h
++++ b/chrome/browser/ui/views/peek/peek_press.h
+@@ -40,6 +40,13 @@ class PeekPress : public content::WebContentsObserver,
+   // none: a key's Enter, a script, a press long past, a button still down.
+   std::optional<base::TimeDelta> LastPressBefore(base::TimeTicks now) const;
+ 
++  // splits J19 (discussion 125): whether the page's last input was an
++  // Option-click (Alt and nothing else held, one left click, or Return on a
++  // focused link) at most a second and a half before `now`. Blink asks for
++  // the link's download half a second after the click. Asked once: true
++  // forgets it.
++  bool TakeOptionClick(base::TimeTicks now);
++
+   // content::RenderWidgetHost::InputEventObserver:
+   void OnInputEvent(const content::RenderWidgetHost& widget,
+                     const blink::WebInputEvent& event,
+@@ -76,6 +83,8 @@ class PeekPress : public content::WebContentsObserver,
+       widget_observations_{this};
+   base::TimeTicks down_;
+   base::TimeTicks up_;
++  // J19: when the last Option-click was, or null.
++  base::TimeTicks option_click_;
+ 
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+ };
+diff --git a/chrome/browser/ui/views/peek/peek_unittest.cc b/chrome/browser/ui/views/peek/peek_unittest.cc
+index 425bdad404974..ca4927e8e4ac1 100644
+--- a/chrome/browser/ui/views/peek/peek_unittest.cc
++++ b/chrome/browser/ui/views/peek/peek_unittest.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include <memory>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/functional/bind.h"
+@@ -13,6 +14,7 @@
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/peek/option_click_split.h"
+ #include "chrome/browser/ui/views/peek/peek_navigation_throttle.h"
+ #include "chrome/test/base/browser_with_test_window_test.h"
+ #include "components/prefs/pref_service.h"
+@@ -28,6 +30,51 @@
+ namespace stedding {
+ namespace {
+ 
++// splits J19 (discussion 125): the download an Option-click asks for opens
++// the link in split view only with the setting on, a fresh Option-click, a
++// tab of a normal window, an http(s) GET, and a download the page itself
++// asked for.
++TEST(OptionClickSplitTest, Decisions) {
++  OptionClickSignals click;
++  click.setting_on = true;
++  click.fresh_click = true;
++  click.tab_of_normal_strip = true;
++  click.web_url = true;
++  click.get = true;
++  click.from_renderer_download = true;
++  EXPECT_TRUE(IsOptionClickSplit(click));
++
++  OptionClickSignals off = click;
++  off.setting_on = false;
++  OptionClickSignals stale = click;
++  stale.fresh_click = false;
++  OptionClickSignals peek_page = click;
++  peek_page.tab_of_normal_strip = false;
++  OptionClickSignals post = click;
++  post.get = false;
++  OptionClickSignals navigation_became_a_file = click;
++  navigation_became_a_file.from_renderer_download = false;
++  for (const auto& [name, signals] :
++       {std::pair{"the setting off: Chromium's download", off},
++        std::pair{"no Option-click a moment ago", stale},
++        std::pair{"a peek's page, a popup or an app's window", peek_page},
++        std::pair{"a form's POST", post},
++        std::pair{"a navigation that turned out to be a file",
++                  navigation_became_a_file}}) {
++    SCOPED_TRACE(name);
++    EXPECT_FALSE(IsOptionClickSplit(signals));
++  }
++  for (const char* address :
++       {"data:text/plain,hello", "blob:https://example.com/1234",
++        "mailto:someone@example.com", "file:///tmp/a.txt",
++        "javascript:void(0)"}) {
++    SCOPED_TRACE(address);
++    OptionClickSignals other = click;
++    other.web_url = GURL(address).SchemeIsHTTPOrHTTPS();
++    EXPECT_FALSE(IsOptionClickSplit(other));
++  }
++}
++
+ // P1–P5, P10: a pinned tab peeks only for a link click from one http(s) page
+ // to another site, and only while the setting is on.
+ TEST(ShouldPeekTest, Decisions) {
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+index 91a82fa203f10..3799a5b5efd40 100644
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -876,6 +876,16 @@ std::make_unique<SteddingLiveFoldersHandler>(profile));
+       "steddingPeekShiftClickSubLabel",
+       "Any link, from any tab, opens over the window. Off, Shift-click opens "
+       "a new window.");
++  // splits J19, settings T77 (discussion 125).
++  html_source->AddString(
++      "steddingSplitOptionClickLabel",
++      base::StrCat({key("Option", "Alt"),
++                    "-click a link to open it in split view"}));
++  html_source->AddString(
++      "steddingSplitOptionClickSubLabel",
++      base::StrCat({"The link opens beside the page, as Open Link in Split "
++                    "View does. Off, ",
++                    key("Option", "Alt"), "-click downloads it."}));
+   // peek P20, settings T46 (GitHub issue 62).
+   html_source->AddString("steddingPeekStyleLabel", "Show a peek");
+   html_source->AddString(
+diff --git a/chrome/test/stedding/peek_over_page_browsertest.cc b/chrome/test/stedding/peek_over_page_browsertest.cc
+index bc3269538c106..a48c8e54aba02 100644
+--- a/chrome/test/stedding/peek_over_page_browsertest.cc
++++ b/chrome/test/stedding/peek_over_page_browsertest.cc
+@@ -37,6 +37,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/spaces/space_router.h"
+ #include "chrome/browser/ui/stedding/little_window.h"
+ #include "chrome/browser/ui/stedding/peek.h"
+ #include "chrome/browser/ui/stedding/screenshot/screenshot_capture.h"
+@@ -61,9 +62,11 @@
+ #include "components/permissions/test/permission_request_observer.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/sessions/content/session_tab_helper.h"
++#include "components/tabs/public/split_tab_data.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "components/input/native_web_keyboard_event.h"
+ #include "content/public/browser/context_menu_params.h"
++#include "content/public/browser/download_manager.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/render_widget_host_view.h"
+@@ -84,6 +87,7 @@
+ #include "ui/gfx/image/image_skia_rep.h"
+ #include "ui/gfx/skia_util.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkColor.h"
+ #include "third_party/blink/public/common/input/web_input_event.h"
+ #include "ui/base/accelerators/accelerator.h"
+ #include "ui/base/clipboard/clipboard.h"
+@@ -1581,4 +1585,250 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, AShiftClickPeeksFromAnyTab) {
+   }
+ }
+ 
++// splits J19 (discussion 125): with "Option-click a link to open it in split
++// view" on, Option-click (Alt-click) on a link opens it beside the page in a
++// split, half a second after the click, as Open Link in Split View does: a
++// plain link and one that opens a page of its own (target=_blank) alike, and
++// nothing is downloaded. Inside a split the other pane loads the link.
++// Option-Shift-click is a Shift-click and peeks (P27). A private window
++// splits too. Off, Option-click downloads the link, as in Chromium.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, AnOptionClickOpensTheLinkInSplitView) {
++  PrefService* const prefs = browser()->GetProfile()->GetPrefs();
++  ASSERT_FALSE(prefs->GetBoolean(stedding::prefs::kSplitOptionClick))
++      << "the setting is on in a fresh profile";
++  prefs->SetBoolean(stedding::prefs::kSplitOptionClick, true);
++  content::DownloadManager* const downloads =
++      browser()->GetProfile()->GetDownloadManager();
++  const auto download_count = [&]() {
++    content::DownloadManager::DownloadVector items;
++    downloads->GetAllDownloads(&items);
++    return items.size();
++  };
++  // The page at a.test with two links: 'same' to a.test, 'blank' to b.test
++  // in a page of its own.
++  const auto add_links = [&](content::WebContents* page) {
++    ASSERT_TRUE(content::ExecJs(
++        page,
++        base::StringPrintf(
++            "for (const [id, to, target] of [['same', '%s', ''],"
++            "                                ['blank', '%s', '_blank']]) {"
++            "  const a = document.createElement('a');"
++            "  a.id = id; a.href = to; a.textContent = id;"
++            "  if (target) a.target = target;"
++            "  a.style = 'display:block;font-size:40px;padding:20px';"
++            "  document.body.prepend(a);"
++            "}",
++            Url("a.test", "/title2.html").spec().c_str(),
++            Url("b.test", "/title3.html").spec().c_str()),
++        content::EXECUTE_SCRIPT_NO_USER_GESTURE));
++    content::SimulateEndOfPaintHoldingOnPrimaryMainFrame(page);
++    content::WaitForHitTestData(page->GetPrimaryMainFrame());
++  };
++  // A real click with `modifiers`, the user's own, on the link `id`.
++  const auto click = [&](content::WebContents* page, const char* id,
++                         int modifiers) {
++    const std::string box = base::StringPrintf(
++        "document.getElementById('%s').getBoundingClientRect()", id);
++    const int x =
++        content::EvalJs(page, "Math.round(" + box + ".left + 20)")
++            .ExtractInt();
++    const int y = content::EvalJs(page, "Math.round(" + box + ".top + " +
++                                            box + ".height / 2)")
++                      .ExtractInt();
++    content::SimulateMouseClickAt(page, modifiers,
++                                  blink::WebMouseEvent::Button::kLeft,
++                                  gfx::Point(x, y));
++  };
++  // The pane of `source`'s split that is not `source`.
++  const auto other_pane = [&](TabStripModel& strip,
++                              tabs::TabInterface* source)
++      -> tabs::TabInterface* {
++    if (!source->IsSplit()) {
++      return nullptr;
++    }
++    for (tabs::TabInterface* const pane :
++         strip.GetSplitData(*source->GetSplit())->ListTabs()) {
++      if (pane != source) {
++        return pane;
++      }
++    }
++    return nullptr;
++  };
++
++  ASSERT_TRUE(
++      ui_test_utils::NavigateToURL(browser(), Url("a.test", "/title1.html")));
++  ASSERT_NO_FATAL_FAILURE(add_links(contents()));
++  tabs::TabInterface* const source = tab();
++  const int tab_count = tabs().count();
++  click(source->GetContents(), "same", blink::WebInputEvent::kAltKey);
++  ASSERT_TRUE(base::test::RunUntil([&]() { return source->IsSplit(); }))
++      << "Option-click made no split";
++  tabs::TabInterface* const pane = other_pane(tabs(), source);
++  ASSERT_TRUE(pane);
++  ASSERT_TRUE(content::WaitForLoadStop(pane->GetContents()));
++  EXPECT_EQ(Url("a.test", "/title2.html"),
++            pane->GetContents()->GetLastCommittedURL());
++  EXPECT_EQ(Url("a.test", "/title1.html"),
++            source->GetContents()->GetLastCommittedURL())
++      << "the page followed the link";
++  EXPECT_EQ(tab_count + 1, tabs().count());
++  EXPECT_EQ(pane, tab()) << "the new pane is not the active one";
++  EXPECT_EQ(0u, download_count()) << "the link was downloaded too";
++
++  {
++    SCOPED_TRACE("in a split, the other pane loads the link");
++    click(source->GetContents(), "blank", blink::WebInputEvent::kAltKey);
++    EXPECT_TRUE(base::test::RunUntil([&]() {
++      return pane->GetContents()->GetLastCommittedURL() ==
++             Url("b.test", "/title3.html");
++    })) << pane->GetContents()->GetLastCommittedURL();
++    EXPECT_EQ(tab_count + 1, tabs().count()) << "another tab opened";
++    EXPECT_EQ(0u, download_count());
++  }
++
++  {
++    SCOPED_TRACE("Option-Shift-click peeks");
++    ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++        browser(), Url("a.test", "/title1.html"),
++        WindowOpenDisposition::kNewForegroundTab,
++        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++    ASSERT_NO_FATAL_FAILURE(add_links(contents()));
++    tabs::TabInterface* const shifted = tab();
++    click(shifted->GetContents(), "same",
++          blink::WebInputEvent::kAltKey | blink::WebInputEvent::kShiftKey);
++    stedding::PeekOverlay* const peek = WaitForPeek(shifted);
++    ASSERT_TRUE(peek);
++    EXPECT_FALSE(shifted->IsSplit());
++    Press(peek->view()->close_button());
++    ASSERT_TRUE(WaitForNoPeek(shifted));
++  }
++
++  {
++    SCOPED_TRACE("the setting off: Chromium's download");
++    prefs->SetBoolean(stedding::prefs::kSplitOptionClick, false);
++    tabs::TabInterface* const plain = tab();
++    ASSERT_FALSE(plain->IsSplit());
++    const int count = tabs().count();
++    click(plain->GetContents(), "same", blink::WebInputEvent::kAltKey);
++    EXPECT_TRUE(base::test::RunUntil([&]() { return download_count() == 1u; }))
++        << "Option-click downloaded nothing";
++    EXPECT_FALSE(plain->IsSplit());
++    EXPECT_EQ(count, tabs().count());
++    prefs->SetBoolean(stedding::prefs::kSplitOptionClick, true);
++  }
++
++  {
++    SCOPED_TRACE("a private window splits too");
++    BrowserWindowInterface* const incognito = CreateIncognitoBrowser();
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(incognito,
++                                             Url("a.test", "/title1.html")));
++    TabStripModel& strip = *incognito->GetTabStripModel();
++    tabs::TabInterface* const private_tab = strip.GetActiveTab();
++    ASSERT_NO_FATAL_FAILURE(add_links(private_tab->GetContents()));
++    click(private_tab->GetContents(), "same", blink::WebInputEvent::kAltKey);
++    EXPECT_TRUE(
++        base::test::RunUntil([&]() { return private_tab->IsSplit(); }))
++        << "Option-click made no split in a private window";
++  }
++}
++
++// splits J19 (0.7.3's real-input check on Windows): an Option-click made as
++// a person makes it -- Alt pressed, the click, Alt let go, the keys through
++// the page's widget as the keyboard's reach it -- in a window with several
++// Spaces opens the link beside the page in the page's own Space, and
++// downloads nothing, though a route sends the link's site to another Space.
++// The new pane had been filed where the route sends that site, and the split
++// held a tab of each Space.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest,
++                       AnOptionClickWithItsAltKeySplitsInThePagesSpace) {
++  PrefService* const prefs = browser()->GetProfile()->GetPrefs();
++  prefs->SetBoolean(stedding::prefs::kSplitOptionClick, true);
++  content::DownloadManager* const downloads =
++      browser()->GetProfile()->GetDownloadManager();
++  const auto download_count = [&]() {
++    content::DownloadManager::DownloadVector items;
++    downloads->GetAllDownloads(&items);
++    return items.size();
++  };
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  ASSERT_TRUE(model);
++  const spaces::SpaceId home = model->active_id();
++  const spaces::SpaceId work = model->AddSpace("Work", SK_ColorBLUE)->id();
++  model->AddSpace("Play", SK_ColorGREEN);
++  ASSERT_EQ(home, model->active_id());
++
++  ASSERT_TRUE(
++      ui_test_utils::NavigateToURL(browser(), Url("a.test", "/title1.html")));
++  content::WebContents* const page = contents();
++  tabs::TabInterface* const source = tab();
++  ASSERT_EQ(home, model->FindSpaceForTab(source));
++  const GURL link = Url("b.test", "/title2.html");
++  ASSERT_TRUE(content::ExecJs(
++      page,
++      base::StringPrintf(
++          "const a = document.createElement('a');"
++          "a.id = 'go'; a.href = '%s'; a.textContent = 'go';"
++          "a.style = 'display:block;font-size:40px;padding:20px';"
++          "document.body.prepend(a);",
++          link.spec().c_str()),
++      content::EXECUTE_SCRIPT_NO_USER_GESTURE));
++  content::SimulateEndOfPaintHoldingOnPrimaryMainFrame(page);
++  content::WaitForHitTestData(page->GetPrimaryMainFrame());
++  // Added once the page is open, so the page itself stays at home.
++  spaces::Route route;
++  route.match = spaces::Route::Match::kHost;
++  route.pattern = "b.test";
++  route.space = work.ToString();
++  spaces::AddRoute(prefs, route);
++
++  // Alt, down or up, as the keyboard sends it to the page's widget.
++  const auto alt = [&](blink::WebInputEvent::Type type) {
++    input::NativeWebKeyboardEvent event(
++        type,
++        type == blink::WebInputEvent::Type::kKeyUp
++            ? blink::WebInputEvent::kNoModifiers
++            : blink::WebInputEvent::kAltKey,
++        base::TimeTicks::Now());
++    event.windows_key_code = ui::VKEY_MENU;
++    event.dom_key = ui::DomKey::ALT;
++    event.dom_code = static_cast<int>(ui::DomCode::ALT_LEFT);
++    page->GetPrimaryMainFrame()->GetRenderWidgetHost()->ForwardKeyboardEvent(
++        event);
++  };
++  const std::string box =
++      "document.getElementById('go').getBoundingClientRect()";
++  const int x =
++      content::EvalJs(page, "Math.round(" + box + ".left + 20)").ExtractInt();
++  const int y = content::EvalJs(page, "Math.round(" + box + ".top + " + box +
++                                          ".height / 2)")
++                    .ExtractInt();
++  const int count = tabs().count();
++  alt(blink::WebInputEvent::Type::kRawKeyDown);
++  content::SimulateMouseClickAt(page, blink::WebInputEvent::kAltKey,
++                                blink::WebMouseEvent::Button::kLeft,
++                                gfx::Point(x, y));
++  alt(blink::WebInputEvent::Type::kKeyUp);
++
++  ASSERT_TRUE(base::test::RunUntil([&]() { return source->IsSplit(); }))
++      << "Option-click made no split";
++  tabs::TabInterface* pane = nullptr;
++  for (tabs::TabInterface* const each :
++       tabs().GetSplitData(*source->GetSplit())->ListTabs()) {
++    if (each != source) {
++      pane = each;
++    }
++  }
++  ASSERT_TRUE(pane);
++  EXPECT_EQ(home, model->FindSpaceForTab(pane))
++      << "the pane is in the Space the route sends the link's site to";
++  EXPECT_EQ(home, model->active_id()) << "another Space came on screen";
++  EXPECT_EQ(pane, tab()) << "the new pane is not the active one";
++  ASSERT_TRUE(content::WaitForLoadStop(pane->GetContents()));
++  EXPECT_EQ(link, pane->GetContents()->GetLastCommittedURL());
++  EXPECT_EQ(Url("a.test", "/title1.html"), page->GetLastCommittedURL())
++      << "the page followed the link";
++  EXPECT_EQ(count + 1, tabs().count());
++  EXPECT_EQ(0u, download_count()) << "the link was downloaded too";
++}
++
+ }  // namespace
+diff --git a/chrome/test/stedding/settings_spaces_browsertest.cc b/chrome/test/stedding/settings_spaces_browsertest.cc
+index 1a709986eaded..a1e7f71611023 100644
+--- a/chrome/test/stedding/settings_spaces_browsertest.cc
++++ b/chrome/test/stedding/settings_spaces_browsertest.cc
+@@ -455,6 +455,9 @@ IN_PROC_BROWSER_TEST_F(SettingsSpacesTest, ThePageBindsEveryControl) {
+     EXPECT_NE(std::string::npos,
+               keys.find("stedding.extensions.allow_new_in_private"))
+         << keys;
++    // splits J19, settings T77 (discussion 125): Option-click splits.
++    EXPECT_NE(std::string::npos, keys.find("stedding.split.option_click"))
++        << keys;
+     // settings T17, T23, T24: the hints' switches. T25's warning went with
+     // sessions S33 (2026-10-22).
+     for (const char* key :
+@@ -542,7 +545,8 @@ IN_PROC_BROWSER_TEST_F(SettingsSpacesTest, ThePageBindsEveryControl) {
+           "stedding.window.fullscreen_hint", "stedding.pins.mark_drifted",
+           "stedding.window.camera_row_fullscreen", "stedding.tabs.tidy_titles",
+           "stedding.downloads.tidy_names", "stedding.player.pop_out",
+-          "stedding.extensions.allow_new_in_private"}) {
++          "stedding.extensions.allow_new_in_private",
++          "stedding.split.option_click"}) {
+       EXPECT_EQ(false,
+                 content::EvalJs(
+                     page, content::JsReplace("chrome.settingsPrivate.getPref($1)"

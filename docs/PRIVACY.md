@@ -397,6 +397,15 @@ consequences:
   can read and transmit anything those permissions allow. Stedding does not
   audit extensions beyond what Chromium does. Review permissions before
   installing.
+- An extension runs in private windows only when you allow it. Each has
+  Chromium's Allow in Incognito switch at chrome://extensions, off when it is
+  installed. Settings › Stedding › Privacy › "Allow new extensions in private
+  windows", off by default, turns that switch on for each extension you install
+  from then on, from the Web Store, a .crx file or Load Unpacked. There it can
+  see the pages a private window opens. Extensions you already have, updates,
+  extensions installed by policy or by another program, and extensions that
+  say they may not run in private windows keep their own switch
+  (`features/private.md` V11).
 
 ## Defaults at a glance
 
@@ -422,6 +431,7 @@ consequences:
 | Ad and tracker blocking | Off. Nothing fetched | Turn on (lists from easylist.to). Then off or on for any site |
 | New-tab sponsored content | None. The new tab page makes no request | — |
 | Extensions | None installed | The user installs them. Store traffic follows |
+| Extensions in private windows | Not allowed | Each extension's switch at chrome://extensions, or Settings › Stedding › Privacy for the ones installed after it is on |
 
 Settings › Stedding › Privacy holds the rows Stedding changes from Chromium,
 one control each (`features/privacy.md`). A change to a default in this table
@@ -443,7 +453,10 @@ below). No patch has changed these yet:
 
 Translate's language list is never requested: with no API key no page is offered for
 translation, so the browser keeps the list it was built with, whatever Translate's setting
-says (GitHub issue 133).
+says (GitHub issue 133). For the same reason Settings › Languages shows no Translate
+settings: no Google Translate card and no line naming the language pages would be
+translated into. A build with a key, built in or from the `GOOGLE_API_KEY` environment
+variable, shows them (`features/privacy.md` Q19).
 
 ## The update check
 

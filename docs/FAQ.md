@@ -337,7 +337,10 @@ cannot show a page through Safari. The notice hands the page to that browser ins
 Yes. Over the sidebar or its icons, scroll sideways: a two-finger swipe on a
 touchpad, a mouse’s tilting wheel, or Shift with the wheel. On Windows, Ctrl with
 the wheel over the sidebar does it too. Scrolling up and down still scrolls the
-tabs ([SHORTCUTS.md](SHORTCUTS.md)).
+tabs, except over the Space icons, where down is the next Space and up the one
+before. Over the sidebar, the mouse’s back and forward buttons switch Spaces as
+well, and over the page they still go back and forward; Settings → Stedding →
+Spaces turns that off ([SHORTCUTS.md](SHORTCUTS.md)).
 
 **Can I change a keyboard shortcut?**
 Yes. Settings → Stedding → Shortcuts. Press Add on a command’s row and press the
@@ -397,6 +400,15 @@ site (a page that breaks, a referral that is not credited).
 On your own computer: `~/Library/Application Support/Stedding` on macOS, and
 `%LOCALAPPDATA%\Stedding\User Data` on Windows. The project runs no server that
 keeps a copy, so back it up as you would any other files.
+
+**Why doesn't Stedding translate pages?**
+Chromium's Translate works only with a Google API key, and Stedding's builds carry
+none, so no page is offered for translation and the page's menu has no "Translate"
+row. Settings → Languages shows no Translate settings for the same reason, and the
+browser does not ask Google for Translate's list of languages. A translation
+extension works as it does in Chrome. Started with your own Google API key in the
+`GOOGLE_API_KEY` environment variable, Stedding offers Translate and shows its settings
+again.
 
 **Does the hover card keep pictures of my tabs?**
 Only in memory. Hovering a tab that is not on screen shows a picture of its page as

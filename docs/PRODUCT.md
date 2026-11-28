@@ -43,7 +43,9 @@ The sidebar's layout, top to bottom, is in "UI spec" below (`features/sidebar.md
 - **Sidebar** **[1.0]** — a vertical tab strip in place of the horizontal one, on Chromium's
   own vertical tabs (ADR 0010). `⌘S` closes and opens it. Closed, it shrinks to a rail of
   icons or, as a setting, hides completely and slides back over the page from the window's
-  edge (`features/sidebar.md` Y19; `features/settings.md` T37, T38). Chromium's switch to
+  edge (`features/sidebar.md` Y19; `features/settings.md` T37, T38), for the pointer or for a
+  drag of a link, text, a file or a tab. A link, text or a file then drops on a row, or rests
+  on one to show its tab (Y59–Y61; GitHub issue 138). Chromium's switch to
   horizontal tabs stays, and Spaces, pins and folders work there too (`PLAN.md`
   decision 1).
 - **Row height, text size and appearance** **[1.0]**, Stedding's own — three row heights and
@@ -164,8 +166,9 @@ The sidebar's layout, top to bottom, is in "UI spec" below (`features/sidebar.md
 ## 4. Split View
 
 - **Split View** **[1.0]** — two pages side by side in one window, on Chromium's own split
-  view: `⌃⌘N`, Chromium's `⌥⌘N` (which Arc takes while it runs, `S-79`), a tab's menu, or a
-  tab dropped onto the page (`features/splits.md` J10–J15). Stacked panes are drawn (J7).
+  view: `⌃⌘N`, Chromium's `⌥⌘N` (which Arc takes while it runs, `S-79`), a tab's menu, a
+  tab dropped onto the page (`features/splits.md` J10–J15), or, as in Arc, a tab dropped on
+  the middle of another tab's row (J17, J18; GitHub issue 131). Stacked panes are drawn (J7).
   More than two panes is **[post-1.0]**.
 - **A split is a tab** **[1.0]** — one sidebar row, and one unit for pin, sleep, move and
   rename. It survives a restart, and `⌘W` closes the pane on screen

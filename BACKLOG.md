@@ -54,6 +54,7 @@ report (GitHub issue 144, a video on Windows); it is fixed in 0.7.3 if it can be
 | S-570 | Shortcuts on function keys are missing from Settings › Shortcuts on Windows (GitHub issue 140) | `docs/features/shortcuts.md` | A bug. |
 | S-571 | The empty-Space page shows to extensions as a tab (discussion 136) | `docs/features/spaces.md` | The small part of the discussion; the rest (Spaces in the tabs API) is not planned. |
 | S-572 | A new window lists the same unpinned tabs as the others, as Arc's do (GitHub issue 111) | ADR 0035; `docs/features/pins.md` | `PLAN.md` decision 29: option A, for 0.7.4 (the owner, 2026-11-28). One list per Space in every window, each page live in one window, a click in another window moves it there (Arc since August 2023). Before building: Arc's own behaviour with two windows, checked before Arc shuts down on 2026-12-22; what `tabs.remove` on an asleep copy does; drag-out making a Blank Window. About 12 to 18 days. |
+| S-573 | An Alt-click (Option-click) on a link straight after a click on a sidebar row does nothing: no download, and with `stedding.split.option_click` on no split | `docs/features/splits.md` J19 | Found 2026-11-28 by 0.7.3's real-input check on Windows (Alt down, the click, Alt up, as a person does it). The same with the setting off, so it is not from J19; with the page clicked first both work (a download off, a split on). Whether Chrome does the same after a click in its own UI is TBD; the Mac is not tried. |
 
 What 0.6.0's own items still owe is in their rows: S-94, S-478 and S-479.
 

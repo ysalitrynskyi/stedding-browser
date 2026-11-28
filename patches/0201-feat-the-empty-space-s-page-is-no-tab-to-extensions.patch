@@ -1,0 +1,876 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Sat, 28 Nov 2026 11:50:53 -0500
+Subject: feat: the empty Space's page is no tab to extensions
+
+Discussion 136: the page an empty Space shows (chrome://stedding-space,
+tabs R66) reached extensions as an ordinary tab, in tabs.query and in the
+tab events. It is a stand-in the strip needs so the active Space has an
+active tab, and the sidebar and session restore already leave it out. Now
+extensions do too (tabs R68): tabs.query, windows.get and windows.getAll
+with their tabs, and tabs.get leave it out, no tab event names it, and a
+command run while it is on screen names no tab and grants no activeTab.
+While it is on screen its window has no active tab to extensions. Once it
+leaves its page (an address typed on it) it is an ordinary tab, and
+extensions hear onCreated, and onActivated while it is the active tab.
+
+stedding::ExtensionHiddenPage marks the page, beside ExtensionVisiblePage.
+The strip announces a tab inside AddTabAt, before OpenEmptySpace can mark
+it, so a ScopedHideOpening around AddTabAt hides a page that has not
+committed yet and shows the Space page's address. TabsEventRouter does not
+track the page, and tracks it from the moment it is revealed.
+
+Tests: SpacePageExtensionsTest.TheSpacesPageIsNoTabToExtensions,
+.TheSpacesPageBecomesATabOnceItLeaves (stedding_browser_tests).
+
+Why: the owner approved the small part of discussion 136 for 0.7.3 on
+2026-11-28 (PLAN.md decision 29, BACKLOG S-571); the rest of it, Spaces in
+the tabs API, is not planned.
+Removable when: the empty Space's page is no longer a tab of the strip.
+---
+ .../browser/extensions/api/tabs/tabs_api.cc   |   7 +
+ .../extensions/api/tabs/tabs_event_router.cc  |  75 +++++
+ .../extensions/api/tabs/tabs_event_router.h   |   9 +-
+ .../browser_extension_window_controller.cc    |   7 +
+ .../extension_keybinding_registry.cc          |   6 +
+ .../browser/extensions/extension_tab_util.cc  |   5 +
+ chrome/browser/ui/stedding/BUILD.gn           |   9 +-
+ chrome/browser/ui/stedding/empty_space.cc     |   8 +
+ .../ui/stedding/extension_visible_page.cc     |  95 ++++++
+ .../ui/stedding/extension_visible_page.h      |  64 +++++
+ chrome/test/stedding/BUILD.gn                 |   1 +
+ .../space_page_extensions_browsertest.cc      | 271 ++++++++++++++++++
+ 12 files changed, 554 insertions(+), 3 deletions(-)
+ create mode 100644 chrome/test/stedding/space_page_extensions_browsertest.cc
+
+diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
+index 7b2a4a0199edc..9d9dc6875a958 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -706,6 +706,13 @@ base::ListValue TabsQueryFunction::BuildTabList(
+       ::tabs::TabInterface* tab = tab_list->GetTab(i);
+       CHECK(tab);
+ 
++      // Stedding (docs/features/tabs.md R68, discussion 136): the empty
++      // Space's page is no tab to extensions. A window that shows it has no
++      // active tab to them.
++      if (stedding::ExtensionHiddenPage::IsHidden(tab->GetContents())) {
++        continue;
++      }
++
+       // Stedding (docs/features/peek.md P26, GitHub issue 102): the page of a
+       // peek over the active tab's page is the window's active tab while it
+       // shows. A query for the active tab finds it in the pinned tab's
+diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.cc b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+index 95e42aff6cada..22b63570a1543 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+@@ -238,11 +238,14 @@ TabsEventRouter::TabsEventRouter(Profile* profile) : profile_(profile) {
+ 
+   // Stedding (docs/features/peek.md P26): a peek's page over a pinned tab's.
+   stedding::ExtensionVisiblePage::AddObserver(this);
++  // Stedding (docs/features/tabs.md R68): the empty Space's page.
++  stedding::ExtensionHiddenPage::AddObserver(this);
+ 
+   initialized_ = true;
+ }
+ 
+ TabsEventRouter::~TabsEventRouter() {
++  stedding::ExtensionHiddenPage::RemoveObserver(this);
+   stedding::ExtensionVisiblePage::RemoveObserver(this);
+   performance_manager::PageLiveStateDecorator::RemoveAllPageObserver(this);
+ }
+@@ -333,6 +336,12 @@ void TabsEventRouter::DispatchTabUpdatedEvent(
+     std::set<std::string> changed_property_names) {
+   CHECK(!changed_property_names.empty(), base::NotFatalUntil::M161);
+   CHECK(contents, base::NotFatalUntil::M161);
++  // Stedding (docs/features/tabs.md R68): the empty Space's page is no tab to
++  // extensions. Some updates come from every page, a tab's or not
++  // (OnIsAutoDiscardableChanged).
++  if (stedding::ExtensionHiddenPage::IsHidden(contents)) {
++    return;
++  }
+ 
+   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+ 
+@@ -350,6 +359,10 @@ void TabsEventRouter::DispatchTabUpdatedEvent(
+ 
+ void TabsEventRouter::DispatchTabCreatedEvent(content::WebContents* contents,
+                                               bool active) {
++  // Stedding (docs/features/tabs.md R68): the empty Space's page.
++  if (stedding::ExtensionHiddenPage::IsHidden(contents)) {
++    return;
++  }
+   Profile* const profile =
+       Profile::FromBrowserContext(contents->GetBrowserContext());
+   auto event = std::make_unique<Event>(events::TABS_ON_CREATED,
+@@ -455,6 +468,13 @@ void TabsEventRouter::OnTabAdded(TabListInterface& tab_list,
+ 
+   // Check if we've ever seen this tab.
+   TabEntry* tab_entry = GetTabEntry(*contents);
++  // Stedding (docs/features/tabs.md R68, discussion 136): the empty Space's
++  // page is not tracked, and no event announces it, until it leaves that page
++  // (OnPageRevealed). The strip inserts it before its opener marks it; the
++  // opener's scope hides it already (ExtensionHiddenPage::ScopedHideOpening).
++  if (!tab_entry && stedding::ExtensionHiddenPage::IsHidden(contents)) {
++    return;
++  }
+   // Stedding (docs/features/peek.md P26): a peek's page kept as a tab (Open
+   // as Tab) was a tab to extensions already: it is attached here, and its
+   // entry now follows the tab's pin and group as well.
+@@ -518,6 +538,11 @@ void TabsEventRouter::OnActiveTabChanged(TabListInterface& tab_list,
+ void TabsEventRouter::DispatchTabActivatedEvents(
+     content::WebContents& contents) {
+   content::WebContents* const tab_contents = &contents;
++  // Stedding (docs/features/tabs.md R68): while the empty Space's page is on
++  // screen, its window has no active tab to extensions.
++  if (stedding::ExtensionHiddenPage::IsHidden(tab_contents)) {
++    return;
++  }
+ 
+   auto args = base::MakeRefCounted<EventArgs>();
+   int tab_id = ExtensionTabUtil::GetTabId(tab_contents);
+@@ -574,6 +599,23 @@ void TabsEventRouter::OnPageClosedOver(content::WebContents& page,
+   }
+ }
+ 
++void TabsEventRouter::OnPageRevealed(content::WebContents& page) {
++  TabListInterface* tab_list = nullptr;
++  int index = api::tabs::TAB_INDEX_NONE;
++  if (GetTabEntry(page) ||
++      !ExtensionTabUtil::GetTabListInterface(page, &tab_list, &index) ||
++      !tab_list || !tab_list_observations_.IsObservingSource(tab_list)) {
++    return;
++  }
++  tabs::TabInterface* const tab = tab_list->GetTab(index);
++  const bool active = tab && tab->IsActivated();
++  RegisterForTabNotifications(page, index);
++  DispatchTabCreatedEvent(&page, active);
++  if (active) {
++    DispatchTabActivatedEvents(page);
++  }
++}
++
+ void TabsEventRouter::OnTabRemoved(TabListInterface& tab_list,
+                                    tabs::TabInterface* tab,
+                                    TabRemovedReason removed_reason) {
+@@ -586,6 +628,12 @@ void TabsEventRouter::OnTabRemoved(TabListInterface& tab_list,
+   const TabEntry* removed_entry = GetTabEntry(*web_contents);
+   UpdateTabIndices(tab_list,
+                    removed_entry ? removed_entry->last_known_index() : 0);
++  // Stedding (docs/features/tabs.md R68): the empty Space's page was never
++  // announced, so its close or move to another window is not either.
++  if (!removed_entry &&
++      stedding::ExtensionHiddenPage::IsHidden(web_contents)) {
++    return;
++  }
+ 
+   if (TabRemoveReasonUtils::WillDeleteTab(removed_reason)) {
+     DispatchTabRemovedEvent(*web_contents, tab_list.IsClosingAllTabs());
+@@ -612,6 +660,11 @@ void TabsEventRouter::OnTabMoved(TabListInterface& tab_list,
+   // Moving a tab shifts every tab between its old and new positions; the
+   // tabs before both keep their indices.
+   UpdateTabIndices(tab_list, std::min(from_index, to_index));
++  // Stedding (docs/features/tabs.md R68): the empty Space's page.
++  if (!GetTabEntry(*web_contents) &&
++      stedding::ExtensionHiddenPage::IsHidden(web_contents)) {
++    return;
++  }
+ 
+   auto args = base::MakeRefCounted<EventArgs>();
+   args->data.Append(ExtensionTabUtil::GetTabId(web_contents));
+@@ -646,6 +699,10 @@ void TabsEventRouter::OnHighlightedTabsChanged(
+   for (tabs::TabInterface* tab : highlighted_tabs) {
+     content::WebContents* web_contents = tab->GetContents();
+     CHECK(web_contents);
++    // Stedding (docs/features/tabs.md R68): the empty Space's page.
++    if (stedding::ExtensionHiddenPage::IsHidden(web_contents)) {
++      continue;
++    }
+ 
+     // All the tabs should be in the same window, so just grab the window ID and
+     // browser context from the first.
+@@ -658,6 +715,11 @@ void TabsEventRouter::OnHighlightedTabsChanged(
+     int tab_id = ExtensionTabUtil::GetTabId(web_contents);
+     highlight_info.tab_ids.push_back(tab_id);
+   }
++  // Stedding (docs/features/tabs.md R68): only the empty Space's page was
++  // highlighted.
++  if (highlight_info.tab_ids.empty()) {
++    return;
++  }
+   CHECK(profile);
+ 
+   auto args = base::MakeRefCounted<EventArgs>(
+@@ -676,6 +738,19 @@ void TabsEventRouter::OnWebContentsReplaced(
+     tabs::TabInterface* tab,
+     content::WebContents* old_contents,
+     content::WebContents* new_contents) {
++  // Stedding (docs/features/tabs.md R68): the empty Space's page was never
++  // announced. Its new page is announced as a new tab, unless it is hidden
++  // too.
++  if (!GetTabEntry(*old_contents) &&
++      stedding::ExtensionHiddenPage::IsHidden(old_contents)) {
++    if (!GetTabEntry(*new_contents) &&
++        !stedding::ExtensionHiddenPage::IsHidden(new_contents)) {
++      RegisterForTabNotifications(*new_contents,
++                                  tab_list.GetIndexOfTab(tab->GetHandle()));
++      DispatchTabCreatedEvent(new_contents, tab->IsActivated());
++    }
++    return;
++  }
+   // Notify listeners that the next tabs closing or being added are due to
+   // WebContents being swapped.
+   const int new_tab_id = ExtensionTabUtil::GetTabId(new_contents);
+diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.h b/chrome/browser/extensions/api/tabs/tabs_event_router.h
+index a34fd5a6cb1fb..c235ac28e3d8f 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.h
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.h
+@@ -61,7 +61,8 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
+                         public performance_manager::PageLiveStateObserver,
+                         public TabListInterfaceObserver,
+                         public zoom::ZoomObserver,
+-                        public stedding::ExtensionVisiblePage::Observer {
++                        public stedding::ExtensionVisiblePage::Observer,
++                        public stedding::ExtensionHiddenPage::Observer {
+  public:
+   explicit TabsEventRouter(Profile* profile);
+   TabsEventRouter(const TabsEventRouter&) = delete;
+@@ -211,6 +212,12 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
+   void OnPageClosedOver(content::WebContents& page,
+                         content::WebContents* tab_page) override;
+ 
++  // stedding::ExtensionHiddenPage::Observer (docs/features/tabs.md R68,
++  // discussion 136): the empty Space's page is no tab to extensions, and no
++  // event names it. Once it leaves that page it is an ordinary tab: tracked
++  // from then, with `onCreated`, and `onActivated` if it is the active tab.
++  void OnPageRevealed(content::WebContents& page) override;
++
+   // The DispatchEvent methods forward events to the `profile`'s event router.
+   // The TabsEventRouterPlatformDelegate listens to events for all profiles,
+   // so we avoid duplication by dropping events destined for other profiles.
+diff --git a/chrome/browser/extensions/browser_extension_window_controller.cc b/chrome/browser/extensions/browser_extension_window_controller.cc
+index 497220fc726c4..8368fe423c4a1 100644
+--- a/chrome/browser/extensions/browser_extension_window_controller.cc
++++ b/chrome/browser/extensions/browser_extension_window_controller.cc
+@@ -18,6 +18,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
++#include "chrome/browser/ui/stedding/extension_visible_page.h"
+ #include "chrome/common/extensions/api/tabs.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "components/sessions/core/session_id.h"
+@@ -281,6 +282,12 @@ base::ListValue BrowserExtensionWindowController::CreateTabList(
+     CHECK(web_contents);
+ #endif
+ 
++    // Stedding (docs/features/tabs.md R68, discussion 136): the empty Space's
++    // page is no tab to extensions; `windows.get` with its tabs leaves it out.
++    if (stedding::ExtensionHiddenPage::IsHidden(web_contents)) {
++      continue;
++    }
++
+     const ExtensionTabUtil::ScrubTabBehavior scrub_tab_behavior =
+         ExtensionTabUtil::GetScrubTabBehavior(extension, context, web_contents);
+     tab_list.Append(
+diff --git a/chrome/browser/extensions/extension_keybinding_registry.cc b/chrome/browser/extensions/extension_keybinding_registry.cc
+index e47f414afcabc..36ae1b49306e8 100644
+--- a/chrome/browser/extensions/extension_keybinding_registry.cc
++++ b/chrome/browser/extensions/extension_keybinding_registry.cc
+@@ -254,6 +254,12 @@ void ExtensionKeybindingRegistry::CommandExecuted(
+             stedding::ExtensionVisiblePage::PageShownOver(web_contents)) {
+       web_contents = peek;
+     }
++    // Stedding (docs/features/tabs.md R68, discussion 136): the empty Space's
++    // page is no tab to extensions. The command names no tab and grants no
++    // activeTab.
++    if (stedding::ExtensionHiddenPage::IsHidden(web_contents)) {
++      web_contents = nullptr;
++    }
+     // Grant before sending the event so that the permission is granted before
+     // the extension acts on the command. NOTE: The Global Commands handler does
+     // not set the TabListInterface as it deals only with named commands (not
+diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
+index 0bc86d3dd5cba..6ce2a032fade0 100644
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -657,6 +657,11 @@ bool ExtensionTabUtil::GetTabById(int tab_id,
+     }
+     for (int i = 0; i < window->GetTabCount(); ++i) {
+       WebContents* target_contents = window->GetWebContentsAt(i);
++      // Stedding (docs/features/tabs.md R68, discussion 136): the empty
++      // Space's page is no tab to extensions, so no id finds it.
++      if (stedding::ExtensionHiddenPage::IsHidden(target_contents)) {
++        continue;
++      }
+       if (sessions::SessionTabHelper::IdForTab(target_contents).id() ==
+           tab_id) {
+         if (out_window) {
+diff --git a/chrome/browser/ui/stedding/BUILD.gn b/chrome/browser/ui/stedding/BUILD.gn
+index 69212dcba6ad4..3b9355df2735a 100644
+--- a/chrome/browser/ui/stedding/BUILD.gn
++++ b/chrome/browser/ui/stedding/BUILD.gn
+@@ -180,6 +180,8 @@ source_set("empty_space") {
+   public = [ "empty_space.h" ]
+   sources = [ "empty_space.cc" ]
+   deps = [
++    # tabs R68 (discussion 136): the Space's page is no tab to extensions.
++    ":extension_visible_page",
+     "//base",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/tabs:tab_strip",
+@@ -569,14 +571,17 @@ source_set("extension_keyword") {
+ }
+ 
+ # docs/features/peek.md P24 (BACKLOG S-469): a page extensions reach by its
+-# tab id though no tab strip holds it. Its own target, with nothing above
+-# content, so //chrome/browser/extensions can depend on it.
++# tab id though no tab strip holds it; tabs R68 (discussion 136): a tab of a
++# strip they do not see, the empty Space's page. Its own target, with nothing
++# above content, so //chrome/browser/extensions can depend on it.
+ source_set("extension_visible_page") {
+   public = [ "extension_visible_page.h" ]
+   sources = [ "extension_visible_page.cc" ]
+   public_deps = [
+     "//base",
+     "//content/public/browser",
++    # tabs R68: the address a page being opened is hidden by.
++    "//url",
+   ]
+ }
+ 
+diff --git a/chrome/browser/ui/stedding/empty_space.cc b/chrome/browser/ui/stedding/empty_space.cc
+index 9077a789bd9f9..41335daf3810d 100644
+--- a/chrome/browser/ui/stedding/empty_space.cc
++++ b/chrome/browser/ui/stedding/empty_space.cc
+@@ -8,6 +8,7 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/stedding/extension_visible_page.h"
+ #include "chrome/browser/ui/tabs/tab_change_type.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -92,6 +93,8 @@ class EmptySpaceStandIn
+         tabs::TabInterface::MaybeGetFromContents(contents);
+     will_deactivate_ = {};
+     contents->RemoveUserData(UserDataKey());  // Deletes this.
++    // tabs R68: and a tab to extensions, which hear of it now.
++    ExtensionHiddenPage::Reveal(*contents);
+     if (!tab) {
+       return;
+     }
+@@ -131,6 +134,10 @@ void OpenEmptySpace(TabStripModel* tabs) {
+   if (!tabs || !tabs->delegate()) {
+     return;
+   }
++  // tabs R68 (discussion 136): the page is no tab to extensions. The strip
++  // announces the tab inside AddTabAt, before it can be marked, so the page
++  // being opened is hidden from the start.
++  ExtensionHiddenPage::ScopedHideOpening hide_opening{GURL(kEmptySpaceURL)};
+   // Through the strip's delegate, as the New Tab it replaces was opened:
+   // filed under the active Space on insertion (spaces B1) and shown.
+   tabs->delegate()->AddTabAt(GURL(kEmptySpaceURL), -1, /*foreground=*/true);
+@@ -140,6 +147,7 @@ void OpenEmptySpace(TabStripModel* tabs) {
+       IsEmptySpaceStandIn(contents)) {
+     return;
+   }
++  ExtensionHiddenPage::Hide(*contents);
+   EmptySpaceStandIn::CreateForWebContents(contents);
+   EmptySpaceStandIn::FromWebContents(contents)->Watch(tab);
+   // The sidebar lists the tab until it hears it changed; it reads the mark
+diff --git a/chrome/browser/ui/stedding/extension_visible_page.cc b/chrome/browser/ui/stedding/extension_visible_page.cc
+index 65a5848ea98ec..ce591593b40f2 100644
+--- a/chrome/browser/ui/stedding/extension_visible_page.cc
++++ b/chrome/browser/ui/stedding/extension_visible_page.cc
+@@ -4,8 +4,12 @@
+ 
+ #include "chrome/browser/ui/stedding/extension_visible_page.h"
+ 
++#include <algorithm>
++#include <vector>
++
+ #include "base/no_destructor.h"
+ #include "base/observer_list.h"
++#include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/web_contents.h"
+ 
+ namespace stedding {
+@@ -38,6 +42,19 @@ class ShownOver : public content::WebContentsUserData<ShownOver> {
+ 
+ WEB_CONTENTS_USER_DATA_KEY_IMPL(ShownOver);
+ 
++// tabs R68: the observers of ExtensionHiddenPage, and the innermost
++// ScopedHideOpening alive.
++base::ObserverList<ExtensionHiddenPage::Observer>& HiddenPageObservers() {
++  static base::NoDestructor<base::ObserverList<ExtensionHiddenPage::Observer>>
++      observers;
++  return *observers;
++}
++
++ExtensionHiddenPage::ScopedHideOpening*& OpeningScope() {
++  static ExtensionHiddenPage::ScopedHideOpening* scope = nullptr;
++  return scope;
++}
++
+ }  // namespace
+ 
+ ExtensionVisiblePage::ExtensionVisiblePage(content::WebContents* contents)
+@@ -109,4 +126,82 @@ content::WebContents* ExtensionVisiblePage::PageShownOver(
+ 
+ WEB_CONTENTS_USER_DATA_KEY_IMPL(ExtensionVisiblePage);
+ 
++ExtensionHiddenPage::ScopedHideOpening::ScopedHideOpening(const GURL& url)
++    : url_(url), previous_(OpeningScope()) {
++  OpeningScope() = this;
++}
++
++ExtensionHiddenPage::ScopedHideOpening::~ScopedHideOpening() {
++  OpeningScope() = previous_;
++  // tabs R68: a page this hid and its opener did not mark is no stand-in;
++  // extensions hear of it now, as of a page revealed, so it is a tab they
++  // know when it changes or closes.
++  for (const base::WeakPtr<content::WebContents>& page : hidden_) {
++    if (page && !ExtensionHiddenPage::IsHidden(page.get())) {
++      for (Observer& observer : HiddenPageObservers()) {
++        observer.OnPageRevealed(*page);
++      }
++    }
++  }
++}
++
++ExtensionHiddenPage::ExtensionHiddenPage(content::WebContents* contents)
++    : content::WebContentsUserData<ExtensionHiddenPage>(*contents) {}
++
++ExtensionHiddenPage::~ExtensionHiddenPage() = default;
++
++// static
++void ExtensionHiddenPage::AddObserver(Observer* observer) {
++  HiddenPageObservers().AddObserver(observer);
++}
++
++// static
++void ExtensionHiddenPage::RemoveObserver(Observer* observer) {
++  HiddenPageObservers().RemoveObserver(observer);
++}
++
++// static
++void ExtensionHiddenPage::Hide(content::WebContents& page) {
++  ExtensionHiddenPage::CreateForWebContents(&page);
++}
++
++// static
++void ExtensionHiddenPage::Reveal(content::WebContents& page) {
++  if (!ExtensionHiddenPage::FromWebContents(&page)) {
++    return;
++  }
++  page.RemoveUserData(UserDataKey());
++  for (Observer& observer : HiddenPageObservers()) {
++    observer.OnPageRevealed(page);
++  }
++}
++
++// static
++bool ExtensionHiddenPage::IsHidden(content::WebContents* page) {
++  if (!page) {
++    return false;
++  }
++  if (ExtensionHiddenPage::FromWebContents(page)) {
++    return true;
++  }
++  // The strip announces the tab inside its opener's call, before Hide().
++  for (ScopedHideOpening* scope = OpeningScope(); scope;
++       scope = scope->previous_) {
++    if (page->GetController().IsInitialNavigation() &&
++        page->GetVisibleURL() == scope->url_) {
++      if (std::ranges::none_of(
++              scope->hidden_,
++              [page](const base::WeakPtr<content::WebContents>& hidden) {
++                return hidden.get() == page;
++              })) {
++        scope->hidden_.push_back(page->GetWeakPtr());
++      }
++      return true;
++    }
++  }
++  return false;
++}
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(ExtensionHiddenPage);
++
+ }  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/extension_visible_page.h b/chrome/browser/ui/stedding/extension_visible_page.h
+index 9c7ea5d0735c8..e779799ab7bb0 100644
+--- a/chrome/browser/ui/stedding/extension_visible_page.h
++++ b/chrome/browser/ui/stedding/extension_visible_page.h
+@@ -5,9 +5,13 @@
+ #ifndef CHROME_BROWSER_UI_STEDDING_EXTENSION_VISIBLE_PAGE_H_
+ #define CHROME_BROWSER_UI_STEDDING_EXTENSION_VISIBLE_PAGE_H_
+ 
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/observer_list_types.h"
+ #include "content/public/browser/web_contents_user_data.h"
++#include "url/gurl.h"
+ 
+ namespace stedding {
+ 
+@@ -68,6 +72,66 @@ class ExtensionVisiblePage
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+ };
+ 
++// docs/features/tabs.md R68 (discussion 136): a page in a tab strip that is no
++// tab to extensions: the empty Space's page (tabs R66), a stand-in the strip
++// needs so the active Space has an active tab. `tabs.query`, `windows.get`
++// with its tabs and `tabs.get` leave it out, no tab event names it, and a
++// command run while it is on screen names no tab. Once it leaves its page it
++// is an ordinary tab, and extensions hear of it then (`onCreated`, and
++// `onActivated` if it is the active tab).
++class ExtensionHiddenPage
++    : public content::WebContentsUserData<ExtensionHiddenPage> {
++ public:
++  class Observer : public base::CheckedObserver {
++   public:
++    // `page`, a tab of its strip, was hidden and is a tab to extensions now.
++    virtual void OnPageRevealed(content::WebContents& page) = 0;
++  };
++
++  // While it lives, a page that has not committed its first navigation and
++  // shows `url` is hidden: the strip announces a tab as it inserts it, before
++  // its opener can call Hide(). A page it hid that the opener did not Hide()
++  // by the time it goes is a tab to extensions after all, and the observers
++  // hear of it then, as of a page revealed: one the strip put where the
++  // opener did not find it was otherwise left unknown to them for good.
++  class ScopedHideOpening {
++   public:
++    explicit ScopedHideOpening(const GURL& url);
++    ScopedHideOpening(const ScopedHideOpening&) = delete;
++    ScopedHideOpening& operator=(const ScopedHideOpening&) = delete;
++    ~ScopedHideOpening();
++
++   private:
++    friend class ExtensionHiddenPage;
++
++    const GURL url_;
++    raw_ptr<ScopedHideOpening> previous_;
++    // The pages it answered hidden.
++    std::vector<base::WeakPtr<content::WebContents>> hidden_;
++  };
++
++  ExtensionHiddenPage(const ExtensionHiddenPage&) = delete;
++  ExtensionHiddenPage& operator=(const ExtensionHiddenPage&) = delete;
++  ~ExtensionHiddenPage() override;
++
++  static void AddObserver(Observer* observer);
++  static void RemoveObserver(Observer* observer);
++
++  // Hides `page` from extensions until Reveal().
++  static void Hide(content::WebContents& page);
++  // Unhides `page` and tells the observers, if it was hidden.
++  static void Reveal(content::WebContents& page);
++  // Whether `page` is hidden: marked by Hide(), or being opened under a
++  // ScopedHideOpening. False for null.
++  static bool IsHidden(content::WebContents* page);
++
++ private:
++  explicit ExtensionHiddenPage(content::WebContents* contents);
++
++  friend WebContentsUserData;
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
+ }  // namespace stedding
+ 
+ #endif  // CHROME_BROWSER_UI_STEDDING_EXTENSION_VISIBLE_PAGE_H_
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index caad2b79188bc..9c75cb7f10dc0 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -151,6 +151,7 @@ test("stedding_browser_tests") {
+     "shared_session_browsertest.cc",
+     "space_jar_browsertest.cc",
+     "space_jar_restart_browsertest.cc",
++    "space_page_extensions_browsertest.cc",
+     "space_payments_browsertest.cc",
+     "space_switch_browsertest.cc",
+     "space_wheel_browsertest.cc",
+diff --git a/chrome/test/stedding/space_page_extensions_browsertest.cc b/chrome/test/stedding/space_page_extensions_browsertest.cc
+new file mode 100644
+index 0000000000000..65e8b9f5665b0
+--- /dev/null
++++ b/chrome/test/stedding/space_page_extensions_browsertest.cc
+@@ -0,0 +1,271 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// docs/features/tabs.md R68 (discussion 136): the empty Space's page (R66) is
++// no tab to extensions. `tabs.query`, `windows.getAll` with its tabs and
++// `tabs.get` leave it out, and no tab event names it. Once it leaves that page
++// it is an ordinary tab, and extensions hear of it then: `onCreated`, and
++// `onActivated` while it is the active tab.
++
++#include <initializer_list>
++#include <string>
++#include <vector>
++
++#include "base/memory/scoped_refptr.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#include "base/strings/stringprintf.h"
++#include "base/test/run_until.h"
++#include "base/values.h"
++#include "chrome/browser/extensions/chrome_test_extension_loader.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/spaces/space.h"
++#include "chrome/browser/ui/spaces/space_id.h"
++#include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/stedding/empty_space.h"
++#include "chrome/browser/ui/stedding/extension_visible_page.h"
++#include "chrome/browser/ui/tabs/tab_enums.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
++#include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/sessions/content/session_tab_helper.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "content/public/test/test_utils.h"
++#include "extensions/browser/background_script_executor.h"
++#include "extensions/common/extension.h"
++#include "extensions/test/test_extension_dir.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/window_open_disposition.h"
++#include "url/gurl.h"
++
++namespace {
++
++class SpacePageExtensionsTest
++    : public VerticalTabsBrowserTestMixin<InProcessBrowserTest> {
++ protected:
++  Profile* profile() { return browser()->GetProfile(); }
++  TabStripModel& strip() { return *browser()->GetTabStripModel(); }
++
++  static int IdOf(content::WebContents* contents) {
++    return sessions::SessionTabHelper::IdForTab(contents).id();
++  }
++
++  // An extension with the tabs permission whose background keeps every tab
++  // event it hears, as "<event>:<tab id>", in `self.events`.
++  void LoadListener() {
++    dir_.WriteManifest(R"({
++        "name": "Hears every tab",
++        "version": "1",
++        "manifest_version": 3,
++        "background": {"service_worker": "background.js"},
++        "permissions": ["tabs"]
++    })");
++    dir_.WriteFile(FILE_PATH_LITERAL("background.js"), R"(
++        self.events = [];
++        const log = (name, id) => self.events.push(name + ':' + id);
++        chrome.tabs.onCreated.addListener(tab => log('onCreated', tab.id));
++        chrome.tabs.onActivated.addListener(
++            info => log('onActivated', info.tabId));
++        chrome.tabs.onUpdated.addListener(id => log('onUpdated', id));
++        chrome.tabs.onRemoved.addListener(id => log('onRemoved', id));
++        chrome.tabs.onMoved.addListener(id => log('onMoved', id));
++        chrome.tabs.onHighlighted.addListener(
++            info => info.tabIds.forEach(id => log('onHighlighted', id)));
++    )");
++    extensions::ChromeTestExtensionLoader loader(profile());
++    extension_ = loader.LoadExtension(dir_.UnpackedPath());
++    ASSERT_TRUE(extension_);
++  }
++
++  // What `script`, a promise in the extension's background, resolves to.
++  std::string Run(const std::string& script) {
++    base::Value said = extensions::BackgroundScriptExecutor::ExecuteScript(
++        profile(), extension_->id(),
++        script + ".then(said => chrome.test.sendScriptResult(said));",
++        extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
++    return said.is_string() ? said.GetString() : std::string("not a string");
++  }
++
++  std::vector<std::string> Events() {
++    return base::SplitString(Run("Promise.resolve(self.events.join(' '))"),
++                             " ", base::TRIM_WHITESPACE,
++                             base::SPLIT_WANT_NONEMPTY);
++  }
++
++  bool Heard(const std::string& event) {
++    for (const std::string& heard : Events()) {
++      if (heard == event) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  // The ids every tab of every window has, as `windows.getAll` with its tabs
++  // and `tabs.query` give them.
++  std::string WindowTabIds() {
++    return Run(
++        "chrome.windows.getAll({populate: true}).then(windows => windows"
++        ".flatMap(window => window.tabs).map(tab => tab.id).join(' '))");
++  }
++  std::string QueriedTabIds(const std::string& query) {
++    return Run("chrome.tabs.query(" + query +
++               ").then(tabs => tabs.map(tab => tab.id).join(' '))");
++  }
++
++  // Switches to a new Space with no tab: its page opens, the stand-in.
++  content::WebContents* OpenAnEmptySpace() {
++    spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++    EXPECT_TRUE(model);
++    if (!model) {
++      return nullptr;
++    }
++    const spaces::SpaceId work = model->AddSpace("Work", SK_ColorBLUE)->id();
++    EXPECT_TRUE(model->SetActiveSpace(work));
++    tabs::TabInterface* const page = strip().GetActiveTab();
++    EXPECT_TRUE(stedding::IsEmptySpaceStandIn(page)) << "a New Tab opened";
++    if (!page || !stedding::IsEmptySpaceStandIn(page)) {
++      return nullptr;
++    }
++    EXPECT_TRUE(content::WaitForLoadStop(page->GetContents()));
++    return page->GetContents();
++  }
++
++  extensions::TestExtensionDir dir_;
++  scoped_refptr<const extensions::Extension> extension_;
++};
++
++// R68: while the Space's page is on screen, no list and no id finds it, the
++// window has no active tab to extensions, and none of the tab events of its
++// opening, loading, going and closing names it.
++IN_PROC_BROWSER_TEST_F(SpacePageExtensionsTest,
++                       TheSpacesPageIsNoTabToExtensions) {
++  ASSERT_NO_FATAL_FAILURE(LoadListener());
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  ASSERT_TRUE(model);
++  const spaces::SpaceId home = model->active_id();
++  const int home_tab = IdOf(strip().GetActiveWebContents());
++  Run("Promise.resolve(self.events = []).then(() => '')");
++
++  content::WebContents* const page = OpenAnEmptySpace();
++  ASSERT_TRUE(page);
++  const std::string id = base::NumberToString(IdOf(page));
++
++  for (const std::string& ids :
++       std::initializer_list<std::string>{
++           WindowTabIds(), QueriedTabIds("{}"),
++           QueriedTabIds("{windowType: 'normal'}")}) {
++    SCOPED_TRACE(ids);
++    EXPECT_NE(std::string::npos,
++              (" " + ids + " ").find(" " + base::NumberToString(home_tab) +
++                                     " "))
++        << "the other Space's tab is not listed";
++    EXPECT_EQ(std::string::npos, (" " + ids + " ").find(" " + id + " "))
++        << "the Space's page is listed";
++  }
++  EXPECT_EQ("", QueriedTabIds("{active: true}"))
++      << "the Space's page is a window's active tab";
++  EXPECT_EQ("rejected", Run(base::StringPrintf(
++                            "chrome.tabs.get(%s).then(() => 'found', "
++                            "() => 'rejected')",
++                            id.c_str())))
++      << "the Space's page is found by its id";
++
++  content::WebContentsDestroyedWatcher closed(page);
++  ASSERT_TRUE(model->SetActiveSpace(home));
++  closed.Wait();
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return Heard("onActivated:" + base::NumberToString(home_tab));
++  })) << "the tab shown again is not announced";
++  // A tab opened after the page closed, so every event about the page would
++  // have been heard before this one's.
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), GURL("about:blank"), WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  const std::string last =
++      base::NumberToString(IdOf(strip().GetActiveWebContents()));
++  ASSERT_TRUE(
++      base::test::RunUntil([&]() { return Heard("onCreated:" + last); }))
++      << "the new tab is not announced";
++  for (const std::string& heard : Events()) {
++    EXPECT_FALSE(heard.ends_with(":" + id)) << heard;
++  }
++}
++
++// R68: an address typed while the Space's page is on screen makes it an
++// ordinary tab (R66), and extensions hear of a new, active tab.
++IN_PROC_BROWSER_TEST_F(SpacePageExtensionsTest,
++                       TheSpacesPageBecomesATabOnceItLeaves) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  ASSERT_NO_FATAL_FAILURE(LoadListener());
++  content::WebContents* const page = OpenAnEmptySpace();
++  ASSERT_TRUE(page);
++  const std::string id = base::NumberToString(IdOf(page));
++  ASSERT_EQ(std::string::npos,
++            (" " + QueriedTabIds("{}") + " ").find(" " + id + " "))
++      << "the premise: the Space's page is not listed";
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/title1.html")));
++  ASSERT_EQ(page, strip().GetActiveWebContents());
++  EXPECT_FALSE(stedding::IsEmptySpaceStandIn(page));
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return Heard("onCreated:" + id) && Heard("onActivated:" + id);
++  })) << "the new tab is not announced";
++  EXPECT_NE(std::string::npos,
++            (" " + QueriedTabIds("{}") + " ").find(" " + id + " "))
++      << "the tab is not listed";
++  EXPECT_EQ(id, QueriedTabIds("{active: true}"));
++}
++
++// R68: a page opened under the Space page's scope that its opener does not
++// mark -- the strip put it where the opener did not find it -- is an ordinary
++// tab to extensions: they hear onCreated once the scope ends, list it, and
++// hear onRemoved when it closes. It had been left unknown to them, and its
++// close announced a tab they never heard of, and checked for its entry.
++IN_PROC_BROWSER_TEST_F(SpacePageExtensionsTest,
++                       AnUnmarkedOpeningIsATabToExtensions) {
++  ASSERT_NO_FATAL_FAILURE(LoadListener());
++  Run("Promise.resolve(self.events = []).then(() => '')");
++  const int count = strip().count();
++  {
++    stedding::ExtensionHiddenPage::ScopedHideOpening hide_opening{
++        GURL(stedding::kEmptySpaceURL)};
++    // As OpenEmptySpace opens it, but in the background, where it does not
++    // find it to mark.
++    strip().delegate()->AddTabAt(GURL(stedding::kEmptySpaceURL), -1,
++                                 /*foreground=*/false);
++  }
++  ASSERT_EQ(count + 1, strip().count());
++  content::WebContents* page = nullptr;
++  for (int i = 0; i < strip().count(); ++i) {
++    if (strip().GetWebContentsAt(i)->GetVisibleURL() ==
++        GURL(stedding::kEmptySpaceURL)) {
++      page = strip().GetWebContentsAt(i);
++    }
++  }
++  ASSERT_TRUE(page);
++  ASSERT_FALSE(stedding::IsEmptySpaceStandIn(page));
++  EXPECT_FALSE(stedding::ExtensionHiddenPage::IsHidden(page));
++  const std::string id = base::NumberToString(IdOf(page));
++  EXPECT_TRUE(base::test::RunUntil([&]() { return Heard("onCreated:" + id); }))
++      << "the page is not announced";
++  EXPECT_NE(std::string::npos,
++            (" " + QueriedTabIds("{}") + " ").find(" " + id + " "))
++      << "the page is not listed";
++
++  strip().CloseWebContentsAt(strip().GetIndexOfWebContents(page),
++                             TabCloseTypes::CLOSE_NONE);
++  EXPECT_TRUE(base::test::RunUntil([&]() { return Heard("onRemoved:" + id); }))
++      << "its close is not announced";
++}
++
++}  // namespace

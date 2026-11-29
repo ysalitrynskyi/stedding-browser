@@ -22,7 +22,8 @@ infrastructure, then features. A request in chat comes before this list.
 and the wheel over the chips switch Spaces, a tab dropped on another tab makes a split, a drag
 brings out the hidden sidebar, Option-click opens a split and a held Esc closes a peek (each off
 by default), Right arrow edits a result's address in the command bar, a setting lets new
-extensions run in private windows, and issues 147, 140 and 133 and discussion 136 are fixed;
+extensions run in private windows, issues 147 and 140 and discussion 136 are fixed, and
+Translate's settings, which cannot work without a key, are gone (issue 133);
 what it carried is in `docs/PROJECT-LOG.md`. A release goes out only when everything in it has
 passed and nothing published with it is in doubt (`PLAN.md` decision 21).
 

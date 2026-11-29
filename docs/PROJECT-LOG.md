@@ -2,6 +2,55 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-11-29 -- 0.7.3: what people asked for on GitHub
+
+The owner's picks of 2026-11-28 from the open issues and discussions (`PLAN.md` decision 29),
+still on Chromium 158.0.8127.89.
+
+- Eight new patches, 0199 to 0206: new extensions in private windows as a setting (issue 143,
+  S-568); a tab dropped on the middle of another tab makes a split (issue 131, S-566); the empty
+  Space's page is no tab to extensions (discussion 136, S-571); a drag brings out the hidden
+  sidebar and a rest on a row shows its tab (issue 138, S-567); Option-click (Alt-click) opens a
+  link in split view, off by default (discussion 125, S-563); a held Esc closes a peek, off by
+  default (issue 132, S-565); Right arrow edits the chosen row's address in the command bar
+  (issue 135, S-564); the mouse's side buttons and the wheel over the chips switch Spaces (issue
+  139, discussion 128, S-560, S-561).
+- Fixes folded into their patches: a pin's drift mark counts the query and the fragment (issue
+  147, S-559, patch 0161); every shortcut chip names its key, function keys included (issue 140,
+  S-570); Translate's settings show only with a key (issue 133, S-569); a folder's menu always
+  offers both Collapse All and Expand All Folders (S-562).
+- S-574, found by this release's Windows acceptance: on a relaunch, Windows 11 showed M158's
+  default-browser window, with a picture of Google Chrome and a promise of syncing, and it took
+  the window TST-6's driver attached to. `kDefaultBrowserPromptSurfaces` is off in patch 0015,
+  so Chromium's bar asks instead, as on Windows 10 and the Mac.
+- Real input on Windows (`tooling/win/drive.ps1`, 2026-11-28): the side buttons, the wheel over
+  the chips, a tab dropped on a tab, the drag to the hidden sidebar, a held Esc, Right arrow in
+  the command bar and Alt-click each did what their rows say. An Alt-click straight after a click
+  on a sidebar row does nothing (S-573, for 0.7.4, in the notes' known limits).
+- The Windows gate (`tooling/win/release-gate.sh 0.7.3 0.7.2`) on the final tree: 1,742 unit and 1,291
+  browser tests (266 one at a time) pass on the release build but for
+  `SidebarSpaceW2B28Test.ARenameTheRailEndsLeavesThePageFocused`, which failed only among the
+  others and passed alone; the installer; 0.7.2 updated itself to 0.7.3 with pins in two windows,
+  then the installer's cycle; TST-7 5/5, TST-9 20/20, TST-6 14/14. The DCHECK build: the same,
+  and `SidebarSyncW2B13Test.ACombineFromAReplacedSheetJoinsNothing` stopped at its end on a
+  DCHECK, alone too. Its folder watcher still held the temporary folder, the delete failed, and
+  the folder object tried again where blocking is not allowed: the test's fault, not the
+  product's. Both tests that make their own folder now try the delete until it goes (patch
+  0196); on the rebuilt test binary the W2B13 suites pass three times alone on the DCHECK build
+  and once on the release build. No dangling pointer. The ASan build: the unit suite passes; of
+  the browser sweep's two failures, `SpaceJarTest.ClearingASitesDataStaysInThatJar` passed alone
+  and `SidebarPanelsW2B04Test.AComposingEscapeKeydownLeavesThePanelOpen`, which failed among the
+  others in 0.7.1's and 0.7.2's ASan sweeps too, failed alone once in two (S-576); no ASan
+  report.
+- The Mac: on the final tree the release build's 1,752 unit tests pass; the browser sweep, run
+  on the tree before S-574 (whose change reaches only Windows 11), passed 1,347 and 249 one at a
+  time but for three compact-row tests, two passing alone and one failing alone on 0.7.2's build
+  as well (S-575); the DCHECK build the same, with no DCHECK from Stedding's code and no dangling
+  pointer. The signed and notarized app passes `verify-build` with full screen and
+  `syspolicy_check`; from a local signed feed the released 0.7.2 and a lowered copy of 0.7.3 each
+  updated themselves to it with their tabs. Acceptance on a test copy of the signed app: TST-6,
+  TST-7 and TST-9 each exit 0 under a Latin layout, every capture looked at.
+
 ## 2026-11-24 -- 0.7.2: Chromium 158.0.8127.89, and the next Space under a swipe
 
 A security update the owner asked for on 2026-11-24 ("Yes, take it"), with the swipe the owner

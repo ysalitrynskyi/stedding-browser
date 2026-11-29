@@ -17,11 +17,14 @@ infrastructure, then features. A request in chat comes before this list.
 
 ### The next release
 
-0.7.2 was released on 2026-11-24, on Chromium 158.0.8127.89, a security update: on the Mac a
-two-finger swipe across the sidebar shows the next Space beside the one on screen, and the New
-Tab page's tiles take their icons at the screen's scale; what it carried is in
-`docs/PROJECT-LOG.md`. A release goes out only when everything in it has passed and nothing
-published with it is in doubt (`PLAN.md` decision 21).
+0.7.3 was released on 2026-11-29, still on Chromium 158.0.8127.89: the owner's picks of
+2026-11-28 from the open issues and discussions (`PLAN.md` decision 29). The mouse's side buttons
+and the wheel over the chips switch Spaces, a tab dropped on another tab makes a split, a drag
+brings out the hidden sidebar, Option-click opens a split and a held Esc closes a peek (each off
+by default), Right arrow edits a result's address in the command bar, a setting lets new
+extensions run in private windows, and issues 147, 140 and 133 and discussion 136 are fixed;
+what it carried is in `docs/PROJECT-LOG.md`. A release goes out only when everything in it has
+passed and nothing published with it is in doubt (`PLAN.md` decision 21).
 
 The pin stays on Chromium 158 until the owner says to move (`PLAN.md` decision 26, 2026-11-21).
 M159 began its rollout on 2026-11-19; once it passes 1% of users, `tooling/check-pin` reports the
@@ -32,27 +35,13 @@ built to the quality bar, and each visual choice is shown to the owner as render
 
 Still to choose from the small rows: S-158's open items, S-125, S-337.
 
-0.7.3 is the owner's choice of 2026-11-28 from the open issues and discussions (`PLAN.md`
-decision 29), built in this order: S-559 to S-571. 0.7.4 carries S-572 (issue 111, option A)
-and S-95's Mp1 (the player inside the window, off by default), both moved by the owner on
-2026-11-28 so that 0.7.3 is not held for them. S-450 now has a second
-report (GitHub issue 144, a video on Windows); it is fixed in 0.7.3 if it can be reproduced.
+0.7.4 carries S-572 (issue 111, option A) and S-95's Mp1 (the player inside the window, off by
+default), both moved by the owner on 2026-11-28 so that 0.7.3 was not held for them, and S-573,
+found by 0.7.3's checks. S-450 has a second report (GitHub issue 144, a video on Windows); 0.7.3
+did not take it up.
 
 | Id | Item | Feature / spec | Notes |
 |---|---|---|---|
-| S-559 | A pin's drift mark counts the query and the fragment (GitHub issue 147) | `docs/features/pins.md` H4 | Built 2026-11-28 in patch 0161 (`PinLifecycleTest.DriftIsOriginPathQueryOrFragment`): another sheet of a spreadsheet is another page. Owed: the suites and a look on a real build. |
-| S-560 | The mouse's back and forward buttons over the sidebar switch Spaces (GitHub issue 139) | `docs/features/spaces.md` | `PLAN.md` decision 29. Over the page they stay Back and Forward. |
-| S-561 | The wheel over the Space chips switches Spaces (discussion 128) | `docs/features/spaces.md` B39 | `PLAN.md` decisions 15 and 29: only over the chips; one gesture moves one Space. |
-| S-562 | Collapse and Expand All Folders in a folder's own menu (discussion 128) | `docs/features/folders.md` | The command and ⇧⌘E (Ctrl+Shift+E) exist; the folder's menu gains the rows. |
-| S-563 | Option-click (Alt-click) a link opens it in split view, a setting off by default (discussion 125) | `docs/features/splits.md` | Option-click is Chromium's "download this link" while the setting is off. |
-| S-564 | Right arrow at the end of the command bar's text edits the selected row's address (GitHub issue 135) | `docs/features/commandbar.md` | The owner chose Right arrow, not Tab. |
-| S-565 | Hold Esc to close a peek, a setting off by default (GitHub issue 132) | `docs/features/peek.md` | Arc's way: a tap flashes the close button. |
-| S-566 | A tab dropped on the middle of another tab makes a split (GitHub issue 131) | `docs/features/splits.md` | |
-| S-567 | A drag to the hidden sidebar's edge reveals it; links, text and files drop on its rows (GitHub issue 138) | `docs/features/sidebar.md` | A quick drop opens in that tab, a held one shows the tab. |
-| S-568 | A setting to allow new extensions in private windows (GitHub issue 143) | `docs/features/settings.md` | Off by default; updates and policy extensions untouched. |
-| S-569 | Translate's dead settings are hidden while the build has no key (GitHub issue 133) | `docs/PRIVACY.md`; S-238 | `PLAN.md` decision 29: nothing translates a page. |
-| S-570 | Shortcuts on function keys are missing from Settings › Shortcuts on Windows (GitHub issue 140) | `docs/features/shortcuts.md` | A bug. |
-| S-571 | The empty-Space page shows to extensions as a tab (discussion 136) | `docs/features/spaces.md` | The small part of the discussion; the rest (Spaces in the tabs API) is not planned. |
 | S-572 | A new window lists the same unpinned tabs as the others, as Arc's do (GitHub issue 111) | ADR 0035; `docs/features/pins.md` | `PLAN.md` decision 29: option A, for 0.7.4 (the owner, 2026-11-28). One list per Space in every window, each page live in one window, a click in another window moves it there (Arc since August 2023). Before building: Arc's own behaviour with two windows, checked before Arc shuts down on 2026-12-22; what `tabs.remove` on an asleep copy does; drag-out making a Blank Window. About 12 to 18 days. |
 | S-573 | An Alt-click (Option-click) on a link straight after a click on a sidebar row does nothing: no download, and with `stedding.split.option_click` on no split | `docs/features/splits.md` J19 | Found 2026-11-28 by 0.7.3's real-input check on Windows (Alt down, the click, Alt up, as a person does it). The same with the setting off, so it is not from J19; with the page clicked first both work (a download off, a split on). Whether Chrome does the same after a click in its own UI is TBD; the Mac is not tried. |
 
@@ -185,6 +174,8 @@ Crashes and broken privacy promises first, then what a user sees.
 | S-427 | On the Mac, Bitwarden's passkey window leaves full screen | `docs/features/windows.md` G8 | The owner, on beta 10: in macOS full screen, Bitwarden's passkey window went full screen, then small on the desktop. A stand-in extension making Bitwarden's call (`chrome.windows.create`, `type: popup`) showed a second popup taking a full-screen space of its own, since G8 looked only at the window in front. Fixed in 0155: any full-screen window on the space on screen counts (`PopupOverFullScreenTest.ASecondPopupStaysOverAFullScreenWindow`). Owed: Bitwarden itself on the owner's machine; then fold 0155 into the patch that owns the code. |
 | S-323 | ⌘Q may open an empty window, as the close button did (GitHub issue 43) | `docs/features/windows.md` G9 | The close-button half is G9. The ⌘Q half: with On startup set to the New Tab page or to specific pages, the sidebar's pins and folders stayed behind in Recently Closed. The owner, 2026-10-30: pins, essentials and folders come back whatever On startup says, which decides only the loose tabs, as in Arc. Built in patch 0114 (windows G10), released in 0.4.0 beta 4, and seen on the Mac's release build (`StartupKeepsTheSidebarTest.TheNewTabPageKeepsTheSidebar`, `StartupPagesKeepTheSidebarTest.SpecificPagesKeepTheSidebar`). Left: a quit and launch with the New Tab page on Windows' installed copy. |
 | S-333 | `SidebarPanelsTest.TheHistoryPanelListsOpensAndStaysOnTheMachine` is flaky on the Mac | `docs/features/sidebar-panels.md` Pn6 | Failed once in the four-at-a-time leg and once in three runs alone, at two waits for the History rows (This Week at 50 rows, and a first page that fits bringing the next to 65), each a 45-second timeout. It inserts no tab before those lines. The paging observer is the suspect. |
+| S-575 | Two compact-row browser tests fail alone on the Mac, on 0.7.2's build too | `docs/features/toolbar.md` | Found 2026-11-28 in 0.7.3's Mac sweeps: `CompactRowW2B24Test.TheRailStaysPutWhileTheRowSlides` failed alone on the release and DCHECK builds, `CompactRowTest.TheBookmarksBarGoesWithTheRow` alone once; both fail alone on 0.7.2's own `mac-checks` build as well, so not from 0.7.3. One display, the menu bar not hidden. What in this Mac's setup moves them is TBD; 0.7.2's Mac sweep on 2026-11-24 passed them. |
+| S-576 | `SidebarPanelsW2B04Test.AComposingEscapeKeydownLeavesThePanelOpen` fails on Windows' ASan build | `docs/features/sidebar-panels.md` | It failed among the others in the ASan sweeps of 0.7.1, 0.7.2 and 0.7.3 (after 6.6 to 6.8 s each time), and alone once in two runs in 0.7.3's (2026-11-29); it passes on the release and DCHECK builds. What the composing Escape waits on that ASan's pace misses is TBD. |
 | S-368 | Two Mac browser tests timed out once with nothing printed | `docs/features/dark-pages.md` Dk8; `docs/features/tabs.md` | In the four-at-a-time legs of the 2026-10-31 sweeps, `DarkPagesAppWindowTest.TheTitleBarFollowsADarkenedPage` on `mac-checks` and `HorizontalStripTest.VerticalTabsComeOnAsADragEnds` on `release` each printed nothing between their start and the 45-second timeout. Neither reproduced in 6 to 24 runs, alone or four copies at once. Next time, keep the timed-out test's process for a stack (`sample <pid>`) before the launcher kills it. |
 | S-371 | A compositor DCHECK crashed a settings test once on `mac-checks` | `docs/features/dark-pages.md` | In the `mac-checks` browser leg of 2026-10-31, `SettingsDarkPagesTest.TheListFollowsThePageMenu` crashed on Chromium's own `DCHECK failed: pending_tree_fully_painted_ && !settings_.trees_in_viz_in_viz_process` in `cc::ClientLayerTreeHostImpl::NotifyPendingTreeFullyPainted`, reached from a PaintWorklet's `AsyncPaintDone`. Nothing in that path is Stedding's, and the test passed 12 of 12 times alone, four at a time. Next time: whether another test hits the same line, and the PaintWorklet the settings page's dark list draws with. |
 | S-372 | A frame-timing check paused once on the Mac's release build | `docs/features/motion.md` | In 0.4.0 beta 4's final sweep on the Mac's release build (2026-10-31), `MotionFramesTest.ASpaceSwitchAfterTheSidebarsMotionsSlides` waited 208 ms for a frame, over the 100 ms it allows; alone it passed 8 of 8, the longest wait 43 ms. With DCHECKs the step is slower (83 to 109 ms alone), so that build's bound is 200 ms (patch 0077). The release build's pause stays open. Next time: what else the Mac was doing (`log show` for that minute). In 0.7.2's runs (2026-11-24) the switch to a Space whose page sleeps stood still and cut to its end twice, with 0 or 1 frames drawn: 341 ms on the release build, the first of eight runs alone right after the build (the other seven 42 to 49 ms), and 349 ms on the DCHECK build in the serial leg (alone twice, it passed). Both stalls are the same length, so the next step is a trace of that switch's first run after a build. |

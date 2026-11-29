@@ -148,7 +148,9 @@ still open is a BACKLOG row that names its id.
     Chromium's on-device translator, with no key and no page text leaving the machine. It is
     offered by an icon only and never by a bubble that opens by itself ("Icon only"). The first
     translation into a language starts its download at once and says its size ("Say the size,
-    then go").
+    then go"). The icon, in the address field, the bubble, the page menu and the toast, is
+    Chromium's neutral translate glyph, not Google Translate's G (the owner, 2026-11-29,
+    option B of rendered options).
 31. The owner, 2026-11-29, on "implement next version": 0.7.4 carries all four of its items,
     S-573 (Option-click after a sidebar click), S-577 (translation), S-572 (issue 111, option
     A) and S-95's Mp1, with S-578 already on main, and waits for all of them rather than

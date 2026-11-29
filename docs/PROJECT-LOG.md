@@ -2,6 +2,23 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-11-29 -- after 0.7.3: the Space swipe's scrollbar and essentials (S-578)
+
+The owner's capture of a two-finger swipe on 0.7.3: the list's scrollbar showed over the Space
+being swiped, and a Space with a session of its own was drawn with its name over the essentials
+of the Space on screen. Fixed in patch 0197 (spaces B32, B35): the essentials row goes with its
+Space between two Spaces that show different essentials, on a swipe and on a key's switch, and a
+scrollbar thumb that was hidden stays hidden through the drawing and the switch.
+
+- Checked on the Mac release build: the three new tests, `ASwipeShowsNoScrollbar`,
+  `ASwipeTakesTheEssentialsWhereTheyChange` and `TheEssentialsSlideOnlyBetweenSpacesThatShowOthers`,
+  and the 55 tests of `SpaceSwitchTest`, `MotionFramesTest`, the wheel and swipe tests, all passed
+  on two jobs. `ASwipeShowsNoScrollbar` failed on both of its checks with the fix turned off.
+  On four jobs two `MotionFramesTest` frame-timing checks failed once each and passed alone three
+  times. Captures of the swipe held part way, from a temporary test window, showed the row going
+  with its Space and no scrollbar.
+- Not checked: a real trackpad swipe, the PC (the swipe is the Mac's), the DCHECK build.
+
 ## 2026-11-29 -- 0.7.3: what people asked for on GitHub
 
 The owner's picks of 2026-11-28 from the open issues and discussions (`PLAN.md` decision 29),

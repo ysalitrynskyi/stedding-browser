@@ -287,6 +287,9 @@ local heuristic (no spec row yet).
   Dia and the file Safari exports **[M10]**, and Chrome, Edge, Brave, Vivaldi and Opera the
   way Dia comes in; Chromium's own importers beside them (`features/import.md`,
   `features/welcome.md` W3). Dia's sidebar is not imported (I33).
+- **Page translation** — planned for 0.7.4: Chromium's Translate on the computer, with no key
+  and no page text sent anywhere, offered by an icon in the address field (ADR 0038,
+  `features/translate.md`, `S-577`).
 - **Progressive Web Apps** — Arc does not install them. No tier is decided. Any page can
   become an app of its own, on Chromium's web apps: "Add to Dock…" on the Mac, "Install page
   as app…" on Windows. The app keeps the session of the Space it was made in (ADR 0025;

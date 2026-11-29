@@ -37,14 +37,15 @@ built to the quality bar, and each visual choice is shown to the owner as render
 Still to choose from the small rows: S-158's open items, S-125, S-337.
 
 0.7.4 carries S-572 (issue 111, option A) and S-95's Mp1 (the player inside the window, off by
-default), both moved by the owner on 2026-11-28 so that 0.7.3 was not held for them, and S-573,
-found by 0.7.3's checks. S-450 has a second report (GitHub issue 144, a video on Windows); 0.7.3
+default), both moved by the owner on 2026-11-28 so that 0.7.3 was not held for them, S-573,
+found by 0.7.3's checks, and S-577, pages translated on the computer (the owner, 2026-11-29). S-450 has a second report (GitHub issue 144, a video on Windows); 0.7.3
 did not take it up.
 
 | Id | Item | Feature / spec | Notes |
 |---|---|---|---|
 | S-572 | A new window lists the same unpinned tabs as the others, as Arc's do (GitHub issue 111) | ADR 0035; `docs/features/pins.md` | `PLAN.md` decision 29: option A, for 0.7.4 (the owner, 2026-11-28). One list per Space in every window, each page live in one window, a click in another window moves it there (Arc since August 2023). Before building: Arc's own behaviour with two windows, checked before Arc shuts down on 2026-12-22; what `tabs.remove` on an asleep copy does; drag-out making a Blank Window. About 12 to 18 days. |
 | S-573 | An Alt-click (Option-click) on a link straight after a click on a sidebar row does nothing: no download, and with `stedding.split.option_click` on no split | `docs/features/splits.md` J19 | Found 2026-11-28 by 0.7.3's real-input check on Windows (Alt down, the click, Alt up, as a person does it). The same with the setting off, so it is not from J19; with the page clicked first both work (a download off, a split on). Whether Chrome does the same after a click in its own UI is TBD; the Mac is not tried. |
+| S-577 | Pages are translated on the computer, with no key (GitHub issue 133) | `docs/features/translate.md` Tr1–Tr17; ADR 0038 | `PLAN.md` decision 30 (the owner, 2026-11-29): Chromium's Translate UI over Chromium's on-device translator, offered by an icon only, the first download per language started at once with its size shown. Measured on 0.7.3's build: works with no key, 5 s and 22 s for a first language, markup kept, 21 MB engine and 78 MB a language, https only. Before building: prove the seam on a build, check Google's word on TranslateKit outside Chrome (ADR 0038, "Open"), and show the icon, the bubble and the Settings rows as rendered options. Size of the work: TBD until the seam is proved. |
 
 What 0.6.0's own items still owe is in their rows: S-94, S-478 and S-479.
 

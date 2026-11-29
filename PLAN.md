@@ -143,6 +143,12 @@ still open is a BACKLOG row that names its id.
     the owner chose option A, one list per Space in every window with each page live in one
     window at a time, for 0.7.4 rather than holding 0.7.3 for it. Chromium stays on 158 (decision 26; issue 141). The Windows build
     for ARM (issue 69) is not in it.
+30. The owner, 2026-11-29: pages are translated on the computer, planned for 0.7.4 (issue 133,
+    ADR 0038, `docs/features/translate.md`, S-577). Chromium's Translate UI stays, over
+    Chromium's on-device translator, with no key and no page text leaving the machine. It is
+    offered by an icon only and never by a bubble that opens by itself ("Icon only"). The first
+    translation into a language starts its download at once and says its size ("Say the size,
+    then go").
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

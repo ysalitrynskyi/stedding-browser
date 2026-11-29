@@ -20,3 +20,6 @@ Ask on Page, command-bar chat, Instant Links' "Folder of …", and a persistent 
 An opt-in local model, or a feature that sends page content with a key the user supplies, needs a later ADR. Cookies, other Spaces and the storage partition stay on the machine.
 
 Reopening any of those never rows means superseding this ADR.
+
+Amended 2026-11-29: ADR 0038 is the first such ADR. Pages are translated by Chromium's on-device
+translator, only when the person clicks Translate; no page content leaves the computer.

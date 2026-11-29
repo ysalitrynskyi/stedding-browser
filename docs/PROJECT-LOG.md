@@ -2,6 +2,20 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-11-29 -- 0.7.4: the first Option-click on a page (S-573)
+
+The owner's word on 0.7.4: all four items, in the order S-573, S-577, S-572, Mp1 (`PLAN.md`
+decision 31). S-573 first. A test with the window's own events reached the page and passed on
+Windows, so it never reproduced the bug; the real-input run with a page that logs its events
+did: press and release with Alt, and no `click`, on any fresh page. Blink logging on the PC then
+showed the release skipping the click because the selection was marked extended, which a mouse
+move that goes nowhere does between a real press and its release. Fixed in patch 0203.
+
+- Checked: `PeekOverPageTest.AnOptionClickWithAStillMoveIsAClick` passes on the Mac and fails
+  there with the fix turned off; the three Option-click tests pass; on the PC's win-release
+  build, real input, the first Alt-click on a fresh page and a second one both downloaded.
+- Not checked: the Mac with real input (Option-click), the DCHECK builds.
+
 ## 2026-11-29 -- after 0.7.3: the Space swipe's scrollbar and essentials (S-578)
 
 The owner's capture of a two-finger swipe on 0.7.3: the list's scrollbar showed over the Space

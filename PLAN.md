@@ -149,6 +149,12 @@ still open is a BACKLOG row that names its id.
     offered by an icon only and never by a bubble that opens by itself ("Icon only"). The first
     translation into a language starts its download at once and says its size ("Say the size,
     then go").
+31. The owner, 2026-11-29, on "implement next version": 0.7.4 carries all four of its items,
+    S-573 (Option-click after a sidebar click), S-577 (translation), S-572 (issue 111, option
+    A) and S-95's Mp1, with S-578 already on main, and waits for all of them rather than
+    shipping the smaller ones first. They are built one at a time in this session's checkout,
+    in that order; Arc's own behaviour with two windows, which S-572 needs, is checked early,
+    before Arc shuts down on 2026-12-22.
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

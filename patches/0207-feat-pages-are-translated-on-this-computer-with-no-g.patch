@@ -1,0 +1,1030 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Sun, 29 Nov 2026 11:20:57 -0500
+Subject: feat: pages are translated on this computer, with no Google key
+
+Chromium's Translate needs a Google API key that Stedding's builds cannot
+carry, so 0.7.3 hid it (GitHub issue 133). Chromium's on-device
+translator, TranslateKit behind the Translator API, is in the build and
+works with no key. This keeps Chromium's Translate and replaces the one
+part that needs the key: the script it injects into a page
+(BACKLOG S-577, ADR 0038, PLAN.md decision 30; translate Tr1-Tr7, Tr12).
+
+- TranslateScript takes Stedding's script from the resource bundle
+  (IDR_STEDDING_ON_DEVICE_TRANSLATE_JS) instead of fetching element.js
+  from translate.googleapis.com, a turn later, as a fetch would come;
+  --translate-script-url still names another script (Tr1).
+- translate::stedding::TranslateRunsHere() replaces the key checks that
+  kept Translate from offering a page: true where the build has the
+  on-device translator, and with a key elsewhere (Tr1).
+- The script makes google.translate.TranslateService, the interface
+  Chromium's translate.js calls, over Translator (Tr2). Each block is
+  one request, its inline elements as numbered tags, so links and
+  emphasis keep their own text (Tr3); what is on screen goes first, and
+  text the page adds later is translated as it comes (Tr4); title, alt,
+  placeholder and aria-label are translated, and code, form values and
+  what the page marks translate="no" or notranslate are not (Tr5); Show
+  original puts back every text and attribute (Tr6).
+- No bubble opens by itself on a page in another language: the icon,
+  the page menu and the command bar open it (Tr7, "Icon only").
+- A page that is not a secure context is not offered: the Translator API
+  is only there for a secure page (Tr12).
+
+Settings' Translate rows stay hidden for now (privacy Q19): they name
+Google Translate, and their wording comes with Tr10.
+
+Tests: OnDeviceTranslateTest.APageTranslatesOnTheComputer,
+OnDeviceTranslateTest.NoBubbleOpensByItself,
+OnDeviceTranslateTest.APlainHttpPageIsNotOffered (stedding_browser_tests,
+with Chromium's test TranslateKit, so no network); TranslateServiceTest
+.CheckTranslatableURL for the http rule.
+
+Why: the owner, 2026-11-29: "Yes, plan it", then 0.7.4 with all four
+items (PLAN.md decisions 30 and 31).
+Removable when: never; this is how Stedding translates.
+---
+ .../translate/chrome_translate_client.cc      |   7 +
+ chrome/browser/translate/translate_service.cc |  10 +
+ .../translate/translate_service_unittest.cc   |  11 +-
+ chrome/test/stedding/BUILD.gn                 |  16 +-
+ .../on_device_translate_browsertest.cc        | 245 +++++++++++
+ components/resources/translate_resources.grdp |   1 +
+ components/translate/core/browser/BUILD.gn    |   4 +
+ .../resources/stedding_on_device_translate.js | 391 ++++++++++++++++++
+ .../core/browser/stedding_translate.cc        |  31 ++
+ .../core/browser/stedding_translate.h         |  25 ++
+ .../core/browser/translate_manager.cc         |   8 +-
+ .../core/browser/translate_script.cc          |  28 ++
+ .../translate/core/browser/translate_script.h |   4 +
+ 13 files changed, 776 insertions(+), 5 deletions(-)
+ create mode 100644 chrome/test/stedding/on_device_translate_browsertest.cc
+ create mode 100644 components/translate/core/browser/resources/stedding_on_device_translate.js
+ create mode 100644 components/translate/core/browser/stedding_translate.cc
+ create mode 100644 components/translate/core/browser/stedding_translate.h
+
+diff --git a/chrome/browser/translate/chrome_translate_client.cc b/chrome/browser/translate/chrome_translate_client.cc
+index 82d52651f2396..68d2a8dc2e188 100644
+--- a/chrome/browser/translate/chrome_translate_client.cc
++++ b/chrome/browser/translate/chrome_translate_client.cc
+@@ -431,6 +431,13 @@ bool ChromeTranslateClient::ShowTranslateUI(
+       translate_manager_->ShouldSuppressBubbleUI(target_language)) {
+     return false;
+   }
++  // Stedding (translate Tr7, PLAN.md decision 30): Translate is offered by
++  // its icon alone. No bubble opens by itself on a page in another language;
++  // the icon, the page menu and the command bar open it.
++  if (step == translate::TRANSLATE_STEP_BEFORE_TRANSLATE &&
++      !triggered_from_menu) {
++    return false;
++  }
+ 
+   ShowTranslateBubbleResult result = ShowBubble(
+       step, source_language, target_language, error_type, triggered_from_menu);
+diff --git a/chrome/browser/translate/translate_service.cc b/chrome/browser/translate/translate_service.cc
+index 71995f24eca3f..ed1d8aa6c490d 100644
+--- a/chrome/browser/translate/translate_service.cc
++++ b/chrome/browser/translate/translate_service.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "chrome/browser/translate/translate_service.h"
+ 
++#include "components/translate/core/browser/stedding_translate.h"
++#include "services/network/public/cpp/is_potentially_trustworthy.h"
++
+ #include "base/check_is_test.h"
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
+@@ -136,6 +139,13 @@ std::string TranslateService::GetTargetLanguage(
+ 
+ // static
+ bool TranslateService::IsTranslatableURL(const GURL& url) {
++  // Stedding (translate Tr12, BACKLOG S-577): a page is translated on the
++  // computer through the Translator API, which a page that is not a secure
++  // context does not have, so such a page (plain http) is not offered.
++  if (translate::stedding::UsesOnDeviceScript() &&
++      !network::IsUrlPotentiallyTrustworthy(url)) {
++    return false;
++  }
+   // A URL is translatable unless it is one of the following:
+   // - empty (can happen for popups created with window.open(""))
+   // - an internal URL:
+diff --git a/chrome/browser/translate/translate_service_unittest.cc b/chrome/browser/translate/translate_service_unittest.cc
+index d1642fd6ed96c..9f50201ab6b3a 100644
+--- a/chrome/browser/translate/translate_service_unittest.cc
++++ b/chrome/browser/translate/translate_service_unittest.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/translate/translate_service.h"
+ 
++#include "components/translate/core/browser/stedding_translate.h"
++
+ #include "build/build_config.h"
+ #include "chrome/common/url_constants.h"
+ #include "components/prefs/pref_registry_simple.h"
+@@ -62,8 +64,15 @@ TEST(TranslateServiceTest, CheckTranslatableURL) {
+   EXPECT_FALSE(TranslateService::IsTranslatableURL(filemanager_url));
+ #endif
+ 
+-  GURL right_url = GURL("http://www.tamurayukari.com/");
++  GURL right_url = GURL("https://www.tamurayukari.com/");
+   EXPECT_TRUE(TranslateService::IsTranslatableURL(right_url));
++
++  // Stedding (translate Tr12): pages are translated on the computer, through
++  // the Translator API that only a secure page has, so a page on plain http is
++  // not offered.
++  GURL plain_http_url = GURL("http://www.tamurayukari.com/");
++  EXPECT_EQ(!translate::stedding::UsesOnDeviceScript(),
++            TranslateService::IsTranslatableURL(plain_http_url));
+ }
+ 
+ // Tests that download and history URLs are not translatable.
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 4848c104dc53f..36d8fa71533dd 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -113,6 +113,7 @@ test("stedding_browser_tests") {
+     "media_keys_browsertest.cc",
+     "mini_player_browsertest.cc",
+     "motion_frames_browsertest.cc",
++    "on_device_translate_browsertest.cc",
+     "peek_browsertest.cc",
+     "peek_over_page_browsertest.cc",
+     "pinned_run_browsertest.cc",
+@@ -166,6 +167,16 @@ test("stedding_browser_tests") {
+   ]
+ 
+   deps = [
++    # translate Tr1-Tr6 (BACKLOG S-577): Translate over the on-device engine,
++    # with Chromium's test TranslateKit.
++    "//chrome/browser/on_device_translation:test_support",
++    "//chrome/browser/translate:test_support",
++    "//components/on_device_translation",
++    "//components/on_device_translation/service:test_support",
++    "//components/translate/content/browser",
++    "//components/translate/content/browser:test_support",
++    "//components/translate/core/browser",
++    "//components/translate/core/common",
+     "//components/update_client",
+     "//components/version_info:version_info",
+     "//extensions/browser",
+@@ -464,7 +475,10 @@ test("stedding_browser_tests") {
+     "//ui/views:test_support",
+   ]
+ 
+-  data_deps = [ "//chrome:browser_tests_pak" ]
++  data_deps = [
++    "//chrome:browser_tests_pak",
++    "//components/on_device_translation/service:mock_translate_kit_lib",
++  ]
+   if (!is_mac) {
+     # The browser under test reads its WebUI pages -- the welcome flow's
+     # among them -- and its strings from resources.pak and the locale paks
+diff --git a/chrome/test/stedding/on_device_translate_browsertest.cc b/chrome/test/stedding/on_device_translate_browsertest.cc
+new file mode 100644
+index 0000000000000..502bd4843bd6b
+--- /dev/null
++++ b/chrome/test/stedding/on_device_translate_browsertest.cc
+@@ -0,0 +1,245 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Page translation on this computer (docs/features/translate.md, BACKLOG
++// S-577): Chromium's Translate, with no Google key, over the on-device
++// Translator API. The engine here is Chromium's test TranslateKit, which
++// answers "<source> to <target>: " followed by the text it was given, so no
++// network and no download is needed.
++
++#include <memory>
++#include <string>
++
++#include "base/command_line.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/strings/strcat.h"
++#include "base/test/bind.h"
++#include "base/test/run_until.h"
++#include "base/threading/thread_restrictions.h"
++#include "chrome/browser/on_device_translation/test/test_util.h"
++#include "chrome/browser/translate/chrome_translate_client.h"
++#include "chrome/browser/translate/translate_test_utils.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/translate/translate_bubble_controller.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/on_device_translation/features.h"
++#include "components/on_device_translation/service/test/test_util.h"
++#include "components/translate/content/browser/translate_waiter.h"
++#include "components/translate/core/browser/translate_manager.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "content/public/test/url_loader_interceptor.h"
++#include "net/dns/mock_host_resolver.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "net/test/embedded_test_server/http_request.h"
++#include "net/test/embedded_test_server/http_response.h"
++
++namespace {
++
++constexpr char kEnglishPage[] =
++    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">"
++    "<title>Hello</title><body>"
++    "<p id=\"one\">Hello world</p>"
++    "<p id=\"two\">The browser translates <a id=\"link\" href=\"#\">this "
++    "page</a> here.</p>"
++    "<pre id=\"code\">not translated</pre>"
++    "<p id=\"kept\" class=\"notranslate\">Kept as it is</p>"
++    "<p id=\"tip\" title=\"A tip\">With a <em id=\"em\">title</em></p>"
++    "<input id=\"field\" value=\"A value\" placeholder=\"Type here\">"
++    "</body></html>";
++constexpr char kSpanishPage[] =
++    "<!doctype html><html lang=\"es\"><meta charset=\"utf-8\">"
++    "<title>Hola</title><body>"
++    "<p>El navegador traduce esta página en el ordenador, sin enviar nada a "
++    "ningún servidor. Las palabras de la página se quedan aquí.</p>"
++    "</body></html>";
++
++class OnDeviceTranslateTest : public InProcessBrowserTest {
++ protected:
++  void SetUpCommandLine(base::CommandLine* command_line) override {
++    InProcessBrowserTest::SetUpCommandLine(command_line);
++    https_.SetSSLConfig(net::EmbeddedTestServer::CERT_TEST_NAMES);
++    https_.RegisterRequestHandler(base::BindRepeating(
++        &OnDeviceTranslateTest::Serve, base::Unretained(this)));
++    ASSERT_TRUE(https_.InitializeAndListen());
++    // Chromium's test TranslateKit, with English to Spanish: its test packs
++    // translate one way, the way they are listed.
++    command_line->AppendSwitchPath(on_device_translation::kTranslateKitBinaryPath,
++                                   on_device_translation::GetMockLibraryPath());
++    base::ScopedAllowBlockingForTesting allow;
++    ASSERT_TRUE(packages_.CreateUniqueTempDir());
++    const base::FilePath dictionary = packages_.GetPath().AppendASCII("en_es");
++    ASSERT_TRUE(base::CreateDirectory(dictionary));
++    ASSERT_TRUE(base::WriteFile(
++        dictionary.AppendASCII("dict.dat"),
++        on_device_translation::CreateFakeDictionaryData("en", "es")));
++    command_line->AppendSwitchASCII(
++        "translate-kit-packages",
++        base::StrCat({"en,es,", dictionary.AsUTF8Unsafe()}));
++  }
++
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    host_resolver()->AddRule("*", "127.0.0.1");
++    https_.StartAcceptingConnections();
++    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
++        &OnDeviceTranslateTest::Serve, base::Unretained(this)));
++    ASSERT_TRUE(embedded_test_server()->Start());
++    // Any request to Google's Translate servers, which this build never
++    // makes (translate Tr1).
++    google_requests_ = std::make_unique<content::URLLoaderInterceptor>(
++        base::BindLambdaForTesting(
++            [this](content::URLLoaderInterceptor::RequestParams* params) {
++              const std::string host(params->url_request.url.host());
++              if (host == "translate.googleapis.com" ||
++                  host == "translate-pa.googleapis.com") {
++                ++google_request_count_;
++              }
++              return false;
++            }));
++  }
++
++  void TearDownOnMainThread() override {
++    google_requests_.reset();
++    InProcessBrowserTest::TearDownOnMainThread();
++  }
++
++  std::unique_ptr<net::test_server::HttpResponse> Serve(
++      const net::test_server::HttpRequest& request) {
++    auto response = std::make_unique<net::test_server::BasicHttpResponse>();
++    if (request.GetURL().path() == "/es.html") {
++      response->set_content_type("text/html");
++      response->set_content(kSpanishPage);
++      return response;
++    }
++    if (request.GetURL().path() == "/en.html") {
++      response->set_content_type("text/html");
++      response->set_content(kEnglishPage);
++      return response;
++    }
++    return nullptr;
++  }
++
++  content::WebContents* page() {
++    return browser()->tab_strip_model()->GetActiveWebContents();
++  }
++  std::string TextOf(const std::string& id) {
++    return content::EvalJs(page(), "document.getElementById('" + id +
++                                       "').textContent")
++        .ExtractString();
++  }
++
++  net::EmbeddedTestServer https_{net::EmbeddedTestServer::TYPE_HTTPS};
++  base::ScopedTempDir packages_;
++  std::unique_ptr<content::URLLoaderInterceptor> google_requests_;
++  int google_request_count_ = 0;
++};
++
++// translate Tr1, Tr2, Tr6 (BACKLOG S-577): with no Google key, Chromium's
++// Translate translates a page through Stedding's script, from the resource
++// bundle, and the on-device engine, with no request to Google's Translate
++// servers; it leaves what is marked not to translate, and Show original puts
++// the page back.
++IN_PROC_BROWSER_TEST_F(OnDeviceTranslateTest, APageTranslatesOnTheComputer) {
++  auto determined = translate::CreateTranslateWaiter(
++      page(), translate::TranslateWaiter::WaitEvent::kLanguageDetermined);
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), https_.GetURL("a.test", "/en.html")));
++  determined->Wait();
++  translate::TranslateManager* const manager =
++      ChromeTranslateClient::FromWebContents(page())->GetTranslateManager();
++  ASSERT_TRUE(manager);
++
++  auto translated = translate::CreateTranslateWaiter(
++      page(), translate::TranslateWaiter::WaitEvent::kPageTranslated);
++  manager->TranslatePage("en", "es", /*triggered_from_menu=*/true);
++  translated->Wait();
++  EXPECT_EQ("en to es: Hello world", TextOf("one"));
++  // Tr3: one request for the paragraph, the link's text back in the link.
++  EXPECT_EQ("en to es: The browser translates this page here.", TextOf("two"))
++      << "the paragraph was not one request, or its pieces went astray";
++  EXPECT_EQ("this page", TextOf("link"))
++      << "the link's text did not come back into the link";
++  // Tr5: what is marked, code and form values are left; what is read is
++  // translated.
++  EXPECT_EQ("not translated", TextOf("code")) << "a <pre> was translated";
++  EXPECT_EQ("Kept as it is", TextOf("kept")) << "notranslate was translated";
++  EXPECT_EQ("en to es: A tip",
++            content::EvalJs(page(), "document.getElementById('tip').title"));
++  EXPECT_EQ("en to es: Type here",
++            content::EvalJs(page(),
++                            "document.getElementById('field').placeholder"));
++  EXPECT_EQ("A value",
++            content::EvalJs(page(), "document.getElementById('field').value"))
++      << "a form field's value was translated";
++  // Tr4: text the page adds later is translated as it comes.
++  ASSERT_TRUE(content::ExecJs(
++      page(),
++      "const p = document.createElement('p'); p.id = 'later';"
++      "p.textContent = 'Added later'; document.body.append(p);"));
++  EXPECT_TRUE(base::test::RunUntil(
++      [&]() { return TextOf("later") == "en to es: Added later"; }))
++      << "text added after the translation stayed as it came";
++
++  manager->RevertTranslation();
++  EXPECT_TRUE(base::test::RunUntil([&]() { return TextOf("one") == "Hello world"; }))
++      << "Show original left the translation";
++  EXPECT_EQ("this page", TextOf("link"));
++  // Tr6: exactly as it was.
++  EXPECT_EQ("The browser translates this page here.", TextOf("two"));
++  EXPECT_EQ("A tip",
++            content::EvalJs(page(), "document.getElementById('tip').title"));
++  EXPECT_EQ("Type here",
++            content::EvalJs(page(),
++                            "document.getElementById('field').placeholder"));
++  EXPECT_EQ("Added later", TextOf("later"));
++  EXPECT_EQ(0, google_request_count_)
++      << "a request went to Google's Translate servers";
++}
++
++// translate Tr7 (PLAN.md decision 30, "Icon only"): a page in another
++// language is offered for translation by the address field's icon, and no
++// bubble opens by itself; the page menu's Translate opens it.
++IN_PROC_BROWSER_TEST_F(OnDeviceTranslateTest, NoBubbleOpensByItself) {
++  auto determined = translate::CreateTranslateWaiter(
++      page(), translate::TranslateWaiter::WaitEvent::kLanguageDetermined);
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), https_.GetURL("a.test", "/es.html")));
++  determined->Wait();
++  ChromeTranslateClient* const client =
++      ChromeTranslateClient::FromWebContents(page());
++  EXPECT_EQ("es", client->GetLanguageState().source_language());
++  EXPECT_TRUE(client->GetLanguageState().translate_enabled())
++      << "the page is not offered for translation: no icon";
++  base::RunLoop().RunUntilIdle();
++  EXPECT_FALSE(TranslateBubbleController::From(browser())->GetTranslateBubble())
++      << "Translate's bubble opened by itself";
++
++  client->GetTranslateManager()->ShowTranslateUI(/*auto_translate=*/false,
++                                                 /*triggered_from_menu=*/true);
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return TranslateBubbleController::From(browser())->GetTranslateBubble();
++  })) << "the page menu's Translate opened no bubble";
++}
++
++// translate Tr12: the on-device engine is only there for a secure page, so a
++// page on plain http is not offered: no icon.
++IN_PROC_BROWSER_TEST_F(OnDeviceTranslateTest, APlainHttpPageIsNotOffered) {
++  auto determined = translate::CreateTranslateWaiter(
++      page(), translate::TranslateWaiter::WaitEvent::kLanguageDetermined);
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("a.test", "/es.html")));
++  determined->Wait();
++  EXPECT_FALSE(ChromeTranslateClient::FromWebContents(page())
++                   ->GetLanguageState()
++                   .translate_enabled())
++      << "a plain http page was offered for translation";
++}
++
++}  // namespace
+diff --git a/components/resources/translate_resources.grdp b/components/resources/translate_resources.grdp
+index 5226e140218da..cdc27ba99c47f 100644
+--- a/components/resources/translate_resources.grdp
++++ b/components/resources/translate_resources.grdp
+@@ -1,4 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <grit-part>
+   <include name="IDR_TRANSLATE_JS" file="../translate/core/browser/resources/translate.js" type="BINDATA" />
++  <include name="IDR_STEDDING_ON_DEVICE_TRANSLATE_JS" file="../translate/core/browser/resources/stedding_on_device_translate.js" type="BINDATA" />
+ </grit-part>
+diff --git a/components/translate/core/browser/BUILD.gn b/components/translate/core/browser/BUILD.gn
+index fd9f3c6c4c57a..fc2f7dae36326 100644
+--- a/components/translate/core/browser/BUILD.gn
++++ b/components/translate/core/browser/BUILD.gn
+@@ -7,6 +7,9 @@ import("//third_party/protobuf/proto_library.gni")
+ 
+ static_library("browser") {
+   sources = [
++    # translate Tr1 (BACKLOG S-577): Translate on the computer.
++    "stedding_translate.cc",
++    "stedding_translate.h",
+     "language_state.cc",
+     "language_state.h",
+     "page_translated_details.h",
+@@ -64,6 +67,7 @@ static_library("browser") {
+     "//components/language/core/browser",
+     "//components/language/core/common",
+     "//components/language_detection/core",
++    "//components/on_device_translation/buildflags",
+     "//components/metrics",
+     "//components/pref_registry",
+     "//components/prefs",
+diff --git a/components/translate/core/browser/resources/stedding_on_device_translate.js b/components/translate/core/browser/resources/stedding_on_device_translate.js
+new file mode 100644
+index 0000000000000..f34784c13634c
+--- /dev/null
++++ b/components/translate/core/browser/resources/stedding_on_device_translate.js
+@@ -0,0 +1,391 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Stedding (translate Tr1-Tr6, BACKLOG S-577): page translation on this
++// computer. Chromium's translate.js loads Google's element.js and calls the
++// google.translate.TranslateService it makes; Stedding has no Google key, so
++// this script makes that service instead, over the on-device Translator API
++// (TranslateKit). The page's text goes only to the engine on this computer.
++//
++// It runs in Translate's isolated world, after translate.js, with the same
++// interface Google's script offers: isAvailable(), translatePage(source,
++// target, onProgress), restore() and getDetectedLanguage(). When it has
++// loaded it calls cr.googleTranslate.onTranslateElementLoad(), as element.js
++// does through its "cb" parameter.
++(function() {
++'use strict';
++
++// Tr5: what is never translated: code, form fields, frames and what the page
++// marks with translate="no" or the class notranslate.
++const kSkippedTags = new Set([
++  'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'CODE', 'PRE', 'KBD', 'SAMP',
++  'VAR', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION', 'SVG', 'MATH', 'IFRAME',
++  'OBJECT', 'EMBED', 'CANVAS', 'VIDEO', 'AUDIO',
++]);
++// Tr5: the attributes that are read, and so translated.
++const kAttributes = ['title', 'alt', 'placeholder', 'aria-label'];
++// Display values that keep an element inside its block's one request (Tr3).
++const kInlineDisplays = new Set(['inline', 'contents']);
++
++// translate.js's error numbers (TRANSLATE_ERROR_TO_ERROR_CODE_MAP).
++const kTranslationError = 1;
++const kUnsupportedLanguage = 2;
++
++// Tr6: every text node and attribute changed, with what it had.
++const originalText = new Map();
++const originalAttributes = new Map();  // element -> Map(name -> value)
++let detectedLanguage = 'und';
++// Counts translations and restores; work that sees another number has been
++// overtaken and stops.
++let generation = 0;
++let observer = null;
++
++function isSkipped(element) {
++  for (let e = element; e; e = e.parentElement) {
++    if (kSkippedTags.has(e.tagName.toUpperCase()) || e.isContentEditable ||
++        e.getAttribute('translate') === 'no' ||
++        e.classList.contains('notranslate')) {
++      return true;
++    }
++  }
++  return false;
++}
++
++function isInline(element) {
++  return kInlineDisplays.has(getComputedStyle(element).display);
++}
++
++// The nearest ancestor that is not inline: the text's block (Tr3).
++function blockOf(node) {
++  let e = node.parentElement;
++  while (e && e !== document.body && isInline(e)) {
++    e = e.parentElement;
++  }
++  return e || document.body;
++}
++
++// The text nodes of `root` that are translated, in document order.
++function textNodesIn(root) {
++  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
++    acceptNode(node) {
++      if (!node.nodeValue.trim() || !node.parentElement ||
++          originalText.has(node) || isSkipped(node.parentElement)) {
++        return NodeFilter.FILTER_REJECT;
++      }
++      return NodeFilter.FILTER_ACCEPT;
++    },
++  });
++  const nodes = [];
++  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
++    nodes.push(node);
++  }
++  return nodes;
++}
++
++// The blocks that hold `nodes`, each with its own text nodes, in order.
++function blocksOf(nodes) {
++  const blocks = new Map();
++  for (const node of nodes) {
++    const block = blockOf(node);
++    if (!blocks.has(block)) {
++      blocks.set(block, []);
++    }
++    blocks.get(block).push(node);
++  }
++  return [...blocks.entries()].map(([element, texts]) => ({element, texts}));
++}
++
++function escapeText(text) {
++  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
++}
++function unescapeText(text) {
++  return text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
++}
++
++// Tr3: a block as one request. Its text, with each inline element that holds
++// translated text as a numbered tag, <a i=0>...</a>, so that the result can
++// put each piece back in its own element.
++function serialize(block) {
++  const wanted = new Set(block.texts);
++  const tags = [];  // index -> element
++  const parts = [];
++  const walk = (parent) => {
++    for (const child of parent.childNodes) {
++      if (child.nodeType === Node.TEXT_NODE) {
++        if (wanted.has(child)) {
++          parts.push(escapeText(child.nodeValue));
++        }
++      } else if (child.nodeType === Node.ELEMENT_NODE) {
++        if (!isInline(child) || !block.texts.some((t) => child.contains(t))) {
++          continue;
++        }
++        const i = tags.length;
++        tags.push(child);
++        parts.push(`<a i=${i}>`);
++        walk(child);
++        parts.push('</a>');
++      }
++    }
++  };
++  walk(block.element);
++  return {source: parts.join(''), tags};
++}
++
++// The translated request, as {container -> [text, ...]}: the text each
++// container (the block, or tag i) holds directly, in the gaps between its
++// tagged children. Null when the tags do not come back as they went.
++function parse(result, block, tags) {
++  const pieces = new Map([[block.element, ['']]]);
++  const stack = [block.element];
++  const re = /<a i=(\d+)>|<\/a>/g;
++  let at = 0;
++  let match;
++  const add = (text) => {
++    const gaps = pieces.get(stack[stack.length - 1]);
++    gaps[gaps.length - 1] += unescapeText(text);
++  };
++  while ((match = re.exec(result)) !== null) {
++    add(result.slice(at, match.index));
++    at = re.lastIndex;
++    if (match[1] !== undefined) {
++      const tag = tags[Number(match[1])];
++      if (!tag || pieces.has(tag)) {
++        return null;
++      }
++      pieces.get(stack[stack.length - 1]).push('');
++      pieces.set(tag, ['']);
++      stack.push(tag);
++    } else {
++      if (stack.length === 1) {
++        return null;
++      }
++      stack.pop();
++    }
++  }
++  add(result.slice(at));
++  if (stack.length !== 1 || pieces.size !== tags.length + 1) {
++    return null;
++  }
++  return pieces;
++}
++
++function setText(node, text) {
++  if (!originalText.has(node)) {
++    originalText.set(node, node.nodeValue);
++  }
++  node.nodeValue = text;
++}
++
++// Puts each container's translated gaps into its own text nodes: a gap's text
++// goes into the first text node of that gap, with the node's own leading and
++// the gap's last node's trailing white space; the gap's other nodes empty.
++function apply(pieces, block) {
++  const wanted = new Set(block.texts);
++  for (const [container, gaps] of pieces) {
++    const groups = [[]];
++    for (const child of container.childNodes) {
++      if (child.nodeType === Node.TEXT_NODE) {
++        if (wanted.has(child)) {
++          groups[groups.length - 1].push(child);
++        }
++      } else if (child.nodeType === Node.ELEMENT_NODE && pieces.has(child)) {
++        groups.push([]);
++      }
++    }
++    if (groups.length !== gaps.length) {
++      return false;
++    }
++    groups.forEach((nodes, i) => {
++      if (!nodes.length) {
++        return;
++      }
++      const first = nodes[0].nodeValue;
++      const last = nodes[nodes.length - 1].nodeValue;
++      const leading = first.match(/^\s*/)[0];
++      const trailing = last.match(/\s*$/)[0];
++      setText(nodes[0], leading + gaps[i].trim() + trailing);
++      for (const extra of nodes.slice(1)) {
++        setText(extra, '');
++      }
++    });
++  }
++  return true;
++}
++
++async function translateBlock(translator, block, mine) {
++  const {source, tags} = serialize(block);
++  if (!source.trim()) {
++    return;
++  }
++  const result = await translator.translate(source);
++  if (mine !== generation) {
++    return;
++  }
++  const pieces = tags.length ? parse(result, block, tags) : null;
++  if (pieces && apply(pieces, block)) {
++    return;
++  }
++  if (!tags.length) {
++    const node = block.texts[0];
++    const all = block.texts.map((t) => t.nodeValue).join('');
++    const leading = all.match(/^\s*/)[0];
++    const trailing = all.match(/\s*$/)[0];
++    setText(node, leading + unescapeText(result).trim() + trailing);
++    for (const extra of block.texts.slice(1)) {
++      setText(extra, '');
++    }
++    return;
++  }
++  // The tags did not come back as they went: each text node on its own.
++  for (const node of block.texts) {
++    const text = node.nodeValue;
++    const out = await translator.translate(text.trim());
++    if (mine !== generation) {
++      return;
++    }
++    setText(node, text.match(/^\s*/)[0] + out + text.match(/\s*$/)[0]);
++  }
++}
++
++async function translateAttributes(translator, root, mine) {
++  const selector = kAttributes.map((a) => `[${a}]`).join(',');
++  const elements = [...root.querySelectorAll(selector)];
++  if (root.matches && root.matches(selector)) {
++    elements.unshift(root);
++  }
++  for (const element of elements) {
++    if (isSkipped(element) && element.tagName !== 'INPUT' &&
++        element.tagName !== 'TEXTAREA') {
++      continue;
++    }
++    for (const name of kAttributes) {
++      const value = element.getAttribute(name);
++      if (!value || !value.trim()) {
++        continue;
++      }
++      let saved = originalAttributes.get(element);
++      if (saved && saved.has(name)) {
++        continue;
++      }
++      const out = await translator.translate(value);
++      if (mine !== generation) {
++        return;
++      }
++      if (!saved) {
++        saved = new Map();
++        originalAttributes.set(element, saved);
++      }
++      saved.set(name, value);
++      element.setAttribute(name, out);
++    }
++  }
++}
++
++function isOnScreen(block) {
++  const box = block.element.getBoundingClientRect();
++  return box.bottom > 0 && box.top < innerHeight && box.right > 0 &&
++      box.left < innerWidth;
++}
++
++async function translateRoot(translator, root, mine) {
++  const blocks = blocksOf(textNodesIn(root));
++  // Tr4: what is on screen goes first.
++  blocks.sort((a, b) => Number(isOnScreen(b)) - Number(isOnScreen(a)));
++  for (const block of blocks) {
++    if (mine !== generation) {
++      return;
++    }
++    await translateBlock(translator, block, mine);
++  }
++  await translateAttributes(translator, root, mine);
++}
++
++async function translatePageWith(source, target, onProgress, mine) {
++  const options = {sourceLanguage: source, targetLanguage: target};
++  if ((await Translator.availability(options)) === 'unavailable') {
++    onProgress(0, true, kUnsupportedLanguage);
++    return;
++  }
++  const translator = await Translator.create(options);
++  if (mine !== generation) {
++    translator.destroy();
++    return;
++  }
++  await translateRoot(translator, document.body, mine);
++  if (mine !== generation) {
++    translator.destroy();
++    return;
++  }
++  detectedLanguage = source;
++  onProgress(100, true, 0);
++  // Tr4: text the page adds later is translated as it comes, until Show
++  // original.
++  let queue = Promise.resolve();
++  observer = new MutationObserver((records) => {
++    for (const record of records) {
++      for (const added of record.addedNodes) {
++        const root = added.nodeType === Node.TEXT_NODE ? added.parentElement :
++                                                          added;
++        if (!root || root.nodeType !== Node.ELEMENT_NODE ||
++            isSkipped(root)) {
++          continue;
++        }
++        queue = queue.then(() => {
++          if (mine === generation) {
++            return translateRoot(translator, root, mine);
++          }
++        });
++      }
++    }
++  });
++  observer.observe(document.body, {childList: true, subtree: true});
++}
++
++function stopObserving() {
++  if (observer) {
++    observer.disconnect();
++    observer = null;
++  }
++}
++
++function TranslateService(unusedParams) {
++  return {
++    isAvailable() {
++      return typeof Translator !== 'undefined';
++    },
++    getDetectedLanguage() {
++      return detectedLanguage;
++    },
++    translatePage(source, target, onProgress) {
++      const mine = ++generation;
++      stopObserving();
++      translatePageWith(source, target, onProgress, mine).catch((error) => {
++        console.error('Translate: ' + error);
++        if (mine === generation) {
++          onProgress(0, true, kTranslationError);
++        }
++      });
++    },
++    restore() {
++      ++generation;
++      stopObserving();
++      for (const [node, text] of originalText) {
++        node.nodeValue = text;
++      }
++      originalText.clear();
++      for (const [element, saved] of originalAttributes) {
++        for (const [name, value] of saved) {
++          element.setAttribute(name, value);
++        }
++      }
++      originalAttributes.clear();
++    },
++  };
++}
++
++window.google = window.google || {};
++google.translate = google.translate || {};
++google.translate.TranslateService = TranslateService;
++cr.googleTranslate.onTranslateElementLoad();
++})();
+diff --git a/components/translate/core/browser/stedding_translate.cc b/components/translate/core/browser/stedding_translate.cc
+new file mode 100644
+index 0000000000000..10603b946d238
+--- /dev/null
++++ b/components/translate/core/browser/stedding_translate.cc
+@@ -0,0 +1,31 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/translate/core/browser/stedding_translate.h"
++
++#include "base/command_line.h"
++#include "components/on_device_translation/buildflags/buildflags.h"
++#include "components/translate/core/common/translate_switches.h"
++#include "google_apis/google_api_keys.h"
++
++namespace translate::stedding {
++
++bool TranslateRunsHere() {
++#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
++  return true;
++#else
++  return google_apis::HasAPIKeyConfigured();
++#endif
++}
++
++bool UsesOnDeviceScript() {
++#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
++  return !base::CommandLine::ForCurrentProcess()->HasSwitch(
++      switches::kTranslateScriptURL);
++#else
++  return false;
++#endif
++}
++
++}  // namespace translate::stedding
+diff --git a/components/translate/core/browser/stedding_translate.h b/components/translate/core/browser/stedding_translate.h
+new file mode 100644
+index 0000000000000..7eca47174d029
+--- /dev/null
++++ b/components/translate/core/browser/stedding_translate.h
+@@ -0,0 +1,25 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_TRANSLATE_CORE_BROWSER_STEDDING_TRANSLATE_H_
++#define COMPONENTS_TRANSLATE_CORE_BROWSER_STEDDING_TRANSLATE_H_
++
++namespace translate::stedding {
++
++// translate Tr1 (BACKLOG S-577): whether Translate can run here. Stedding's
++// builds carry no Google API key; where the build has Chromium's on-device
++// translator (macOS, Windows, Linux) pages are translated on the computer,
++// and elsewhere Translate needs a key, as in Chromium.
++bool TranslateRunsHere();
++
++// Whether the script Translate injects into a page is Stedding's on-device one
++// (IDR_STEDDING_ON_DEVICE_TRANSLATE_JS, from the resource bundle) instead of
++// Google's element.js, fetched from translate.googleapis.com: in a build with
++// the on-device translator, unless the command line names a script of its own
++// (translate::switches::kTranslateScriptURL).
++bool UsesOnDeviceScript();
++
++}  // namespace translate::stedding
++
++#endif  // COMPONENTS_TRANSLATE_CORE_BROWSER_STEDDING_TRANSLATE_H_
+diff --git a/components/translate/core/browser/translate_manager.cc b/components/translate/core/browser/translate_manager.cc
+index b2943db6e1e02..95ce346102ffb 100644
+--- a/components/translate/core/browser/translate_manager.cc
++++ b/components/translate/core/browser/translate_manager.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "components/translate/core/browser/translate_manager.h"
+ 
++#include "components/translate/core/browser/stedding_translate.h"
++
+ #include <map>
+ #include <memory>
+ #include <string_view>
+@@ -211,7 +213,7 @@ bool TranslateManager::CanManuallyTranslateInternal(bool menu_logging,
+   }
+ 
+   if (!ignore_missing_key_for_testing_ &&
+-      !::google_apis::HasAPIKeyConfigured()) {
++      !stedding::TranslateRunsHere()) {
+     if (!menu_logging) {
+       return false;
+     }
+@@ -787,7 +789,7 @@ void TranslateManager::SetIgnoreMissingKeyForTesting(bool ignore) {
+ bool TranslateManager::IsAvailable(const TranslatePrefs* prefs) {
+   // These conditions mirror the conditions in InitiateTranslation.
+   return (ignore_missing_key_for_testing_ ||
+-          ::google_apis::HasAPIKeyConfigured()) &&
++          stedding::TranslateRunsHere()) &&
+          prefs->IsOfferTranslateEnabled();
+ }
+ 
+@@ -968,7 +970,7 @@ void TranslateManager::FilterIsTranslatePossible(
+   }
+ 
+   if (!ignore_missing_key_for_testing_ &&
+-      !::google_apis::HasAPIKeyConfigured()) {
++      !stedding::TranslateRunsHere()) {
+     // Without an API key, translate won't work, so don't offer to translate in
+     // the first place. Leave kOfferTranslateEnabled on, though, because that
+     // settings syncs and we don't want to turn off translate everywhere else.
+diff --git a/components/translate/core/browser/translate_script.cc b/components/translate/core/browser/translate_script.cc
+index db76c7938f708..0dc7daacb32e4 100644
+--- a/components/translate/core/browser/translate_script.cc
++++ b/components/translate/core/browser/translate_script.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "components/translate/core/browser/translate_script.h"
+ 
++#include "components/translate/core/browser/stedding_translate.h"
++
+ #include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+@@ -99,6 +101,32 @@ void TranslateScript::Request(RequestCallback callback,
+     return;
+   }
+ 
++  // Stedding (translate Tr1, BACKLOG S-577): with no Google key the script is
++  // Stedding's own, from the resource bundle: it translates on the computer,
++  // and nothing is fetched from translate.googleapis.com. It is handed over a
++  // turn later, as a fetch would be, so that no caller sees its callback run
++  // inside its own call.
++  if (stedding::UsesOnDeviceScript()) {
++    if (!stedding_script_pending_) {
++      stedding_script_pending_ = true;
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE,
++          base::BindOnce(
++              [](base::WeakPtr<TranslateScript> script) {
++                if (!script) {
++                  return;
++                }
++                script->stedding_script_pending_ = false;
++                script->OnScriptFetchComplete(
++                    true, ui::ResourceBundle::GetSharedInstance()
++                              .LoadDataResourceString(
++                                  IDR_STEDDING_ON_DEVICE_TRANSLATE_JS));
++              },
++              weak_method_factory_.GetWeakPtr()));
++    }
++    return;
++  }
++
+   GURL translate_script_url = GetTranslateScriptURL();
+ 
+   if (base::FeatureList::IsEnabled(kTranslateElementRegionalization)) {
+diff --git a/components/translate/core/browser/translate_script.h b/components/translate/core/browser/translate_script.h
+index 0ab572edd38f6..81ae77126752e 100644
+--- a/components/translate/core/browser/translate_script.h
++++ b/components/translate/core/browser/translate_script.h
+@@ -102,6 +102,10 @@ class TranslateScript {
+   // URL fetcher to fetch the translate script.
+   std::unique_ptr<TranslateUrlFetcher> fetcher_;
+ 
++  // Stedding (translate Tr1): the bundled script is on its way to
++  // OnScriptFetchComplete.
++  bool stedding_script_pending_ = false;
++
+   // The JS injected in the page to do the translation.
+   std::string data_;
+ 

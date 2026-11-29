@@ -2,6 +2,22 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-11-29 -- 0.7.4: translation on the computer, the core (S-577)
+
+Patch 0207. Chromium's Translate now injects Stedding's script from the resource bundle and
+translates through Chromium's on-device translator, with no key and no request to Google's
+Translate servers; blocks go as one request each with their inline elements as numbered tags;
+attributes are translated, code and marked text are not; Show original is exact; no bubble
+opens by itself; plain-http pages are not offered. Settings' Translate rows stay hidden until
+their wording (Tr10).
+
+- Checked on the Mac release build: `OnDeviceTranslateTest.*` (three tests, Chromium's test
+  TranslateKit), `TranslateServiceTest.*`, the Settings languages tests; earlier the same day
+  the real engine translated Spanish and Chinese on 0.7.3's build.
+- Not checked: the PC; the real engine through the new script on a real page; DCHECK builds.
+  `OnDeviceTranslationInstallerTest.Init` and `.InstallLanguagePack` fail on the Mac from
+  `/var` against `/private/var` in their temporary paths, not from this patch.
+
 ## 2026-11-29 -- 0.7.4: the first Option-click on a page (S-573)
 
 The owner's word on 0.7.4: all four items, in the order S-573, S-577, S-572, Mp1 (`PLAN.md`

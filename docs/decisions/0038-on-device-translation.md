@@ -61,3 +61,10 @@ TranslateKit's component comes with no licence file, and Google's documentation 
 Translator API names no terms for it. Chromium's own code registers the component and Google's
 servers send it to Stedding. What Google says about other browsers using it is checked before
 the feature ships.
+
+Found on 2026-11-29: Google's update server answers a request that names the updater as
+Chromium with the same TranslateKit package as one that names Chrome, and Chromium's issue
+tracker took a Chromium (Debian) user's TranslateKit bug without objection: a Google engineer
+confirmed which builds exist and took the issue (Chromium issue 570740222, October 2026). It
+also shows that no Windows-on-ARM TranslateKit is built. No licence text or terms were found;
+that is still open.

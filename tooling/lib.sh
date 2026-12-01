@@ -187,10 +187,28 @@ is_windows() {
   esac
 }
 
-# macOS arm64, the release machine, or Git for Windows on x86_64, the Windows port.
+# Linux on x86_64: the trial Linux build, in WSL2 on the Windows PC (BACKLOG S-216;
+# docs/HANDOFF.md, "The Linux build"). Not a shipped platform (ADR 0006).
+is_linux() {
+  [ "$(uname -s)" = Linux ]
+}
+
+# The hosts whose checkout is shallow, with no git cache: one commit of the pinned tag,
+# fetched by name, and dependencies synced with --no-history. Windows has always been
+# made this way, and the Linux build is made the same way.
+shallow_checkout_host() {
+  is_windows || is_linux
+}
+
+# macOS arm64, the release machine; Git for Windows on x86_64, the Windows port; or
+# Linux on x86_64, the trial Linux build.
 require_supported_host() {
   if is_windows; then
     [ "$(uname -m)" = "x86_64" ] || die "the Windows port builds on x86_64 only (got $(uname -m))"
+    return 0
+  fi
+  if is_linux; then
+    [ "$(uname -m)" = "x86_64" ] || die "the Linux build is x86_64 only (got $(uname -m))"
     return 0
   fi
   require_macos_arm64

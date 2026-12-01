@@ -52,7 +52,8 @@ Acceptance criteria:
 
 **Goal:** feature parity on Linux x64, with packaging that can be kept up.
 
-There is no Linux build (S-216). The update design is ADR 0023: the package system
+A trial build runs in WSL2 on the PC, and nothing is packaged (S-216; [HANDOFF.md](HANDOFF.md#the-linux-build)).
+The update design is ADR 0023: the package system
 updates Stedding, and a self-contained package, if one ships, uses the Windows updater
 with a feed of its own. Which formats ship is this milestone's decision.
 

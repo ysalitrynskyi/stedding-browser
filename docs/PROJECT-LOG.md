@@ -2,6 +2,31 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-01 -- A trial Linux build in WSL2 on the PC (S-216)
+
+On the owner's word ("you can install linux on that windows and start working on linux
+version"). WSL 3.0.5 and Ubuntu 24.04 on the PC, with no reboot; the checkout on the distro's
+own disk, shallow as on Windows; the series of 0.7.4 (209 patches on 158.0.8127.89) applied, the
+branding over it, and `tooling/update-patches` from that checkout gives `patches/` byte for byte.
+The steps are `docs/HANDOFF.md`, "The Linux build".
+
+- Built: `linux-release` (new `tooling/args/linux-release.gn`), `chrome`, `stedding_browser_tests`
+  and `unit_tests`, 67,151 steps in 2 h 28 min. The series compiled on Linux with no change, so
+  no fix was folded. `chrome --version` says Stedding 158.0.8127.89.
+- Launched under WSLg (X11 through XWayland) and captured by window id: the sidebar, the Space's
+  header and three Space chips, two tabs and the page. The Spaces' icons are empty boxes until an
+  emoji font is installed; the window has no minimise, maximise or close buttons.
+- Tests, under Xvfb: unit 1,727 run, 3 fail (Stedding's Ctrl+Alt map is Windows-only); browser
+  1,297 run, 60 fail, grouped in S-216's row. Three are product findings: a CHECK crash when a
+  peek closes as it shows, Chrome's machine-wide extensions folder read on Linux, and the
+  missing window buttons. None was re-run alone (over the 30-name limit).
+- Tooling: the bash scripts take Linux x86_64 (`is_linux`, `shallow_checkout_host`);
+  `tooling/dev` runs Linux tests under Chromium's `testing/xvfb.py`, and a Dia-only unit filter
+  moves to a Mac-and-Windows table that `tooling/check-repo` reads.
+- Not done: a Linux key map, the window buttons, the failures above, packages and updates, a
+  run on real hardware or Wayland. Nothing was released; the Mac and Windows checkouts and their
+  builds were not touched.
+
 ## 2026-12-01 -- 0.7.4 for Windows: translation on the computer, issues 148 and 149
 
 `PLAN.md` decision 32: 0.7.4 now, S-572 and Mp1 to 0.7.5. Released for Windows on

@@ -230,6 +230,11 @@ On Windows the same series builds with Visual Studio's toolchain
 `tooling\win\build.ps1` (one chunk) or `tooling\win\build-until-done.ps1` (the
 whole build). The steps are in [HANDOFF.md](HANDOFF.md#the-windows-build).
 
+The trial Linux build (not shipped, `BACKLOG.md` S-216) is made in WSL2 on the
+Windows PC with the same bash tooling as the Mac's, ending in
+`tooling/build-chromium linux-release`. Its checkout is shallow, as Windows'
+is. The steps are in [HANDOFF.md](HANDOFF.md#the-linux-build).
+
 ### Why the Mac sync goes through the git cache
 
 On the Mac, `tooling/sync-chromium` does not clone `chromium/src` from the
@@ -260,6 +265,7 @@ args, and the reason for each, are in those files.
 | `win-checks` | Dangling-pointer detector and DCHECKs on Windows | Release code with `dcheck_always_on` and BackupRefPtr. Run with `--enable-features=PartitionAllocBackupRefPtr,PartitionAllocDanglingPtr`. Test targets only. |
 | `mac-checks` | The same checks on the Mac | The Mac's own code paths, which `win-checks` never compiles. No line tables, so the output fits beside `out/release`. `STEDDING_TEST_OUT=mac-checks tooling/dev test` adds the same run-time flag. Test targets only. |
 | `win-debug` | A Windows debug build | A component build, for debugging. Test targets only. The largest output this project asks a disk for. |
+| `linux-release` | The trial Linux build, in WSL2 on the PC | The Mac's `release` on Linux x64: non-component, no symbols, no PGO. Nothing is packaged or published from it ([HANDOFF.md](HANDOFF.md#the-linux-build)). |
 
 `win-asan`, `win-checks`, `mac-checks` and `win-debug` are throwaway: build the
 test targets, run them, and delete the output directory.
@@ -473,8 +479,8 @@ release; a feed carries main releases only, never a side or test build
   feed's Ed25519 signature against the key every Windows build carries, checks
   the installer's length and signature, and runs the installer while the
   browser is open. The sidebar's pill offers the restart.
-- **Linux** has no build. Packages and their updates are designed, not built
-  (`BACKLOG.md` S-216, ADR 0023).
+- **Linux** has a trial build and no package. Packages and their updates are
+  designed, not built (`BACKLOG.md` S-216, ADR 0023).
 
 Updates are full-size. A delta format waits on that path being correct, and on
 the signature check.

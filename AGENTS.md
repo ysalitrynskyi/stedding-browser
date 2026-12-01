@@ -135,7 +135,8 @@ commands.
   The two can differ (ADR 0007).
 - Windows is built and tested on a Windows PC. The Mac builds the macOS image and
   holds the Mac-only checks, signing and notarization (`BACKLOG.md` names which rows
-  wait on it). Linux is not shipped.
+  wait on it). Linux is not shipped; a trial build is made in WSL2 on the PC
+  (`docs/HANDOFF.md`, "The Linux build").
 - The work order: `BACKLOG.md`, in priority order. New features wait for the
   core-loop gate, S-173, under "Checks still owed", unless the operator asks
   (`PLAN.md`).

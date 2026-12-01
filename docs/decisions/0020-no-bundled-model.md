@@ -22,4 +22,6 @@ An opt-in local model, or a feature that sends page content with a key the user 
 Reopening any of those never rows means superseding this ADR.
 
 Amended 2026-11-29: ADR 0038 is the first such ADR. Pages are translated by Chromium's on-device
-translator, only when the person clicks Translate; no page content leaves the computer.
+translator, only when the person clicks Translate, or for a language they chose to Always
+translate, or on a link followed from a page they translated; a link from Google Search that
+carries hrefTranslate translates nothing by itself. No page content leaves the computer.

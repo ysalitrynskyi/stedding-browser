@@ -30,6 +30,19 @@ goes only through Chromium's own Web Store confirmation; an offer declined
 there is not offered again from that computer, and an extension uninstalled
 here is not offered here again. Nothing is ever removed or turned off
 because of another computer, and no extension data travels.
+An extension that removes itself, with no dialog the person answered, is
+not their uninstall and is offered again, also when it removes itself from
+its instance in a private window, as a split mode extension allowed there
+does: the registry tells of the uninstall with the original profile, so
+the two are compared as their original profiles (Sf66). Test:
+SidebarSyncExtensionsW2B11Test.AnExtensionThatUninstallsItselfInAPrivateWindowIsOfferedAgain,
+with the code review's tests (audit_w2_b11_browsertest.cc).
+
+WriteBackups, which writes the first launch's backup of every window's
+sidebar (windows G19), keeps every backup of its batch, also beside a
+backup named later than now, made while the wall clock ran ahead: the
+batch's last write had deleted its first. Test:
+SidebarSyncLedgerTest.EveryBackupOfABatchIsKept.
 
 Both parts are new keys of the file's sync block, which an older Stedding
 never reads: it ignores them and its sidebar still syncs.
@@ -45,7 +58,7 @@ Removable when: never; part of Stedding's own sync.
  .../sidebar_sync_extensions_unittest.cc       |  221 ++++
  chrome/browser/ui/spaces/sidebar_sync_file.cc |   83 +-
  chrome/browser/ui/spaces/sidebar_sync_file.h  |   18 +-
- .../browser/ui/spaces/sidebar_sync_ledger.cc  |  108 +-
+ .../browser/ui/spaces/sidebar_sync_ledger.cc  |  114 +-
  .../browser/ui/spaces/sidebar_sync_ledger.h   |   28 +
  .../browser/ui/spaces/sidebar_sync_parts.cc   |  532 +++++++++
  chrome/browser/ui/spaces/sidebar_sync_parts.h |  220 ++++
@@ -55,7 +68,7 @@ Removable when: never; part of Stedding's own sync.
  .../spaces/sidebar_sync_settings_unittest.cc  |  425 +++++++
  .../browser/ui/spaces/sidebar_sync_state.cc   |  231 +++-
  chrome/browser/ui/spaces/sidebar_sync_state.h |   23 +
- .../ui/spaces/sidebar_sync_unittest.cc        |  228 ++++
+ .../ui/spaces/sidebar_sync_unittest.cc        |  260 ++++
  chrome/browser/ui/stedding/BUILD.gn           |   20 +
  chrome/browser/ui/stedding/stedding_prefs.cc  |    5 +
  chrome/browser/ui/stedding/stedding_prefs.h   |   11 +
@@ -73,9 +86,9 @@ Removable when: never; part of Stedding's own sync.
  .../sidebar_sync_place_browsertest.cc         |   71 ++
  .../sidebar_sync_settings_browsertest.cc      | 1044 ++++++++++++++++
  components/infobars/core/infobar_delegate.h   |    3 +
- .../browser/api/management/management_api.cc  |   25 +
+ .../browser/api/management/management_api.cc  |   36 +
  .../browser/api/management/management_api.h   |    9 +
- 38 files changed, 6065 insertions(+), 104 deletions(-)
+ 38 files changed, 6114 insertions(+), 104 deletions(-)
  create mode 100644 chrome/browser/ui/spaces/sidebar_sync_extensions.cc
  create mode 100644 chrome/browser/ui/spaces/sidebar_sync_extensions.h
  create mode 100644 chrome/browser/ui/spaces/sidebar_sync_extensions_unittest.cc
@@ -1286,7 +1299,7 @@ index 1dda4cb91de5e..ac845132a2603 100644
  // Sf30: whether `path` is a file a cloud provider has not downloaded
  // (iCloud Drive's dataless files on the Mac, OneDrive's placeholders on
 diff --git a/chrome/browser/ui/spaces/sidebar_sync_ledger.cc b/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
-index 150f380cc3054..846e2c101d352 100644
+index 150f380cc3054..d557834f6175f 100644
 --- a/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
 +++ b/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
 @@ -47,6 +47,29 @@ std::optional<int64_t> WholeNumber(const base::DictValue& dict,
@@ -1374,7 +1387,7 @@ index 150f380cc3054..846e2c101d352 100644
    if (const base::ListValue* const journal = local->FindList("journal")) {
      for (const base::Value& entry : *journal) {
        if (const base::DictValue* const dict = entry.GetIfDict()) {
-@@ -350,9 +407,13 @@ void DeleteLedger(const base::FilePath& profile_dir) {
+@@ -350,9 +407,16 @@ void DeleteLedger(const base::FilePath& profile_dir) {
    base::DeletePathRecursively(LedgerDir(profile_dir));
  }
  
@@ -1383,15 +1396,18 @@ index 150f380cc3054..846e2c101d352 100644
 -                           base::Time now) {
 +namespace {
 +
-+// Sf35: one backup, and the newest `keep` kept.
++// Sf35: one backup, and the newest `keep` kept. `written` holds the backups
++// written before it by the same call of WriteBackups (windows G19), and this
++// one is added; all of them are kept, whatever the others' names say.
 +base::FilePath WriteBackupKeeping(const base::FilePath& profile_dir,
 +                                  const std::string& json,
 +                                  base::Time now,
-+                                  size_t keep) {
++                                  size_t keep,
++                                  std::vector<base::FilePath>& written) {
    const base::FilePath dir =
        LedgerDir(profile_dir).AppendASCII(kBackupsFolder);
    if (!base::CreateDirectory(dir)) {
-@@ -368,13 +429,48 @@ base::FilePath WriteBackup(const base::FilePath& profile_dir,
+@@ -368,13 +432,51 @@ base::FilePath WriteBackup(const base::FilePath& profile_dir,
        !base::ImportantFileWriter::WriteFileAtomically(path, json)) {
      return base::FilePath();
    }
@@ -1401,10 +1417,14 @@ index 150f380cc3054..846e2c101d352 100644
 +  // Sf35 (bug hunt 2026-11-16): the backup just written is always one of
 +  // those kept. Kept by their names' times alone, it was deleted at once when
 +  // five others carried a later time, the wall clock having run ahead when
-+  // they were made, and its path still came back as written.
-+  size_t kept = 1;
++  // they were made, and its path still came back as written. So are the
++  // backups written before it in the same batch: a later write of the batch
++  // deleted the first when the others and a backup named later than `now`
++  // filled `keep`.
++  written.push_back(path);
++  size_t kept = written.size();
 +  for (const base::FilePath& backup : ListBackups(profile_dir)) {
-+    if (backup == path) {
++    if (std::ranges::contains(written, backup)) {
 +      continue;
 +    }
 +    if (kept < keep) {
@@ -1421,7 +1441,8 @@ index 150f380cc3054..846e2c101d352 100644
 +base::FilePath WriteBackup(const base::FilePath& profile_dir,
 +                           const std::string& json,
 +                           base::Time now) {
-+  return WriteBackupKeeping(profile_dir, json, now, kBackupsKept);
++  std::vector<base::FilePath> written;
++  return WriteBackupKeeping(profile_dir, json, now, kBackupsKept, written);
 +}
 +
 +size_t WriteBackups(const base::FilePath& profile_dir,
@@ -1431,13 +1452,11 @@ index 150f380cc3054..846e2c101d352 100644
 +  // took (two in one second are "<time>.json" and "<time> (1).json"), and
 +  // none of them is rotated out by the others.
 +  const size_t keep = std::max(kBackupsKept, jsons.size());
-+  size_t written = 0;
++  std::vector<base::FilePath> written;
 +  for (const std::string& json : jsons) {
-+    if (!WriteBackupKeeping(profile_dir, json, now, keep).empty()) {
-+      ++written;
-+    }
++    WriteBackupKeeping(profile_dir, json, now, keep, written);
 +  }
-+  return written;
++  return written.size();
 +}
 +
  std::vector<base::FilePath> ListBackups(const base::FilePath& profile_dir) {
@@ -4785,10 +4804,10 @@ index 9f54321175261..f872f02aa872c 100644
  base::DictValue StateToValue(const State& state);
  // Nullopt for a block that is not well formed (Sf33).
 diff --git a/chrome/browser/ui/spaces/sidebar_sync_unittest.cc b/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
-index 19f50a6faf2f1..9d5b56339853e 100644
+index 19f50a6faf2f1..c4daf622e7618 100644
 --- a/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
 +++ b/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
-@@ -5,6 +5,7 @@
+@@ -5,10 +5,12 @@
  // docs/features/sidebar-file.md Sf10-Sf41: the folder sync's merge, its
  // files and its ledger, without a browser.
  
@@ -4796,7 +4815,12 @@ index 19f50a6faf2f1..9d5b56339853e 100644
  #include <map>
  #include <optional>
  #include <set>
-@@ -800,6 +801,159 @@ TEST(SidebarSyncFileTest, ACycleIsRefused) {
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/files/file_util.h"
+@@ -800,6 +802,159 @@ TEST(SidebarSyncFileTest, ACycleIsRefused) {
              ParseSyncFile(SerializeSyncFile(state, Meta(kOffice))).status);
  }
  
@@ -4956,7 +4980,7 @@ index 19f50a6faf2f1..9d5b56339853e 100644
  TEST(SidebarSyncFileTest, AJavascriptHomeIsDropped) {
    State state = StateOf(WorkView(), 100, kOffice);
    state.records[kPinA].f[kFieldHome] =
-@@ -909,6 +1063,55 @@ TEST(SidebarSyncFileTest, NoSecretTravels) {
+@@ -909,6 +1064,55 @@ TEST(SidebarSyncFileTest, NoSecretTravels) {
    }
    EXPECT_EQ(std::string::npos, json.find("profile_id"));
    EXPECT_EQ(std::string::npos, json.find("partition"));
@@ -5012,7 +5036,7 @@ index 19f50a6faf2f1..9d5b56339853e 100644
  }
  
  // Sf9: the default name says what the computer is, never its own name.
-@@ -1055,6 +1258,31 @@ TEST(SidebarSyncLedgerTest, TheRotationKeepsTheNewerOfTwoBackupsInOneSecond) {
+@@ -1055,6 +1259,62 @@ TEST(SidebarSyncLedgerTest, TheRotationKeepsTheNewerOfTwoBackupsInOneSecond) {
    EXPECT_FALSE(base::PathExists(older));
  }
  
@@ -5038,6 +5062,37 @@ index 19f50a6faf2f1..9d5b56339853e 100644
 +    const std::vector<base::FilePath> backups = ListBackups(profile.GetPath());
 +    EXPECT_EQ(kBackupsKept, backups.size());
 +    EXPECT_TRUE(std::ranges::contains(backups, path));
++  }
++}
++
++// windows G19, Sf35: every backup one batch writes is kept, however many
++// windows there are. One backup named later than now, made while the wall
++// clock ran ahead, outranked the batch's own, and the batch's last write
++// deleted its first: one window's backup of six was gone.
++TEST(SidebarSyncLedgerTest, EveryBackupOfABatchIsKept) {
++  base::ScopedTempDir profile;
++  ASSERT_TRUE(profile.CreateUniqueTempDir());
++  const base::Time now = base::Time::UnixEpoch() + base::Days(20000);
++  ASSERT_FALSE(
++      WriteBackup(profile.GetPath(), "{\"made\":\"ahead\"}",
++                  now + base::Days(365))
++          .empty());
++  std::vector<std::string> jsons;
++  for (int i = 0; i < static_cast<int>(kBackupsKept) + 1; ++i) {
++    jsons.push_back("{\"window\":" + base::NumberToString(i) + "}");
++  }
++  ASSERT_EQ(jsons.size(), WriteBackups(profile.GetPath(), jsons, now));
++
++  std::vector<std::string> kept;
++  for (const base::FilePath& backup : ListBackups(profile.GetPath())) {
++    std::string json;
++    ASSERT_TRUE(base::ReadFileToString(backup, &json));
++    kept.push_back(std::move(json));
++  }
++  EXPECT_EQ(jsons.size(), kept.size()) << "more were kept than G19 keeps";
++  for (const std::string& json : jsons) {
++    EXPECT_TRUE(std::ranges::contains(kept, json))
++        << json << " was deleted by its own batch";
 +  }
 +}
 +
@@ -7761,7 +7816,7 @@ index 3a5766a8bb175..3f9ac7b02deda 100644
    // LINT.ThenChange(//tools/metrics/histograms/metadata/browser/enums.xml:InfoBarIdentifier)
  
 diff --git a/extensions/browser/api/management/management_api.cc b/extensions/browser/api/management/management_api.cc
-index 03da6180bada1..a1b3ec9e0be68 100644
+index 03da6180bada1..6f13f510463dc 100644
 --- a/extensions/browser/api/management/management_api.cc
 +++ b/extensions/browser/api/management/management_api.cc
 @@ -10,6 +10,7 @@
@@ -7772,7 +7827,7 @@ index 03da6180bada1..a1b3ec9e0be68 100644
  #include "base/functional/bind.h"
  #include "base/json/json_reader.h"
  #include "base/json/json_writer.h"
-@@ -716,10 +717,29 @@ const Extension* ManagementSetEnabledFunction::GetExtension() {
+@@ -716,10 +717,40 @@ const Extension* ManagementSetEnabledFunction::GetExtension() {
        ->GetExtensionById(extension_id_, ExtensionRegistry::EVERYTHING);
  }
  
@@ -7795,14 +7850,25 @@ index 03da6180bada1..a1b3ec9e0be68 100644
 +    const ExtensionId& extension_id) {
 +  const ManagementUninstallFunctionBase* const running =
 +      g_uninstalling_itself_unconfirmed;
-+  return running && running->browser_context() == context &&
-+         running->target_extension_id_ == extension_id;
++  if (!running || !context || !running->browser_context() ||
++      running->target_extension_id_ != extension_id) {
++    return false;
++  }
++  // The registry tells its observers of an uninstall with the original
++  // profile, also when a split mode extension's instance in a private window
++  // asked: compared as they were, that self-uninstall was taken for the
++  // person's (Sf66).
++  ExtensionsBrowserClient* const client = ExtensionsBrowserClient::Get();
++  content::BrowserContext* const original =
++      client->GetContextRedirectedToOriginal(context);
++  return original && original == client->GetContextRedirectedToOriginal(
++                                     running->browser_context());
 +}
 +
  bool ManagementUninstallFunctionBase::ShouldKeepWorkerAliveIndefinitely() {
    // `management.uninstall()` can display and block on an uninstall dialog while
    // waiting for user confirmation.
-@@ -814,6 +834,11 @@ void ManagementUninstallFunctionBase::UninstallExtension() {
+@@ -814,6 +845,11 @@ void ManagementUninstallFunctionBase::UninstallExtension() {
                                                  ->Get(browser_context())
                                                  ->GetDelegate();
      std::u16string utf16_error;

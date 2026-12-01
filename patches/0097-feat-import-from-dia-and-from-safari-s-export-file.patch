@@ -27,6 +27,21 @@ export file" row (docs/features/import.md I28-I32, I34-I42).
 - Arc's importer gains ReadSafeStoragePassword, CopyChromiumFileForReading
   (journal, -wal, -shm) and a left-out count from ReadArcLogins.
 
+A Safari export's bookmarks page that cannot be read is named in the
+summary, "Its bookmarks cannot be read." (I35): a damaged archive part,
+text that is not UTF-8, a file the folder will not give, a page that
+cannot be written for the parser, and a page the parser cannot read or a
+parser that stops answering. A page the folder will not give, ahead of the
+one it reads, is not named beside the bookmarks read. An export whose only
+part cannot be read, its bookmarks or its passwords, says so, and is not
+called something Safari did not write. Tests:
+SafariExportImporterPrepareTest.APageTheParserCannotReadIsNamed (unit_tests);
+with the code review's tests (audit_b19_unittest.cc),
+SafariArchiveLimitB19Test.ABookmarksPageThatCannotBeReadIsNamed,
+.AnUnreadableBookmarksFileInAFolderIsNamed and
+.AnUnreadablePageAheadOfTheOneReadIsNotNamed (POSIX), and
+SafariExportSummaryB19Test.AnUnreadablePartAloneIsNamed.
+
 Why: Dia users and people leaving Safari had no way to bring their
 history and passwords, and Safari's own export is the one file it writes.
 Removable when: never; the Settings and command bar rows (planned in
@@ -38,15 +53,15 @@ I32, I41) and Dia's sidebar (I33) build on this.
  chrome/browser/ui/spaces/arc_data_importer.cc |  263 +++-
  chrome/browser/ui/spaces/arc_data_importer.h  |   59 +-
  .../ui/spaces/chromium_family_importer.cc     |  829 +++++++++++++
- .../ui/spaces/chromium_family_importer.h      |  205 ++++
+ .../ui/spaces/chromium_family_importer.h      |  205 +++
  .../chromium_family_importer_unittest.cc      |  444 +++++++
  chrome/browser/ui/stedding/BUILD.gn           |   83 ++
  .../browser/ui/stedding/imported_bookmarks.cc |  663 ++++++++++
  .../browser/ui/stedding/imported_bookmarks.h  |  248 ++++
  .../stedding/imported_bookmarks_unittest.cc   |  355 ++++++
- .../ui/stedding/safari_export_importer.cc     | 1066 +++++++++++++++++
- .../ui/stedding/safari_export_importer.h      |  276 +++++
- .../safari_export_importer_unittest.cc        |  550 +++++++++
+ .../ui/stedding/safari_export_importer.cc     | 1098 +++++++++++++++++
+ .../ui/stedding/safari_export_importer.h      |  280 +++++
+ .../safari_export_importer_unittest.cc        |  583 +++++++++
  chrome/browser/ui/stedding/stedding_prefs.cc  |    1 +
  chrome/browser/ui/stedding/stedding_prefs.h   |    5 +
  .../ui/webui/stedding_welcome/BUILD.gn        |    7 +
@@ -58,7 +73,7 @@ I32, I41) and Dia's sidebar (I33) build on this.
  .../user_data_importer/utility/BUILD.gn       |    3 +
  .../utility/parsing_ffi/lib.rs                |   14 +
  .../utility/parsing_ffi/zip_archive.rs        |   45 +
- 26 files changed, 6294 insertions(+), 64 deletions(-)
+ 26 files changed, 6363 insertions(+), 64 deletions(-)
  create mode 100644 chrome/browser/ui/spaces/chromium_family_importer.cc
  create mode 100644 chrome/browser/ui/spaces/chromium_family_importer.h
  create mode 100644 chrome/browser/ui/spaces/chromium_family_importer_unittest.cc
@@ -3792,10 +3807,10 @@ index 0000000000000..1661938ac51b4
 +}  // namespace stedding
 diff --git a/chrome/browser/ui/stedding/safari_export_importer.cc b/chrome/browser/ui/stedding/safari_export_importer.cc
 new file mode 100644
-index 0000000000000..eea3ddee00fd3
+index 0000000000000..8d93be3fb474c
 --- /dev/null
 +++ b/chrome/browser/ui/stedding/safari_export_importer.cc
-@@ -0,0 +1,1066 @@
+@@ -0,0 +1,1098 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4234,10 +4249,18 @@ index 0000000000000..eea3ddee00fd3
 +          } else if (!base::ReadFileToStringWithMaxSize(
 +                         file, &html, kMaxSafariBookmarksBytes)) {
 +            // Grown past the limit since its size was read, or unreadable.
-+            read.summary.bookmarks_too_big =
-+                html.size() >= kMaxSafariBookmarksBytes;
++            if (html.size() >= kMaxSafariBookmarksBytes) {
++              read.summary.bookmarks_too_big = true;
++            } else {
++              read.summary.bookmarks_unreadable = true;
++            }
 +          } else {
-+            bookmarks = WriteForParser(html);
++            bookmarks = TakeForParser(html, read);
++            // The summary speaks of the page read: an earlier page the
++            // folder would not give is not named beside it.
++            if (!bookmarks.empty()) {
++              read.summary.bookmarks_unreadable = false;
++            }
 +          }
 +          break;
 +        }
@@ -4297,7 +4320,10 @@ index 0000000000000..eea3ddee00fd3
 +      if (unzipped == UnzipOutcome::TooBig) {
 +        read.summary.bookmarks_too_big = true;
 +      } else if (unzipped == UnzipOutcome::Read) {
-+        bookmarks = WriteForParser(html);
++        bookmarks = TakeForParser(html, read);
++      } else {
++        // A damaged part, or text that is not UTF-8 (import I35).
++        read.summary.bookmarks_unreadable = true;
 +      }
 +    }
 +    const uint64_t passwords_size =
@@ -4332,6 +4358,18 @@ index 0000000000000..eea3ddee00fd3
 +    return base::WriteFile(file, html) ? file : base::FilePath();
 +  }
 +
++  // The bookmarks page `html`, read whole, written for the parser. A page
++  // that holds something but cannot be written is named as one that cannot
++  // be read (import I35).
++  base::FilePath TakeForParser(const std::string& html,
++                               SafariExportRead& read) {
++    base::FilePath file = WriteForParser(html);
++    if (file.empty() && !html.empty()) {
++      read.summary.bookmarks_unreadable = true;
++    }
++    return file;
++  }
++
 +  void OnBookmarksParsed(SafariExportRead read,
 +                         OpenedCallback done,
 +                         BookmarkParser::BookmarkParsingResult result) {
@@ -4351,6 +4389,10 @@ index 0000000000000..eea3ddee00fd3
 +        read.bookmarks.push_back(std::move(entry));
 +      }
 +      read.summary.bookmarks = CountPages(read.bookmarks);
++    } else {
++      // import I35: a page the parser could not read, or a parser that
++      // stopped answering, is named in the summary too.
++      read.summary.bookmarks_unreadable = true;
 +    }
 +    std::move(done).Run(std::move(read));
 +  }
@@ -4363,8 +4405,11 @@ index 0000000000000..eea3ddee00fd3
 +};
 +
 +bool SafariExportSummary::HoldsAnything() const {
++  // import I35: a part that cannot be read is named, so an export whose only
++  // part is one is not called something Safari did not write.
 +  return bookmarks > 0 || history || passwords > 0 || cards ||
-+         bookmarks_too_big || passwords_too_big || too_many_passwords ||
++         bookmarks_too_big || bookmarks_unreadable || passwords_too_big ||
++         too_many_passwords || passwords_unreadable ||
 +         history_files_too_big > 0;
 +}
 +
@@ -4395,6 +4440,8 @@ index 0000000000000..eea3ddee00fd3
 +  };
 +  if (summary.bookmarks_too_big) {
 +    add(u"Its bookmarks are over 32 MB and cannot be read.");
++  } else if (summary.bookmarks_unreadable) {
++    add(u"Its bookmarks cannot be read.");
 +  }
 +  if (summary.passwords_too_big) {
 +    add(u"Its passwords file is over 1,000 KB, more than Stedding reads at "
@@ -4864,10 +4911,10 @@ index 0000000000000..eea3ddee00fd3
 +}  // namespace stedding
 diff --git a/chrome/browser/ui/stedding/safari_export_importer.h b/chrome/browser/ui/stedding/safari_export_importer.h
 new file mode 100644
-index 0000000000000..4bfd896529820
+index 0000000000000..ae518d78ac279
 --- /dev/null
 +++ b/chrome/browser/ui/stedding/safari_export_importer.h
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,280 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4938,6 +4985,10 @@ index 0000000000000..4bfd896529820
 +  // Payment cards are never read; only that the file holds some.
 +  bool cards = false;
 +  bool bookmarks_too_big = false;
++  // import I35: the bookmarks page is there but could not be read: a
++  // damaged archive, text that is not UTF-8, a file the folder will not
++  // give, or a page the parser could not read.
++  bool bookmarks_unreadable = false;
 +  bool passwords_too_big = false;
 +  bool too_many_passwords = false;
 +  bool passwords_unreadable = false;
@@ -5146,10 +5197,10 @@ index 0000000000000..4bfd896529820
 +#endif  // CHROME_BROWSER_UI_STEDDING_SAFARI_EXPORT_IMPORTER_H_
 diff --git a/chrome/browser/ui/stedding/safari_export_importer_unittest.cc b/chrome/browser/ui/stedding/safari_export_importer_unittest.cc
 new file mode 100644
-index 0000000000000..1c4a8724b42bd
+index 0000000000000..081526029bc83
 --- /dev/null
 +++ b/chrome/browser/ui/stedding/safari_export_importer_unittest.cc
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,583 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -5172,6 +5223,7 @@ index 0000000000000..1c4a8724b42bd
 +#include "base/strings/strcat.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "base/time/time.h"
++#include "base/types/expected.h"
 +#include "build/build_config.h"
 +#include "components/password_manager/services/csv_password/fake_password_parser_service.h"
 +#include "components/user_data_importer/content/content_bookmark_parser.h"
@@ -5610,6 +5662,38 @@ index 0000000000000..1c4a8724b42bd
 +       importer->bookmarks()) {
 +    EXPECT_NE(GURL("https://grown.example/"), entry.url);
 +  }
++}
++
++// The bookmark parser of a utility process that cannot read the page it is
++// given, or that has stopped answering.
++class FailingBookmarkParser
++    : public user_data_importer::ContentBookmarkParser {
++ public:
++  using user_data_importer::ContentBookmarkParser::Parse;
++  void Parse(const base::FilePath& file,
++             BookmarkParsingCallback callback) override {
++    std::move(callback).Run(
++        base::unexpected(BookmarkParsingError::kParsingFailed));
++  }
++};
++
++// import I35: a bookmarks page the parser cannot read is named in the
++// summary, as the export's other parts are.
++TEST_F(SafariExportImporterPrepareTest, APageTheParserCannotReadIsNamed) {
++  base::ScopedTempDir dir;
++  ASSERT_TRUE(dir.CreateUniqueTempDir());
++  ASSERT_TRUE(base::WriteFile(dir.GetPath().AppendASCII("Bookmarks.html"),
++                              kBookmarksHtml));
++  ASSERT_TRUE(base::WriteFile(dir.GetPath().AppendASCII("Passwords.csv"),
++                              kPasswordsCsv));
++  std::unique_ptr<SafariExportImporter> importer =
++      MakeImporter(std::make_unique<FailingBookmarkParser>());
++  const SafariExportSummary summary = Prepare(*importer, dir.GetPath());
++  EXPECT_TRUE(summary.bookmarks_unreadable);
++  EXPECT_EQ(0u, summary.bookmarks);
++  EXPECT_EQ(2u, summary.passwords);
++  EXPECT_EQ(u"In the file: 2 passwords. Its bookmarks cannot be read.",
++            SummariseSafariExport(summary));
 +}
 +
 +#if BUILDFLAG(IS_POSIX)

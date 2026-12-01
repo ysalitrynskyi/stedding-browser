@@ -25,19 +25,82 @@ NumberBadgeTest.CtrlTabEndsWithTheKeyOrTheWindow and
 AStripWhoseRunEndedComesDown, each checking the tab on screen stays while
 a step moves the run's position.
 
+Routing D5, folders F37: "Always Open in" on several tabs of one folder
+takes them to the other Space in the order they had. SpaceModel::RouteTabs
+routes a selection at once, and the tabs it sends to one Space go there in
+one move, as Move to Space takes them; routed one at a time, each landed
+just after the folder, ahead of the ones before it, and they reached the
+Space reversed. A split goes once, with the first of its panes given.
+RouteTab is RouteTabs with one tab. The tab menu's Always Open in
+(tab_menu_verbs.cc, whose loop comes from an earlier patch) now hands its
+whole selection to RouteTabs; that change is here because RouteTabs is
+this patch's. Tests: RoutingB16Test.RoutedTabsOfAFolderKeepTheirOrder and
+.AlwaysOpenInOnAFoldersTabsKeepsTheirOrder, with the code review's tests
+(audit_b16_unittest.cc).
+
+This patch also carries other changes of the 0.7.1 round to
+space_model.cc: fixes of the 2026-11-22 code review, and S-552. It is the
+newest patch that touches their lines, and folding them into the patches
+that own their features would conflict with later patches on the same
+lines. The review's tests are in its test patch.
+
+- Pins H1: a pin whose home was taken before its page first loaded (an
+  import) is still settled by that first load after a restart or in
+  another window: the mark is written to the session
+  (stedding.home_unsettled) and goes with a tab moved to another window,
+  also in the middle of its load
+  (PinHomeB16Test.AHomeTakenBeforeItsFirstLoadSettlesAfterARestart,
+  .AHomeTakenBeforeItsFirstLoadSettlesInAnotherWindow,
+  .APinMovedToAnotherWindowMidLoadSettlesThere).
+- Sidebar Y1, Y2, settings T41-T43: SpaceModel::EnsureWindowMetricsInstalled,
+  which a private or Guest window, having no Space model, calls too, so a
+  process whose only window is private reads and follows the sidebar's
+  density, text size and window look
+  (SidebarMetricsPrivateW2B20Test.APrivateOnlyProcessReadsAndFollowsTheSidebarSettings).
+- Tabs R5, R37 (GitHub issue 72): Clear closes the row on screen last, a
+  split's panes together, so no tab it closes comes on screen and wakes
+  (ClearSpaceW2B16Test.ClearShowsNoTabItClosesAndWakesNone,
+  .ClearWithNothingAwakeLeftShowsOnlyTheSpacesPage).
+- Sessions S13, S46: Clear Session Data reaches every window through the
+  profile's registry, also when the window it was asked in has closed, and
+  reloads only the Space's pages that are awake and in the cleared jar, not
+  a shared essential or a browser page
+  (SessionWipeW2B16Test.ClearSessionDataReachesEveryWindowAfterItsOwnCloses,
+  SessionWipeB16Test.ClearSessionDataReloadsOnlyAwakePagesOfTheJar).
+- Sessions S44: a wipe a Blank Window took over is checked against the
+  profile's list of Spaces and sessions, so a jar named again is spared
+  (SessionWipeB16Test.AWipeABlankWindowTakesOverSparesAJarNamedAgain).
+- Folders F37: a routed tab in a folder leaves the folder first, as Move to
+  Space takes it, so a folder never spans two Spaces
+  (RoutingB16Test.AlwaysOpenInTakesAFoldersTabOutOfTheFolder). Routing
+  D16: a fresh tab in a folder or a split is not routed
+  (RoutingB16Test.ATypedAddressInANewTabInAFolderStaysInItsSpace,
+  .ATypedAddressInASplitPaneLeavesTheSplitInItsSpace).
+- Tabs R66: the Space's page is not counted as a tab of the Space
+  (DeleteSpaceW2B16Test.TheDeleteQuestionDoesNotCountTheSpacesPage).
+- Splits J1, tabs R16: a pane whose contents were replaced, as when a
+  split sleeps, is drawn again with its own name and no longer stamps it
+  on the other pane (SplitNamesW2B20Test.ASleepingSplitKeepsEachPanesOwnName,
+  .ASleepingSplitLeavesAnUnnamedPaneUnnamed).
+- Switcher X1 (GitHub issue 126, BACKLOG S-552): the rows that fill the
+  Ctrl-Tab run after the history are only rows that are awake, so a step
+  never wakes an essential or a pin asleep
+  (SpaceWindowTest.TheRunFillsOnlyWithRowsAwake, in this patch).
+
 Why: Arc's Ctrl-Tab works this way, as Cmd-Tab does for apps; GitHub issue
 123 asked for it.
-Removable when: never as behaviour.
+Removable when: never as behaviour, the fixes it carries included.
 ---
- chrome/browser/ui/spaces/space_model.cc       | 183 +++++++++++++++---
- chrome/browser/ui/spaces/space_model.h        |  29 ++-
- .../ui/spaces/space_model_window_unittest.cc  |  60 +++++-
+ chrome/browser/ui/spaces/space_model.cc       | 255 ++++++++++++++----
+ chrome/browser/ui/spaces/space_model.h        |  39 ++-
+ .../ui/spaces/space_model_window_unittest.cc  |  60 ++++-
+ chrome/browser/ui/stedding/tab_menu_verbs.cc  |   8 +-
  .../recent_tabs_switcher_view_unittest.cc     |  13 +-
- .../test/stedding/space_switch_browsertest.cc |  33 +++-
- 5 files changed, 257 insertions(+), 61 deletions(-)
+ .../test/stedding/space_switch_browsertest.cc |  33 ++-
+ 6 files changed, 330 insertions(+), 78 deletions(-)
 
 diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
-index 815ec87bf0909..6a27eae67252a 100644
+index 815ec87bf0909..8d06a80cb413e 100644
 --- a/chrome/browser/ui/spaces/space_model.cc
 +++ b/chrome/browser/ui/spaces/space_model.cc
 @@ -341,11 +341,7 @@ SpaceModel::SpaceModel(BrowserWindowInterface& browser) : SpaceModel() {
@@ -151,7 +214,7 @@ index 815ec87bf0909..6a27eae67252a 100644
 -    RecordActivation(tab_strip_model_->GetActiveTab());
 +  if (!tab_strip_model_) {
 +    return;
-+  }
+   }
 +  // The tab the run reached (switcher X3), if it is still there.
 +  if (reached) {
 +    const int index = tab_strip_model_->GetIndexOfTab(reached);
@@ -161,7 +224,7 @@ index 815ec87bf0909..6a27eae67252a 100644
 +          index, TabStripUserGestureDetails(
 +                     TabStripUserGestureDetails::GestureType::kKeyboard));
 +    }
-   }
++  }
 +  RecordActivation(tab_strip_model_->GetActiveTab());
  }
  
@@ -184,12 +247,12 @@ index 815ec87bf0909..6a27eae67252a 100644
 +  };
 +  std::vector<tabs::TabHandle> in_order;
 +  in_order.reserve(doomed.size());
-+  for (const tabs::TabHandle& handle : doomed) {
+   for (const tabs::TabHandle& handle : doomed) {
 +    if (!on_screen(handle.Get())) {
 +      in_order.push_back(handle);
 +    }
 +  }
-   for (const tabs::TabHandle& handle : doomed) {
++  for (const tabs::TabHandle& handle : doomed) {
 +    if (on_screen(handle.Get())) {
 +      in_order.push_back(handle);
 +    }
@@ -314,19 +377,95 @@ index 815ec87bf0909..6a27eae67252a 100644
    }
    // The user's name for the tab (tabs R16). A restored tab gets its name
    // back from the previous log, but the new log starts empty, so without
-@@ -3274,7 +3365,10 @@ std::optional<SpaceId> SpaceModel::RouteTab(tabs::TabInterface* tab,
-   if (from == *target) {
+@@ -3262,27 +3353,70 @@ std::optional<SpaceId> SpaceModel::RouteTab(tabs::TabInterface* tab,
+                                             const GURL& url,
+                                             bool foreground,
+                                             bool external) {
+-  if (!tab || routing_paused_ || tab->IsPinned()) {
++  if (RouteTabs({{tab, url}}, foreground, external) == 0) {
      return std::nullopt;
    }
--  SetSpaceForTab(tab, *target);
+-  const std::optional<SpaceId> target =
+-      RouteTargetFor(url, external, /*search=*/false);
+-  if (!target) {
+-    return std::nullopt;
++  return SpaceForTab(tab);
++}
++
++size_t SpaceModel::RouteTabs(
++    const std::vector<std::pair<tabs::TabInterface*, GURL>>& pages,
++    bool foreground,
++    bool external) {
++  if (routing_paused_) {
++    return 0;
+   }
+-  const SpaceId from = SpaceForTab(tab);
+-  if (from == *target) {
+-    return std::nullopt;
++  std::vector<LastRoute> routed;
++  for (const auto& [tab, url] : pages) {
++    // A split is one row: its other pane, given too, goes with the first.
++    if (!tab || tab->IsPinned() ||
++        std::ranges::any_of(routed, [&](const LastRoute& each) {
++          return std::ranges::contains(SplitPeers(each.tab.Get()), tab);
++        })) {
++      continue;
++    }
++    const std::optional<SpaceId> target =
++        RouteTargetFor(url, external, /*search=*/false);
++    if (!target) {
++      continue;
++    }
++    const SpaceId from = SpaceForTab(tab);
++    if (from == *target) {
++      continue;
++    }
++    routed.emplace_back(tab->GetHandle(), from, *target);
++  }
 +  // folders F37: a folder never spans two Spaces. A folder's tab, a split
 +  // whole, leaves its folders first, as Move to Space takes it; filed in the
 +  // other Space alone, it stayed in the folder, which then showed in both.
-+  MoveTabsToSpace({tab}, *target);
-   last_route_.emplace(tab->GetHandle(), from, *target);
-   // The switch and the toast wait a turn: this may run inside a strip
-   // notification, which must not re-enter the strip (B4).
-@@ -3394,7 +3488,17 @@ void SpaceModel::RouteFreshTab(tabs::TabInterface* tab,
++  // All of one Space's tabs in one move, which keeps their order: moved one
++  // by one, each of a folder's tabs landed just after the folder, ahead of
++  // the ones moved before it (routing D5).
++  std::vector<SpaceId> targets;
++  for (const LastRoute& each : routed) {
++    if (!std::ranges::contains(targets, each.to)) {
++      targets.push_back(each.to);
++    }
++  }
++  for (const SpaceId& target : targets) {
++    std::vector<tabs::TabInterface*> moving;
++    for (const LastRoute& each : routed) {
++      if (each.to == target) {
++        moving.push_back(each.tab.Get());
++      }
++    }
++    MoveTabsToSpace(moving, target);
+   }
+-  SetSpaceForTab(tab, *target);
+-  last_route_.emplace(tab->GetHandle(), from, *target);
+-  // The switch and the toast wait a turn: this may run inside a strip
+-  // notification, which must not re-enter the strip (B4).
+-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+-      FROM_HERE,
+-      base::BindOnce(&SpaceModel::FinishRoute, weak_factory_.GetWeakPtr(),
+-                     tab->GetHandle(), from, *target, foreground));
+-  return target;
++  for (const LastRoute& each : routed) {
++    last_route_.emplace(each.tab, each.from, each.to);
++    // The switch and the toast wait a turn: this may run inside a strip
++    // notification, which must not re-enter the strip (B4).
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&SpaceModel::FinishRoute, weak_factory_.GetWeakPtr(),
++                       each.tab, each.from, each.to, foreground));
++  }
++  return routed.size();
+ }
+ 
+ std::vector<std::pair<tabs::TabInterface*, SpaceId>>
+@@ -3394,7 +3528,17 @@ void SpaceModel::RouteFreshTab(tabs::TabInterface* tab,
    // (BACKLOG S-201).
    const std::optional<SpaceId> target =
        RouteTargetFor(url, /*external=*/false, search);
@@ -345,7 +484,7 @@ index 815ec87bf0909..6a27eae67252a 100644
      // No route: the address still loads in the tab's own Space's jar, which
      // a new tab page is not in (PLAN.md CMD-8).
      MoveFreshTabToSpaceJar(tab_strip_model_, tab, registry_, SpaceForTab(tab),
-@@ -3837,7 +3941,11 @@ void SpaceModel::OnTabChangedAt(tabs::TabInterface* tab,
+@@ -3837,7 +3981,11 @@ void SpaceModel::OnTabChangedAt(tabs::TabInterface* tab,
    if (const std::optional<GURL> landed = stedding::HomeAfterFirstCommit(
            *home, entry->GetRedirectChain(), contents->GetLastCommittedURL())) {
      SetHomeUrl(tab, *landed);
@@ -357,7 +496,7 @@ index 815ec87bf0909..6a27eae67252a 100644
  }
  
  void SpaceModel::MaybeRebindTabJar(tabs::TabInterface* tab) {
-@@ -3991,7 +4099,12 @@ int SpaceModel::CountTabsOf(const SpaceId& id, bool every_window) const {
+@@ -3991,7 +4139,12 @@ int SpaceModel::CountTabsOf(const SpaceId& id, bool every_window) const {
      }
      for (int i = 0; i < strip->count(); ++i) {
        tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
@@ -371,7 +510,7 @@ index 815ec87bf0909..6a27eae67252a 100644
          ++count;
        }
      }
-@@ -4410,6 +4523,12 @@ void SpaceModel::SetSpacePinnedOnOneTab(tabs::TabInterface* tab,
+@@ -4410,6 +4563,12 @@ void SpaceModel::SetSpacePinnedOnOneTab(tabs::TabInterface* tab,
          session_service->AddTabExtraData(session_id_, tab_id,
                                           kSessionTabHomeKey,
                                           home ? home->spec() : std::string());
@@ -385,7 +524,7 @@ index 815ec87bf0909..6a27eae67252a 100644
      }
    }
 diff --git a/chrome/browser/ui/spaces/space_model.h b/chrome/browser/ui/spaces/space_model.h
-index 1ecc923d64dfe..35ac88314efeb 100644
+index 1ecc923d64dfe..9c4ef1e642d86 100644
 --- a/chrome/browser/ui/spaces/space_model.h
 +++ b/chrome/browser/ui/spaces/space_model.h
 @@ -64,6 +64,12 @@ inline constexpr char kSessionTabSpacePinKey[] = "stedding.spacepin";
@@ -437,7 +576,7 @@ index 1ecc923d64dfe..35ac88314efeb 100644
    // started on. False without a window or with fewer than two tabs to walk.
    bool CycleRecent(int delta);
    void EndCycle();
-@@ -530,8 +543,9 @@ class SpaceModel : public TabStripModelObserver,
+@@ -530,12 +543,23 @@ class SpaceModel : public TabStripModelObserver,
  
    // routing D2: moves `tab` to the Space its address is routed to, if any;
    // an `external` open with no route lands in the default Space for links
@@ -449,7 +588,21 @@ index 1ecc923d64dfe..35ac88314efeb 100644
    std::optional<SpaceId> RouteTab(tabs::TabInterface* tab,
                                    const GURL& url,
                                    bool foreground,
-@@ -548,7 +562,8 @@ class SpaceModel : public TabStripModelObserver,
+                                   bool external);
++  // routing D5: RouteTab for each tab of `pages`, each with its address, as
++  // "Always Open in" takes a selection. The tabs a route sends to one Space
++  // go there together, as Move to Space takes them, so tabs of one folder
++  // keep their order (folders F37); routed one at a time, each landed just
++  // after the folder, ahead of the ones before it. A split goes once, with
++  // the first of its panes given. Returns how many tabs were routed.
++  size_t RouteTabs(
++      const std::vector<std::pair<tabs::TabInterface*, GURL>>& pages,
++      bool foreground,
++      bool external);
+   // routing D16: "Sort open tabs by these rules now". Moves this window's open
+   // tabs to the Spaces their rules name. Essentials, Space pins and tabs in a
+   // folder or a split stay where they were put. Returns how many moved.
+@@ -548,7 +572,8 @@ class SpaceModel : public TabStripModelObserver,
    // route names, or its own -- when its contents are in another (a new tab
    // page lives in the profile's jar), so the first request carries the right
    // cookies (PLAN.md CMD-8): the caller navigates `tab->GetContents()`. A `search` is routed by site and host rules only:
@@ -559,6 +712,40 @@ index 6dae04a2326c3..ee692396e3cb0 100644
  }
  
  // switcher X6 (GitHub issue 71; the owner, 2026-11-02): a tab a page opens
+diff --git a/chrome/browser/ui/stedding/tab_menu_verbs.cc b/chrome/browser/ui/stedding/tab_menu_verbs.cc
+index 90d49ea8c1030..d7e596ea8f422 100644
+--- a/chrome/browser/ui/stedding/tab_menu_verbs.cc
++++ b/chrome/browser/ui/stedding/tab_menu_verbs.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <cstddef>
+ #include <memory>
++#include <utility>
+ #include <vector>
+ 
+ #include "chrome/browser/profiles/profile.h"
+@@ -229,6 +230,7 @@ void ExecuteTabMenuVerb(TabStripModel& tabs, int index, int command_id) {
+     const spaces::SpaceId target =
+         space_model->spaces()[command_id - kRouteFirst]->id();
+     PrefService* const prefs = tabs.profile()->GetPrefs();
++    std::vector<std::pair<tabs::TabInterface*, GURL>> pages;
+     for (tabs::TabInterface* const each : selection) {
+       const GURL url = RoutableUrl(each);
+       if (each->IsPinned() || !url.is_valid()) {
+@@ -236,8 +238,12 @@ void ExecuteTabMenuVerb(TabStripModel& tabs, int index, int command_id) {
+       }
+       spaces::AddRouteDecidingFor(
+           prefs, spaces::SiteRouteFor(url, target.ToString()), url);
+-      space_model->RouteTab(each, url, /*foreground=*/true, /*external=*/false);
++      pages.emplace_back(each, url);
+     }
++    // The pages go together, as Move to Space takes them, so the tabs of one
++    // folder reach the Space in their order: routed one at a time, each
++    // landed just after the folder, ahead of the ones routed before it.
++    space_model->RouteTabs(pages, /*foreground=*/true, /*external=*/false);
+     return;
+   }
+ 
 diff --git a/chrome/browser/ui/views/switcher/recent_tabs_switcher_view_unittest.cc b/chrome/browser/ui/views/switcher/recent_tabs_switcher_view_unittest.cc
 index 8f094c6176dc9..7efa95a2f8ac1 100644
 --- a/chrome/browser/ui/views/switcher/recent_tabs_switcher_view_unittest.cc

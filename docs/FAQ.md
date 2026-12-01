@@ -402,13 +402,21 @@ On your own computer: `~/Library/Application Support/Stedding` on macOS, and
 keeps a copy, so back it up as you would any other files.
 
 **Why doesn't Stedding translate pages?**
-Chromium's Translate works only with a Google API key, and Stedding's builds carry
-none, so no page is offered for translation and the page's menu has no "Translate"
-row. Settings → Languages shows no Translate settings for the same reason, and the
-browser does not ask Google for Translate's list of languages. A translation
+In 0.7.3, Chromium's Translate works only with a Google API key, and Stedding's builds
+carry none, so no page is offered for translation and the page's menu has no
+"Translate" row. Settings → Languages shows no Translate settings for the same reason,
+and the browser does not ask Google for Translate's list of languages. A translation
 extension works as it does in Chrome. Started with your own Google API key in the
-`GOOGLE_API_KEY` environment variable, Stedding offers Translate and shows its settings
+`GOOGLE_API_KEY` environment variable, 0.7.3 offers Translate and shows its settings
 again.
+
+Translation on your own computer, with no key, is being built for 0.7.4
+([features/translate.md](features/translate.md)): Chromium's Translate over its
+on-device translator, offered by an icon in the address field on a secure (https) page.
+The page's text stays on the computer. The translator (21 MB) and each language (78 MB
+for English–German) come once from Google's component updater, the first time they are
+needed ([PRIVACY.md](PRIVACY.md)). Translate's list of languages is still not asked
+for, and translating a selection, which would send it to Google, is not offered.
 
 **Does the hover card keep pictures of my tabs?**
 Only in memory. Hovering a tab that is not on screen shows a picture of its page as

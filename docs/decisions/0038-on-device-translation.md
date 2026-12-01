@@ -1,7 +1,7 @@
 # 0038 — Pages are translated on the computer
 
-Status: Accepted, option A (the owner, 2026-11-29: "Yes, plan it"). Planned for 0.7.4
-(`docs/features/translate.md`, BACKLOG S-577, GitHub issue 133).
+Status: Accepted, option A (the owner, 2026-11-29: "Yes, plan it"). Being built for 0.7.4, in
+patch 0207 (`docs/features/translate.md`, BACKLOG S-577, GitHub issue 133).
 Date: 2026-11-29
 
 ## Context
@@ -38,19 +38,29 @@ of its own, and is opt-in and clearly labelled. This is that ADR.
   models itself.
 
 Why A: it is the only option where nothing is sent and nothing is paid, and the engine is
-already in the build. It is opt-in in ADR 0020's sense: nothing is translated, and no language
-is downloaded, until the person clicks Translate, and the bubble says the work is done on this
-computer.
+already in the build. It is opt-in in ADR 0020's sense: Translate translates a page only when
+the person clicks Translate, or for a language they chose to Always translate, or on a link
+followed from a page they translated (a link from Google Search that carries hrefTranslate
+translates nothing by itself); it downloads no language until the person clicks Translate; and
+the bubble says the work is done on this computer.
 
 ## Consequences
 
-- One patch changes Chromium's Translate where it needs the key: `translate_script.cc` (the
-  script from the resource bundle), `translate_manager.cc` and `translate_language_list.cc`
-  (the key gates and the language list), and Settings › Languages (S-569's rows come back).
+- One patch, 0207, changes Chromium's Translate where it needs the key: `translate_script.cc`
+  (the script from the resource bundle) and `translate_manager.cc` (the key gates). Translate
+  selection, which sends the selected text to Google's server, keeps the key, so it is not
+  offered without one (translate Tr16). Translate's language list is still not requested
+  without a key (S-556), and Settings › Languages' rows come back with translate Tr10.
+- The page's script asks the Translator API from the page's own frame, where Chromium reports
+  a pair the site has not used as one to download when either language is neither English nor
+  one of the person's, even if it is on the computer. The person's Translate lets that page's
+  document use the pair, in memory and for that document only; nothing is written to
+  Chromium's per-site record of the pairs a site has used, so the site's next page is told
+  what it was told before (translate Tr7).
 - Plain http pages cannot be translated this way, because the Translator interface exists only
   in secure contexts (translate Tr12).
-- `PRIVACY.md` gains rows for the downloads, and for the Translator API that websites can
-  already use.
+- `PRIVACY.md` lists the downloads ("On-device translation"), including those the Translator
+  API makes for websites.
 - If Google stops serving TranslateKit to browsers other than Chrome, or says it may not be used
   in them, D is the way on. Chromium's Translate UI and Stedding's script stay, and only the
   engine under the script changes.

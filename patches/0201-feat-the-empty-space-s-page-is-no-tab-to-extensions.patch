@@ -8,11 +8,12 @@ tabs R66) reached extensions as an ordinary tab, in tabs.query and in the
 tab events. It is a stand-in the strip needs so the active Space has an
 active tab, and the sidebar and session restore already leave it out. Now
 extensions do too (tabs R68): tabs.query, windows.get and windows.getAll
-with their tabs, and tabs.get leave it out, no tab event names it, and a
-command run while it is on screen names no tab and grants no activeTab.
-While it is on screen its window has no active tab to extensions. Once it
-leaves its page (an address typed on it) it is an ordinary tab, and
-extensions hear onCreated, and onActivated while it is the active tab.
+with their tabs, and tabs.get leave it out, no tab or webNavigation event
+names it, and a command run while it is on screen names no tab and grants
+no activeTab. While it is on screen its window has no active tab to
+extensions. Once it leaves its page (an address typed on it) it is an
+ordinary tab, and extensions hear onCreated, and onActivated while it is
+the active tab.
 
 stedding::ExtensionHiddenPage marks the page, beside ExtensionVisiblePage.
 The strip announces a tab inside AddTabAt, before OpenEmptySpace can mark
@@ -20,8 +21,28 @@ it, so a ScopedHideOpening around AddTabAt hides a page that has not
 committed yet and shows the Space page's address. TabsEventRouter does not
 track the page, and tracks it from the moment it is revealed.
 
+WebNavigationTabObserver (a file the series did not touch before) sends no
+event that names the page while it is no tab to extensions: not its own
+load or reload, not a navigation that commits nothing, not its frames'
+loads. An address typed on it is the first navigation extensions hear of
+in that tab, its onBeforeNavigate held until the address commits, since the
+page becomes a tab only then. They had heard the page's own load first,
+under an id tabs.get did not find.
+
+The tab revealed when an address is typed on the page reports onUpdated
+status 'complete' when that first load ends: its entry is made after the
+commit, so TabEntry::CatchUpWithCommittedPage takes the page's address and
+loading state. A peek's page made before it shows gets the same when it
+shows over a pinned tab's page (peek P26): one held for the next peek while
+the peek before it asks "Leave site?" (P13) can have committed its address
+and still be loading. That call sits in OnPageShownOver, from an earlier
+patch (the peek's card, issue 91); it is here because
+CatchUpWithCommittedPage is this patch's.
+
 Tests: SpacePageExtensionsTest.TheSpacesPageIsNoTabToExtensions,
-.TheSpacesPageBecomesATabOnceItLeaves (stedding_browser_tests).
+.TheSpacesPageBecomesATabOnceItLeaves, .AnUnmarkedOpeningIsATabToExtensions,
+.NoNavigationEventNamesTheSpacesPage, .ACommandOnTheSpacesPageNamesNoTab,
+.APeekShownAfterItsPageCommittedCompletesItsLoad (stedding_browser_tests).
 
 Why: the owner approved the small part of discussion 136 for 0.7.3 on
 2026-11-28 (PLAN.md decision 29, BACKLOG S-571); the rest of it, Spaces in
@@ -29,18 +50,21 @@ the tabs API, is not planned.
 Removable when: the empty Space's page is no longer a tab of the strip.
 ---
  .../browser/extensions/api/tabs/tabs_api.cc   |   7 +
- .../extensions/api/tabs/tabs_event_router.cc  |  75 +++++
- .../extensions/api/tabs/tabs_event_router.h   |   9 +-
+ .../extensions/api/tabs/tabs_event_router.cc  |  99 ++++
+ .../extensions/api/tabs/tabs_event_router.h   |  19 +-
+ .../extensions/api/web_navigation/BUILD.gn    |   8 +-
+ .../web_navigation_tab_observer.cc            |  50 ++
+ .../web_navigation_tab_observer.h             |   4 +
  .../browser_extension_window_controller.cc    |   7 +
  .../extension_keybinding_registry.cc          |   6 +
  .../browser/extensions/extension_tab_util.cc  |   5 +
  chrome/browser/ui/stedding/BUILD.gn           |   9 +-
  chrome/browser/ui/stedding/empty_space.cc     |   8 +
- .../ui/stedding/extension_visible_page.cc     |  95 ++++++
- .../ui/stedding/extension_visible_page.h      |  64 +++++
+ .../ui/stedding/extension_visible_page.cc     |  95 ++++
+ .../ui/stedding/extension_visible_page.h      |  64 +++
  chrome/test/stedding/BUILD.gn                 |   1 +
- .../space_page_extensions_browsertest.cc      | 271 ++++++++++++++++++
- 12 files changed, 554 insertions(+), 3 deletions(-)
+ .../space_page_extensions_browsertest.cc      | 512 ++++++++++++++++++
+ 15 files changed, 890 insertions(+), 4 deletions(-)
  create mode 100644 chrome/test/stedding/space_page_extensions_browsertest.cc
 
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
@@ -62,10 +86,29 @@ index 7b2a4a0199edc..9d9dc6875a958 100644
        // peek over the active tab's page is the window's active tab while it
        // shows. A query for the active tab finds it in the pinned tab's
 diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.cc b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
-index 95e42aff6cada..22b63570a1543 100644
+index 95e42aff6cada..cdb97bc620ff9 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
-@@ -238,11 +238,14 @@ TabsEventRouter::TabsEventRouter(Profile* profile) : profile_(profile) {
+@@ -183,6 +183,18 @@ void TabsEventRouter::TabEntry::DidStopLoading() {
+   router_->TabUpdated(this, std::move(changed_property_names));
+ }
+ 
++void TabsEventRouter::TabEntry::CatchUpWithCommittedPage() {
++  // A page whose first navigation is still to commit, as one revealed when
++  // its opener's scope ends: the entry sees that commit, as a new tab's does.
++  const content::NavigationEntry* const committed =
++      web_contents()->GetController().GetLastCommittedEntry();
++  if (!committed || committed->IsInitialEntry()) {
++    return;
++  }
++  url_ = web_contents()->GetURL();
++  complete_waiting_on_load_ = web_contents()->IsLoading();
++}
++
+ void TabsEventRouter::TabEntry::TitleWasSet(content::NavigationEntry* entry) {
+   std::set<std::string> changed_property_names;
+   changed_property_names.insert(tabs_constants::kTitleKey);
+@@ -238,11 +250,14 @@ TabsEventRouter::TabsEventRouter(Profile* profile) : profile_(profile) {
  
    // Stedding (docs/features/peek.md P26): a peek's page over a pinned tab's.
    stedding::ExtensionVisiblePage::AddObserver(this);
@@ -80,7 +123,7 @@ index 95e42aff6cada..22b63570a1543 100644
    stedding::ExtensionVisiblePage::RemoveObserver(this);
    performance_manager::PageLiveStateDecorator::RemoveAllPageObserver(this);
  }
-@@ -333,6 +336,12 @@ void TabsEventRouter::DispatchTabUpdatedEvent(
+@@ -333,6 +348,12 @@ void TabsEventRouter::DispatchTabUpdatedEvent(
      std::set<std::string> changed_property_names) {
    CHECK(!changed_property_names.empty(), base::NotFatalUntil::M161);
    CHECK(contents, base::NotFatalUntil::M161);
@@ -93,7 +136,7 @@ index 95e42aff6cada..22b63570a1543 100644
  
    Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
  
-@@ -350,6 +359,10 @@ void TabsEventRouter::DispatchTabUpdatedEvent(
+@@ -350,6 +371,10 @@ void TabsEventRouter::DispatchTabUpdatedEvent(
  
  void TabsEventRouter::DispatchTabCreatedEvent(content::WebContents* contents,
                                                bool active) {
@@ -104,7 +147,7 @@ index 95e42aff6cada..22b63570a1543 100644
    Profile* const profile =
        Profile::FromBrowserContext(contents->GetBrowserContext());
    auto event = std::make_unique<Event>(events::TABS_ON_CREATED,
-@@ -455,6 +468,13 @@ void TabsEventRouter::OnTabAdded(TabListInterface& tab_list,
+@@ -455,6 +480,13 @@ void TabsEventRouter::OnTabAdded(TabListInterface& tab_list,
  
    // Check if we've ever seen this tab.
    TabEntry* tab_entry = GetTabEntry(*contents);
@@ -118,7 +161,7 @@ index 95e42aff6cada..22b63570a1543 100644
    // Stedding (docs/features/peek.md P26): a peek's page kept as a tab (Open
    // as Tab) was a tab to extensions already: it is attached here, and its
    // entry now follows the tab's pin and group as well.
-@@ -518,6 +538,11 @@ void TabsEventRouter::OnActiveTabChanged(TabListInterface& tab_list,
+@@ -518,6 +550,11 @@ void TabsEventRouter::OnActiveTabChanged(TabListInterface& tab_list,
  void TabsEventRouter::DispatchTabActivatedEvents(
      content::WebContents& contents) {
    content::WebContents* const tab_contents = &contents;
@@ -130,7 +173,21 @@ index 95e42aff6cada..22b63570a1543 100644
  
    auto args = base::MakeRefCounted<EventArgs>();
    int tab_id = ExtensionTabUtil::GetTabId(tab_contents);
-@@ -574,6 +599,23 @@ void TabsEventRouter::OnPageClosedOver(content::WebContents& page,
+@@ -557,6 +594,13 @@ void TabsEventRouter::OnPageShownOver(content::WebContents& page,
+     return;
+   }
+   RegisterForTabNotifications(page, api::tabs::TAB_INDEX_NONE);
++  // A page made before it shows may have committed its address already and
++  // still be loading: one held for the next peek while the peek before it
++  // asks "Leave site?" (P13), into which content loads its link meanwhile.
++  // Its load ends with 'complete', as a new tab's first load does.
++  if (TabEntry* const entry = GetTabEntry(page)) {
++    entry->CatchUpWithCommittedPage();
++  }
+   DispatchTabCreatedEvent(&page, /*active=*/true);
+   DispatchTabActivatedEvents(page);
+ }
+@@ -574,6 +618,28 @@ void TabsEventRouter::OnPageClosedOver(content::WebContents& page,
    }
  }
  
@@ -145,6 +202,11 @@ index 95e42aff6cada..22b63570a1543 100644
 +  tabs::TabInterface* const tab = tab_list->GetTab(index);
 +  const bool active = tab && tab->IsActivated();
 +  RegisterForTabNotifications(page, index);
++  // A page that left on a navigation that has committed already: its load
++  // ends with 'complete', as a new tab's first load does.
++  if (TabEntry* const entry = GetTabEntry(page)) {
++    entry->CatchUpWithCommittedPage();
++  }
 +  DispatchTabCreatedEvent(&page, active);
 +  if (active) {
 +    DispatchTabActivatedEvents(page);
@@ -154,7 +216,7 @@ index 95e42aff6cada..22b63570a1543 100644
  void TabsEventRouter::OnTabRemoved(TabListInterface& tab_list,
                                     tabs::TabInterface* tab,
                                     TabRemovedReason removed_reason) {
-@@ -586,6 +628,12 @@ void TabsEventRouter::OnTabRemoved(TabListInterface& tab_list,
+@@ -586,6 +652,12 @@ void TabsEventRouter::OnTabRemoved(TabListInterface& tab_list,
    const TabEntry* removed_entry = GetTabEntry(*web_contents);
    UpdateTabIndices(tab_list,
                     removed_entry ? removed_entry->last_known_index() : 0);
@@ -167,7 +229,7 @@ index 95e42aff6cada..22b63570a1543 100644
  
    if (TabRemoveReasonUtils::WillDeleteTab(removed_reason)) {
      DispatchTabRemovedEvent(*web_contents, tab_list.IsClosingAllTabs());
-@@ -612,6 +660,11 @@ void TabsEventRouter::OnTabMoved(TabListInterface& tab_list,
+@@ -612,6 +684,11 @@ void TabsEventRouter::OnTabMoved(TabListInterface& tab_list,
    // Moving a tab shifts every tab between its old and new positions; the
    // tabs before both keep their indices.
    UpdateTabIndices(tab_list, std::min(from_index, to_index));
@@ -179,7 +241,7 @@ index 95e42aff6cada..22b63570a1543 100644
  
    auto args = base::MakeRefCounted<EventArgs>();
    args->data.Append(ExtensionTabUtil::GetTabId(web_contents));
-@@ -646,6 +699,10 @@ void TabsEventRouter::OnHighlightedTabsChanged(
+@@ -646,6 +723,10 @@ void TabsEventRouter::OnHighlightedTabsChanged(
    for (tabs::TabInterface* tab : highlighted_tabs) {
      content::WebContents* web_contents = tab->GetContents();
      CHECK(web_contents);
@@ -190,7 +252,7 @@ index 95e42aff6cada..22b63570a1543 100644
  
      // All the tabs should be in the same window, so just grab the window ID and
      // browser context from the first.
-@@ -658,6 +715,11 @@ void TabsEventRouter::OnHighlightedTabsChanged(
+@@ -658,6 +739,11 @@ void TabsEventRouter::OnHighlightedTabsChanged(
      int tab_id = ExtensionTabUtil::GetTabId(web_contents);
      highlight_info.tab_ids.push_back(tab_id);
    }
@@ -202,7 +264,7 @@ index 95e42aff6cada..22b63570a1543 100644
    CHECK(profile);
  
    auto args = base::MakeRefCounted<EventArgs>(
-@@ -676,6 +738,19 @@ void TabsEventRouter::OnWebContentsReplaced(
+@@ -676,6 +762,19 @@ void TabsEventRouter::OnWebContentsReplaced(
      tabs::TabInterface* tab,
      content::WebContents* old_contents,
      content::WebContents* new_contents) {
@@ -223,7 +285,7 @@ index 95e42aff6cada..22b63570a1543 100644
    // WebContents being swapped.
    const int new_tab_id = ExtensionTabUtil::GetTabId(new_contents);
 diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.h b/chrome/browser/extensions/api/tabs/tabs_event_router.h
-index a34fd5a6cb1fb..c235ac28e3d8f 100644
+index a34fd5a6cb1fb..a52eb19089b76 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_event_router.h
 +++ b/chrome/browser/extensions/api/tabs/tabs_event_router.h
 @@ -61,7 +61,8 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
@@ -236,7 +298,24 @@ index a34fd5a6cb1fb..c235ac28e3d8f 100644
   public:
    explicit TabsEventRouter(Profile* profile);
    TabsEventRouter(const TabsEventRouter&) = delete;
-@@ -211,6 +212,12 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
+@@ -112,6 +113,16 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
+     // tab's page, which no tab strip holds yet.
+     bool is_peek_page() const { return peek_page_; }
+ 
++    // Stedding (docs/features/tabs.md R68, docs/features/peek.md P26): for
++    // an entry made after its page's navigation committed, as the empty
++    // Space's page's is when it leaves that page (OnPageRevealed), and a
++    // peek's page's can be when it shows over a pinned tab's page
++    // (OnPageShownOver). The entry missed that commit, so it takes the
++    // page's address now and, while the page still loads, sends 'complete'
++    // when it stops, as it does for any tab's load. Nothing for a page that
++    // has committed nothing yet: the entry sees its first commit.
++    void CatchUpWithCommittedPage();
++
+    private:
+     // Called when the recently-audible state for the tab changed.
+     void OnRecentlyAudibleStateChanged(bool was_recently_audible);
+@@ -211,6 +222,12 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
    void OnPageClosedOver(content::WebContents& page,
                          content::WebContents* tab_page) override;
  
@@ -249,6 +328,141 @@ index a34fd5a6cb1fb..c235ac28e3d8f 100644
    // The DispatchEvent methods forward events to the `profile`'s event router.
    // The TabsEventRouterPlatformDelegate listens to events for all profiles,
    // so we avoid duplication by dropping events destined for other profiles.
+diff --git a/chrome/browser/extensions/api/web_navigation/BUILD.gn b/chrome/browser/extensions/api/web_navigation/BUILD.gn
+index 156d8b3c957f5..5e6abcead614e 100644
+--- a/chrome/browser/extensions/api/web_navigation/BUILD.gn
++++ b/chrome/browser/extensions/api/web_navigation/BUILD.gn
+@@ -59,7 +59,13 @@ source_set("web_navigation") {
+       "//components/tabs:public",
+     ]
+   } else {
+-    deps += [ "//chrome/browser/ui:browser_tab_strip" ]
++    deps += [
++      "//chrome/browser/ui:browser_tab_strip",
++
++      # Stedding (tabs R68): the empty Space's page is no tab to extensions.
++      "//chrome/browser/ui/stedding:empty_space",
++      "//chrome/browser/ui/stedding:extension_visible_page",
++    ]
+   }
+ 
+   if (!is_android) {
+diff --git a/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.cc b/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.cc
+index 2884597329da5..68e2e1db4731f 100644
+--- a/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.cc
++++ b/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.cc
+@@ -11,11 +11,14 @@
+ #include "chrome/browser/extensions/api/web_navigation/web_navigation_api_helpers.h"
+ #include "chrome/browser/extensions/api/web_navigation/web_navigation_event_router.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
++#include "chrome/browser/ui/stedding/empty_space.h"
++#include "chrome/browser/ui/stedding/extension_visible_page.h"
+ #include "chrome/common/extensions/api/web_navigation.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/common/url_constants.h"
+ #include "extensions/browser/event_router.h"
+ #include "extensions/browser/extension_event_histogram_value.h"
+ #include "net/base/net_errors.h"
+@@ -27,6 +30,29 @@ namespace extensions {
+ 
+ namespace web_navigation = api::web_navigation;
+ 
++namespace {
++
++// Stedding (docs/features/tabs.md R68, discussion 136): whether the events of
++// `navigation` would name the empty Space's page while it is no tab to
++// extensions. Only a navigation that leaves that page, an address typed on
++// it, makes it a tab: the page's stand-in reveals it as that navigation
++// commits (EmptySpaceStandIn::DidFinishNavigation, which hears of the
++// navigation after this observer). Any other navigation of the hidden page
++// names a page that is no tab: its own load or reload, and one that commits
++// nothing, such as an address another Space's jar takes over.
++bool NamesHiddenPage(content::NavigationHandle& navigation) {
++  const GURL& url = navigation.GetURL();
++  const bool leaves_the_page = navigation.IsInPrimaryMainFrame() &&
++                               navigation.HasCommitted() &&
++                               !navigation.IsSameDocument() &&
++                               !(url.SchemeIs(content::kChromeUIScheme) &&
++                                 url.host() == stedding::kEmptySpaceHost);
++  return !leaves_the_page &&
++         stedding::ExtensionHiddenPage::IsHidden(navigation.GetWebContents());
++}
++
++}  // namespace
++
+ WebNavigationTabObserver::WebNavigationTabObserver(
+     content::WebContents* web_contents)
+     : WebContentsObserver(web_contents),
+@@ -71,6 +97,11 @@ void WebNavigationTabObserver::DidStartNavigation(
+   pending_on_before_navigate_event_ =
+       web_navigation_api_helpers::CreateOnBeforeNavigateEvent(
+           navigation_handle);
++  // Stedding (docs/features/tabs.md R68): whose event it is, for
++  // DidFinishNavigation to drop it with a navigation of the empty Space's
++  // page.
++  pending_on_before_navigate_navigation_id_ =
++      navigation_handle->GetNavigationId();
+ 
+   // Only dispatch the onBeforeNavigate event if the associated WebContents
+   // is already added to the tab strip. Otherwise the event should be delayed
+@@ -82,6 +113,11 @@ void WebNavigationTabObserver::DidStartNavigation(
+   // when the tab was created and immediately sent the created event instead of
+   // waiting for the later TabStripModel kInserted change, but this appears to
+   // work for now.
++  //
++  // Stedding (docs/features/tabs.md R68): GetTabById does not find the empty
++  // Space's page, which is no tab to extensions. The event of an address
++  // typed on it waits for DidFinishNavigation, as the page becomes a tab
++  // only as that address commits.
+   if (ExtensionTabUtil::GetTabById(ExtensionTabUtil::GetTabId(web_contents()),
+                                    web_contents()->GetBrowserContext(), false,
+                                    nullptr)) {
+@@ -91,6 +127,20 @@ void WebNavigationTabObserver::DidStartNavigation(
+ 
+ void WebNavigationTabObserver::DidFinishNavigation(
+     content::NavigationHandle* navigation_handle) {
++  // Stedding (docs/features/tabs.md R68, discussion 136): no event names the
++  // empty Space's page while it is no tab to extensions, and its frames are
++  // not tracked, so their loads send nothing either. The navigation's
++  // onBeforeNavigate, held since it started, goes too; one held for another
++  // navigation is left for that one's end.
++  if (NamesHiddenPage(*navigation_handle)) {
++    if (pending_on_before_navigate_event_ &&
++        pending_on_before_navigate_navigation_id_ ==
++            navigation_handle->GetNavigationId()) {
++      pending_on_before_navigate_event_.reset();
++    }
++    return;
++  }
++
+   // If there has been a DidStartNavigation call before the tab was ready to
+   // dispatch events, ensure that it is sent before processing the
+   // DidFinishNavigation.
+diff --git a/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.h b/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.h
+index fa600d058b0d7..f126827b4606f 100644
+--- a/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.h
++++ b/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_EXTENSIONS_API_WEB_NAVIGATION_WEB_NAVIGATION_TAB_OBSERVER_H_
+ #define CHROME_BROWSER_EXTENSIONS_API_WEB_NAVIGATION_WEB_NAVIGATION_TAB_OBSERVER_H_
+ 
++#include <cstdint>
+ #include <memory>
+ 
+ #include "content/public/browser/web_contents_observer.h"
+@@ -81,6 +82,9 @@ class WebNavigationTabObserver
+   // as it might not be sent immediately, but delayed until the tab is added to
+   // the tab strip and is ready to dispatch events.
+   std::unique_ptr<Event> pending_on_before_navigate_event_;
++  // Stedding (docs/features/tabs.md R68): the id of the navigation that
++  // generated `pending_on_before_navigate_event_`.
++  int64_t pending_on_before_navigate_navigation_id_ = 0;
+ 
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+ };
 diff --git a/chrome/browser/extensions/browser_extension_window_controller.cc b/chrome/browser/extensions/browser_extension_window_controller.cc
 index 497220fc726c4..8368fe423c4a1 100644
 --- a/chrome/browser/extensions/browser_extension_window_controller.cc
@@ -599,32 +813,39 @@ index caad2b79188bc..9c75cb7f10dc0 100644
      "space_wheel_browsertest.cc",
 diff --git a/chrome/test/stedding/space_page_extensions_browsertest.cc b/chrome/test/stedding/space_page_extensions_browsertest.cc
 new file mode 100644
-index 0000000000000..65e8b9f5665b0
+index 0000000000000..259c994fc3dc7
 --- /dev/null
 +++ b/chrome/test/stedding/space_page_extensions_browsertest.cc
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,512 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +// docs/features/tabs.md R68 (discussion 136): the empty Space's page (R66) is
 +// no tab to extensions. `tabs.query`, `windows.getAll` with its tabs and
-+// `tabs.get` leave it out, and no tab event names it. Once it leaves that page
-+// it is an ordinary tab, and extensions hear of it then: `onCreated`, and
-+// `onActivated` while it is the active tab.
++// `tabs.get` leave it out, and no tab or webNavigation event names it. Once
++// it leaves that page it is an ordinary tab, and extensions hear of it then:
++// `onCreated`, and `onActivated` while it is the active tab. A command run
++// while it is on screen names no tab and grants no activeTab.
 +
++#include <algorithm>
 +#include <initializer_list>
++#include <memory>
 +#include <string>
 +#include <vector>
 +
++#include "base/functional/bind.h"
 +#include "base/memory/scoped_refptr.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
 +#include "base/strings/stringprintf.h"
 +#include "base/test/run_until.h"
 +#include "base/values.h"
 +#include "chrome/browser/extensions/chrome_test_extension_loader.h"
++#include "chrome/browser/extensions/commands/command_service.h"
 +#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/sessions/session_tab_helper_factory.h"
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 +#include "chrome/browser/ui/spaces/space.h"
 +#include "chrome/browser/ui/spaces/space_id.h"
@@ -634,20 +855,36 @@ index 0000000000000..65e8b9f5665b0
 +#include "chrome/browser/ui/tabs/tab_enums.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
++#include "chrome/browser/ui/views/extensions/extension_keybinding_registry_views.h"
 +#include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
 +#include "chrome/test/base/in_process_browser_test.h"
 +#include "chrome/test/base/ui_test_utils.h"
 +#include "components/sessions/content/session_tab_helper.h"
 +#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/navigation_controller.h"
 +#include "content/public/browser/web_contents.h"
++#include "content/public/common/referrer.h"
 +#include "content/public/test/browser_test.h"
 +#include "content/public/test/browser_test_utils.h"
++#include "content/public/test/test_navigation_observer.h"
 +#include "content/public/test/test_utils.h"
 +#include "extensions/browser/background_script_executor.h"
++#include "extensions/browser/event_router.h"
++#include "extensions/browser/permissions/active_tab_permission_granter.h"
++#include "extensions/browser/view_type_utils.h"
 +#include "extensions/common/extension.h"
++#include "extensions/common/mojom/view_type.mojom.h"
++#include "extensions/test/extension_test_message_listener.h"
 +#include "extensions/test/test_extension_dir.h"
++#include "net/http/http_status_code.h"
++#include "net/test/embedded_test_server/controllable_http_response.h"
 +#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "net/test/embedded_test_server/http_request.h"
++#include "net/test/embedded_test_server/http_response.h"
 +#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/accelerators/accelerator.h"
++#include "ui/base/accelerators/command.h"
++#include "ui/base/page_transition_types.h"
 +#include "ui/base/window_open_disposition.h"
 +#include "url/gurl.h"
 +
@@ -663,15 +900,18 @@ index 0000000000000..65e8b9f5665b0
 +    return sessions::SessionTabHelper::IdForTab(contents).id();
 +  }
 +
-+  // An extension with the tabs permission whose background keeps every tab
-+  // event it hears, as "<event>:<tab id>", in `self.events`.
++  // An extension with the tabs and webNavigation permissions whose
++  // background keeps every tab event it hears, as "<event>:<tab id>", in
++  // `self.events`. An onUpdated whose status is 'complete' is kept as
++  // "onComplete" too, and one that names the tab's address as "onUrl". A
++  // webNavigation event is kept as "nav.<event>:<tab id>".
 +  void LoadListener() {
 +    dir_.WriteManifest(R"({
 +        "name": "Hears every tab",
 +        "version": "1",
 +        "manifest_version": 3,
 +        "background": {"service_worker": "background.js"},
-+        "permissions": ["tabs"]
++        "permissions": ["tabs", "webNavigation"]
 +    })");
 +    dir_.WriteFile(FILE_PATH_LITERAL("background.js"), R"(
 +        self.events = [];
@@ -679,15 +919,41 @@ index 0000000000000..65e8b9f5665b0
 +        chrome.tabs.onCreated.addListener(tab => log('onCreated', tab.id));
 +        chrome.tabs.onActivated.addListener(
 +            info => log('onActivated', info.tabId));
-+        chrome.tabs.onUpdated.addListener(id => log('onUpdated', id));
++        chrome.tabs.onUpdated.addListener((id, info) => {
++          log('onUpdated', id);
++          if (info.status === 'complete') {
++            log('onComplete', id);
++          }
++          if (info.url) {
++            log('onUrl', id);
++          }
++        });
 +        chrome.tabs.onRemoved.addListener(id => log('onRemoved', id));
 +        chrome.tabs.onMoved.addListener(id => log('onMoved', id));
 +        chrome.tabs.onHighlighted.addListener(
 +            info => info.tabIds.forEach(id => log('onHighlighted', id)));
++        for (const name of ['onBeforeNavigate', 'onCommitted',
++                            'onDOMContentLoaded', 'onCompleted',
++                            'onErrorOccurred', 'onHistoryStateUpdated',
++                            'onReferenceFragmentUpdated']) {
++          chrome.webNavigation[name].addListener(
++              details => log('nav.' + name, details.tabId));
++        }
 +    )");
 +    extensions::ChromeTestExtensionLoader loader(profile());
 +    extension_ = loader.LoadExtension(dir_.UnpackedPath());
 +    ASSERT_TRUE(extension_);
++    // An event sent before the background adds its listeners goes unheard,
++    // and a check that no event names a page would pass for that. The
++    // listeners are added in order, so the last one stands for all of them.
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      extensions::EventRouter* const router =
++          extensions::EventRouter::Get(profile());
++      return router->ExtensionHasEventListener(extension_->id(),
++                                               "tabs.onHighlighted") &&
++             router->ExtensionHasEventListener(
++                 extension_->id(), "webNavigation.onReferenceFragmentUpdated");
++    })) << "the listener's background added no listeners";
 +  }
 +
 +  // What `script`, a promise in the extension's background, resolves to.
@@ -749,8 +1015,8 @@ index 0000000000000..65e8b9f5665b0
 +};
 +
 +// R68: while the Space's page is on screen, no list and no id finds it, the
-+// window has no active tab to extensions, and none of the tab events of its
-+// opening, loading, going and closing names it.
++// window has no active tab to extensions, and none of the tab or
++// webNavigation events of its opening, loading, going and closing names it.
 +IN_PROC_BROWSER_TEST_F(SpacePageExtensionsTest,
 +                       TheSpacesPageIsNoTabToExtensions) {
 +  ASSERT_NO_FATAL_FAILURE(LoadListener());
@@ -806,7 +1072,9 @@ index 0000000000000..65e8b9f5665b0
 +}
 +
 +// R68: an address typed while the Space's page is on screen makes it an
-+// ordinary tab (R66), and extensions hear of a new, active tab.
++// ordinary tab (R66), and extensions hear of a new, active tab, and of its
++// load completing as a tab's does. The tab was made after that address
++// committed, and it had missed the 'complete'.
 +IN_PROC_BROWSER_TEST_F(SpacePageExtensionsTest,
 +                       TheSpacesPageBecomesATabOnceItLeaves) {
 +  ASSERT_TRUE(embedded_test_server()->Start());
@@ -825,17 +1093,55 @@ index 0000000000000..65e8b9f5665b0
 +  EXPECT_TRUE(base::test::RunUntil([&]() {
 +    return Heard("onCreated:" + id) && Heard("onActivated:" + id);
 +  })) << "the new tab is not announced";
++  EXPECT_TRUE(base::test::RunUntil([&]() { return Heard("onComplete:" + id); }))
++      << "the typed address's load never completes to extensions";
 +  EXPECT_NE(std::string::npos,
 +            (" " + QueriedTabIds("{}") + " ").find(" " + id + " "))
 +      << "the tab is not listed";
 +  EXPECT_EQ(id, QueriedTabIds("{active: true}"));
 +}
 +
++// R68: no webNavigation event names the Space's page while it is no tab to
++// extensions, its own load included. An address typed on it is the first
++// navigation extensions hear of in that tab, from its onBeforeNavigate, held
++// until the address commits, to its onCompleted. They had heard the page's
++// own load first, under the same id, a tab that tabs.get did not find.
++IN_PROC_BROWSER_TEST_F(SpacePageExtensionsTest,
++                       NoNavigationEventNamesTheSpacesPage) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  ASSERT_NO_FATAL_FAILURE(LoadListener());
++  content::WebContents* const page = OpenAnEmptySpace();
++  ASSERT_TRUE(page);
++  const std::string id = base::NumberToString(IdOf(page));
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/title1.html")));
++  ASSERT_EQ(page, strip().GetActiveWebContents());
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return Heard("nav.onCompleted:" + id);
++  })) << "the typed address's load is not heard";
++  // Every event the page's own load sent went out before the address was
++  // typed, so it is heard by now.
++  std::vector<std::string> named;
++  for (const std::string& heard : Events()) {
++    if (heard.starts_with("nav.") && heard.ends_with(":" + id)) {
++      named.push_back(heard);
++    }
++  }
++  const std::vector<std::string> expected = {
++      "nav.onBeforeNavigate:" + id, "nav.onCommitted:" + id,
++      "nav.onDOMContentLoaded:" + id, "nav.onCompleted:" + id};
++  EXPECT_EQ(base::JoinString(expected, " "), base::JoinString(named, " "));
++}
++
 +// R68: a page opened under the Space page's scope that its opener does not
 +// mark -- the strip put it where the opener did not find it -- is an ordinary
 +// tab to extensions: they hear onCreated once the scope ends, list it, and
 +// hear onRemoved when it closes. It had been left unknown to them, and its
-+// close announced a tab they never heard of, and checked for its entry.
++// close announced a tab they never heard of, and checked for its entry. Its
++// address commits after the scope ends, and onUpdated names it, as a new
++// tab's first commit does; webNavigation tells of its load, from its
++// onBeforeNavigate on, after onCreated.
 +IN_PROC_BROWSER_TEST_F(SpacePageExtensionsTest,
 +                       AnUnmarkedOpeningIsATabToExtensions) {
 +  ASSERT_NO_FATAL_FAILURE(LoadListener());
@@ -863,6 +1169,19 @@ index 0000000000000..65e8b9f5665b0
 +  const std::string id = base::NumberToString(IdOf(page));
 +  EXPECT_TRUE(base::test::RunUntil([&]() { return Heard("onCreated:" + id); }))
 +      << "the page is not announced";
++  EXPECT_TRUE(base::test::RunUntil([&]() { return Heard("onUrl:" + id); }))
++      << "its address's commit does not name the address";
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return Heard("nav.onCommitted:" + id);
++  })) << "its address's commit is not heard";
++  {
++    const std::vector<std::string> events = Events();
++    const auto at = [&](const std::string& event) {
++      return std::ranges::find(events, event) - events.begin();
++    };
++    EXPECT_LT(at("onCreated:" + id), at("nav.onBeforeNavigate:" + id));
++    EXPECT_LT(at("nav.onBeforeNavigate:" + id), at("nav.onCommitted:" + id));
++  }
 +  EXPECT_NE(std::string::npos,
 +            (" " + QueriedTabIds("{}") + " ").find(" " + id + " "))
 +      << "the page is not listed";
@@ -871,6 +1190,142 @@ index 0000000000000..65e8b9f5665b0
 +                             TabCloseTypes::CLOSE_NONE);
 +  EXPECT_TRUE(base::test::RunUntil([&]() { return Heard("onRemoved:" + id); }))
 +      << "its close is not announced";
++}
++
++// R68: an extension's command run while the Space's page is on screen
++// (`commands.onCommand`) names no tab and grants no activeTab. The same
++// command on an ordinary tab names the tab and grants it.
++IN_PROC_BROWSER_TEST_F(SpacePageExtensionsTest,
++                       ACommandOnTheSpacesPageNamesNoTab) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  extensions::TestExtensionDir dir;
++  dir.WriteManifest(R"({
++      "name": "Runs a command",
++      "version": "1",
++      "manifest_version": 3,
++      "background": {"service_worker": "background.js"},
++      "permissions": ["activeTab"],
++      "commands": {
++        "run-it": {
++          "suggested_key": {"default": "Alt+Shift+Y"},
++          "description": "Run it"
++        }
++      }
++  })");
++  dir.WriteFile(FILE_PATH_LITERAL("background.js"), R"(
++      chrome.commands.onCommand.addListener((command, tab) =>
++          chrome.test.sendMessage(command + ':' + (tab ? tab.id : 'none')));
++  )");
++  scoped_refptr<const extensions::Extension> extension =
++      extensions::ChromeTestExtensionLoader(profile()).LoadExtension(
++          dir.UnpackedPath());
++  ASSERT_TRUE(extension);
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return extensions::EventRouter::Get(profile())->ExtensionHasEventListener(
++        extension->id(), "commands.onCommand");
++  })) << "the extension does not listen for its command";
++  ui::CommandMap commands;
++  ASSERT_TRUE(extensions::CommandService::Get(profile())->GetNamedCommands(
++      extension->id(), extensions::CommandService::ACTIVE,
++      extensions::CommandService::REGULAR, &commands));
++  ASSERT_EQ(1u, commands.count("run-it"));
++  const ui::Accelerator shortcut = commands.at("run-it").accelerator();
++  ASSERT_FALSE(shortcut.IsEmpty()) << "the command was given no shortcut";
++  // The window's shortcuts, as a key press reaches them.
++  ExtensionKeybindingRegistryViews* const shortcuts =
++      ExtensionKeybindingRegistryViews::From(browser());
++  ASSERT_TRUE(shortcuts);
++
++  // Runs the command, and says what the extension heard.
++  auto run_command = [&]() -> std::string {
++    ExtensionTestMessageListener heard;
++    heard.set_extension_id(extension->id());
++    EXPECT_TRUE(shortcuts->AcceleratorPressed(shortcut))
++        << "the shortcut ran no command";
++    return heard.WaitUntilSatisfied() ? heard.message() : "nothing heard";
++  };
++  auto granted = [&](content::WebContents* contents) {
++    extensions::ActiveTabPermissionGranter* const granter =
++        extensions::ActiveTabPermissionGranter::FromWebContents(contents);
++    return granter && granter->IsGranted(extension.get());
++  };
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/title1.html")));
++  content::WebContents* const tab = strip().GetActiveWebContents();
++  EXPECT_EQ("run-it:" + base::NumberToString(IdOf(tab)), run_command())
++      << "the premise: on a tab, the command names it";
++  EXPECT_TRUE(granted(tab)) << "the premise: on a tab, it grants activeTab";
++
++  content::WebContents* const page = OpenAnEmptySpace();
++  ASSERT_TRUE(page);
++  ASSERT_TRUE(stedding::ExtensionHiddenPage::IsHidden(page));
++  EXPECT_EQ("run-it:none", run_command()) << "the command names the page";
++  EXPECT_FALSE(granted(page)) << "the command grants activeTab on the page";
++}
++
++// docs/features/peek.md P26, beside R68: a peek's page made before it shows
++// can have committed its address, and still be loading, when it shows over
++// the pinned tab's page and becomes a tab to extensions: one held for the
++// next peek while the peek before it asks "Leave site?" (P13), into which
++// content loads its link meanwhile. Extensions hear its load complete, as a
++// new tab's first load does. Its entry was made after that commit, as the
++// Space's page's is, and it had missed the 'complete'.
++IN_PROC_BROWSER_TEST_F(SpacePageExtensionsTest,
++                       APeekShownAfterItsPageCommittedCompletesItsLoad) {
++  // A page that commits at once, and loads until its image comes.
++  net::test_server::ControllableHttpResponse image(embedded_test_server(),
++                                                   "/held-image.png");
++  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
++      [](const net::test_server::HttpRequest& request)
++          -> std::unique_ptr<net::test_server::HttpResponse> {
++        if (request.relative_url != "/held.html") {
++          return nullptr;
++        }
++        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
++        response->set_content_type("text/html");
++        response->set_content("<img src='/held-image.png'>");
++        return response;
++      }));
++  ASSERT_TRUE(embedded_test_server()->Start());
++  ASSERT_NO_FATAL_FAILURE(LoadListener());
++  content::WebContents* const tab_page = strip().GetActiveWebContents();
++
++  // The held page, its link loaded before it shows.
++  std::unique_ptr<content::WebContents> page = content::WebContents::Create(
++      content::WebContents::CreateParams(profile()));
++  content::TestNavigationObserver committed(page.get());
++  page->GetController().LoadURL(embedded_test_server()->GetURL("/held.html"),
++                                content::Referrer(), ui::PAGE_TRANSITION_LINK,
++                                std::string());
++  committed.WaitForNavigationFinished();
++  ASSERT_TRUE(committed.last_navigation_succeeded());
++  image.WaitForRequest();
++  ASSERT_TRUE(page->IsLoading()) << "the premise: the page still loads";
++
++  // As the peek shows it over the pinned tab's page (PeekOverlay::Show): a
++  // tab's page to extensions, its tab id in the pinned tab's window.
++  extensions::SetViewType(page.get(),
++                          extensions::mojom::ViewType::kTabContents);
++  CreateSessionServiceTabHelper(page.get());
++  sessions::SessionTabHelper::FromWebContents(page.get())
++      ->SetWindowID(
++          sessions::SessionTabHelper::IdForWindowContainingTab(tab_page));
++  const std::string id = base::NumberToString(IdOf(page.get()));
++  stedding::ExtensionVisiblePage::ShowOver(*page, *tab_page);
++  ASSERT_TRUE(base::test::RunUntil([&]() { return Heard("onCreated:" + id); }))
++      << "the premise: the page is announced";
++
++  image.Send(net::HTTP_OK, "image/png");
++  image.Done();
++  EXPECT_TRUE(content::WaitForLoadStop(page.get()));
++  EXPECT_TRUE(base::test::RunUntil([&]() { return Heard("onComplete:" + id); }))
++      << "the page's load never completes to extensions";
++
++  stedding::ExtensionVisiblePage::StopShowingOver(*page, /*kept=*/false);
++  EXPECT_TRUE(base::test::RunUntil([&]() { return Heard("onRemoved:" + id); }))
++      << "its close is not announced";
++  page.reset();
 +}
 +
 +}  // namespace

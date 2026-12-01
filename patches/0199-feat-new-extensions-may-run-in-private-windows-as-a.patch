@@ -21,11 +21,28 @@ launch (kCommandLine: UnpackedInstaller::LoadFromCommandLine runs at every
 launch with an empty registry, so it would look new each time). Turning the
 setting on or off changes no extension the person has now. The command bar
 has the same on/off row, and "incognito" finds the row in Settings' search
-and the bar.
+and the bar. The setting's line says what it does: it turns on each new
+extension's Allow in Incognito switch, and changing it leaves every switch
+as it is.
+
+Repair takes an extension away to put it straight back
+(UNINSTALL_REASON_REINSTALL), and its uninstall deletes the switch with the
+rest of the extension's record. So PrivateExtensionsInstalls keeps the
+switch and writes it back in OnExtensionWillBeInstalled, before the
+extension loads: the switch it had, on or off, whatever the setting says,
+and on only if the new version may run in private windows. A Repair whose
+download or install fails puts nothing back: WebstoreReinstaller (a file
+the series did not touch before) drops the switch kept (ForgetRepair), and
+the extension, installed again later, is new. A Repair whose page closed
+keeps it for the install its download may still make, and one turned away
+because another install of the extension is under way is not this
+Repair's failure.
 
 Tests: PrivateExtensionsTest.OnlyANewExtensionThePersonInstalledTakesTheSetting
 (unit_tests); PrivateExtensionsTest.ANewExtensionRunsInPrivateWindowsOnlyWithTheSetting,
 .AnUpdateOrReEnableLeavesTheSwitchAlone, .ANotAllowedOrPolicyExtensionIsLeftAlone,
+.ARepairOrARetryIsNotNew, .TheSettingSaysItTurnsTheSwitchOn,
+PrivateExtensionsRepairTest.AnInstallAfterAFailedRepairIsNew,
 FindWordsTest.IncognitoFindsTheExtensionsRow (stedding_browser_tests); the
 setting added to SteddingPrefsTest.EveryPreferenceRegistersWithItsDefault,
 CommandBarViewTest.APreferenceRowCyclesItsValue and
@@ -40,24 +57,25 @@ Removable when: never; this is Stedding's own setting.
  .../api/settings_private/prefs_util.cc        |   3 +
  .../chrome_extension_registrar_delegate.cc    |  29 +-
  .../chrome_extension_registrar_delegate.h     |  10 +
+ .../extensions/webstore_reinstaller.cc        |  42 +-
  .../stedding_page/stedding_page.html.ts       |   9 +
  .../browser/ui/spaces/sidebar_sync_parts.cc   |   2 +
- chrome/browser/ui/stedding/BUILD.gn           |  20 ++
+ chrome/browser/ui/stedding/BUILD.gn           |  20 +
  chrome/browser/ui/stedding/find_words.cc      |   3 +
- .../browser/ui/stedding/private_extensions.cc |  88 ++++++
- .../browser/ui/stedding/private_extensions.h  |  89 ++++++
- .../stedding/private_extensions_unittest.cc   |  90 ++++++
+ .../browser/ui/stedding/private_extensions.cc | 155 ++++++
+ .../browser/ui/stedding/private_extensions.h  | 120 +++++
+ .../stedding/private_extensions_unittest.cc   |  90 ++++
  chrome/browser/ui/stedding/stedding_prefs.cc  |   3 +
- chrome/browser/ui/stedding/stedding_prefs.h   |   6 +
+ chrome/browser/ui/stedding/stedding_prefs.h   |   7 +
  .../ui/stedding/stedding_prefs_unittest.cc    |   3 +-
  .../ui/views/commandbar/command_bar_view.cc   |   3 +
  .../commandbar/command_bar_view_unittest.cc   |   7 +
  .../browser/ui/webui/settings/settings_ui.cc  |   9 +
  chrome/test/stedding/BUILD.gn                 |   1 +
  .../test/stedding/find_words_browsertest.cc   |   6 +
- .../private_extensions_browsertest.cc         | 296 ++++++++++++++++++
+ .../private_extensions_browsertest.cc         | 475 ++++++++++++++++++
  .../stedding/settings_spaces_browsertest.cc   |   8 +-
- 21 files changed, 686 insertions(+), 3 deletions(-)
+ 22 files changed, 1005 insertions(+), 4 deletions(-)
  create mode 100644 chrome/browser/ui/stedding/private_extensions.cc
  create mode 100644 chrome/browser/ui/stedding/private_extensions.h
  create mode 100644 chrome/browser/ui/stedding/private_extensions_unittest.cc
@@ -195,6 +213,82 @@ index 3c4784f0c2b72..4b6ed411b280b 100644
    base::WeakPtrFactory<ChromeExtensionRegistrarDelegate> weak_factory_{this};
  };
  
+diff --git a/chrome/browser/extensions/webstore_reinstaller.cc b/chrome/browser/extensions/webstore_reinstaller.cc
+index 20b962fe0ff20..99c8efbe3bb21 100644
+--- a/chrome/browser/extensions/webstore_reinstaller.cc
++++ b/chrome/browser/extensions/webstore_reinstaller.cc
+@@ -6,13 +6,17 @@
+ 
+ #include <memory>
+ 
++#include "base/functional/bind.h"
+ #include "base/memory/ref_counted.h"
++#include "base/memory/weak_ptr.h"
+ #include "chrome/browser/extensions/extension_install_prompt.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/stedding/private_extensions.h"
+ #include "content/public/browser/web_contents.h"
+ #include "extensions/browser/extension_registrar.h"
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_system.h"
++#include "extensions/browser/webstore_install_result.h"
+ #include "extensions/buildflags/buildflags.h"
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+@@ -22,8 +26,41 @@ namespace extensions {
+ namespace {
+ const char kCouldNotUninstallExtension[] = "Failed to uninstall the extension.";
+ const char kTabClosed[] = "Tab was closed.";
++
++// Stedding (docs/features/private.md V11, GitHub issue 143): Repair
++// uninstalls the extension and then downloads it again, and the profile
++// keeps the extension's Allow in Incognito switch to put back when it is
++// installed (stedding::PrivateExtensionsInstalls). When that download or
++// install fails, the extension is gone: the switch is dropped, and the
++// extension, installed again later, is new. Two failures are not this
++// Repair's: one whose tab closed (ABORTED), whose download may still
++// install the extension and put the switch back, and one turned away for
++// another install of the extension under way (INSTALL_IN_PROGRESS). A
++// failure before the uninstall finds no switch kept.
++WebstoreStandaloneInstaller::Callback ForgetSwitchIfRepairFails(
++    Profile* profile,
++    const ExtensionId& id,
++    WebstoreStandaloneInstaller::Callback callback) {
++  return base::BindOnce(
++      [](base::WeakPtr<Profile> profile, const ExtensionId& id,
++         WebstoreStandaloneInstaller::Callback callback, bool success,
++         const std::string& error, webstore_install::Result result) {
++        if (!success && result != webstore_install::ABORTED &&
++            result != webstore_install::INSTALL_IN_PROGRESS && profile) {
++          if (stedding::PrivateExtensionsInstalls* const installs =
++                  stedding::PrivateExtensionsInstalls::Get(profile.get())) {
++            installs->ForgetRepair(id);
++          }
++        }
++        if (callback) {
++          std::move(callback).Run(success, error, result);
++        }
++      },
++      profile->GetWeakPtr(), id, std::move(callback));
+ }
+ 
++}  // namespace
++
+ WebstoreReinstaller::WebstoreReinstaller(
+     content::WebContents* web_contents,
+     const std::string& extension_id,
+@@ -31,7 +68,10 @@ WebstoreReinstaller::WebstoreReinstaller(
+     : WebstoreStandaloneInstaller(
+           extension_id,
+           Profile::FromBrowserContext(web_contents->GetBrowserContext()),
+-          std::move(callback)),
++          ForgetSwitchIfRepairFails(
++              Profile::FromBrowserContext(web_contents->GetBrowserContext()),
++              extension_id,
++              std::move(callback))),
+       content::WebContentsObserver(web_contents) {
+   CHECK(ExtensionPrefs::Get(web_contents->GetBrowserContext())
+             ->HasDisableReason(extension_id, disable_reason::DISABLE_CORRUPTED),
 diff --git a/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts b/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
 index 63116c957028b..d3f5133fd96f9 100644
 --- a/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
@@ -289,16 +383,18 @@ index a14f372d64b8b..bb9895fddd01a 100644
  }  // namespace
 diff --git a/chrome/browser/ui/stedding/private_extensions.cc b/chrome/browser/ui/stedding/private_extensions.cc
 new file mode 100644
-index 0000000000000..6c19a34602e40
+index 0000000000000..08662380f54db
 --- /dev/null
 +++ b/chrome/browser/ui/stedding/private_extensions.cc
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,155 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "chrome/browser/ui/stedding/private_extensions.h"
 +
++#include "base/memory/raw_ptr.h"
++#include "base/no_destructor.h"
 +#include "chrome/browser/ui/stedding/stedding_prefs.h"
 +#include "components/prefs/pref_service.h"
 +#include "extensions/browser/extension_prefs.h"
@@ -341,14 +437,53 @@ index 0000000000000..6c19a34602e40
 +  extension_prefs.SetIsIncognitoEnabled(extension.id(), true);
 +}
 +
-+PrivateExtensionsInstalls::PrivateExtensionsInstalls(
-+    extensions::ExtensionRegistry& registry,
-+    const extensions::ExtensionPrefs& extension_prefs)
-+    : extension_prefs_(extension_prefs) {
-+  observation_.Observe(&registry);
++namespace {
++
++// Each profile's PrivateExtensionsInstalls, by the profile's registry, which
++// outlives it.
++base::flat_map<const extensions::ExtensionRegistry*,
++               raw_ptr<PrivateExtensionsInstalls>>&
++InstallsByRegistry() {
++  static base::NoDestructor<base::flat_map<const extensions::ExtensionRegistry*,
++                                           raw_ptr<PrivateExtensionsInstalls>>>
++      installs;
++  return *installs;
 +}
 +
-+PrivateExtensionsInstalls::~PrivateExtensionsInstalls() = default;
++}  // namespace
++
++PrivateExtensionsInstalls::PrivateExtensionsInstalls(
++    extensions::ExtensionRegistry& registry,
++    extensions::ExtensionPrefs& extension_prefs)
++    : registry_(registry), extension_prefs_(extension_prefs) {
++  observation_.Observe(&registry);
++  // A test may make a second one for the profile: the last one made is
++  // found.
++  InstallsByRegistry()[&registry] = this;
++}
++
++PrivateExtensionsInstalls::~PrivateExtensionsInstalls() {
++  const auto found = InstallsByRegistry().find(&*registry_);
++  if (found != InstallsByRegistry().end() && found->second == this) {
++    InstallsByRegistry().erase(found);
++  }
++}
++
++// static
++PrivateExtensionsInstalls* PrivateExtensionsInstalls::Get(
++    content::BrowserContext* context) {
++  // An off-the-record profile has its original profile's registry.
++  const extensions::ExtensionRegistry* const registry =
++      context ? extensions::ExtensionRegistry::Get(context) : nullptr;
++  const auto found = registry ? InstallsByRegistry().find(registry)
++                              : InstallsByRegistry().end();
++  return found != InstallsByRegistry().end() ? found->second.get() : nullptr;
++}
++
++void PrivateExtensionsInstalls::ForgetRepair(
++    const extensions::ExtensionId& id) {
++  repaired_switches_.erase(id);
++}
 +
 +void PrivateExtensionsInstalls::WillInstall(
 +    const extensions::ExtensionId& id) {
@@ -361,7 +496,30 @@ index 0000000000000..6c19a34602e40
 +
 +bool PrivateExtensionsInstalls::TakeAlreadyHad(
 +    const extensions::ExtensionId& id) {
-+  return already_had_.erase(id) > 0;
++  // A Repair's switch is put back in OnExtensionWillBeInstalled, which comes
++  // after this.
++  return already_had_.erase(id) > 0 || repaired_switches_.contains(id);
++}
++
++void PrivateExtensionsInstalls::OnExtensionWillBeInstalled(
++    content::BrowserContext* browser_context,
++    const extensions::Extension* extension,
++    bool is_update,
++    const std::string& old_name) {
++  if (!extension) {
++    return;
++  }
++  const auto repaired = repaired_switches_.find(extension->id());
++  if (repaired == repaired_switches_.end()) {
++    return;
++  }
++  // Repair puts the extension back with the switch it had, whatever the
++  // setting says, unless its new version may not run in private windows.
++  // The extension loads after this, so nothing reloads.
++  extension_prefs_->SetIsIncognitoEnabled(
++      extension->id(),
++      repaired->second && extensions::util::CanBeIncognitoEnabled(extension));
++  repaired_switches_.erase(repaired);
 +}
 +
 +void PrivateExtensionsInstalls::OnExtensionUninstalled(
@@ -371,22 +529,25 @@ index 0000000000000..6c19a34602e40
 +  if (!extension) {
 +    return;
 +  }
-+  // Repair takes the extension away to put it straight back. Any other
-+  // uninstall ends it: installed again later, it is new (V11).
++  // Repair takes the extension away to put it straight back. The uninstall
++  // deletes its record after this, its switch with it. Any other uninstall
++  // ends the extension: installed again later, it is new (V11).
 +  if (reason == extensions::UNINSTALL_REASON_REINSTALL) {
-+    already_had_.insert(extension->id());
++    repaired_switches_[extension->id()] =
++        extension_prefs_->IsIncognitoEnabled(extension->id());
 +  } else {
 +    already_had_.erase(extension->id());
++    repaired_switches_.erase(extension->id());
 +  }
 +}
 +
 +}  // namespace stedding
 diff --git a/chrome/browser/ui/stedding/private_extensions.h b/chrome/browser/ui/stedding/private_extensions.h
 new file mode 100644
-index 0000000000000..68ace66acb5c0
+index 0000000000000..2b274b38d8f2e
 --- /dev/null
 +++ b/chrome/browser/ui/stedding/private_extensions.h
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,120 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -395,7 +556,9 @@ index 0000000000000..68ace66acb5c0
 +#define CHROME_BROWSER_UI_STEDDING_PRIVATE_EXTENSIONS_H_
 +
 +#include <set>
++#include <string>
 +
++#include "base/containers/flat_map.h"
 +#include "base/memory/raw_ref.h"
 +#include "base/scoped_observation.h"
 +#include "extensions/browser/extension_registry.h"
@@ -442,32 +605,61 @@ index 0000000000000..68ace66acb5c0
 +// they are not new even though the extension is not in the registry: an
 +// unpacked extension that failed to load at startup and is loaded again
 +// (Retry, Load Unpacked), whose record ExtensionPrefs kept; and one
-+// uninstalled a moment ago to be installed again (Repair,
-+// UNINSTALL_REASON_REINSTALL), whose record the uninstall took. One per
-+// profile, owned by its ChromeExtensionRegistrarDelegate.
++// uninstalled to be installed again (Repair, UNINSTALL_REASON_REINSTALL),
++// whose record the uninstall took, its Allow in Incognito switch with it.
++// That switch is kept here and put back, on or off, when the extension is
++// installed again, before it loads. A Repair whose install fails puts
++// nothing back: the extension is gone, and installed again it is new
++// (ForgetRepair). One per profile, owned by its
++// ChromeExtensionRegistrarDelegate.
 +class PrivateExtensionsInstalls : public extensions::ExtensionRegistryObserver {
 + public:
 +  PrivateExtensionsInstalls(extensions::ExtensionRegistry& registry,
-+                            const extensions::ExtensionPrefs& extension_prefs);
++                            extensions::ExtensionPrefs& extension_prefs);
 +  PrivateExtensionsInstalls(const PrivateExtensionsInstalls&) = delete;
 +  PrivateExtensionsInstalls& operator=(const PrivateExtensionsInstalls&) =
 +      delete;
 +  ~PrivateExtensionsInstalls() override;
 +
++  // The one of the profile `context` belongs to, or null: before its
++  // extension service starts, after it shuts down, or in a test that makes
++  // none.
++  static PrivateExtensionsInstalls* Get(content::BrowserContext* context);
++
++  // A Repair of `id` uninstalled it and could not install it again: its
++  // download or its install failed (WebstoreReinstaller). The switch kept
++  // for it is dropped, so the extension, installed again, is new. Nothing
++  // for an `id` no Repair took away.
++  void ForgetRepair(const extensions::ExtensionId& id);
++
 +  // An install of `id` begins, before it writes the extension's record.
 +  void WillInstall(const extensions::ExtensionId& id);
 +  // Whether the install of `id` now being added brings back an extension
-+  // the profile already had. Asked once an install: it forgets the answer.
++  // the profile already had. Asked once an install: it forgets the answer,
++  // but for a Repair, whose switch OnExtensionWillBeInstalled puts back
++  // after this.
 +  bool TakeAlreadyHad(const extensions::ExtensionId& id);
 +
 +  // extensions::ExtensionRegistryObserver:
++  void OnExtensionWillBeInstalled(content::BrowserContext* browser_context,
++                                  const extensions::Extension* extension,
++                                  bool is_update,
++                                  const std::string& old_name) override;
 +  void OnExtensionUninstalled(content::BrowserContext* browser_context,
 +                              const extensions::Extension* extension,
 +                              extensions::UninstallReason reason) override;
 +
 + private:
-+  const raw_ref<const extensions::ExtensionPrefs> extension_prefs_;
++  // The profile's registry, by which it is found (Get).
++  const raw_ref<const extensions::ExtensionRegistry> registry_;
++  const raw_ref<extensions::ExtensionPrefs> extension_prefs_;
 +  std::set<extensions::ExtensionId> already_had_;
++  // The switch each extension Repair took away had, until the extension is
++  // installed again or the Repair fails (ForgetRepair). A Repair whose page
++  // closed during its download is not heard from again: the download may
++  // still install the extension, so its entry stays for the install that
++  // follows.
++  base::flat_map<extensions::ExtensionId, bool> repaired_switches_;
 +  base::ScopedObservation<extensions::ExtensionRegistry,
 +                          extensions::ExtensionRegistryObserver>
 +      observation_{this};
@@ -587,17 +779,18 @@ index eea6e43c88d57..0a1a547813c41 100644
    registry->RegisterListPref(kDrmNoticeDismissedSites);
    registry->RegisterBooleanPref(kCopyLinkButton, true);
 diff --git a/chrome/browser/ui/stedding/stedding_prefs.h b/chrome/browser/ui/stedding/stedding_prefs.h
-index 68769c853b79b..034611833e9b1 100644
+index 68769c853b79b..76342f77a8e82 100644
 --- a/chrome/browser/ui/stedding/stedding_prefs.h
 +++ b/chrome/browser/ui/stedding/stedding_prefs.h
-@@ -141,6 +141,12 @@ inline constexpr char kCopyStripTracking[] = "stedding.copy.strip_tracking";
+@@ -141,6 +141,13 @@ inline constexpr char kCopyStripTracking[] = "stedding.copy.strip_tracking";
  inline constexpr char kCleanLinks[] = "stedding.privacy.clean_links";
  inline constexpr char kCleanLinksKeptSites[] =
      "stedding.privacy.clean_links_kept_sites";
-+// private V11, settings T76 (GitHub issue 143): an extension the person
-+// installs from now on also runs in private windows, as if its Allow in
-+// Incognito switch were on. Off by default: it can see the pages a private
-+// window opens.
++// private V11, settings T76 (GitHub issue 143): turns on the Allow in
++// Incognito switch of each extension the person installs from now on, so it
++// runs in private windows. Changing the setting leaves every installed
++// extension's switch as it is. Off by default: an extension it lets in can
++// see the pages a private window opens.
 +inline constexpr char kExtensionsAllowNewInPrivate[] =
 +    "stedding.extensions.allow_new_in_private";
  // drm-notice Dn6: the sites whose bar "Don't show again" has hidden, as the
@@ -650,7 +843,7 @@ index 9c38d3b75bb41..7556680f31de4 100644
        {"Never, then 5 minutes, then 30 minutes", u"put tabs to sleep",
         stedding::prefs::kTabsIdleSleepMinutes, nullptr, 3, {0, 5, 30},
 diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
-index 2b8d6cff26415..91a82fa203f10 100644
+index 2b8d6cff26415..b7b64e952cfe1 100644
 --- a/chrome/browser/ui/webui/settings/settings_ui.cc
 +++ b/chrome/browser/ui/webui/settings/settings_ui.cc
 @@ -1471,6 +1471,15 @@ std::make_unique<SteddingLiveFoldersHandler>(profile));
@@ -662,10 +855,10 @@ index 2b8d6cff26415..91a82fa203f10 100644
 +                         "Allow new extensions in private windows");
 +  html_source->AddString(
 +      "steddingExtensionsInPrivateSubLabel",
-+      "An extension you install from now on also runs in private windows, "
-+      "where it can see the pages you open, as if its Allow in Incognito "
-+      "switch were on. Extensions you have now keep their own switch, at "
-+      "chrome://extensions.");
++      "Turns on the Allow in Incognito switch of each extension you install "
++      "from now on, so it runs in private windows, where it can see the pages "
++      "you open. Changing this leaves the switch of every extension you have "
++      "as it is, at chrome://extensions.");
    // updates Up1, Up6, Up10 (docs/features/updates.md).
    html_source->AddString("steddingUpdatesTitle", "Updates");
    html_source->AddString(
@@ -700,31 +893,36 @@ index a64e00dc951f9..e3e2642cc086d 100644
  IN_PROC_BROWSER_TEST_F(FindWordsTest, TheFirstMarkComesIntoView) {
 diff --git a/chrome/test/stedding/private_extensions_browsertest.cc b/chrome/test/stedding/private_extensions_browsertest.cc
 new file mode 100644
-index 0000000000000..7b6a6e2d24811
+index 0000000000000..fea1192ee35da
 --- /dev/null
 +++ b/chrome/test/stedding/private_extensions_browsertest.cc
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,475 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +// docs/features/private.md V11, settings T76 (GitHub issue 143): with "Allow
-+// new extensions in private windows" on (Settings > Stedding > Privacy), an
-+// extension the person installs from then on runs in private windows too, as
-+// if its Allow in Incognito switch were on. The switch is written before the
-+// extension first loads, so nothing reloads. An update, a re-enable, an
-+// extension that may not run in private windows and one policy installs keep
-+// the switch they have. Off, nothing changes.
++// new extensions in private windows" on (Settings > Stedding > Privacy), the
++// Allow in Incognito switch of each extension the person installs from then
++// on is turned on, so it runs in private windows too. The switch is written
++// before the extension first loads, so nothing reloads. An update, a
++// re-enable, a Repair, an extension that may not run in private windows and
++// one policy installs keep the switch they have. An install after a Repair
++// that failed is new. Off, nothing changes.
 +
 +#include <string>
 +
 +#include "base/files/file_path.h"
++#include "base/functional/bind.h"
 +#include "base/memory/scoped_refptr.h"
++#include "base/run_loop.h"
 +#include "base/scoped_observation.h"
 +#include "base/strings/stringprintf.h"
 +#include "base/test/run_until.h"
 +#include "chrome/browser/extensions/chrome_test_extension_loader.h"
 +#include "chrome/browser/extensions/extension_util.h"
++#include "chrome/browser/extensions/webstore_installer_test.h"
++#include "chrome/browser/extensions/webstore_reinstaller.h"
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 +#include "chrome/browser/ui/stedding/stedding_prefs.h"
@@ -745,6 +943,8 @@ index 0000000000000..7b6a6e2d24811
 +#include "extensions/browser/test_extension_registry_observer.h"
 +#include "extensions/browser/uninstall_reason.h"
 +#include "extensions/browser/unloaded_extension_reason.h"
++#include "extensions/browser/webstore_data_fetcher.h"
++#include "extensions/browser/webstore_install_result.h"
 +#include "extensions/common/extension.h"
 +#include "extensions/common/mojom/manifest.mojom-shared.h"
 +#include "extensions/test/test_extension_dir.h"
@@ -875,6 +1075,31 @@ index 0000000000000..7b6a6e2d24811
 +      << "the older extension ran in the private window";
 +}
 +
++// settings T76: the setting's line says what it does. It turns on each new
++// extension's own Allow in Incognito switch, which stays as it is when the
++// setting changes. The line had said the extension ran "as if" its switch
++// were on, as though the setting stood in for the switch.
++IN_PROC_BROWSER_TEST_F(PrivateExtensionsTest,
++                       TheSettingSaysItTurnsTheSwitchOn) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(),
++                                           GURL("chrome://settings/stedding")));
++  content::WebContents* const settings =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  const std::string line = content::EvalJs(settings, R"(
++          import('chrome://resources/js/load_time_data.js').then(
++              ({loadTimeData}) => loadTimeData.getString(
++                  'steddingExtensionsInPrivateSubLabel')))")
++                               .ExtractString();
++  EXPECT_TRUE(
++      line.starts_with("Turns on the Allow in Incognito switch of "
++                       "each extension you install from now on"))
++      << line;
++  EXPECT_NE(std::string::npos,
++            line.find("leaves the switch of every extension you have"))
++      << line;
++  EXPECT_EQ(std::string::npos, line.find("as if")) << line;
++}
++
 +// V11: the setting is read at install, once. An update installed with it on
 +// keeps the switch the person turned off, and so does a disable and enable.
 +IN_PROC_BROWSER_TEST_F(PrivateExtensionsTest,
@@ -944,8 +1169,13 @@ index 0000000000000..7b6a6e2d24811
 +// V11: Repair takes an extension away and puts it straight back
 +// (UNINSTALL_REASON_REINSTALL), and an unpacked extension that failed to load
 +// is loaded again (Retry, Load Unpacked): the profile had both already, so
-+// neither is new, and the setting turns no switch on. An uninstall the person
-+// makes ends the extension: installed again, it is new.
++// neither is new. Repair puts the extension back with the switch it had, on
++// or off, whatever the setting says, though the uninstall deletes the switch
++// with the rest of the extension's record. So does the install that follows
++// a Repair still under way whose page closed, which no longer hears how its
++// download ends. An uninstall the person makes ends the extension: installed
++// again, it is new; so does a Repair whose download fails
++// (PrivateExtensionsRepairTest).
 +IN_PROC_BROWSER_TEST_F(PrivateExtensionsTest, ARepairOrARetryIsNotNew) {
 +  extensions::ExtensionRegistrar* const registrar =
 +      extensions::ExtensionRegistrar::Get(profile());
@@ -959,12 +1189,28 @@ index 0000000000000..7b6a6e2d24811
 +    scoped_refptr<const extensions::Extension> extension = Install(crx);
 +    ASSERT_TRUE(extension);
 +    const extensions::ExtensionId id = extension->id();
++    // As Repair does it (WebstoreReinstaller): the uninstall, then the
++    // install, which loads the extension once.
++    auto repair = [&]() {
++      ASSERT_TRUE(registrar->UninstallExtension(
++          id, extensions::UNINSTALL_REASON_REINSTALL, /*error=*/nullptr));
++      ASSERT_FALSE(SwitchOf(id)) << "the uninstall left the switch";
++      UnloadCounter unloads(profile());
++      extension = Install(crx);
++      ASSERT_TRUE(extension);
++      EXPECT_EQ(0, unloads.unloads()) << "the extension was reloaded";
++    };
++    // The person's own Allow in Incognito switch, at chrome://extensions.
++    auto turn_switch = [&](bool on) {
++      extensions::TestExtensionRegistryObserver reloaded(registry, id);
++      extensions::util::SetIsIncognitoEnabled(id, profile(), on);
++      reloaded.WaitForExtensionLoaded();
++      ASSERT_EQ(on, SwitchOf(id));
++    };
++
 +    ASSERT_FALSE(SwitchOf(id)) << "the premise: installed with the setting off";
 +    SetSetting(true);
-+    ASSERT_TRUE(registrar->UninstallExtension(
-+        id, extensions::UNINSTALL_REASON_REINSTALL, /*error=*/nullptr));
-+    extension = Install(crx);
-+    ASSERT_TRUE(extension);
++    ASSERT_NO_FATAL_FAILURE(repair());
 +    EXPECT_FALSE(SwitchOf(id)) << "Repair turned the switch on";
 +
 +    ASSERT_TRUE(registrar->UninstallExtension(
@@ -972,6 +1218,41 @@ index 0000000000000..7b6a6e2d24811
 +    extension = Install(crx);
 +    ASSERT_TRUE(extension);
 +    EXPECT_TRUE(SwitchOf(id)) << "an install after an uninstall is not new";
++
++    ASSERT_NO_FATAL_FAILURE(repair());
++    EXPECT_TRUE(SwitchOf(id)) << "Repair turned off the switch the setting "
++                                 "turned on";
++    EXPECT_TRUE(extensions::util::IsIncognitoEnabled(id, profile()));
++
++    SetSetting(false);
++    ASSERT_NO_FATAL_FAILURE(repair());
++    EXPECT_TRUE(SwitchOf(id)) << "Repair with the setting off turned the "
++                                 "switch off";
++
++    SetSetting(true);
++    ASSERT_NO_FATAL_FAILURE(turn_switch(false));
++    ASSERT_NO_FATAL_FAILURE(repair());
++    EXPECT_FALSE(SwitchOf(id)) << "Repair turned on the switch the person "
++                                  "turned off";
++
++    // A Repair still under way whose page closed: WebstoreReinstaller no
++    // longer hears how its download ends, which may yet install the
++    // extension. Another extension installed meanwhile is new; the install
++    // of this one that follows gets back the switch it had.
++    ASSERT_FALSE(SwitchOf(id));
++    ASSERT_TRUE(registrar->UninstallExtension(
++        id, extensions::UNINSTALL_REASON_REINSTALL, /*error=*/nullptr));
++    extensions::TestExtensionDir other_dir;
++    Write(other_dir, "other", "1");
++    scoped_refptr<const extensions::Extension> other =
++        Install(other_dir.Pack());
++    ASSERT_TRUE(other);
++    EXPECT_TRUE(SwitchOf(other->id()))
++        << "the setting left another new extension's switch off";
++    extension = Install(crx);
++    ASSERT_TRUE(extension);
++    EXPECT_FALSE(SwitchOf(id)) << "the install that followed a Repair under "
++                                  "way turned on the switch it had off";
 +    SetSetting(false);
 +  }
 +  {
@@ -997,6 +1278,97 @@ index 0000000000000..7b6a6e2d24811
 +    ASSERT_TRUE(extension);
 +    EXPECT_FALSE(SwitchOf(id)) << "loading it again turned the switch on";
 +  }
++}
++
++// V11: Repair (WebstoreReinstaller) against a test Web Store that has no
++// file for the extension, so the Repair's download fails.
++class PrivateExtensionsRepairTest : public WebstoreInstallerTest {
++ public:
++  PrivateExtensionsRepairTest()
++      : WebstoreInstallerTest("cws.com",
++                              "extensions/api_test/webstore_inline_install",
++                              "no_such_extension.crx",
++                              "app.com",
++                              "nonapp.com") {}
++
++ protected:
++  bool SwitchOf(const extensions::ExtensionId& id) {
++    return extensions::ExtensionPrefs::Get(profile())->IsIncognitoEnabled(id);
++  }
++
++  // Installs the test Web Store's extension from its .crx, as the Web Store
++  // would: a kInternal install.
++  scoped_refptr<const extensions::Extension> Install() {
++    extensions::ChromeTestExtensionLoader loader(profile());
++    loader.set_install_immediately(true);
++    loader.set_location(extensions::mojom::ManifestLocation::kInternal);
++    return loader.LoadExtension(test_data_dir_.AppendASCII(
++        "api_test/webstore_inline_install/extension.crx"));
++  }
++};
++
++// V11: a Repair uninstalls the extension and then downloads it again. When
++// the download fails, the extension is gone, and installed again later it is
++// new: with the setting on, its switch is turned on, whatever it was before
++// the Repair. The Repair had kept the switch it had, off, and put that back.
++IN_PROC_BROWSER_TEST_F(PrivateExtensionsRepairTest,
++                       AnInstallAfterAFailedRepairIsNew) {
++  scoped_refptr<const extensions::Extension> extension = Install();
++  ASSERT_TRUE(extension);
++  const extensions::ExtensionId id = extension->id();
++  ASSERT_FALSE(SwitchOf(id)) << "the premise: installed with the setting off";
++  // Repair is offered for an extension whose files were found corrupted.
++  extension_registrar()->DisableExtension(
++      id, {extensions::disable_reason::DISABLE_CORRUPTED});
++  profile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kExtensionsAllowNewInPrivate, true);
++
++  // The Web Store's page for the extension, as the store would answer.
++  extensions::FetchItemSnippetResponse item;
++  item.set_item_id(id);
++  item.set_title("Inline Install Test Extension");
++  item.set_manifest(R"({
++      "name": "Inline Install Test Extension",
++      "version": "0.1",
++      "manifest_version": 3
++  })");
++  item.set_logo_uri("webstore_inline_install/extension/icon.png");
++  item.set_user_count_string("1");
++  item.set_rating_count_string("1");
++  item.set_rating_count(1);
++  item.set_average_rating(5);
++  extensions::WebstoreDataFetcher::SetMockItemSnippetReponseForTesting(&item);
++  AutoAcceptInstall();
++
++  bool repaired = true;
++  extensions::webstore_install::Result result =
++      extensions::webstore_install::SUCCESS;
++  base::RunLoop repair_done;
++  auto repair = base::MakeRefCounted<extensions::WebstoreReinstaller>(
++      GetActiveWebContents(), id,
++      base::BindOnce(
++          [](bool* repaired, extensions::webstore_install::Result* result,
++             base::OnceClosure done, bool success, const std::string& error,
++             extensions::webstore_install::Result install_result) {
++            *repaired = success;
++            *result = install_result;
++            std::move(done).Run();
++          },
++          &repaired, &result, repair_done.QuitClosure()));
++  repair->BeginReinstall();
++  repair_done.Run();
++  extensions::WebstoreDataFetcher::SetMockItemSnippetReponseForTesting(nullptr);
++  ASSERT_FALSE(repaired) << "the premise: the Repair's download failed";
++  ASSERT_NE(extensions::webstore_install::ABORTED, result)
++      << "the premise: the Repair heard how it ended";
++  ASSERT_FALSE(
++      extensions::ExtensionRegistry::Get(profile())->GetInstalledExtension(id))
++      << "the premise: the Repair uninstalled the extension";
++
++  extension = Install();
++  ASSERT_TRUE(extension);
++  ASSERT_EQ(id, extension->id());
++  EXPECT_TRUE(SwitchOf(id)) << "an install after a failed Repair is not new";
 +}
 +
 +}  // namespace

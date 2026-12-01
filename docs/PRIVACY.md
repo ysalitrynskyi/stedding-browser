@@ -46,7 +46,8 @@ Using them is your choice.
 |---|---|---|---|
 | Browser update check | GitHub: the feed on `raw.githubusercontent.com`; a new version's image from `github.com`, which redirects to `release-assets.githubusercontent.com`. Shortly after a launch when the last check is more than an hour old, and every six hours while the browser runs ("The update check"). Off in Settings › Stedding › Updates. | A plain HTTPS GET with no cookies, no install id and no machine id. The user agent and the rest are under "The update check". | Security updates for a Chromium fork. |
 | Thank-you pages | stedding.dev: `/thanks/` when the welcome flow ends, once per installation, with no switch; `/thanks/updated/#v`*version* on the first launch of each later version, turned off with "Show a thank-you page after an update". | A plain page request. The version is in the fragment, which the browser does not send. The pages are not on the update path, so the update installs if the site is down, and they load nothing from another host ([ADR 0022](decisions/0022-sparkle-updates-the-mac.md)). | The project's thanks, and a link to sponsor it. |
-| Security component updates | Google's component updater, `update.googleapis.com`, with downloads from `edgedl.me.gvt1.com`, as in stock Chromium. One component is not registered: Google's Subresource Filter Rules (`features/blocker.md` Bk4). | Component name and version. | Security data Chromium ships as components, certificate revocation among it. Which components to mirror or drop is decided before 1.0 (`BACKLOG.md` S-241). |
+| Security component updates | Google's component updater, `update.googleapis.com`, with downloads from `edgedl.me.gvt1.com`, as in stock Chromium. One component is not registered: Google's Subresource Filter Rules (`features/blocker.md` Bk4). | Component name and version. | Security data Chromium ships as components, certificate revocation among it. Which components to mirror or drop is decided before 1.0 (`BACKLOG.md` S-241). The on-device translator's components have a row of their own, next. |
+| On-device translation | Google's component updater, `update.googleapis.com`, with downloads from `edgedl.me.gvt1.com`, only when a language is needed that is not on the computer yet: a secure (https) site the user has clicked or typed in asks the web's Translator API for it, as in Chrome. Stedding's own Translate starts no download yet: it translates only with a language already on the computer, and its first translation into a new language will start the download (`features/translate.md` Tr9). Once on the computer, the engine and each language are checked for updates with the other components. | Each component's id and version. The engine is one component and each language pack another, so a pack's id names its languages. No page text. | The engine (21 MB, once) and each language (78 MB for English–German) that translate on the computer ([ADR 0038](decisions/0038-on-device-translation.md), `features/translate.md`). |
 | Safe Browsing list updates | `safebrowsing.googleapis.com`. The request is made and refused: these builds carry no API key, so no page is checked. See "Safe Browsing". | The list-update request. Google does not receive your browsing history from it. The request does carry your IP. | The setting is on. The lists stay empty. |
 | Download check | `sb-ssl.google.com`, while Safe Browsing is on, for a file Chromium's download check covers. | The check, with the placeholder API key. | Not the page check above. Turning it off is open (`BACKLOG.md` S-238). |
 | Password leak check | `passwordsleakcheck-pa.googleapis.com`, when a password is saved. The preference defaults on. | A short hash of the username and an encrypted copy of the username and password, with the placeholder API key. No account. | Chromium's leak check. Turning it off is open (`BACKLOG.md` S-238). |
@@ -61,6 +62,7 @@ Using them is your choice.
 | Ad and tracker lists | `easylist.to` (`/easylist/easylist.txt` and `/easylist/easyprivacy.txt`), only while Settings › Stedding › Privacy › **Block ads and trackers** is on. It is off by default. Each list is fetched again when its own expiry says so (clamped to between one and fourteen days), and at once on **Update lists now**. | A conditional GET (If-None-Match, If-Modified-Since). No cookies, no cache, no query string, Chromium's own user agent. Nothing about the machine or the pages visited. | The filter lists. Nothing from them is built into the browser ([ADR 0030](decisions/0030-ad-and-tracker-blocking.md)). |
 | Live folder of GitHub pull requests | `api.github.com` (`/search/issues`), only once the user makes a live folder with a token they made on github.com (Settings › Stedding › Sync and import), and nowhere else. It asks when the folder is made, every 10 minutes while a normal window of the profile is open, when such a window comes to the front, and on Refresh, never more than once a minute. Deleting the folder stops it and forgets the token. | Four HTTPS GETs, one per search (pull requests the user opened, is assigned, is asked to review or is mentioned in), with the token in the Authorization header. Through the browser's own network context: no cookies, no cache shared with pages, nothing extensions see. Nothing about the pages visited. The token is kept sealed by the system's key store and never synced. | The folder's list ([ADR 0036](decisions/0036-live-folders-for-github.md), `features/live-folders.md`). |
 | Sidebar sync through WebDAV or S3 | The address the user typed, and nowhere else, only while sync is set up there. Off by default. | The sync files, as plain text, with no cookies and no referrer. Details under "Sync". | The user's own storage carries the sidebar between computers ([ADR 0032](decisions/0032-sidebar-sync-through-webdav-or-s3.md)). |
+| Live Caption and Live Translate | Live Caption, turned on under Settings' Accessibility section, has its speech engine and each language downloaded from Google's component updater (`update.googleapis.com`). Live Translate, under it, translates captions on the computer, for every pair of languages; a caption the computer cannot translate is shown untranslated. Chromium sends captions to `translation.googleapis.com` for a pair with no English in it or with Chinese (Taiwan) in it, and when the computer fails; Stedding does that only in a build with a Google API key, which it does not ship. | For the downloads, each component's id and version. Without a key, Live Translate sends nothing. | Chromium's Live Caption; Live Translate with its Google path gated on a key (`features/privacy.md` Q19). |
 
 ### Never
 
@@ -89,6 +91,20 @@ Using them is your choice.
   ask either (`features/privacy.md` Q11, Q12;
   `QuietStartTest.AFreshProfileCallsNoGoogleService`). Web Push still works
   when a site the user allows subscribes to it.
+- Nothing from Translate to Google's Translate servers (`translate.googleapis.com`,
+  `translate-pa.googleapis.com`). Pages are translated on the computer, by a
+  script from the browser's own resources (`features/translate.md` Tr1).
+  Translating a page keeps nothing for its site: the language pair is
+  allowed for that page only, in memory (Tr7). Translate's language list is
+  asked for only with a Google API key, which Stedding's builds do not carry,
+  so the browser keeps the list it was built with, and translation on the
+  computer uses that list (GitHub issue 133). Translate selection, which
+  sends the selected text to Google, is not offered without a key (Tr16). A
+  build with a key, built in or from the `GOOGLE_API_KEY` environment
+  variable, asks for the list and offers Translate selection, as Chromium
+  does. Settings › Languages shows Translate's settings only then, until
+  translate Tr10 words them for translation on the computer
+  (`features/privacy.md` Q19).
 
 An idle capture on a real login keychain is still owed (`BACKLOG.md` S-50).
 
@@ -450,13 +466,6 @@ below). No patch has changed these yet:
 | No navigation prediction or preconnect | `net.network_prediction_options` defaults to standard preloading |
 | Component updates from our infrastructure | The component updater talks to Google. It needs an endpoint swap and a component allowlist |
 | No placeholder API keys in request URLs | The placeholder key is still appended to some Google requests |
-
-Translate's language list is never requested: with no API key no page is offered for
-translation, so the browser keeps the list it was built with, whatever Translate's setting
-says (GitHub issue 133). For the same reason Settings › Languages shows no Translate
-settings: no Google Translate card and no line naming the language pages would be
-translated into. A build with a key, built in or from the `GOOGLE_API_KEY` environment
-variable, shows them (`features/privacy.md` Q19).
 
 ## The update check
 

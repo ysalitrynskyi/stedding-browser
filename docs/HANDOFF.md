@@ -446,7 +446,9 @@ patch 0210.
    `updates/linux/stedding.asc`). The key is `tooling/linux/signing-key.sh`'s: on the PC in
    WSL under `~/.stedding/linux-signing`, the passphrase DPAPI-protected; the backup is on the
    release Mac in `~/.stedding/linux-signing/`, its passphrase in the login Keychain
-   ("Stedding Linux signing key passphrase"). Check a package on the VM before publishing:
+   ("Stedding Linux signing key passphrase"). `repo.sh` reads that passphrase through Windows
+   (`powershell.exe`), which a detached process (`setsid nohup`) cannot reach ("UtilAcceptVsock:
+   accept4 failed"): run it in the foreground of a WSL session. Check a package on the VM before publishing:
    copy `dist/linux/apt` there, add it as a `file:` source with the key, `apt install
    stedding-stable`, launch, and upgrade from the previous release's package.
 8. **Publishing.** After `tooling/publish-release` made `v<VERSION>`, from the PC's Git Bash:

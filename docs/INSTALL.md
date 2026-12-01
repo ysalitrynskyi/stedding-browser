@@ -203,3 +203,7 @@ package removes Stedding.
 
 On GNOME, the desktop keeps a few Ctrl+Alt shortcuts for itself
 ([SHORTCUTS.md](SHORTCUTS.md), Notes).
+
+Stedding keeps its saved passwords' key in the desktop's keyring, as Chrome does. On a
+computer that signs in without a password, the keyring is still locked, so the first start
+asks for a keyring password, and pages wait until that is answered. Chrome asks the same.

@@ -2,6 +2,40 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-11-30 -- 0.7.4: a review of the work since 2026-11-21
+
+Every change on main from 2026-11-21 to `c66e12b` (0.7.1, 0.7.2, 0.7.3 and the start of 0.7.4,
+S-578, S-573 and S-577's core) was read again, and each finding went to two independent
+checkers: 110 confirmed, 2 of them critical and 5 high, and 5 the checkers split on. The fixes
+went into the patches that own the code, each with a test that fails on the code before it,
+and a second reader checked every fix.
+
+- Critical: Translate selection, Google's server, was offered again by patch 0207's gate and
+  sent the selected text to Google with no key (translate Tr16); it is now hidden whenever there
+  is no key, and the bubble's own entry refuses too. Live Translate under Accessibility sent
+  captions to Google for most language pairs with the placeholder key; with no key it now
+  translates on the computer or not at all (privacy Q19).
+- Translate on the computer (patch 0207): another language translates again from the page's
+  own text; inline code, pictures and marked words keep their places; words an engine puts
+  beside a link at a run's edge stay; text added while translating is translated; the
+  Translator API's per-site masking no longer stops the first translation of a page on a site,
+  for that page only and with nothing stored; the same language and an unknown one are said at
+  once; the WebUI toolbar has the neutral glyph.
+- Elsewhere: the sidebar's edge rest after a row drag or a drop on the address row (Y59), the
+  swipe's drawing and per-Space scroll (B35, B48), the peek's held Esc (P28), the Option-click's
+  Alt (J19), the command bar's Right (K47), extensions and the Space's page (R68, P26, V11),
+  routing a folder's tabs (D5), a pinned split pane that closes itself (H3), the Safari and
+  Chromium importers (I29, I35), the sidebar file (Sf66, G19), and the specs, release notes and
+  site text that said otherwise.
+- Checked: the Mac's release build of all of it; on the PC's win-release build every new unit
+  and components test three times, every new browser test three times (the ones the project
+  runs alone, alone), and the suites around them. The v0.7.3 and v0.7.1 notes on GitHub were
+  corrected.
+- Not checked: the Mac-only tests (the swipe, the Mac side click) on a run, which needs the Mac
+  without its owner at it; the DCHECK and ASan builds; the real engine on a real page.
+- Left: Translate's download line (Tr9) is the owner's pick from rendered options; S-579, the
+  part of the 2026-11-22 review nobody read; S-580, patches that do not build one by one.
+
 ## 2026-11-29 -- 0.7.4: translation on the computer, the core (S-577)
 
 Patch 0207. Chromium's Translate now injects Stedding's script from the resource bundle and
@@ -97,6 +131,10 @@ still on Chromium 158.0.8127.89.
   `syspolicy_check`; from a local signed feed the released 0.7.2 and a lowered copy of 0.7.3 each
   updated themselves to it with their tabs. Acceptance on a test copy of the signed app: TST-6,
   TST-7 and TST-9 each exit 0 under a Latin layout, every capture looked at.
+- Released with the failures above: S-575's compact-row test failing alone on the Mac's release
+  and DCHECK builds, S-576's failing alone once in two on Windows' ASan build, and the tests
+  that failed only among the others. The gate (`BACKLOG.md`) and `PLAN.md` decision 21 ask for
+  every suite to pass; no exception was recorded, and `docs/ROADMAP.md` makes one an ADR.
 
 ## 2026-11-24 -- 0.7.2: Chromium 158.0.8127.89, and the next Space under a swipe
 
@@ -148,7 +186,7 @@ decisions 26 to 28).
 
 - The review (2026-11-22) read the series in 58 chunks; 41 were read before the review
   stopped, and the rest (`chrome/browser/ui/views/tabs`, the welcome handler,
-  `chrome/common`, `components/`, `content/`, the tooling) are still owed. Each of its 191
+  `chrome/common`, `components/`, `content/`, the tooling) are still owed (S-579). Each of its 191
   findings went to two independent checkers: 186 confirmed, 4 refuted, 1 a duplicate. They
   were fixed in two rounds, high and medium first, then low, each fix with a test that failed on
   the code before it and passed with it on Windows' release build (three runs), and the suites
@@ -198,8 +236,8 @@ decisions 26 to 28).
 Issues and discussions reviewed after 0.7.0 (no new issues; issue 111's reporter answered, issue
 126's reporter described the ⌃⇥ fault). The owner kept the pin on 158 (`PLAN.md` decision 26) and
 asked for "all fixes you can" and some small backlog items in the next minor release, and picked
-three looks (decision 27). Nothing below is in the patch series yet; `BACKLOG.md` ("The next
-release") has each item's state.
+three looks (decision 27). Nothing below was in the patch series yet on that day; each item
+shipped in 0.7.1, and its outcome is its row in `docs/history/archive.md` (S-551 to S-557).
 
 - S-552 (issue 126): `SpaceModel::RecentTabs` filled ⌃⇥'s run with essentials and pins asleep,
   including ones ⌘W had put away; the filler now takes rows that are awake. Unit test red without

@@ -138,7 +138,8 @@ still open is a BACKLOG row that names its id.
     the player inside the window, off by default (S-95's Mp1, discussion 104), which the
     owner then moved to 0.7.4 (about 11 to 13 days; plan in S-95's row). A pin's drift
     mark counts the query and the fragment too (issue 147). Translate, which has no key, keeps
-    no dead settings (issue 133); nothing translates a page. Reading List stays hidden (issue
+    no dead settings (issue 133); nothing translates a page in 0.7.3 (superseded for 0.7.4 by
+    decision 30: pages are translated on the computer). Reading List stays hidden (issue
     142). A new window lists the same unpinned tabs as the others, as Arc's do (issue 111):
     the owner chose option A, one list per Space in every window with each page live in one
     window at a time, for 0.7.4 rather than holding 0.7.3 for it. Chromium stays on 158 (decision 26; issue 141). The Windows build
@@ -150,12 +151,14 @@ still open is a BACKLOG row that names its id.
     translation into a language starts its download at once and says its size ("Say the size,
     then go"). The icon, in the address field, the bubble, the page menu and the toast, is
     Chromium's neutral translate glyph, not Google Translate's G (the owner, 2026-11-29,
-    option B of rendered options).
+    option B of rendered options). A fact of the build, not a further decision: the page's
+    right-click Translate row and a Translate button pinned to the WebUI toolbar show the same
+    glyph (`docs/features/translate.md` Tr7).
 31. The owner, 2026-11-29, on "implement next version": 0.7.4 carries all four of its items,
-    S-573 (Option-click after a sidebar click), S-577 (translation), S-572 (issue 111, option
-    A) and S-95's Mp1, with S-578 already on main, and waits for all of them rather than
-    shipping the smaller ones first. They are built one at a time in this session's checkout,
-    in that order; Arc's own behaviour with two windows, which S-572 needs, is checked early,
+    S-573 (the first Option-click on a page did nothing), S-577 (translation), S-572 (issue
+    111, option A) and S-95's Mp1, with S-578 already on main, and waits for all of them rather
+    than shipping the smaller ones first. They are built one at a time in one checkout, in that
+    order; Arc's own behaviour with two windows, which S-572 needs, is checked early,
     before Arc shuts down on 2026-12-22.
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.

@@ -42,7 +42,7 @@ Over the sidebar, or over its icons, scroll sideways. With a wheel, and with a s
 | Shift with the wheel (down is to the right) | one Space for each notch | one Space for each notch |
 | Ctrl with the wheel (down for the next Space) | — | one Space for each notch. Over the page, Ctrl with the wheel still zooms |
 | The wheel up and down over the Space icons, the rail's too (down for the next Space) | one Space for each notch; one for each scroll of two fingers | one Space for each notch; one for each scroll of two fingers |
-| The mouse's back and forward buttons over the sidebar (back for the Space before). With one Space, or with Settings → Stedding → Spaces → "Mouse back and forward buttons switch Spaces over the sidebar" off, they go back and forward as in Chrome | one Space for each click | one Space for each click |
+| The mouse's back and forward buttons over the sidebar (back for the Space before). With one Space, in a private window, or with Settings → Stedding → Spaces → "Mouse back and forward buttons switch Spaces over the sidebar" off, they do over the sidebar what they do in Chrome | one Space for each click; with one Space, in a private window or with the setting off, nothing | one Space for each click; with one Space, in a private window or with the setting off, back and forward |
 
 ## Tabs and the bar
 

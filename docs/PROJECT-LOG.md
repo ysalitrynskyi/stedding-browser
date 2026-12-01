@@ -2,6 +2,34 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-01 -- 0.7.4 for Windows: translation on the computer, issues 148 and 149
+
+`PLAN.md` decision 32: 0.7.4 now, S-572 and Mp1 to 0.7.5. Released for Windows on
+2026-12-01 (GitHub v0.7.4 from e4dd021, installer sha256 18101f86..., feed fd41717); the Mac's
+image joins the release after the Mac's half of the gate, which waits for the Mac to be free.
+Series stedding-work 8b76544b91449, 209 patches: Tr9 in 0207 (a language not on the computer is
+downloaded on the first translation, with its size and progress), 0208 (issue 148, a search
+engine's keyword and Space make its chip), 0209 (issue 149, a separator above a folder's header).
+
+- Checked on Windows: win-release unit 1,765 and browser 1,340 + 296 serial; win-checks all
+  passed; win-asan unit passed and browser passed but two tests that passed alone three times;
+  `SpaceJarFullscreenB07Test.APopupFromAFullScreenPageLoadsInItsSpacesJar` and the two held-Esc
+  peek tests failed or ran out of time only among the others and passed alone five times each.
+  ASan's one report, a read past `MockTranslateClient`'s virtual table in
+  `TranslateManagerTest.DoTranslatePagePDF`, was an object compiled before `TranslateClient`
+  gained its new methods (files copied to the PC under a running build); rebuilt, the translate
+  component tests passed three times under ASan. The update from the installed 0.7.3 found,
+  installed and restarted into 0.7.4; acceptance TST-6, TST-7 and TST-9 passed on the installed
+  copy (14, 5 and 20 steps).
+- Live: the release as latest, the installer downloads, the Windows feed byte-equal to the
+  repository, the site's download and its after-update page with two captures; Homebrew stays on
+  0.7.3 until the Mac image.
+- Not checked yet: the Mac's half (signing and notarizing, its suites, the update from 0.7.3,
+  acceptance, which needs the owner's Stedding quit), dark captures, and the folder separator's
+  capture.
+- Tooling: `tooling/pc-round` (a PC test round from the Mac's uncommitted changes, moving the
+  PC's series itself) and `tooling/fold-all` (many fixes into many patches in one pass).
+
 ## 2026-11-30 -- 0.7.4: a review of the work since 2026-11-21
 
 Every change on main from 2026-11-21 to `c66e12b` (0.7.1, 0.7.2, 0.7.3 and the start of 0.7.4,

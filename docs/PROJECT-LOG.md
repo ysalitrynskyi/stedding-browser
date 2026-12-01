@@ -58,7 +58,7 @@ The steps are `docs/HANDOFF.md`, "The Linux build".
   run on real hardware or Wayland. Nothing was released; the Mac and Windows checkouts and their
   builds were not touched.
 
-## 2026-12-01 -- 0.7.4 for Windows: translation on the computer, issues 148 and 149
+## 2026-12-01 -- 0.7.4: translation on the computer, issues 148 and 149
 
 `PLAN.md` decision 32: 0.7.4 now, S-572 and Mp1 to 0.7.5. Released for Windows on
 2026-12-01 (GitHub v0.7.4 from e4dd021, installer sha256 18101f86..., feed fd41717); the Mac's
@@ -80,9 +80,18 @@ engine's keyword and Space make its chip), 0209 (issue 149, a separator above a 
 - Live: the release as latest, the installer downloads, the Windows feed byte-equal to the
   repository, the site's download and its after-update page with two captures; Homebrew stays on
   0.7.3 until the Mac image.
-- Not checked yet: the Mac's half (signing and notarizing, its suites, the update from 0.7.3,
-  acceptance, which needs the owner's Stedding quit), dark captures, and the folder separator's
-  capture.
+- The Mac's image followed the same day, in the hour the owner left the Mac free: signed,
+  notarized and stapled (DMG sha256 3351550d...), `syspolicy_check` passed; the Sparkle update
+  from the released 0.7.3, and from a lowered copy of this build, each found, installed and
+  relaunched into 0.7.4 with its tabs; the Mac feed 68d8e34 live and byte-equal; Homebrew's cask
+  0.7.4; the site offers both images. On the Mac release build: unit 1,777 passed, and 147
+  browser tests (translation, the command bar's keys, the folder separator, every window's pins,
+  every `SpaceSwitchTest` with the swipe tests, the side buttons, the drop at the edge, the
+  peeks) passed.
+- Not run on the Mac, so the gate's first two lines are short there and no exception is
+  recorded: the whole browser suite and the serial list on the release build, the DCHECK build's
+  suites (built, not run), and acceptance (TST-6/7/9 needs the owner's Stedding quit). Not taken:
+  dark captures and the folder separator's capture.
 - Tooling: `tooling/pc-round` (a PC test round from the Mac's uncommitted changes, moving the
   PC's series itself) and `tooling/fold-all` (many fixes into many patches in one pass).
 

@@ -29,8 +29,13 @@ and a second reader checked every fix.
   site text that said otherwise.
 - Checked: the Mac's release build of all of it; on the PC's win-release build every new unit
   and components test three times, every new browser test three times (the ones the project
-  runs alone, alone), and the suites around them. The v0.7.3 and v0.7.1 notes on GitHub were
-  corrected.
+  runs alone, alone), and the suites around them. Then the folded series (stedding-work
+  `bd0303db56`) on win-release, every suite: unit 1,759, components 57, content 1 and the
+  browser's serial 293 passed; of the browser's other 1,334,
+  `SiteControlsInstallTest.InstallAppIsARowWhileThePageCanBeInstalled` ran out of its 30 s
+  among the others and passed alone three times. On win-checks (DCHECKs, the dangling-pointer
+  detector) every new test and the translate, drop, sidebar-form and Space-switch suites passed.
+  The v0.7.3 and v0.7.1 notes on GitHub were corrected.
 - Not checked: the Mac-only tests (the swipe, the Mac side click) on a run, which needs the Mac
   without its owner at it; the DCHECK and ASan builds; the real engine on a real page.
 - Left: Translate's download line (Tr9) is the owner's pick from rendered options; S-579, the

@@ -180,7 +180,7 @@ Each trap is the symptom, the cause and the rule that avoids it. Code and docs c
 
 53. **`gclient sync --no-history` shallows a new clone, not an update.** An existing shallow dependency is updated with a fetch down to the shallow boundary, so a milestone move pulls history (M155 grew the Windows tree from 26 GB to 46 GB). Free space dips while packs arrive: do not read it a minute in. Cloning the dependencies again keeps them shallow.
 
-54. **A full Windows build at siso's default parallelism runs out of memory.** On 32 threads and 32 GB it runs out of commit: compilers and Blink's generators fail, the paging file is too small, and the shell that started the build can die and orphan siso. None of that is the code. `tooling\win\build-until-done.ps1` uses 12 jobs (22 ran `win-checks` out of commit); `tooling\win\build.ps1` caps only with `-Jobs`. Read the commit charge before raising it, and stop an orphaned siso with `taskkill /F /T /PID`.
+54. **A full Windows build at siso's default parallelism runs out of memory.** On 32 threads and 32 GB it ran out of commit: compilers and Blink's generators failed, the paging file was too small, and the shell that started the build could die and orphan siso. None of that is the code. The PC has had 64 GB since 2026-11-16 (page file 16 to 48 GB, so a commit limit of 80 to 112 GB). The numbers set for it on 2026-12-01: `win-release` 24 jobs, `win-checks` 20 (`tooling\win\build-until-done.ps1`'s default), `win-asan` 12; on 32 GB, 22 ran `win-checks` out of commit and ASan at 16 reached 77 GB and stalled the PC. `tooling\win\build.ps1` caps only with `-Jobs`, and appends each build's peak commit to `out\<config>\memory.log`, which the supervisor copies into `supervisor.log`: set a number from those lines. A Linux build in WSL shares the memory (`.wslconfig` gives it up to 48 GB): do not run the two at once; `build.ps1` warns when WSL holds more than 8 GB. Stop an orphaned siso with `taskkill /F /T /PID`.
 
 55. **Tests written on the Mac carry the Mac.** Before a Windows build of a new test: `<windows.h>` defines `near` and `far` away, so no variable takes either name; `FilePath::Append` takes no narrow literal (`AppendASCII`, `FILE_PATH_LITERAL`); compare paths through `NormalizePathSeparatorsTo('/')`; the selection chord is `ui::EF_PLATFORM_ACCELERATOR`, since `EF_COMMAND_DOWN` is the Windows key; a chord reads `Ctrl+Shift+K` off the Mac. A tab found by its title is lost once its page loads: keep the handle. A test that asserts one platform says which and why, and the other gets its own case.
 
@@ -220,7 +220,7 @@ Each trap is the symptom, the cause and the rule that avoids it. Code and docs c
 
 73. **`-Wunsafe-buffer-usage` is an error, so a loop that indexes a plain C array does not compile.** `chrome/` is checked. Use a `std::array` (`std::to_array`), or a range `for`.
 
-74. **The supervisor defaults to 12 jobs. Raising that without room runs out of commit.** Same as trap 54.
+74. **The supervisor defaults to 20 jobs (64 GB). Raising that without room runs out of commit.** Same as trap 54: read the peak in `supervisor.log` first.
 
 75. **A container that lays out in view order draws a reorder only if it reorders its views.** `TabCollectionNode` reorders its list of children on a move, not its views. A `BoxLayout` follows view order, so `FolderView`'s `SyncRowOrder` puts the rows in the node's order before layout (folders F31). A new container that lays out by view order does the same, and its test reads drawn bounds.
 

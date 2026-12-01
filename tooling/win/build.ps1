@@ -30,11 +30,13 @@ running: treat it as stuck, not slow); a build that fails exits 1.
 -KeepGoing passes -k 0 to autoninja, so one pass lists every error a batch of edits
 introduced (docs/HANDOFF.md, trap 50) instead of stopping at the first.
 
--Jobs passes -j to autoninja. On a machine with 32 threads and 32 GB the default is
-too many: the first full build of the M155 tree ran out of commit (46 "LLVM ERROR: out
-of memory", MemoryError in Blink's Python binding generators, even the tool's own
-shell dying), so name a number the memory can carry -- the progress line shows the
-commit charge against its limit (docs/HANDOFF.md, trap 54).
+-Jobs passes -j to autoninja. On 32 threads the default is too many: with 32 GB the first
+full build of the M155 tree ran out of commit (46 "LLVM ERROR: out of memory", MemoryError
+in Blink's Python binding generators, even the tool's own shell dying), so name a number the
+memory can carry. The progress line shows the commit charge against its limit, and each
+build that ran a minute or more appends its peak to out\<config>\memory.log, which
+build-until-done.ps1 copies into supervisor.log (docs/HANDOFF.md, trap 54). A Linux build in
+WSL on the same PC shares the memory: a warning says how much WSL holds.
 
 Two rules this script keeps for you: the Windows toolchain is the installed Visual
 Studio, never Google's (DEPOT_TOOLS_WIN_TOOLCHAIN=0), and a build is refused while a
@@ -155,6 +157,13 @@ try {
   $null = $proc.Handle
   $stoppedByBudget = $false
   $steps = 0
+  $peakGB = 0
+  $limitGB = 0
+  # The Linux build in WSL shares this PC's memory (docs/HANDOFF.md, trap 54).
+  $wslGB = ((Get-Process vmmem, vmmemWSL -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum).Sum) / 1GB
+  if ($wslGB -gt 8) {
+    Write-Warning ("WSL holds {0:n0} GB of RAM: a Linux build may be running there, and this build shares the memory with it." -f $wslGB)
+  }
   while (-not $proc.WaitForExit(60000)) {
     $elapsed = (Get-Date) - $start
     $steps = Get-StepsDone (Join-Path (Get-Location).Path $out) $start
@@ -162,6 +171,7 @@ try {
     $os = Get-CimInstance Win32_OperatingSystem
     $commitGB = ($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / 1MB
     $limitGB = $os.TotalVirtualMemorySize / 1MB
+    if ($commitGB -gt $peakGB) { $peakGB = $commitGB }
     Write-Host ("progress: {0} min, {1} steps done, {2} compilers, commit {3:n0} of {4:n0} GB" -f [int]$elapsed.TotalMinutes, $steps, $compilers, $commitGB, $limitGB)
     if ($BudgetMinutes -gt 0 -and $elapsed.TotalMinutes -ge $BudgetMinutes) {
       Write-Warning "build budget of $BudgetMinutes min exceeded at $steps steps; stopping it."
@@ -176,6 +186,14 @@ try {
     }
   }
 
+  if ($peakGB -gt 0) {
+    # The measurement a -Jobs number is set from: kept, one line per build.
+    $ramGB = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB
+    $jobsText = if ($Jobs -gt 0) { "$Jobs" } else { "default" }
+    $peakLine = "{0:yyyy-MM-dd HH:mm} jobs {1}, peak commit {2:n0} of {3:n0} GB, RAM {4:n0} GB, {5:n0} min" -f (Get-Date), $jobsText, $peakGB, $limitGB, $ramGB, ((Get-Date) - $start).TotalMinutes
+    Write-Host "memory: $peakLine"
+    Add-Content -Path (Join-Path (Get-Location).Path "$out\memory.log") -Value $peakLine
+  }
   if (Test-Path $log) {
     Write-Host "--- build.log (last 12 lines)"
     Get-Content $log -Tail 12 | ForEach-Object { Write-Host $_ }

@@ -5,7 +5,7 @@ every fifteen minutes and starting the next chunk by hand.
 
 Usage (PowerShell, from anywhere; run it detached, see below):
   tooling\win\build-until-done.ps1 -Config win-checks -Targets unit_tests,stedding_browser_tests
-  tooling\win\build-until-done.ps1 -Jobs 12 -ChunkMinutes 45 -MaxChunks 30
+  tooling\win\build-until-done.ps1 -Jobs 20 -ChunkMinutes 45 -MaxChunks 30
 
 It calls tooling\win\build.ps1 (which owns gn gen, the progress line every minute and the
 budget) over and over. build.ps1's exit code says what happened:
@@ -39,7 +39,7 @@ Environment as build.ps1: STEDDING_CHROMIUM_SRC, STEDDING_DEPOT_TOOLS, STEDDING_
 param(
   [string]$Config = "win-release",
   [string[]]$Targets = @("chrome", "mini_installer", "unit_tests", "stedding_browser_tests"),
-  [int]$Jobs = 12,  # 22 ran win-checks out of commit on 32 GB (docs/HANDOFF.md, trap 74)
+  [int]$Jobs = 20,  # set for 64 GB on 2026-12-01; on 32 GB, 22 ran win-checks out of commit (docs/HANDOFF.md, trap 74)
   [int]$ChunkMinutes = 45,
   [int]$MaxChunks = 40,
   [string]$Src = $env:STEDDING_CHROMIUM_SRC
@@ -81,6 +81,7 @@ $repeats = 0
 Say ("start: {0}, targets {1}, {2} jobs, chunks of {3} min, at most {4}" -f $Config, ($Targets -join ","), $Jobs, $ChunkMinutes, $MaxChunks)
 for ($chunk = 1; $chunk -le $MaxChunks; $chunk++) {
   Say "chunk $chunk"
+  $chunkStart = Get-Date
   # build.ps1 throws before building when something is in the way (a browser from this output
   # directory still running holds chrome.dll); without the catch the supervisor died with no
   # finish line, and a waiter waited for one that never came.
@@ -89,6 +90,10 @@ for ($chunk = 1; $chunk -le $MaxChunks; $chunk++) {
     $code = $LASTEXITCODE
   } catch {
     Finish 6 "build.ps1 refused to start: $($_.Exception.Message)"
+  }
+  $memLog = Join-Path $outDir "memory.log"
+  if ((Test-Path $memLog) -and (Get-Item $memLog).LastWriteTime -ge $chunkStart) {
+    Say ("memory: " + (Get-Content $memLog -Tail 1))
   }
   $elapsed = [int]((Get-Date) - $started).TotalMinutes
   if ($code -eq 0) { Finish 0 "done: built $($Targets -join ', ') in out\$Config after $chunk chunk(s), $elapsed min" }

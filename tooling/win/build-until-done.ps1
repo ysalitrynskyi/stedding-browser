@@ -5,7 +5,7 @@ every fifteen minutes and starting the next chunk by hand.
 
 Usage (PowerShell, from anywhere; run it detached, see below):
   tooling\win\build-until-done.ps1 -Config win-checks -Targets unit_tests,stedding_browser_tests
-  tooling\win\build-until-done.ps1 -Jobs 20 -ChunkMinutes 45 -MaxChunks 30
+  tooling\win\build-until-done.ps1 -Jobs 20 -ChunkMinutes 45 -MaxChunks 30   # -Jobs 0 (default): from free memory, each chunk
 
 It calls tooling\win\build.ps1 (which owns gn gen, the progress line every minute and the
 budget) over and over. build.ps1's exit code says what happened:
@@ -39,7 +39,7 @@ Environment as build.ps1: STEDDING_CHROMIUM_SRC, STEDDING_DEPOT_TOOLS, STEDDING_
 param(
   [string]$Config = "win-release",
   [string[]]$Targets = @("chrome", "mini_installer", "unit_tests", "stedding_browser_tests"),
-  [int]$Jobs = 20,  # set for 64 GB on 2026-12-01; on 32 GB, 22 ran win-checks out of commit (docs/HANDOFF.md, trap 74)
+  [int]$Jobs = 0,  # 0: build.ps1 sizes each chunk from the free memory (docs/HANDOFF.md, traps 54 and 74)
   [int]$ChunkMinutes = 45,
   [int]$MaxChunks = 40,
   [string]$Src = $env:STEDDING_CHROMIUM_SRC
@@ -78,7 +78,8 @@ function Failed-Steps {
 $started = Get-Date
 $previous = @()
 $repeats = 0
-Say ("start: {0}, targets {1}, {2} jobs, chunks of {3} min, at most {4}" -f $Config, ($Targets -join ","), $Jobs, $ChunkMinutes, $MaxChunks)
+$jobsText = if ($Jobs -gt 0) { "$Jobs jobs" } else { "jobs from free memory each chunk" }
+Say ("start: {0}, targets {1}, {2}, chunks of {3} min, at most {4}" -f $Config, ($Targets -join ","), $jobsText, $ChunkMinutes, $MaxChunks)
 for ($chunk = 1; $chunk -le $MaxChunks; $chunk++) {
   Say "chunk $chunk"
   $chunkStart = Get-Date

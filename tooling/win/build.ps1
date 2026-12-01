@@ -8,7 +8,7 @@ Usage (PowerShell, from anywhere):
   tooling\win\build.ps1                          # win-release: chrome and mini_installer, 15 minutes
   tooling\win\build.ps1 -Config win-release -Targets chrome
   tooling\win\build.ps1 -Targets unit_tests,stedding_browser_tests -KeepGoing
-  tooling\win\build.ps1 -Jobs 20                 # at most 20 steps at a time
+  tooling\win\build.ps1 -Jobs 20                 # at most 20 steps at a time (0, the default: from free memory)
   tooling\win\build.ps1 -BudgetMinutes 45        # allow 45 minutes; 0 = unlimited
   tooling\win\build.ps1 -GenOnly                 # gn gen and stop
 
@@ -30,13 +30,19 @@ running: treat it as stuck, not slow); a build that fails exits 1.
 -KeepGoing passes -k 0 to autoninja, so one pass lists every error a batch of edits
 introduced (docs/HANDOFF.md, trap 50) instead of stopping at the first.
 
--Jobs passes -j to autoninja. On 32 threads the default is too many: with 32 GB the first
-full build of the M155 tree ran out of commit (46 "LLVM ERROR: out of memory", MemoryError
-in Blink's Python binding generators, even the tool's own shell dying), so name a number the
-memory can carry. The progress line shows the commit charge against its limit, and each
-build that ran a minute or more appends its peak to out\<config>\memory.log, which
-build-until-done.ps1 copies into supervisor.log (docs/HANDOFF.md, trap 54). A Linux build in
-WSL on the same PC shares the memory: a warning says how much WSL holds.
+-Jobs passes -j to autoninja. siso's own default (one step per thread) is too many: with 32
+GB the first full build of the M155 tree ran out of commit (46 "LLVM ERROR: out of memory",
+MemoryError in Blink's Python binding generators, even the tool's own shell dying). -Jobs 0,
+the default, sizes the build from the memory free when it starts: the free gigabytes, less 4
+kept for Windows, over what one job of this config takes ($GbPerJob below, from measured
+builds), between 2 and the number of threads. A Linux build in WSL shares the PC: the VM keeps
+its page cache, up to its memory cap, until something takes it back, so before sizing, a
+running WSL distro holding more than 4 GB is told to drop its cache (measured 2026-12-01: 21
+GB came back to Windows within a minute). build-until-done.ps1 calls this script once a
+chunk, so the number follows the memory as other builds start and stop. The progress line
+shows the commit charge and the free memory; every build of a minute or more appends its
+start and lowest free memory and its peak commit to out\<config>\memory.log, which
+build-until-done.ps1 copies into supervisor.log (docs/HANDOFF.md, trap 54).
 
 Two rules this script keeps for you: the Windows toolchain is the installed Visual
 Studio, never Google's (DEPOT_TOOLS_WIN_TOOLCHAIN=0), and a build is refused while a
@@ -55,6 +61,38 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+
+# Memory one job of each config takes, for -Jobs 0. Measured on this PC: win-release at 22
+# jobs reached 45 GB of commit (2026-09-30); win-asan at 16 reached 77 GB and stalled the PC
+# (2026-11-06). win-checks has no clean measurement: it ran out of commit at 22 jobs where
+# release did not, so it sits between the two. Each build's line in memory.log (start and
+# lowest free memory over its jobs) is what these numbers are corrected from.
+$GbPerJob = @{ "win-release" = 2.0; "win-checks" = 3.0; "win-asan" = 4.5 }
+$KeepFreeGb = 4
+
+function Get-FreeGb { (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB }
+
+# A running WSL distro keeps its page cache, up to the VM's memory cap, until it is told to
+# drop it; the memory then returns to Windows within about a minute.
+function Release-WslCache {
+  if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return }
+  $held = ((Get-Process vmmem, vmmemWSL -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum).Sum) / 1GB
+  if ($held -le 4) { return }
+  $ErrorActionPreference = "Continue"
+  $all = @(& wsl.exe -l -q 2>$null | ForEach-Object { ($_ -replace "`0", "").Trim() } | Where-Object { $_ })
+  $running = @(& wsl.exe -l --running -q 2>$null | ForEach-Object { ($_ -replace "`0", "").Trim() } | Where-Object { $all -contains $_ })
+  if ($running.Count -eq 0) { return }
+  $before = Get-FreeGb
+  foreach ($d in $running) { & wsl.exe -d $d -u root -- sh -c "sync; echo 1 > /proc/sys/vm/drop_caches" 2>$null | Out-Null }
+  $last = $before
+  for ($i = 0; $i -lt 12; $i++) {
+    Start-Sleep -Seconds 5
+    $now = Get-FreeGb
+    if ($i -ge 2 -and $now - $last -lt 0.5) { break }
+    $last = $now
+  }
+  Write-Host ("WSL ({0}) held {1:n0} GB; dropped its page cache: free memory {2:n0} -> {3:n0} GB" -f ($running -join ", "), $held, $before, (Get-FreeGb))
+}
 if (-not $Src) { throw "set STEDDING_CHROMIUM_SRC to the checkout's src directory, or pass -Src" }
 if (-not (Test-Path (Join-Path $Src "BUILD.gn"))) { throw "no Chromium checkout at $Src" }
 $argsFile = Join-Path $root "tooling\args\$Config.gn"
@@ -141,7 +179,16 @@ try {
 
   $ninjaArgs = @("-C", $out)
   if ($KeepGoing) { $ninjaArgs += @("-k", "0") }
-  if ($Jobs -gt 0) { $ninjaArgs += @("-j", "$Jobs") }
+  $jobsHow = "set"
+  if ($Jobs -le 0) {
+    Release-WslCache
+    $perJob = if ($GbPerJob.ContainsKey($Config)) { $GbPerJob[$Config] } else { 3.0 }
+    $threads = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
+    $Jobs = [math]::Max(2, [math]::Min($threads, [math]::Floor(((Get-FreeGb) - $KeepFreeGb) / $perJob)))
+    $jobsHow = "auto"
+    Write-Host ("jobs: {0} from free memory ({1:n0} GB free, {2} GB kept, {3} GB a job for {4})" -f $Jobs, (Get-FreeGb), $KeepFreeGb, $perJob, $Config)
+  }
+  $ninjaArgs += @("-j", "$Jobs")
   $ninjaArgs += $Targets
   $budgetNote = if ($BudgetMinutes -eq 0) { "no budget: the operator said so" } else { "budget: $BudgetMinutes min; progress every minute" }
   Write-Host "autoninja $($ninjaArgs -join ' ')  ($budgetNote)"
@@ -159,11 +206,8 @@ try {
   $steps = 0
   $peakGB = 0
   $limitGB = 0
-  # The Linux build in WSL shares this PC's memory (docs/HANDOFF.md, trap 54).
-  $wslGB = ((Get-Process vmmem, vmmemWSL -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum).Sum) / 1GB
-  if ($wslGB -gt 8) {
-    Write-Warning ("WSL holds {0:n0} GB of RAM: a Linux build may be running there, and this build shares the memory with it." -f $wslGB)
-  }
+  $startFreeGB = Get-FreeGb
+  $lowFreeGB = $startFreeGB
   while (-not $proc.WaitForExit(60000)) {
     $elapsed = (Get-Date) - $start
     $steps = Get-StepsDone (Join-Path (Get-Location).Path $out) $start
@@ -172,7 +216,9 @@ try {
     $commitGB = ($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / 1MB
     $limitGB = $os.TotalVirtualMemorySize / 1MB
     if ($commitGB -gt $peakGB) { $peakGB = $commitGB }
-    Write-Host ("progress: {0} min, {1} steps done, {2} compilers, commit {3:n0} of {4:n0} GB" -f [int]$elapsed.TotalMinutes, $steps, $compilers, $commitGB, $limitGB)
+    $freeGB = $os.FreePhysicalMemory / 1MB
+    if ($freeGB -lt $lowFreeGB) { $lowFreeGB = $freeGB }
+    Write-Host ("progress: {0} min, {1} steps done, {2} compilers, commit {3:n0} of {4:n0} GB, {5:n0} GB free" -f [int]$elapsed.TotalMinutes, $steps, $compilers, $commitGB, $limitGB, $freeGB)
     if ($BudgetMinutes -gt 0 -and $elapsed.TotalMinutes -ge $BudgetMinutes) {
       Write-Warning "build budget of $BudgetMinutes min exceeded at $steps steps; stopping it."
       $stoppedByBudget = $true
@@ -189,8 +235,7 @@ try {
   if ($peakGB -gt 0) {
     # The measurement a -Jobs number is set from: kept, one line per build.
     $ramGB = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB
-    $jobsText = if ($Jobs -gt 0) { "$Jobs" } else { "default" }
-    $peakLine = "{0:yyyy-MM-dd HH:mm} jobs {1}, peak commit {2:n0} of {3:n0} GB, RAM {4:n0} GB, {5:n0} min" -f (Get-Date), $jobsText, $peakGB, $limitGB, $ramGB, ((Get-Date) - $start).TotalMinutes
+    $peakLine = "{0:yyyy-MM-dd HH:mm} jobs {1} ({2}), free {3:n0} GB at start, lowest {4:n0} GB, peak commit {5:n0} of {6:n0} GB, RAM {7:n0} GB, {8:n0} min, {9} steps" -f (Get-Date), $Jobs, $jobsHow, $startFreeGB, $lowFreeGB, $peakGB, $limitGB, $ramGB, ((Get-Date) - $start).TotalMinutes, $steps
     Write-Host "memory: $peakLine"
     Add-Content -Path (Join-Path (Get-Location).Path "$out\memory.log") -Value $peakLine
   }

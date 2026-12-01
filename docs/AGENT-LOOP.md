@@ -46,11 +46,11 @@ build, and under ASan before a release (`PLAN.md`, "When an item is done", rule 
   `SUPERVISOR_EXIT=<code>` (codes in its header). Start it detached (trap 54) and wait for
   that line. Exit 4: the same steps were killed at the end of three chunks; time one by
   hand (trap 57). A suite or a sync has the same shape.
-- **Cap the jobs.** siso's default parallelism runs a full Windows build out of memory
-  (trap 54). On the PC's 64 GB: `win-release` 24, `win-checks` 20 (the supervisor's
-  default), `win-asan` 12, in 45-minute chunks. Each build's peak commit charge lands in
-  `supervisor.log`: raise or lower a number from that line, not from a guess. Not beside a
-  Linux build in WSL, which may take up to 48 GB.
+- **Size the jobs from memory.** siso's default parallelism runs a full Windows build out
+  of memory (trap 54). `-Jobs 0`, the supervisor's default, sizes each 45-minute chunk from
+  the free memory, after telling WSL to drop its page cache, so a Linux build can run beside
+  it. Each build's memory line lands in `supervisor.log`: correct the per-job figures from
+  those lines, not from a guess.
 - **A status line before any wait over ten minutes,** with a number in it.
 - **A finished job leaves nothing behind.** `tooling/leftovers --clean` on the Mac and
   `tooling\win\leftovers.ps1 -Clean` on the PC end with "nothing left over". On the Mac a

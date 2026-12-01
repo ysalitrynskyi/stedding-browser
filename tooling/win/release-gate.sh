@@ -99,12 +99,12 @@ clean() {
 run_ps() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(win "$ROOT/tooling/win/$1")" "${@:2}"; }
 
 ok_release=0 ok_checks=0 ok_asan=0
-# Jobs for 64 GB (2026-12-01, trap 54): each build's peak commit lands in supervisor.log.
-build win-release 24 chrome,unit_tests,stedding_browser_tests,mini_installer && ok_release=1
+# Jobs 0: build.ps1 sizes each chunk from the free memory (trap 54), so a Linux build in WSL
+# can run at the same time; each build's memory line lands in supervisor.log.
+build win-release 0 chrome,unit_tests,stedding_browser_tests,mini_installer && ok_release=1
 if [ "$sanitizers" -eq 1 ]; then
-  build win-checks 20 unit_tests,stedding_browser_tests && ok_checks=1
-  # ASan needs the most memory a job: 16 jobs reached 77 GB of commit on 32 GB and stalled the PC.
-  build win-asan 12 unit_tests,stedding_browser_tests && ok_asan=1
+  build win-checks 0 unit_tests,stedding_browser_tests && ok_checks=1
+  build win-asan 0 unit_tests,stedding_browser_tests && ok_asan=1
 fi
 mark "BUILDS_DONE release=$ok_release checks=$ok_checks asan=$ok_asan"
 if [ "$ok_release" -ne 1 ]; then

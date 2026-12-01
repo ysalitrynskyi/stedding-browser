@@ -52,10 +52,10 @@ Acceptance criteria:
 
 **Goal:** feature parity on Linux x64, with packaging that can be kept up.
 
-A trial build runs in WSL2 on the PC, and nothing is packaged (S-216; [HANDOFF.md](HANDOFF.md#the-linux-build)).
-The update design is ADR 0023: the package system
-updates Stedding, and a self-contained package, if one ships, uses the Windows updater
-with a feed of its own. Which formats ship is this milestone's decision.
+In progress. Linux ships in every release from 2026-12-01 (ADR 0039): a `.deb` and an `.rpm`,
+built in WSL2 on the PC and checked on a GNOME VM there, updated by the package system from
+signed apt and dnf repositories on GitHub (ADR 0023). What is left is S-216; the plan is
+[PLATFORMS.md](PLATFORMS.md).
 
 Acceptance criteria:
 

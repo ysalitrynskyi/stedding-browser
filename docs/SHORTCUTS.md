@@ -1,10 +1,10 @@
 # Keyboard shortcuts
 
-The shortcuts Stedding adds or changes, on macOS and Windows. The tables are the keys the browser ships with.
+The shortcuts Stedding adds or changes, on macOS, Windows and Linux. Linux uses the Windows keys throughout. The tables are the keys the browser ships with.
 
 **Settings → Stedding → Shortcuts** lists every command, read from the keyboard tables, so the keys match the version you are running. Add records a new chord, the switch turns a command's keys off, and Reset puts one command back. Reset all puts every command back. What you set applies to every window on this computer. A row marked Fixed cannot be changed.
 
-On the Jump to Space row, **Number keys for the rows and the Spaces** chooses the keys for the two sets of 1–9. By default the rows are ⌘1–⌘9 and the Spaces are ⌃1–⌃9 (Ctrl+1–Ctrl+9 and Alt+1–Alt+9 on Windows). The menu can swap the two sets, or move either set to ⌃⌘1–⌃⌘9 (Alt+Shift+1–Alt+Shift+9 on Windows).
+On the Jump to Space row, **Number keys for the rows and the Spaces** chooses the keys for the two sets of 1–9. By default the rows are ⌘1–⌘9 and the Spaces are ⌃1–⌃9 (Ctrl+1–Ctrl+9 and Alt+1–Alt+9 on Windows and Linux). The menu can swap the two sets, or move either set to ⌃⌘1–⌃⌘9 (Alt+Shift+1–Alt+Shift+9 on Windows and Linux).
 
 Keys: ⌘ Command, ⌥ Option, ⇧ Shift, ⌃ Control, ⇥ Tab.
 
@@ -127,4 +127,6 @@ The tab-group chords are not bound. Those rows are absent from the short tab men
 - **Windows:** A tap of Alt on its own still focuses the app menu, as in Chromium. The digit goes with the key held.
 - **Windows:** Ctrl+Alt with an arrow is also the display-rotation hotkey some Intel graphics drivers install. Turn that off in the driver if the two collide.
 - **Windows:** Ctrl+Esc opens the Start menu, and Windows takes it before any app sees it, so Escape does not cancel a Ctrl+Tab walk: the Start menu opens and the walk stops on the tab it had reached. To go back without changing the order of recent tabs, keep Ctrl held and press Shift+Tab until the tab you started from is highlighted, then let go. Letting go and pressing Ctrl+Tab once also returns, and the tab you had reached moves up the recent tabs, just behind the one you are on. After Ctrl+Esc, close the Start menu with Escape first.
+- **Linux:** The desktop answers its own shortcuts before the browser sees them. GNOME uses Ctrl+Alt with the arrows to switch workspaces, and Ctrl+Alt+Tab and Ctrl+Alt+Esc to move between its panels, so there Stedding's Ctrl+Alt arrows do nothing. Alt+1–Alt+9, the Space chips and the command bar still switch Spaces. Change GNOME's under Settings → Keyboard → View and Customize Shortcuts, or Stedding's under Settings → Stedding → Shortcuts.
+- **Linux:** A tap of Alt on its own focuses the app menu, as on Windows. AltGr is its own key on Linux, so it never stands in for Ctrl+Alt.
 - **Windows:** On a keyboard with AltGr, Windows treats Ctrl+Alt as AltGr. Where AltGr types a character on one of these chords (Polish (Programmers) gives Ctrl+Alt+Shift+C as Ć and Ctrl+Alt+Shift+N as Ń), press the chord with Ctrl and the left Alt. That runs the command, and AltGr (the right Alt) still types the character. With a digit the right Alt is AltGr too, so it types. Space 1–9 are the left Alt's.

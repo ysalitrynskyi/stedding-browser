@@ -107,6 +107,8 @@ profile. To remove your data as well, delete
 
 ## Updating
 
+On Linux the system's package updates bring each new version (see Linux, below).
+
 From 0.2.0 beta 16 on the Mac, and from 0.2.0 beta 19 on Windows, Stedding
 updates itself. It looks for a new version on GitHub when you open it, if the
 last check was more than an hour ago, and every six hours while it runs. A new
@@ -170,7 +172,34 @@ Search, Import, Appearance, Behaviour, Privacy, Default browser and Keys.
 
 Each choice can be changed later in Settings.
 
-## Linux
+## Linux (x86_64)
 
-There is no Linux build. Linux is M9 in [the roadmap](ROADMAP.md), after the
-Windows port.
+Linux packages arrive with the first release after 2026-12-01 that lists them: a `.deb` for
+Debian, Ubuntu and their derivatives, and an `.rpm` for Fedora, openSUSE and RHEL-likes, each
+with its checksum in `stedding-linux-SHA256SUMS`. They need a 64-bit Intel or AMD computer.
+
+On Ubuntu or Debian, download the `.deb` and install it with its dependencies:
+
+```bash
+sudo apt install ./stedding-stable_*_amd64.deb
+```
+
+On Fedora, or openSUSE with `zypper`:
+
+```bash
+sudo dnf install ./stedding-stable-*.x86_64.rpm
+```
+
+Stedding then appears in the applications menu, and `stedding` starts it from a terminal. Its
+profile is `~/.config/stedding`, apart from any Chromium on the same computer.
+
+Installing the package also adds Stedding's signing key and its repository, so the system's
+updates bring each new version, as they do for Chrome. The key's fingerprint is
+`9172 30E3 52DF 025D 0556 2A2E 8DBF 07FB 3183 4BCF`
+([updates/linux/stedding.asc](../updates/linux/stedding.asc)). Stedding itself downloads
+nothing on Linux and has no update switch. To stop the updates, remove
+`/etc/apt/sources.list.d/stedding.sources` (or `/etc/yum.repos.d/stedding.repo`); removing the
+package removes Stedding.
+
+On GNOME, the desktop keeps a few Ctrl+Alt shortcuts for itself
+([SHORTCUTS.md](SHORTCUTS.md), Notes).

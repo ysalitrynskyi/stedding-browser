@@ -2,6 +2,37 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-01 -- Three platforms: Linux's patch, packages, repositories and test VM
+
+The owner: every release is Windows, macOS and Linux from now on (`PLAN.md` decision 33,
+ADR 0039), with a plan of what builds where (`docs/PLATFORMS.md`).
+
+- Patch 0210, Linux's own (`docs/features/linux.md` X1–X9): Windows' key map on Linux (Alt+1–9
+  for the Spaces, the Ctrl+Alt chords, no tab group chords), the window's buttons centred on
+  the address row, `~/.config/stedding` and its own desktop entry, icon and keyring secret,
+  the packages' identity and repositories, Arc's tests kept to the Mac and Windows, "Linux PC"
+  in a synced sidebar, neither Chrome's nor the distribution's extensions folder read, and a
+  peek closed as it shows no longer crashing `NativeWidgetAura::Show` (Linux's child widget
+  outlived its Widget). Shared code changed only by widening guards or Linux-only lines.
+- Checked on Linux: unit leg 1,733, all passing after the paths test learned Stedding's
+  folder; browser tests that failed among the others fell from 60 to 27 (S-216 lists them;
+  not yet told apart from Xvfb). Not built or run on the Mac or Windows this round: their
+  preprocessed code is unchanged except `native_widget_aura.cc`'s added null check.
+- Packages: `stedding-stable` `.deb` and `.rpm` (136 MB, xz), version `158.7.4.999-1` from
+  `chrome/VERSION` as on Windows. Repositories signed with a new OpenPGP key (fingerprint
+  `9172 30E3 … 3183 4BCF`), kept on the PC in WSL with a DPAPI-protected passphrase, backed up
+  on the Mac with the passphrase in its Keychain; the backup was restored and signed with.
+  On the VM the `.deb` installed from the signed apt repository and launched.
+- The VM: Hyper-V turned on (one reboot of the PC), Ubuntu 24.04 GNOME from a checked cloud
+  image and a cloud-init seed (`tooling/linux/vm-image.sh`, `tooling/win/linux-vm.ps1`). The
+  first try failed on Ubuntu's snap-only Firefox package; the seed now pins it out and adds
+  the kernel's extra modules for a 1920×1080 screen.
+- Tooling: `tooling/linux/` (`package.sh`, `repo.sh`, `publish.sh`, `signing-key.sh`, the VM
+  image), Linux job counts from WSL's memory, the Linux icons in `apply-branding`, a Linux
+  filter table in `tooling/dev`.
+- Not done: a Linux release, an upgrade through the repository, Wayland, the 27 browser
+  tests on the VM, the site's Linux downloads, and the gaps in S-216.
+
 ## 2026-12-01 -- A trial Linux build in WSL2 on the PC (S-216)
 
 On the owner's word ("you can install linux on that windows and start working on linux

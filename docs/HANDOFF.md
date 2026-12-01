@@ -396,17 +396,66 @@ Git for Windows runs the bash tooling. PowerShell runs the rest. The toolchain i
 
 ## The Linux build
 
-A trial, not a shipped platform (ADR 0006, `docs/ROADMAP.md` M9, `BACKLOG.md` S-216). It is made in WSL2 on the Windows PC: Ubuntu 24.04, with the checkout on the distro's own ext4 disk, never under `/mnt/c`, which is far too slow for a Chromium tree. The bash tooling runs there as on the Mac. The checkout is shallow, as Windows' is (one commit of the pinned tag, `gclient sync --no-history`, no git cache), `tooling/build-chromium linux-release` builds it, and `tooling/dev test` reads `out/linux-release`.
+Linux ships beside the Mac and Windows (ADR 0039; which machine does what, and when:
+`docs/PLATFORMS.md`). It is built in WSL2 on the Windows PC, Ubuntu 24.04, the checkout on the
+distro's own ext4 disk (never `/mnt/c`), with the same bash tooling as the Mac; its real screen
+is a Hyper-V VM on the same PC. The checkout is shallow, as Windows' is. Linux-only code is
+patch 0210.
 
-1. WSL, from an SSH session on the PC. The inbox `wsl --install` answers there that WSL is not installed, and does nothing. Microsoft's signed package from the WSL releases on GitHub (`wsl.<version>.x64.msi`; check `Get-AuthenticodeSignature` says Microsoft) installs with `msiexec /i <msi> /qn /norestart`, and needs no reboot when Virtual Machine Platform is already on (`Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform`). Then `wsl --install -d Ubuntu-24.04 --no-launch --web-download`. `%USERPROFILE%\.wslconfig` gives the VM `memory=48GB`, `swap=32GB` and `processors=32` under `[wsl2]` (the PC has 64 GB and 32 threads), and `autoMemoryReclaim=gradual` and `sparseVhd=true` under `[experimental]`, so the VM hands memory and disk back. Its disk grows on C:, up to 1 TB.
-2. In the distro, as root (`wsl -d Ubuntu-24.04 -u root`): a user with passwordless sudo; `/etc/wsl.conf` with `systemd=true` under `[boot]`, that user as `default` under `[user]`, and `appendWindowsPath=false` under `[interop]`, so Windows' tools stay off the build's PATH; and `Acquire::ForceIPv4 "true";` in `/etc/apt/apt.conf.d/99force-ipv4`, because the VM has no IPv6 route and apt waits on each mirror's IPv6 addresses. Then `wsl --terminate Ubuntu-24.04` for `wsl.conf` to take.
-3. Keep it up. SSH on the PC ends a session's processes when it closes (the reason for `tooling\win\run-in-session.ps1`), so a long job is not left hanging on one. A one-off task in the signed-in session holds the distro instead: `tooling\win\run-in-session.ps1 -Script <keepalive.sh>`, where the script is `exec "/c/Program Files/WSL/wsl.exe" -d Ubuntu-24.04 -- sleep infinity`. Started there, WSLg also draws the distro's windows on that desktop. Jobs inside start with `setsid nohup`. Over SSH the shell is PowerShell, so a command for the distro goes as base64: `wsl -d Ubuntu-24.04 -- bash -c 'echo <base64> | base64 -d | bash -l'` is proof against both shells' quoting.
-4. In the distro, as that user: `git clone` this repository, `tooling/bootstrap-depot-tools`, `tooling/sync-chromium` (about ten minutes and 29 GB on 2026-12-01), then Chromium's dependencies, `sudo src/build/install-build-deps.sh --no-prompt --no-syms --no-arm --no-android --no-chromeos-fonts --no-nacl`, and `fonts-noto-color-emoji`: without an emoji font the Spaces' icons draw as empty boxes (the minimal WSL image has none; desktop Ubuntu has it). Then `tooling/apply-patches` and `tooling/apply-branding`, as everywhere. `tooling/update-patches` from this checkout writes the series byte for byte as it is in `patches/`.
-5. `tooling/build-chromium linux-release chrome stedding_browser_tests unit_tests --budget 0 --keep-going`: 67,151 steps, 2 h 28 min on the PC's 32 threads, 11 GB of output. The series needed no change to compile.
-6. Launch: `out/linux-release/chrome --user-data-dir=<scratch> --no-first-run --password-store=basic --ozone-platform=x11`, with `DISPLAY=:0` (WSLg's XWayland). The window comes up on the Windows desktop, so launch while nobody is typing there. A capture is of that window by its X11 id: walk `xwininfo -root -tree` (WSLg's window manager reparents a client under its frame), keep the window whose `_NET_WM_PID` (`xprop`) is the launched pid, and `import -window <id> <file>.png`.
-7. Tests: `tooling/dev test unit --no-build` and `tooling/dev test browser --no-build`. On Linux `tooling/dev` runs each binary under Chromium's `testing/xvfb.py` (Xvfb with openbox, through depot_tools' `vpython3`), so a test's windows never reach the WSLg desktop; `STEDDING_TEST_DISPLAY=native` runs them on `$DISPLAY`. A browser leg runs longer than the default 900-second cap: `STEDDING_TEST_BUDGET_S`.
+1. **WSL.** Over SSH the inbox `wsl --install` answers that WSL is not installed and does
+   nothing; Microsoft's signed MSI from the WSL releases on GitHub (`msiexec /i <msi> /qn
+   /norestart`) installs it, with no reboot once Virtual Machine Platform is on. Then `wsl
+   --install -d Ubuntu-24.04 --no-launch --web-download`. `%USERPROFILE%\.wslconfig`: `[wsl2]
+   memory=48GB swap=32GB processors=32`, `[experimental] autoMemoryReclaim=gradual
+   sparseVhd=true`. In the distro, as root: a user with passwordless sudo; `/etc/wsl.conf` with
+   `systemd=true`, that user as `default`, `appendWindowsPath=false`; and `Acquire::ForceIPv4
+   "true";` in `/etc/apt/apt.conf.d/99force-ipv4` (the VM has no IPv6 route; apt stalls on it).
+2. **Keep it up.** SSH ends a session's processes when it closes, so a one-off task in the
+   signed-in session holds the distro: `tooling\win\run-in-session.ps1 -Script <keepalive.sh>`,
+   the script `exec "/c/Program Files/WSL/wsl.exe" -d Ubuntu-24.04 -- sleep infinity` (16 h
+   limit; start it again after `wsl --shutdown` or a reboot). Long jobs inside start with
+   `setsid nohup`. Over SSH the shell is PowerShell: send a script as base64, `wsl -d
+   Ubuntu-24.04 -- bash -c 'echo <base64> | base64 -d | bash -l'`.
+3. **The checkout.** In the distro: `git clone` this repository, `tooling/bootstrap-depot-tools`,
+   `tooling/sync-chromium` (about ten minutes and 29 GB), `sudo src/build/install-build-deps.sh
+   --no-prompt --no-syms --no-arm --no-android --no-chromeos-fonts --no-nacl`, `sudo apt-get
+   install fonts-noto-color-emoji apt-utils createrepo-c rpm qemu-utils cloud-image-utils`
+   (without an emoji font the Spaces' icons are empty boxes), `tooling/apply-patches`,
+   `tooling/apply-branding`.
+4. **Build.** `tooling/build-chromium linux-release chrome unit_tests stedding_browser_tests
+   --budget 0`. The first build was 67,151 steps, 2 h 28 min, 11 GB; an incremental one of a
+   few files 30 to 60 s. The job count follows WSL's available memory (`STEDDING_LINUX_JOBS`
+   sets it); `chrome/VERSION` carries the product's version (BACKLOG S-72), as on Windows.
+5. **Tests.** `tooling/dev test unit --no-build`, `tooling/dev test browser --no-build`. Each
+   binary runs under Chromium's `testing/xvfb.py` (Xvfb and openbox, through depot_tools'
+   `vpython3`), so no test window reaches a screen; `STEDDING_TEST_DISPLAY=native` uses
+   `$DISPLAY`. A browser leg needs more than the 900-second cap: `STEDDING_TEST_BUDGET_S`.
+6. **The VM** (Hyper-V on, which took one reboot of the PC on 2026-12-01). In WSL,
+   `tooling/linux/vm-image.sh /mnt/c/HyperV/stedding-linux <public key files>` writes a 64 GB
+   disk from Ubuntu's checked cloud image and a cloud-init seed; then, elevated on Windows,
+   `tooling\win\linux-vm.ps1 -Dir C:\HyperV\stedding-linux`. The first boot installs GNOME
+   (about ten minutes) and restarts into it, signed in, on X11 at 1920×1080. From the PC the VM
+   is `stedding-linux.mshome.net`; from the Mac, `ssh -J <pc> <user>@stedding-linux.mshome.net`.
+   WSL cannot reach it (two NAT networks): files go through `C:` and the PC's `scp`. A capture
+   is of one window by its X11 id: `xwininfo -root -tree`, the window whose `_NET_WM_PID` is the
+   browser's, `import -window <id>`. Hyper-V's `GetVirtualSystemThumbnailImage` shows the
+   console without a window or input when the VM does not answer.
+7. **Packages and repositories.** `tooling/linux/package.sh` (the `.deb` and `.rpm`, about
+   136 MB each), then `tooling/linux/repo.sh` (signs the `.rpm`, makes the signed flat apt
+   repository in `dist/linux/apt/`, dnf's `updates/rpm/x86_64/repodata`, and
+   `updates/linux/stedding.asc`). The key is `tooling/linux/signing-key.sh`'s: on the PC in
+   WSL under `~/.stedding/linux-signing`, the passphrase DPAPI-protected; the backup is on the
+   release Mac in `~/.stedding/linux-signing/`, its passphrase in the login Keychain
+   ("Stedding Linux signing key passphrase"). Check a package on the VM before publishing:
+   copy `dist/linux/apt` there, add it as a `file:` source with the key, `apt install
+   stedding-stable`, launch, and upgrade from the previous release's package.
+8. **Publishing.** After `tooling/publish-release` made `v<VERSION>`, from the PC's Git Bash:
+   `tooling/linux/publish.sh <WSL dist/linux>` (`--check` first), then commit `updates/rpm` and
+   `updates/linux` from the WSL clone to `main`.
 
-What the trial found is S-216's row. The Linux window has no buttons to minimise, maximise or close it, and Stedding's Ctrl+Alt map (Spaces on Ctrl+Alt with the arrows, the region capture) is compiled for Windows alone: `chrome/browser/ui/accelerator_table.cc` leaves Linux on Chromium's map until M9 gives it one.
+On WSLg the custom frame is off (Chromium does not know its window manager) and the window
+has no buttons; on GNOME they sit on the address row (linux X6). What Linux still lacks is
+`BACKLOG.md` S-216.
 
 ## Open items
 

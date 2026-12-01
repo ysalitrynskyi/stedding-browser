@@ -167,6 +167,12 @@ still open is a BACKLOG row that names its id.
     the Mac gets builds only, nothing on its screen. Quick fixes from the latest issues may
     join. First, the work's own processes and tests are improved ("start with improving our
     work processes and tests").
+33. The owner, 2026-12-01: every release is Windows, macOS and Linux from now on ("we aim to
+    release all 3 versions: windows, macos and linux from now on"), tested well, with a plan
+    of what builds where and when that rebuilds little and runs in parallel
+    (`docs/PLATFORMS.md`, ADR 0039). Linux's updates come from a signed apt and dnf
+    repository on GitHub; its key is backed up on the Mac ("make sure to backup it here
+    properly"). The PC may run a Hyper-V VM for Linux's real screen, and reboot for it.
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

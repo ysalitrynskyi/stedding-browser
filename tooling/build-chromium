@@ -139,6 +139,30 @@ main() {
     # shellcheck disable=SC2064  # expand $LOCK now, not at trap time
     trap "rm -rf '$LOCK'" EXIT INT TERM
 
+    # BACKLOG S-72 on Linux too (linux X4): chrome/VERSION carries the product's version,
+    # <milestone>.<100 x major + minor>.<patch>.<beta n, 999 for a release>, so each
+    # release's package is newer than the last on the same pin; Chromium's own rides on
+    # CHROMIUM_VERSION for what the web sees (patch 0073). The same rule as
+    # tooling/win/build.ps1, written only when it changes, so an unchanged version
+    # rebuilds nothing.
+    if is_linux; then
+      local product="" milestone="" major minor patch beta text
+      product="$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")"
+      milestone="${CHROMIUM_TAG%%.*}"
+      [[ "$product" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-beta\.([0-9]+))?$ ]] ||
+        die "VERSION '$product' is not <major>.<minor>.<patch>[-beta.<n>]"
+      major="${BASH_REMATCH[1]}"; minor="${BASH_REMATCH[2]}"; patch="${BASH_REMATCH[3]}"
+      beta="${BASH_REMATCH[5]:-999}"
+      [ "$minor" -le 99 ] && [ "$patch" -le 99 ] && [ "$beta" -ge 1 ] && [ "$beta" -le 999 ] ||
+        die "VERSION '$product' does not fit the package version's fields"
+      text="$(printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\nCHROMIUM_VERSION=%s' \
+        "$milestone" "$((100 * major + minor))" "$patch" "$beta" "$CHROMIUM_TAG")"
+      if [ "$(cat chrome/VERSION 2>/dev/null)" != "$text" ]; then
+        printf '%s\n' "$text" > chrome/VERSION
+        log "chrome/VERSION: $milestone.$((100 * major + minor)).$patch.$beta (Chromium $CHROMIUM_TAG)"
+      fi
+    fi
+
     cp "$ARGS_FILE" "$ABS_OUT/args.gn"
     # Stedding's own version rides into the binary as a GN argument, so the About
     # page can name it (docs/features/settings.md T10). VERSION is the one source.
@@ -197,10 +221,25 @@ main() {
     else
       log "autoninja -C $OUT_DIR ${TARGETS[*]}  (budget: $BUDGET_MIN min; progress every minute)"
     fi
+    # Linux in WSL shares the PC with Windows builds (tooling/win/build.ps1 sizes those
+    # from free memory): the job count follows the memory WSL has available, about a
+    # gigabyte a compiler (measured 2026-12-01: 32 jobs peaked at 26 GB), between 4 and
+    # the processor count. STEDDING_LINUX_JOBS sets it.
+    jobs_args=()
+    if is_linux; then
+      local jobs avail_gb
+      avail_gb="$(awk '/^MemAvailable:/ { printf "%d", $2 / 1048576 }' /proc/meminfo)"
+      jobs="${STEDDING_LINUX_JOBS:-$avail_gb}"
+      case "$jobs" in ''|*[!0-9]*) die "STEDDING_LINUX_JOBS takes a whole number, got '$jobs'" ;; esac
+      [ "$jobs" -le "$(nproc)" ] || jobs="$(nproc)"
+      [ "$jobs" -ge 4 ] || jobs=4
+      jobs_args=(-j "$jobs")
+      log "jobs:    $jobs (${avail_gb} GB available)"
+    fi
     if [ "${KEEP_GOING:-0}" -eq 1 ]; then
-      autoninja -C "$OUT_DIR" -k 0 "${TARGETS[@]}" &
+      autoninja -C "$OUT_DIR" ${jobs_args[@]+"${jobs_args[@]}"} -k 0 "${TARGETS[@]}" &
     else
-      autoninja -C "$OUT_DIR" "${TARGETS[@]}" &
+      autoninja -C "$OUT_DIR" ${jobs_args[@]+"${jobs_args[@]}"} "${TARGETS[@]}" &
     fi
     build_pid=$!
     build_status=""

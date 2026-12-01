@@ -1,6 +1,6 @@
 # 0006 — Platform order: macOS, then Windows, then Linux
 
-Status: Accepted. macOS and Windows ship; Linux does not ([M9](../ROADMAP.md#m9--linux-port)).
+Status: Accepted; amended 2026-12-01 by [ADR 0039](0039-linux-ships.md): Linux ships too, in every release. Until then macOS and Windows shipped and Linux did not ([M9](../ROADMAP.md#m9--linux-port)).
 Date: 2026-08-30
 
 ## Context

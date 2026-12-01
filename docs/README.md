@@ -29,6 +29,7 @@ Everything under `docs/`, grouped by who it is for.
 | [../AGENTS.md](../AGENTS.md) | Start here: the project, the rules, how to work, and the red lines |
 | [../PLAN.md](../PLAN.md) | The owner's standing decisions, and when an item is done |
 | [HANDOFF.md](HANDOFF.md) | The fast path, where things live, the dev parameters, and the traps, with an index |
+| [PLATFORMS.md](PLATFORMS.md) | macOS, Windows and Linux: which machine builds and tests what, when, and how the three run in parallel with few rebuilds |
 | [AGENT-LOOP.md](AGENT-LOOP.md) | How a change is made: what to ask first, which evidence to trust, how to run a long job, then the loop for one change |
 | [PROJECT-LOG.md](PROJECT-LOG.md) | What was built since 2026-10-15, round by round, with the evidence. History, not instructions |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Fork strategy, the build, patch management, branding, the updater, signing, and measured numbers |

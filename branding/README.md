@@ -20,6 +20,7 @@ The script runs on macOS (Apple silicon) and on Windows. `--check` reports what 
 | `favicon/scaled_100/`, `scaled_200/` | `ui/resources/default_{100,200}_percent/common/default_favicon*.png` |
 | `win/app.ico`, `win/doc.ico`, `win/pdf.ico` | `chrome/app/theme/chromium/win/chromium.ico`, `chromium_doc.ico`, `chromium_pdf.ico` |
 | `win/Logo.png`, `win/SmallLogo.png` | `chrome/app/theme/chromium/win/tiles/Logo.png` and `SmallLogo.png` |
+| `linux/product_logo_32.xpm`, and `product_logo/product_logo_{24,48,64,128,256}.png` again | `chrome/app/theme/chromium/linux/`: the icons the Linux packages install |
 
 `BRANDING` holds the product name, the company line, the copyright and the macOS bundle id. Its format is below.
 
@@ -47,7 +48,7 @@ python3 tooling/brand/generate.py
 
 The geometry is `tooling/brand/mark.py`. Change the mark and re-run. Do not hand-edit the SVGs, PNGs, `app.icns`, `Assets.car` or `AppIcon.icon`.
 
-`win/` comes from `python3 tooling/brand/win_icons.py`, using the 256 px logo that `generate.py` wrote.
+`win/` comes from `python3 tooling/brand/win_icons.py`, using the 256 px logo that `generate.py` wrote. `linux/product_logo_32.xpm` is the 256 px logo at 32 px, written by ImageMagick (`convert product_logo_256.png -resize 32x32 product_logo_32.xpm`).
 
 `favicon/` comes from `python3 tooling/brand/favicon.py`, which renders `favicon/world-www.svg`. That drawing is Tabler's `world-www` icon (https://github.com/tabler/tabler-icons, MIT; the licence is `favicon/LICENSE-tabler-icons`), in the colours of the Chromium globe it replaces.
 

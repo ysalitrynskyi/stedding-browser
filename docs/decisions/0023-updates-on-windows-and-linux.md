@@ -1,6 +1,6 @@
 # 0023 — Updates on Windows and Linux
 
-Status: Accepted. Windows signatures use a key of their own: [ADR 0026](0026-a-windows-update-key.md). Linux is not shipped ([BACKLOG.md](../../BACKLOG.md) S-216).
+Status: Accepted. Windows signatures use a key of their own: [ADR 0026](0026-a-windows-update-key.md). Linux's part is carried out by [ADR 0039](0039-linux-ships.md) (2026-12-01): apt and dnf repositories on GitHub, signed with a key of Linux's own.
 Date: 2026-10-16
 
 ## Context

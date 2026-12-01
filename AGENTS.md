@@ -56,13 +56,14 @@ Details are in `docs/ARCHITECTURE.md`.
   task. The pin lives in `tooling/chromium-version`. A stable cut may be merged before
   that milestone is on stable for users; `tooling/check-pin` says whether the pin is
   current, behind or ahead (ADR 0007).
-- Platforms, in order: **macOS, then Windows, then Linux** (ADR 0006). macOS and
-  Windows ship. Linux does not (`docs/ROADMAP.md` M9). Each shipped platform is built
-  on its own machine.
-- Updates: both shipped platforms update themselves from feeds in `updates/`, served
-  from GitHub. Sparkle on the Mac (`updates/appcast.xml`, ADR 0022); Stedding's own
-  updater on Windows (`updates/appcast-windows.xml`, ADR 0023). The site is not on
-  that path (ADR 0014).
+- Platforms: **macOS, Windows and Linux** (x86_64), all three in every release from
+  2026-12-01 (`PLAN.md` decision 33, ADR 0039, amending ADR 0006). The Mac builds the
+  macOS image; the Windows PC builds Windows, and Linux in WSL2 with a Hyper-V VM for
+  its real screen. What builds where and when: `docs/PLATFORMS.md`.
+- Updates: every platform updates from GitHub. Sparkle on the Mac (`updates/appcast.xml`,
+  ADR 0022); Stedding's own updater on Windows (`updates/appcast-windows.xml`, ADR 0023);
+  on Linux the package system, from a signed apt repository (the `linux-apt` release) and
+  dnf repository (`updates/rpm`) (ADR 0039). The site is not on that path (ADR 0014).
 
 ## Your first fifteen minutes
 
@@ -133,10 +134,10 @@ commands.
 
 - The pin and the series: `tooling/dev status`. What users have: `gh release list`.
   The two can differ (ADR 0007).
-- Windows is built and tested on a Windows PC. The Mac builds the macOS image and
-  holds the Mac-only checks, signing and notarization (`BACKLOG.md` names which rows
-  wait on it). Linux is not shipped; a trial build is made in WSL2 on the PC
-  (`docs/HANDOFF.md`, "The Linux build").
+- Windows and Linux are built and tested on the Windows PC, Linux in WSL2 with a Hyper-V
+  VM for its real screen (`docs/HANDOFF.md`, "The Windows build", "The Linux build"). The
+  Mac builds the macOS image and holds the Mac-only checks, signing and notarization
+  (`BACKLOG.md` names which rows wait on it).
 - The work order: `BACKLOG.md`, in priority order. New features wait for the
   core-loop gate, S-173, under "Checks still owed", unless the operator asks
   (`PLAN.md`).
@@ -154,6 +155,7 @@ commands.
 | `docs/README.md` | The index of everything under `docs/`, grouped by who it is for |
 | `docs/INSTALL.md`, `docs/SHORTCUTS.md`, `docs/FAQ.md` | Installing and verifying, every shortcut on both platforms, questions and answers. Plain language; keep them true when behaviour changes |
 | `docs/AGENT-LOOP.md` | The working procedure: ask once, order of evidence, long jobs, one pass finds everything, then research, spec, test, implement, patch |
+| `docs/PLATFORMS.md` | The three platforms: which machine builds and tests what, when, in parallel, with few rebuilds |
 | `docs/features/` | One spec per feature: numbered behaviours, each with its test. `acceptance.md` holds the scripts run on a real build before a release, and the record of each run |
 | `PLAN.md` | The owner's standing decisions, and when an item counts as done |
 | `docs/history/` | `plan-2026-09-26.md`, the 2026-09-26 audit (TAB-1, SPC-4, ...), which the code cites by that path; `archive.md`, the closed backlog (S-179 to S-210 are the code review); what Arc switchers asked for in 2026-08 |

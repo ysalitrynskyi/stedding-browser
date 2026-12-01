@@ -49,7 +49,7 @@ Over the sidebar, or over its icons, scroll sideways. With a wheel, and with a s
 | Action | macOS | Windows |
 |---|---|---|
 | Open the bar: search, a URL, or any open tab | ⌘T | Ctrl+T |
-| Open the bar in actions mode. ⇥ switches to actions mode and keeps what you typed as the filter. When the bar offers to search a site and the caret is at the end of what you typed, ⇥ makes a search chip for that site instead | ⇧⌘P | Ctrl+Shift+P |
+| Open the bar in actions mode. ⇥ switches to actions mode and keeps what you typed as the filter. When the bar offers to search a site and the caret is at the end of what you typed, ⇥ makes a search chip for that site instead; so does Space right after a search engine's whole keyword ("yt" Space) | ⇧⌘P | Ctrl+Shift+P |
 | Open the bar with the page's address in it, selected | ⌘L | Ctrl+L |
 | In the bar, with a row chosen with ↓ ↑ and the caret at the end: put that row's address in the field to edit, or a search row's words. Enter then opens what you edited | → | → |
 | Run an extension. The bar lists your extensions. Keep the keys down and press the chord again, or ↓ ↑, to choose. Let go to run it. Esc runs none; on the Mac ⌘. does too | ⌘E | Ctrl+Alt+E |

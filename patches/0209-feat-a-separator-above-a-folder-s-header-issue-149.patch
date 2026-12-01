@@ -1,0 +1,1008 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Tue, 1 Dec 2026 05:22:17 -0500
+Subject: feat: a separator above a folder's header (issue 149)
+
+A folder of the Space's list, pinned or under the Clear line, has Add
+Separator Above on its header's menu, and Remove Separator once it has one;
+the line is drawn above the header in the band a row's separator takes
+(sidebar Y45, folders F50, GitHub issue 149). The folder holds the mark
+(FolderTabCollection::separator_above), and it travels as the folder's
+title and icon do: the session's folder path ("s"), the pin mirror to the
+profile's other windows, and the sidebar file's "stedding" key
+(separatorAbove), which the importer keeps only for a folder at the Space's
+own level. A folder inside a folder is offered neither item, as a row in a
+folder is not. Separators between a folder's rows, the issue's second ask,
+are not built (BACKLOG S-286).
+
+Spec: docs/features/sidebar.md Y45, folders.md F50, menus.md M7,
+windows.md G13.
+Tests: FolderRowsTest.AFoldersHeaderTakesASeparator,
+FolderSessionTest.AFoldersSeparatorRoundTrips,
+SidebarBackupTest.AFoldersSeparatorTravelsThroughTheFile;
+browser: RestoreTest.AFoldersSeparatorComesBack (with its PRE_ steps),
+PinsEveryWindowTest.APinnedFolderIsTheSameInEveryWindow.
+Why: GitHub issue 149; the owner, 2026-11-30: "Try tonight".
+Removable when: never; the sidebar's own layout.
+---
+ .../browser/ui/spaces/arc_sidebar_importer.cc |  14 +-
+ .../browser/ui/spaces/arc_sidebar_importer.h  |   7 +-
+ chrome/browser/ui/spaces/pin_mirror.cc        |  10 +-
+ chrome/browser/ui/spaces/sidebar_backup.cc    |  16 +-
+ .../ui/spaces/sidebar_backup_unittest.cc      | 103 ++++++++++++
+ .../ui/tabs/stedding_folder_session.cc        |  10 +-
+ .../browser/ui/tabs/stedding_folder_session.h |   5 +-
+ .../tabs/stedding_folder_session_unittest.cc  |  56 +++++++
+ .../ui/views/tabs/common/folder_view.cc       |  39 +++++
+ .../ui/views/tabs/common/folder_view.h        |  22 +++
+ .../views/tabs/common/folder_view_unittest.cc |  83 ++++++++++
+ .../common/unpinned_tab_container_view.cc     |  19 ++-
+ .../tabs/common/unpinned_tab_container_view.h |   3 +
+ ...nned_tab_container_view_vertical_layout.cc |   8 +-
+ .../stedding/pins_every_window_browsertest.cc |  16 +-
+ chrome/test/stedding/restore_browsertest.cc   | 154 ++++++++++++++++++
+ components/tabs/impl/folder_tab_collection.cc |  10 ++
+ .../tabs/public/folder_tab_collection.h       |   8 +
+ 18 files changed, 560 insertions(+), 23 deletions(-)
+
+diff --git a/chrome/browser/ui/spaces/arc_sidebar_importer.cc b/chrome/browser/ui/spaces/arc_sidebar_importer.cc
+index 813309b9ce6f8..601bb1e2477c5 100644
+--- a/chrome/browser/ui/spaces/arc_sidebar_importer.cc
++++ b/chrome/browser/ui/spaces/arc_sidebar_importer.cc
+@@ -177,7 +177,8 @@ struct ArcItem {
+   // folders F42: a list's icon, in the "stedding" dict a file Stedding wrote
+   // gives it (sidebar-file Sf2); Arc's own lists have none.
+   std::string icon;
+-  // sidebar Y45 (BACKLOG S-286): a tab's separator, in the same dict.
++  // sidebar Y45 (BACKLOG S-286): a tab's separator, in the same dict, and
++  // a list's, above its folder's header (GitHub issue 149).
+   bool separator_above = false;
+ };
+ 
+@@ -328,6 +329,8 @@ std::optional<ArcItem> ParseItem(const base::DictValue& dict) {
+     item.kind = ArcItem::Kind::kList;
+     if (const base::DictValue* const stedding = dict.FindDict("stedding")) {
+       item.icon = StringAt(*stedding, "icon");
++      item.separator_above =
++          stedding->FindBool("separatorAbove").value_or(false);
+     }
+     return item;
+   }
+@@ -428,6 +431,10 @@ std::vector<Node> BuildChildren(const ArcItem& parent,
+     } else if (child.kind == ArcItem::Kind::kList && depth < kMaxListDepth) {
+       node.kind = Node::Kind::kFolder;
+       node.icon = child.icon;
++      // sidebar Y45 (GitHub issue 149): a folder of the Space's list itself
++      // has the separator above its header; one in a folder has none, as a
++      // row in a folder has none.
++      node.separator_above = depth == 0 && child.separator_above;
+       node.children = BuildChildren(child, walk, depth + 1);
+       out.push_back(std::move(node));
+     } else if (child.kind == ArcItem::Kind::kSplit && depth < kMaxListDepth) {
+@@ -935,6 +942,11 @@ tabs::FolderTabCollection* MakeFolder(
+     if (!node.icon.empty()) {
+       folder->SetIcon(node.icon);
+     }
++    // sidebar Y45 (GitHub issue 149): the separator the file gives a folder
++    // of the Space's list, above its header.
++    if (node.separator_above && !parent) {
++      folder->SetSeparatorAbove(true);
++    }
+     Remember(ctx, node.arc_id);
+     ctx.made_folders.insert_or_assign(node.arc_id, folder->id());
+     if (!ctx.durable) {
+diff --git a/chrome/browser/ui/spaces/arc_sidebar_importer.h b/chrome/browser/ui/spaces/arc_sidebar_importer.h
+index 1e5f3d234a140..f1fc9331f9085 100644
+--- a/chrome/browser/ui/spaces/arc_sidebar_importer.h
++++ b/chrome/browser/ui/spaces/arc_sidebar_importer.h
+@@ -51,9 +51,10 @@ struct ArcImportPlan {
+     // of its own: its panes are tabs in its place, so whatever takes tabs
+     // takes them, and the import makes the split once they are in.
+     std::string split;
+-    // sidebar Y45 (BACKLOG S-286): a separator above the tab's row, from a
+-    // file Stedding wrote; only a row of the Space's list, not one in a
+-    // folder or a split, has one.
++    // sidebar Y45 (BACKLOG S-286): a separator above the tab's row, or
++    // above a folder's header (GitHub issue 149), from a file Stedding
++    // wrote; only a row or a folder of the Space's list, not one in a folder
++    // or a split, has one.
+     bool separator_above = false;
+     // import I7: how that split is laid out: stacked, or side by side, and
+     // what share of its first two panes the first takes.
+diff --git a/chrome/browser/ui/spaces/pin_mirror.cc b/chrome/browser/ui/spaces/pin_mirror.cc
+index e883eebeb2337..3dc6fbb2fbdc3 100644
+--- a/chrome/browser/ui/spaces/pin_mirror.cc
++++ b/chrome/browser/ui/spaces/pin_mirror.cc
+@@ -384,8 +384,8 @@ PinRecord PinMirror::RecordOf(tabs::TabInterface* tab) const {
+       record.space = *space;
+       record.has_space = true;
+     }
+-    // folders F38: the folders it is in, with their names, icons and open
+-    // or closed state, as the session keeps them.
++    // folders F38: the folders it is in, with their names, icons, open or
++    // closed state and separators (sidebar Y45), as the session keeps them.
+     record.folder_path = stedding::FolderPathForTab(tab);
+   }
+   record.home = model_->HomeUrl(tab).value_or(GURL());
+@@ -1218,8 +1218,9 @@ void PinMirror::Fold(const std::vector<const PinRecord*>& records) {
+       strip->MoveTabsToFolder(IndicesMovingWith(*strip, *tab), parent);
+     }
+   }
+-  // Each folder's name, icon and open or closed state, as its records have
+-  // it (windows G13). Every record of one folder carries the same.
++  // Each folder's name, icon, open or closed state and the separator above
++  // its header (sidebar Y45, GitHub issue 149), as its records have it
++  // (windows G13). Every record of one folder carries the same.
+   const std::map<std::string, tabs::FolderTabCollection*> folders =
+       FoldersById(*strip);
+   for (const PinRecord* record : records) {
+@@ -1236,6 +1237,7 @@ void PinMirror::Fold(const std::vector<const PinRecord*>& records) {
+       folder->SetTitle(entry.title);
+       folder->SetIcon(entry.icon);
+       folder->SetCollapsed(entry.collapsed);
++      folder->SetSeparatorAbove(entry.separator_above);
+     }
+   }
+ }
+diff --git a/chrome/browser/ui/spaces/sidebar_backup.cc b/chrome/browser/ui/spaces/sidebar_backup.cc
+index 489451e217080..1f648ffdaabdd 100644
+--- a/chrome/browser/ui/spaces/sidebar_backup.cc
++++ b/chrome/browser/ui/spaces/sidebar_backup.cc
+@@ -146,6 +146,11 @@ Node* FolderNodeFor(std::vector<Node>* run,
+       // folders F42 (BACKLOG S-393): the icon goes with the folder.
+       folder.icon =
+           static_cast<const tabs::FolderTabCollection*>(collection)->icon();
++      // sidebar Y45 (GitHub issue 149): so does the separator above its
++      // header, as a row's goes with the row.
++      folder.separator_above =
++          static_cast<const tabs::FolderTabCollection*>(collection)
++              ->separator_above();
+       siblings->push_back(std::move(folder));
+       found = &siblings->back();
+     }
+@@ -303,8 +308,17 @@ std::string AppendItem(const Node& node,
+     item.Set("title", node.title);
+     data.Set("list", base::DictValue());
+     // folders F42 (BACKLOG S-393): Stedding's own key, which Arc ignores.
++    // sidebar Y45 (GitHub issue 149): the separator above the folder's
++    // header goes in it too, as a row's does.
++    base::DictValue stedding;
+     if (!node.icon.empty()) {
+-      item.Set("stedding", base::DictValue().Set("icon", node.icon));
++      stedding.Set("icon", node.icon);
++    }
++    if (node.separator_above) {
++      stedding.Set("separatorAbove", true);
++    }
++    if (!stedding.empty()) {
++      item.Set("stedding", std::move(stedding));
+     }
+   }
+   for (const Node& child : node.children) {
+diff --git a/chrome/browser/ui/spaces/sidebar_backup_unittest.cc b/chrome/browser/ui/spaces/sidebar_backup_unittest.cc
+index 6fa278e06f614..2b823044d7c30 100644
+--- a/chrome/browser/ui/spaces/sidebar_backup_unittest.cc
++++ b/chrome/browser/ui/spaces/sidebar_backup_unittest.cc
+@@ -426,6 +426,109 @@ TEST_F(SidebarBackupTest, ASeparatorTravelsThroughTheFile) {
+   EXPECT_FALSE(stedding::HasSeparatorAbove(plain_back->GetContents()));
+ }
+ 
++// sidebar Y45 (GitHub issue 149): the separator above a folder's header
++// goes into the file with the folder, beside its icon, and comes back with
++// it, pinned or not. A folder without one comes back without, and so does a
++// folder in a folder, as a row in a folder does: the file keeps its mark,
++// and the import draws none in a folder.
++TEST_F(SidebarBackupTest, AFoldersSeparatorTravelsThroughTheFile) {
++  Open("https://kept.example/");
++  tabs::TabInterface* const in_inner = Open("https://inner.example/");
++  tabs::TabInterface* const in_docs = Open("https://docs.example/");
++  tabs::FolderTabCollection* const docs = tabs().AddToNewFolder(
++      {tabs().GetIndexOfTab(in_docs), tabs().GetIndexOfTab(in_inner)});
++  ASSERT_TRUE(docs);
++  docs->SetTitle("Docs");
++  docs->SetIcon("📄");
++  docs->SetSeparatorAbove(true);
++  tabs::FolderTabCollection* const inner =
++      tabs().AddToNewFolder({tabs().GetIndexOfTab(in_inner)});
++  ASSERT_TRUE(inner);
++  ASSERT_EQ(static_cast<const tabs::TabCollection*>(docs),
++            inner->GetParentCollection());
++  inner->SetTitle("Inner");
++  inner->SetSeparatorAbove(true);
++  tabs::TabInterface* const in_plain = Open("https://plain.example/");
++  tabs::FolderTabCollection* const plain =
++      tabs().AddToNewFolder({tabs().GetIndexOfTab(in_plain)});
++  ASSERT_TRUE(plain);
++  plain->SetTitle("Plain");
++  tabs::TabInterface* const in_pinned = Open("https://pf.example/");
++  tabs::FolderTabCollection* const reading =
++      tabs().AddToNewFolder({tabs().GetIndexOfTab(in_pinned)});
++  ASSERT_TRUE(reading);
++  reading->SetTitle("Reading");
++  reading->SetSeparatorAbove(true);
++  model().SetFolderSpacePinned(reading, true);
++  ASSERT_TRUE(model().IsFolderSpacePinned(reading));
++  ASSERT_TRUE(reading->separator_above()) << "pinning keeps the separator";
++
++  const std::string json =
++      PlanToJson(SnapshotSpace(browser(), model().active_id()));
++  {
++    // The file's own reading: both of Stedding's keys on the folder, and
++    // the mark of a folder in a folder dropped.
++    const std::optional<ArcImportPlan> read = ParseArcSidebar(json);
++    ASSERT_TRUE(read.has_value());
++    ASSERT_EQ(1u, read->spaces.size());
++    const Node* const docs_node =
++        FindNode(read->spaces[0].unpinned, Node::Kind::kFolder, "Docs");
++    ASSERT_TRUE(docs_node);
++    EXPECT_TRUE(docs_node->separator_above);
++    EXPECT_EQ("📄", docs_node->icon) << "the separator took the icon's place";
++    const Node* const inner_node =
++        FindNode(docs_node->children, Node::Kind::kFolder, "Inner");
++    ASSERT_TRUE(inner_node);
++    EXPECT_FALSE(inner_node->separator_above);
++    const Node* const plain_node =
++        FindNode(read->spaces[0].unpinned, Node::Kind::kFolder, "Plain");
++    ASSERT_TRUE(plain_node);
++    EXPECT_FALSE(plain_node->separator_above);
++    const Node* const reading_node =
++        FindNode(read->spaces[0].pinned, Node::Kind::kFolder, "Reading");
++    ASSERT_TRUE(reading_node);
++    EXPECT_TRUE(reading_node->separator_above);
++  }
++  for (const char* url :
++       {"https://inner.example/", "https://docs.example/",
++        "https://plain.example/", "https://pf.example/"}) {
++    tabs().CloseWebContentsAt(tabs().GetIndexOfTab(TabShowing(tabs(), url)),
++                              TabCloseTypes::CLOSE_NONE);
++  }
++
++  const std::optional<ArcImportPlan> plan = ParseArcSidebar(json);
++  ASSERT_TRUE(plan.has_value());
++  ApplyArcImport(browser(), *plan, ArcImportOptions());
++  const auto folder_of = [this](const char* url) {
++    tabs::TabInterface* const tab = TabShowing(tabs(), url);
++    const tabs::TabCollection* const parent =
++        tab ? tab->GetParentCollection() : nullptr;
++    return parent && parent->type() == tabs::TabCollection::Type::FOLDER
++               ? static_cast<const tabs::FolderTabCollection*>(parent)
++               : nullptr;
++  };
++  const tabs::FolderTabCollection* const docs_back =
++      folder_of("https://docs.example/");
++  ASSERT_TRUE(docs_back);
++  EXPECT_EQ("Docs", docs_back->title());
++  EXPECT_TRUE(docs_back->separator_above());
++  EXPECT_EQ("📄", docs_back->icon());
++  const tabs::FolderTabCollection* const inner_back =
++      folder_of("https://inner.example/");
++  ASSERT_TRUE(inner_back);
++  EXPECT_EQ("Inner", inner_back->title());
++  EXPECT_FALSE(inner_back->separator_above());
++  const tabs::FolderTabCollection* const plain_back =
++      folder_of("https://plain.example/");
++  ASSERT_TRUE(plain_back);
++  EXPECT_FALSE(plain_back->separator_above());
++  const tabs::FolderTabCollection* const reading_back =
++      folder_of("https://pf.example/");
++  ASSERT_TRUE(reading_back);
++  EXPECT_TRUE(model().IsFolderSpacePinned(reading_back));
++  EXPECT_TRUE(reading_back->separator_above());
++}
++
+ // sessions S50: a session with a name goes by its id and its name, and two
+ // Spaces of it stay one session on another install, on one empty jar. A
+ // Space's lone session stays what it was.
+diff --git a/chrome/browser/ui/tabs/stedding_folder_session.cc b/chrome/browser/ui/tabs/stedding_folder_session.cc
+index 87281654d32e6..0cbbead9dddc1 100644
+--- a/chrome/browser/ui/tabs/stedding_folder_session.cc
++++ b/chrome/browser/ui/tabs/stedding_folder_session.cc
+@@ -71,6 +71,11 @@ std::string BuildPath(const tabs::TabInterface* tab) {
+     if (!(*it)->icon().empty()) {
+       entry.Set("g", (*it)->icon());
+     }
++    // sidebar Y45 (GitHub issue 149): the separator above the folder's
++    // header, written only when there is one, as the icon is.
++    if ((*it)->separator_above()) {
++      entry.Set("s", true);
++    }
+     list.Append(std::move(entry));
+   }
+   std::string out;
+@@ -100,7 +105,8 @@ std::vector<RestoredEntry> ParsePath(const std::string& data) {
+     const std::string* const icon = entry.FindString("g");
+     path.push_back({*id, title ? *title : std::string(),
+                     entry.FindBool("c").value_or(false),
+-                    icon ? *icon : std::string()});
++                    icon ? *icon : std::string(),
++                    entry.FindBool("s").value_or(false)});
+   }
+   return path;
+ }
+@@ -533,6 +539,8 @@ void FolderSessionService::RebuildFromRestoredTabs() {
+         folder->SetTitle(entry.title);
+         folder->SetIcon(entry.icon);
+         folder->SetCollapsed(entry.collapsed);
++        // sidebar Y45 (GitHub issue 149): the line above its header.
++        folder->SetSeparatorAbove(entry.separator_above);
+         made.emplace(entry.id, folder);
+         parent = folder;
+         made_for_this_tab = true;
+diff --git a/chrome/browser/ui/tabs/stedding_folder_session.h b/chrome/browser/ui/tabs/stedding_folder_session.h
+index d3f7f58b99d64..378c3aeade609 100644
+--- a/chrome/browser/ui/tabs/stedding_folder_session.h
++++ b/chrome/browser/ui/tabs/stedding_folder_session.h
+@@ -28,7 +28,8 @@ namespace stedding {
+ 
+ // The key a tab's folder path is written under in per-tab session extra data:
+ // a JSON array of ancestors, outermost first, each {"i": id, "t": title,
+-// "c": collapsed}.
++// "c": collapsed}, with "g": icon (folders F42) and "s": true for a separator
++// above the folder's header (sidebar Y45, GitHub issue 149) only when set.
+ inline constexpr char kSessionTabFolderPathKey[] = "stedding.folderpath";
+ 
+ // The folder ancestry of `tab` in the session's encoding, empty for a tab in
+@@ -42,6 +43,8 @@ struct FolderPathEntry {
+   std::string title;
+   bool collapsed = false;
+   std::string icon;
++  // sidebar Y45 (GitHub issue 149): a separator above the folder's header.
++  bool separator_above = false;
+ };
+ 
+ // The folders a path names, outermost first; empty for an empty or unreadable
+diff --git a/chrome/browser/ui/tabs/stedding_folder_session_unittest.cc b/chrome/browser/ui/tabs/stedding_folder_session_unittest.cc
+index 7e18c30c3f7ca..3846e6e5b7705 100644
+--- a/chrome/browser/ui/tabs/stedding_folder_session_unittest.cc
++++ b/chrome/browser/ui/tabs/stedding_folder_session_unittest.cc
+@@ -288,6 +288,62 @@ TEST_F(FolderSessionTest, AFoldersIconRoundTrips) {
+   EXPECT_EQ("", plain->icon());
+ }
+ 
++// sidebar Y45 (GitHub issue 149): the separator above a folder's header is
++// written in its path only when there is one, read back by the path's parser
++// (the pin mirror's and the live folders' reader too), and comes back with
++// the folder; a path written before folders had one rebuilds the folder
++// without it.
++TEST_F(FolderSessionTest, AFoldersSeparatorRoundTrips) {
++  for (int i = 0; i < 2; ++i) {
++    AddTab(browser(), GURL("https://example.com/"));
++  }
++  TabStripModel* const tabs = browser()->tab_strip_model();
++  tabs::FolderTabCollection* const made = tabs->AddToNewFolder({0});
++  ASSERT_TRUE(made);
++  made->SetTitle("Work");
++  EXPECT_EQ(std::string::npos,
++            FolderPathForTab(tabs->GetTabAtIndex(0)).find("\"s\""))
++      << "a separator written for a folder with none";
++  made->SetSeparatorAbove(true);
++  const std::string path = FolderPathForTab(tabs->GetTabAtIndex(0));
++  EXPECT_NE(std::string::npos, path.find("\"s\":true")) << path;
++  const std::vector<FolderPathEntry> parsed = ParseFolderPath(path);
++  ASSERT_EQ(1u, parsed.size());
++  EXPECT_TRUE(parsed[0].separator_above);
++  made->SetSeparatorAbove(false);
++  EXPECT_EQ(std::string::npos,
++            FolderPathForTab(tabs->GetTabAtIndex(0)).find("\"s\""))
++      << "a removed separator still written";
++
++  const tabs::FolderId work_id = tabs::FolderId::GenerateNew();
++  const tabs::FolderId plain_id = tabs::FolderId::GenerateNew();
++  tabs::TabInterface* const work_tab = tabs->GetTabAtIndex(0);
++  tabs::TabInterface* const plain_tab = tabs->GetTabAtIndex(1);
++  tabs->MoveTabsOutOfFolder(made);
++  spaces::FolderRestorePath::CreateForWebContents(
++      work_tab->GetContents(),
++      base::StringPrintf(R"([{"i":"%s","t":"Work","c":false,"s":true}])",
++                         work_id.ToString().c_str()));
++  spaces::FolderRestorePath::CreateForWebContents(
++      plain_tab->GetContents(),
++      base::StringPrintf(R"([{"i":"%s","t":"Plain","c":false}])",
++                         plain_id.ToString().c_str()));
++  FolderSessionService service(*browser());
++  service.OnSessionRestored(profile(), tabs->count());
++  const auto* const work = static_cast<const tabs::FolderTabCollection*>(
++      work_tab->GetParentCollection());
++  const auto* const plain = static_cast<const tabs::FolderTabCollection*>(
++      plain_tab->GetParentCollection());
++  ASSERT_TRUE(work && plain);
++  ASSERT_EQ(tabs::TabCollection::Type::FOLDER, work->type());
++  ASSERT_EQ(tabs::TabCollection::Type::FOLDER, plain->type());
++  EXPECT_TRUE(work->separator_above()) << "the separator did not come back";
++  EXPECT_FALSE(plain->separator_above());
++  // Written again for the next start, as the session rebuild writes it.
++  EXPECT_NE(std::string::npos,
++            FolderPathForTab(work_tab).find("\"s\":true"));
++}
++
+ // F15: session restore puts a split back together before it reports the
+ // restore done, so the rebuild meets the split whole and must move it into
+ // its folder as one. A pane moved alone left a split of one tab behind, which
+diff --git a/chrome/browser/ui/views/tabs/common/folder_view.cc b/chrome/browser/ui/views/tabs/common/folder_view.cc
+index ae855996abeeb..cc5771160e5b1 100644
+--- a/chrome/browser/ui/views/tabs/common/folder_view.cc
++++ b/chrome/browser/ui/views/tabs/common/folder_view.cc
+@@ -533,6 +533,7 @@ FolderView::FolderView(TabCollectionNode* collection_node)
+   header_->SetProperty(views::kMarginsKey, gfx::Insets());
+   UpdateRowGap();
+   UpdateHeader();
++  UpdateSeparator();
+ }
+ 
+ FolderView::~FolderView() {
+@@ -579,12 +580,33 @@ void FolderView::ResetCollectionNode() {
+ 
+ void FolderView::OnFolderDataChanged() {
+   UpdateHeader();
++  UpdateSeparator();
+   // A collapse decides which rows show; the controller owns that pass.
+   if (on_collapsed_changed_) {
+     on_collapsed_changed_.Run();
+   }
+ }
+ 
++// static
++bool FolderView::OffersSeparator(const tabs::FolderTabCollection& folder) {
++  const tabs::TabCollection* const parent = folder.GetParentCollection();
++  return parent && parent->type() == tabs::TabCollection::Type::UNPINNED;
++}
++
++void FolderView::UpdateSeparator() {
++  const tabs::FolderTabCollection* const f = folder();
++  const bool separator = f && f->separator_above();
++  // A folder gone keeps its band while its header animates out.
++  if (!f || separator == separator_above_) {
++    return;
++  }
++  separator_above_ = separator;
++  if (views::View* const list = parent()) {
++    list->InvalidateLayout();
++    list->SchedulePaint();
++  }
++}
++
+ views::View* FolderView::header_for_testing() {
+   return header_;
+ }
+@@ -1564,6 +1586,15 @@ void FolderView::BuildMenuModel() {
+                                           ? u"Unpin Folder"
+                                           : u"Pin Folder");
+   }
++  // sidebar Y45 (GitHub issue 149): a line above the header, or off again,
++  // as on a row of the list; the one that applies, on a folder of the list.
++  if (f && OffersSeparator(*f)) {
++    if (f->separator_above()) {
++      menu_model_->AddItem(kRemoveSeparatorCommand, u"Remove Separator");
++    } else {
++      menu_model_->AddItem(kAddSeparatorCommand, u"Add Separator Above");
++    }
++  }
+   // folders F47: to another Space, whole. One row per other Space, in switcher
+   // order, as on a tab's menu (menus M1); none with no other Space.
+   move_to_spaces_.clear();
+@@ -1716,6 +1747,14 @@ void FolderView::ExecuteCommand(int command_id, int event_flags) {
+         folder()->SetIcon(std::string());
+       }
+       break;
++    case kAddSeparatorCommand:
++    case kRemoveSeparatorCommand:
++      // sidebar Y45 (GitHub issue 149): above the header the menu was opened
++      // on. The folder tells the session, the pin mirror and this header.
++      if (folder() && OffersSeparator(*folder())) {
++        folder()->SetSeparatorAbove(command_id == kAddSeparatorCommand);
++      }
++      break;
+     case kToggleCommand:
+       ToggleCollapsed();
+       break;
+diff --git a/chrome/browser/ui/views/tabs/common/folder_view.h b/chrome/browser/ui/views/tabs/common/folder_view.h
+index abd161bc0eff9..0362ac54b1b99 100644
+--- a/chrome/browser/ui/views/tabs/common/folder_view.h
++++ b/chrome/browser/ui/views/tabs/common/folder_view.h
+@@ -94,6 +94,22 @@ class FolderView : public views::View,
+   // folder; the chord is drawn on the row it would run.
+   static constexpr int kCollapseAllFoldersCommand = 14;
+   static constexpr int kExpandAllFoldersCommand = 15;
++  // sidebar Y45 (GitHub issue 149): Add Separator Above, or Remove Separator
++  // once there is one, on a folder of the Space's list itself.
++  static constexpr int kAddSeparatorCommand = 16;
++  static constexpr int kRemoveSeparatorCommand = 17;
++
++  // sidebar Y45 (GitHub issue 149): whether `folder` is a row of the Space's
++  // list itself -- a top-level folder, in the pinned run or under the Clear
++  // line -- whose header takes a separator. A folder in a folder has none
++  // drawn, as a row in a folder has none: its mark waits for the folder's
++  // return to the list.
++  static bool OffersSeparator(const tabs::FolderTabCollection& folder);
++
++  // sidebar Y45 (GitHub issue 149): whether the folder has a separator above
++  // its header. The list it is a row of lays it this much lower and draws
++  // the line in the band (UnpinnedTabContainerView), as for a row.
++  bool separator_above() const { return separator_above_; }
+ 
+   // folders F42: the name's field, empty, takes one character for the
+   // folder's icon -- typed, pasted or from the system's emoji picker, which
+@@ -216,6 +232,9 @@ class FolderView : public views::View,
+   void ResetCollectionNode();
+   void ToggleCollapsed();
+   void OnFolderDataChanged();
++  // sidebar Y45: reads the folder's separator and, when it changed, has the
++  // list it is a row of lay out and draw again.
++  void UpdateSeparator();
+   // folders F4: whether `point_in_header`, in the header's coordinates, is on
+   // the name's text, where a double click renames.
+   bool IsOnName(const gfx::Point& point_in_header) const;
+@@ -333,6 +352,9 @@ class FolderView : public views::View,
+   size_t look_draws_ = 0;
+   // folders F13: drawn at the rail's width.
+   bool rail_ = false;
++  // sidebar Y45: the folder's separator as last read. Kept while a removed
++  // folder's header animates out, as a row keeps its own.
++  bool separator_above_ = false;
+   // folders F47: the Spaces of the menu's rows, in their order. Before
+   // `menu_model_`, which points at the submenu.
+   std::vector<spaces::SpaceId> move_to_spaces_;
+diff --git a/chrome/browser/ui/views/tabs/common/folder_view_unittest.cc b/chrome/browser/ui/views/tabs/common/folder_view_unittest.cc
+index c6db7cb160125..1beed7c15643a 100644
+--- a/chrome/browser/ui/views/tabs/common/folder_view_unittest.cc
++++ b/chrome/browser/ui/views/tabs/common/folder_view_unittest.cc
+@@ -7,6 +7,7 @@
+ #include <array>
+ #include <iterator>
+ #include <memory>
++#include <optional>
+ #include <utility>
+ #include <vector>
+ 
+@@ -19,6 +20,7 @@
+ #include "chrome/browser/ui/views/spaces/space_tab_visibility_controller.h"
+ #include "chrome/browser/ui/views/tabs/common/sidebar_symbols.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
++#include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
+ #include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
+ #include "chrome/test/base/browser_with_test_window_test.h"
+ #include "chrome/test/views/chrome_views_test_base.h"
+@@ -485,6 +487,13 @@ class FolderRowsTest : public BrowserWithTestWindowTest {
+     return parent.AddChildView(
+         std::make_unique<FolderView>(nodes_.back().get()));
+   }
++  // What the strip's model observer does when a folder's data changes: the
++  // nodes here stand alone, so the test tells them.
++  void TellNodesTheDataChanged() {
++    for (const std::unique_ptr<TabCollectionNode>& node : nodes_) {
++      node->NotifyDataChanged();
++    }
++  }
+ 
+  private:
+   // Outlive the widgets, and so the views, of every test.
+@@ -668,4 +677,78 @@ TEST_F(FolderRowsTest, ACollapsedFolderShowsNoNumberInAnySpace) {
+   EXPECT_EQ(name_alone, ShownTexts(*view));
+ }
+ 
++// sidebar Y45 (GitHub issue 149): the header of a folder of the Space's
++// list offers Add Separator Above, and Remove Separator once the folder has
++// one; the folder keeps the mark, and the header stands a band lower in the
++// list for it, as a row does. In the pinned run too. A folder in a folder
++// offers neither and takes none.
++TEST_F(FolderRowsTest, AFoldersHeaderTakesASeparator) {
++  tabs::TabInterface* const inner_tab = OpenTab();
++  OpenTab();
++  // The strip reads the tab opened last, then inner_tab.
++  tabs::FolderTabCollection* const outer = tabs().AddToNewFolder({0, 1});
++  ASSERT_NE(nullptr, outer);
++  tabs::FolderTabCollection* const inner =
++      tabs().AddToNewFolder({tabs().GetIndexOfTab(inner_tab)});
++  ASSERT_NE(nullptr, inner);
++  ASSERT_EQ(outer, inner->GetParentCollection());
++
++  std::unique_ptr<views::Widget> widget = MakeWidget();
++  views::View* const root =
++      widget->SetContentsView(std::make_unique<views::View>());
++  FolderView* const outer_view = AddFolderView(*root, outer);
++  FolderView* const inner_view = AddFolderView(*outer_view, inner);
++  const auto offers = [](FolderView& view, int command) {
++    return view.menu_model_for_testing()
++        ->GetIndexOfCommandId(command)
++        .has_value();
++  };
++  EXPECT_TRUE(offers(*outer_view, FolderView::kAddSeparatorCommand));
++  EXPECT_FALSE(offers(*outer_view, FolderView::kRemoveSeparatorCommand));
++  EXPECT_FALSE(outer_view->separator_above());
++  EXPECT_FALSE(UnpinnedTabContainerView::HasSeparatorAbove(*outer_view));
++
++  outer_view->ExecuteCommand(FolderView::kAddSeparatorCommand,
++                             /*event_flags=*/0);
++  TellNodesTheDataChanged();
++  EXPECT_TRUE(outer->separator_above()) << "the folder did not take it";
++  EXPECT_TRUE(outer_view->separator_above()) << "the header did not read it";
++  EXPECT_TRUE(UnpinnedTabContainerView::HasSeparatorAbove(*outer_view))
++      << "the list would not stand the header lower";
++  EXPECT_FALSE(offers(*outer_view, FolderView::kAddSeparatorCommand));
++  EXPECT_TRUE(offers(*outer_view, FolderView::kRemoveSeparatorCommand));
++  const std::optional<size_t> row =
++      outer_view->menu_model_for_testing()->GetIndexOfCommandId(
++          FolderView::kRemoveSeparatorCommand);
++  ASSERT_TRUE(row.has_value());
++  EXPECT_EQ(u"Remove Separator",
++            outer_view->menu_model_for_testing()->GetLabelAt(*row));
++
++  EXPECT_FALSE(offers(*inner_view, FolderView::kAddSeparatorCommand))
++      << "offered on a folder in a folder";
++  EXPECT_FALSE(offers(*inner_view, FolderView::kRemoveSeparatorCommand));
++  inner_view->ExecuteCommand(FolderView::kAddSeparatorCommand,
++                             /*event_flags=*/0);
++  EXPECT_FALSE(inner->separator_above()) << "a folder in a folder took one";
++
++  // folders F38: pinned, the folder keeps its separator and its header still
++  // takes the items.
++  space_model().SetFolderSpacePinned(outer, true);
++  ASSERT_TRUE(space_model().IsFolderSpacePinned(outer));
++  EXPECT_TRUE(outer->separator_above()) << "pinning lost the separator";
++  EXPECT_TRUE(offers(*outer_view, FolderView::kRemoveSeparatorCommand));
++  outer_view->ExecuteCommand(FolderView::kRemoveSeparatorCommand,
++                             /*event_flags=*/0);
++  TellNodesTheDataChanged();
++  EXPECT_FALSE(outer->separator_above());
++  EXPECT_FALSE(outer_view->separator_above());
++  EXPECT_TRUE(offers(*outer_view, FolderView::kAddSeparatorCommand));
++  const std::optional<size_t> add_row =
++      outer_view->menu_model_for_testing()->GetIndexOfCommandId(
++          FolderView::kAddSeparatorCommand);
++  ASSERT_TRUE(add_row.has_value());
++  EXPECT_EQ(u"Add Separator Above",
++            outer_view->menu_model_for_testing()->GetLabelAt(*add_row));
++}
++
+ }  // namespace
+diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
+index a749737820cca..6156e709d16e9 100644
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
+@@ -465,14 +465,25 @@ void UnpinnedTabContainerView::ViewHierarchyChanged(
+   }
+ }
+ 
++// static
++bool UnpinnedTabContainerView::HasSeparatorAbove(const views::View& child) {
++  if (const auto* const row = views::AsViewClass<TabView>(&child)) {
++    return row->separator_above();
++  }
++  // GitHub issue 149: a folder of the list, pinned or not, above its header.
++  if (const auto* const folder = views::AsViewClass<FolderView>(&child)) {
++    return folder->separator_above();
++  }
++  return false;
++}
++
+ void UnpinnedTabContainerView::PaintSeparators(const views::PaintInfo& info) {
+   std::vector<gfx::Rect> lines;
+-  for (views::View* const child : children()) {
+-    const auto* const row = views::AsViewClass<TabView>(child);
++  for (views::View* const row : children()) {
+     // A dragged row's line waits for the drop: drawn above the row at the
+     // pointer, it would cross the row there.
+-    if (!row || !row->GetVisible() || !row->separator_above() ||
+-        row->height() == 0 || GetVisualDataForDraggedView(*child)) {
++    if (!row->GetVisible() || !HasSeparatorAbove(*row) ||
++        row->height() == 0 || GetVisualDataForDraggedView(*row)) {
+       continue;
+     }
+     // On the rows' favicon column at either end, half the band up, as thin
+diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
+index a0f38ddb5ca17..ba551b34e1d99 100644
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h
+@@ -191,6 +191,9 @@ class UnpinnedTabContainerView
+   // docs/features/sidebar.md Y45: the line in the band above each row that
+   // has a separator.
+   void PaintSeparators(const views::PaintInfo& info);
++  // sidebar Y45: whether `child`, a row of the list or a folder's header
++  // (GitHub issue 149), has a separator above it, so stands a band lower.
++  static bool HasSeparatorAbove(const views::View& child);
+   // pins H27 (BACKLOG S-289): a row leaving the list takes the room made
+   // before it to the end.
+   void ViewHierarchyChanged(
+diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
+index 0bc830d4be0cb..7e7030a32fbc6 100644
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
+@@ -352,10 +352,10 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+     }
+ 
+     // sidebar Y45: a row with a separator above it stands below the band
+-    // its container draws the line in (UnpinnedTabContainerView). A dragged
+-    // row keeps its band in the list, so the rows after it hold their places.
+-    if (const auto* const row = views::AsViewClass<TabView>(child);
+-        row && row->separator_above()) {
++    // its container draws the line in (UnpinnedTabContainerView), and so
++    // does a folder's header with one (GitHub issue 149). A dragged row
++    // keeps its band in the list, so the rows after it hold their places.
++    if (UnpinnedTabContainerView::HasSeparatorAbove(*child)) {
+       height += TabView::kSeparatorBand;
+     }
+     bounds.set_y(drag_data ? drag_data->offset.y() : height);
+diff --git a/chrome/test/stedding/pins_every_window_browsertest.cc b/chrome/test/stedding/pins_every_window_browsertest.cc
+index 5b552adedfa6b..581f3c83d15fb 100644
+--- a/chrome/test/stedding/pins_every_window_browsertest.cc
++++ b/chrome/test/stedding/pins_every_window_browsertest.cc
+@@ -676,7 +676,8 @@ IN_PROC_BROWSER_TEST_F(PinsEveryWindowTest,
+ }
+ 
+ // windows G13, folders F38: a pinned folder is the same in every window: its
+-// pins in their order, its name, its icon, open or closed. A pin taken out of
++// pins in their order, its name, its icon, open or closed, the separator
++// above its header (sidebar Y45, GitHub issue 149). A pin taken out of
+ // it in one window leaves it in the other, and the folder unpinned in one
+ // window leaves the other's asleep copy closed.
+ IN_PROC_BROWSER_TEST_F(PinsEveryWindowTest,
+@@ -690,6 +691,7 @@ IN_PROC_BROWSER_TEST_F(PinsEveryWindowTest,
+   ASSERT_TRUE(folder);
+   folder->SetTitle("Work");
+   folder->SetIcon("W");
++  folder->SetSeparatorAbove(true);
+   ASSERT_TRUE(Model(browser()).IsFolderSpacePinned(folder));
+   base::RunLoop().RunUntilIdle();
+   ASSERT_EQ(3u, Store().records().size());
+@@ -708,16 +710,22 @@ IN_PROC_BROWSER_TEST_F(PinsEveryWindowTest,
+   EXPECT_EQ(folder->id(), folder_there->id());
+   EXPECT_EQ("Work", folder_there->title());
+   EXPECT_EQ("W", folder_there->icon());
++  EXPECT_TRUE(folder_there->separator_above())
++      << "the separator above the header stayed in the first window";
+   EXPECT_TRUE(Model(second).IsFolderSpacePinned(folder_there));
+   EXPECT_EQ(3u, Store().records().size());
+ 
+-  // A new name and a closed folder reach the other window.
++  // A new name, a closed folder and the separator taken off reach the other
++  // window.
+   folder->SetTitle("Desk");
+   folder->SetCollapsed(true);
++  folder->SetSeparatorAbove(false);
+   ASSERT_TRUE(base::test::RunUntil([&] {
+     const tabs::FolderTabCollection* const now = FolderOf(Pins(second)[0]);
+-    return now && now->title() == "Desk" && now->collapsed();
+-  })) << "the folder's name or its closed state stayed in the first window";
++    return now && now->title() == "Desk" && now->collapsed() &&
++           !now->separator_above();
++  })) << "the folder's name, its closed state or its separator stayed in the "
++         "first window";
+ 
+   // A pin taken out of the folder in the second window leaves it in the
+   // first.
+diff --git a/chrome/test/stedding/restore_browsertest.cc b/chrome/test/stedding/restore_browsertest.cc
+index 48d7c0ea736eb..dae78c8ad3207 100644
+--- a/chrome/test/stedding/restore_browsertest.cc
++++ b/chrome/test/stedding/restore_browsertest.cc
+@@ -23,6 +23,7 @@
+ #include <optional>
+ #include <set>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/files/file_enumerator.h"
+@@ -94,6 +95,7 @@
+ #include "chrome/browser/ui/views/tabs/common/clear_tabs_separator.h"
+ #include "chrome/browser/ui/views/tabs/common/folder_view.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view.h"
++#include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
+ #include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
+ #include "chrome/browser/web_applications/web_app_command_manager.h"
+ #include "chrome/browser/web_applications/web_app_provider.h"
+@@ -147,6 +149,7 @@
+ #include "ui/events/keycodes/keyboard_codes.h"
+ #include "ui/events/types/event_type.h"
+ #include "ui/gfx/geometry/point.h"
++#include "ui/menus/simple_menu_model.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ #include "ui/views/controls/button/md_text_button.h"
+@@ -154,6 +157,7 @@
+ #include "ui/views/controls/textfield/textfield.h"
+ #include "ui/views/test/button_test_api.h"
+ #include "ui/views/test/views_test_utils.h"
++#include "ui/views/view_utils.h"
+ #include "ui/views/widget/widget.h"
+ #include "url/gurl.h"
+ 
+@@ -564,6 +568,156 @@ IN_PROC_BROWSER_TEST_F(RestoreTest, ASeparatorComesBack) {
+   ExpectTheSeparatorBack(browser());
+ }
+ 
++// sidebar Y45 (GitHub issue 149): a separator above a folder's header, here
++// between two folders of the pinned run, the issue's case. Add Separator
++// Above on the header's menu stands the folder a band lower than the next
++// folder stands below the one before it, and the line comes back after a
++// restart, and after the next one (the session log made again at each start
++// writes the folder's path again).
++namespace {
++// The pinned folders the test makes, by the host of each one's tab: A, B,
++// then C in the run.
++constexpr const char* kFolderHosts[] = {"fa.test", "fb.test", "fc.test"};
++
++// The drawn headers of `folders`, laid out and settled; empty when one is
++// not drawn.
++std::vector<FolderView*> DrawnFolders(
++    BrowserWindowInterface* browser,
++    const std::vector<const tabs::FolderTabCollection*>& folders) {
++  tabs::VerticalTabStripStateController::From(browser)->SetVerticalTabsEnabled(
++      true);
++  views::Widget* const widget =
++      BrowserView::GetBrowserViewForBrowser(browser)->GetWidget();
++  EXPECT_TRUE(stedding::test::WaitForRowsToSettle(widget));
++  views::test::RunScheduledLayout(widget);
++  std::vector<FolderView*> views;
++  for (const tabs::FolderTabCollection* const folder : folders) {
++    FolderView* const view =
++        stedding::test::FindDrawnFolder(widget->GetRootView(), folder);
++    if (!view) {
++      ADD_FAILURE() << "a folder's header is not drawn";
++      return {};
++    }
++    views.push_back(view);
++  }
++  return views;
++}
++
++// From the bottom of the folder before each to the top of its header: B's
++// gap, then C's.
++std::pair<int, int> FolderGaps(const std::vector<FolderView*>& drawn) {
++  if (drawn.size() != 3u) {
++    ADD_FAILURE() << "three folders are not drawn";
++    return {0, 0};
++  }
++  EXPECT_LT(drawn[0]->GetBoundsInScreen().y(),
++            drawn[1]->GetBoundsInScreen().y())
++      << "A is not above B";
++  EXPECT_LT(drawn[1]->GetBoundsInScreen().y(),
++            drawn[2]->GetBoundsInScreen().y())
++      << "B is not above C";
++  return {drawn[1]->GetHeaderBoundsInScreen().y() -
++              drawn[0]->GetBoundsInScreen().bottom(),
++          drawn[2]->GetHeaderBoundsInScreen().y() -
++              drawn[1]->GetBoundsInScreen().bottom()};
++}
++
++void ExpectTheFoldersSeparatorBack(BrowserWindowInterface* browser) {
++  TabStripModel* const strip = browser->GetTabStripModel();
++  spaces::SpaceModel* const m = spaces::SpaceModel::From(browser);
++  ASSERT_TRUE(m);
++  std::vector<const tabs::FolderTabCollection*> folders;
++  for (const char* const host : kFolderHosts) {
++    const tabs::FolderTabCollection* folder = nullptr;
++    for (int i = 0; i < strip->count(); ++i) {
++      tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
++      const content::NavigationEntry* const entry =
++          tab->GetContents()->GetController().GetLastCommittedEntry();
++      const GURL url =
++          entry ? entry->GetURL() : tab->GetContents()->GetVisibleURL();
++      const tabs::TabCollection* const parent = tab->GetParentCollection();
++      if (url.host() == host && parent &&
++          parent->type() == tabs::TabCollection::Type::FOLDER) {
++        folder = static_cast<const tabs::FolderTabCollection*>(parent);
++      }
++    }
++    ASSERT_TRUE(folder) << host << " came back in no folder";
++    EXPECT_TRUE(m->IsFolderSpacePinned(folder)) << host;
++    folders.push_back(folder);
++  }
++  EXPECT_FALSE(folders[0]->separator_above());
++  ASSERT_TRUE(folders[1]->separator_above())
++      << "the folder's separator did not come back";
++  EXPECT_FALSE(folders[2]->separator_above());
++  const std::vector<FolderView*> drawn = DrawnFolders(browser, folders);
++  ASSERT_EQ(3u, drawn.size());
++  EXPECT_TRUE(drawn[1]->separator_above()) << "the header did not read it";
++  // The list draws the line in the band above each of its rows that has one
++  // (UnpinnedTabContainerView::PaintSeparators): the header is its row.
++  EXPECT_TRUE(views::IsViewClass<UnpinnedTabContainerView>(drawn[1]->parent()))
++      << "the folder is no row of the list";
++  EXPECT_TRUE(UnpinnedTabContainerView::HasSeparatorAbove(*drawn[1]));
++  const auto [b_gap, c_gap] = FolderGaps(drawn);
++  EXPECT_EQ(c_gap + TabView::kSeparatorBand, b_gap)
++      << "the header does not stand under the band";
++}
++}  // namespace
++
++IN_PROC_BROWSER_TEST_F(RestoreTest, PRE_PRE_AFoldersSeparatorComesBack) {
++  spaces::SpaceModel* const m = model();
++  ASSERT_TRUE(m);
++  std::vector<tabs::TabInterface*> tabs_of;
++  for (const char* const host : kFolderHosts) {
++    tabs_of.push_back(Open(host));
++  }
++  // The row on screen, in no folder.
++  Open("loose.test");
++  std::vector<const tabs::FolderTabCollection*> folders;
++  std::vector<tabs::FolderTabCollection*> made;
++  for (size_t i = 0; i < tabs_of.size(); ++i) {
++    tabs::FolderTabCollection* const folder =
++        tabs()->AddToNewFolder({Index(tabs_of[i])});
++    ASSERT_TRUE(folder);
++    folder->SetTitle(std::string(1, static_cast<char>('A' + i)));
++    // folders F38: each at the run's end, so A, B, then C.
++    m->SetFolderSpacePinned(folder, true);
++    ASSERT_TRUE(m->IsFolderSpacePinned(folder));
++    folders.push_back(folder);
++    made.push_back(folder);
++  }
++  std::vector<FolderView*> drawn = DrawnFolders(browser(), folders);
++  ASSERT_EQ(3u, drawn.size());
++  const auto [usual_b, usual_c] = FolderGaps(drawn);
++  EXPECT_EQ(usual_c, usual_b) << "the folders do not stand alike";
++
++  // The header's menu: Add Separator Above on B, and no Remove Separator.
++  FolderView* const header = drawn[1];
++  ui::SimpleMenuModel* menu = header->menu_model_for_testing();
++  ASSERT_TRUE(menu->GetIndexOfCommandId(FolderView::kAddSeparatorCommand))
++      << "the pinned folder's header has no Add Separator Above";
++  EXPECT_FALSE(menu->GetIndexOfCommandId(FolderView::kRemoveSeparatorCommand));
++  header->ExecuteCommand(FolderView::kAddSeparatorCommand, /*event_flags=*/0);
++  ASSERT_TRUE(made[1]->separator_above());
++  menu = header->menu_model_for_testing();
++  EXPECT_TRUE(menu->GetIndexOfCommandId(FolderView::kRemoveSeparatorCommand))
++      << "no Remove Separator once the folder has one";
++
++  drawn = DrawnFolders(browser(), folders);
++  ASSERT_EQ(3u, drawn.size());
++  const auto [b_gap, c_gap] = FolderGaps(drawn);
++  EXPECT_EQ(usual_c, c_gap);
++  EXPECT_EQ(usual_b + TabView::kSeparatorBand, b_gap)
++      << "the header did not stand lower for the line";
++}
++
++IN_PROC_BROWSER_TEST_F(RestoreTest, PRE_AFoldersSeparatorComesBack) {
++  ExpectTheFoldersSeparatorBack(browser());
++}
++
++IN_PROC_BROWSER_TEST_F(RestoreTest, AFoldersSeparatorComesBack) {
++  ExpectTheFoldersSeparatorBack(browser());
++}
++
+ IN_PROC_BROWSER_TEST_F(RestoreTest, PRE_TheSidebarComesBack) {
+   ExpectTheSidebar(/*pins_changed=*/true);
+   ExpectTheSameFolderIds();
+diff --git a/components/tabs/impl/folder_tab_collection.cc b/components/tabs/impl/folder_tab_collection.cc
+index 22b1ad95a4375..88147edf12b07 100644
+--- a/components/tabs/impl/folder_tab_collection.cc
++++ b/components/tabs/impl/folder_tab_collection.cc
+@@ -51,4 +51,14 @@ void FolderTabCollection::SetCollapsed(bool collapsed) {
+   NotifyOnDataChanged(GetHandle());
+ }
+ 
++void FolderTabCollection::SetSeparatorAbove(bool separator_above) {
++  if (separator_above == separator_above_) {
++    return;
++  }
++  separator_above_ = separator_above;
++  // As the icon: the sidebar draws the line again, the session writes the
++  // folder's path and the pin mirror sends the folder's records.
++  NotifyOnDataChanged(GetHandle());
++}
++
+ }  // namespace tabs
+diff --git a/components/tabs/public/folder_tab_collection.h b/components/tabs/public/folder_tab_collection.h
+index 16385fe3fbef5..566a500da0a46 100644
+--- a/components/tabs/public/folder_tab_collection.h
++++ b/components/tabs/public/folder_tab_collection.h
+@@ -56,11 +56,19 @@ class FolderTabCollection : public TabCollection {
+   bool collapsed() const { return collapsed_; }
+   void SetCollapsed(bool collapsed);
+ 
++  // Stedding (sidebar Y45, GitHub issue 149): a thin line above the folder's
++  // header, as above a row of the Space's list. It is the folder's: it moves
++  // with the folder and is kept with its name, its icon and its collapsed
++  // state wherever they are kept.
++  bool separator_above() const { return separator_above_; }
++  void SetSeparatorAbove(bool separator_above);
++
+  private:
+   const FolderId id_;
+   std::string title_;
+   std::string icon_;
+   bool collapsed_;
++  bool separator_above_ = false;
+ };
+ 
+ }  // namespace tabs

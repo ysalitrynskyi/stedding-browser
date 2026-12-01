@@ -5,7 +5,7 @@
 # SERIAL_BROWSER_TESTS) one at a time, and every failure is printed with its first lines.
 #
 #   tooling/pc-round [--unit F] [--components F] [--browser F] [--suites F] [--repeat N]
-#                    [--targets "a b"] [--no-build] [--no-sync] [--dry-run]
+#                    [--targets "a b"] [--only "path ..."] [--no-build] [--no-sync] [--dry-run]
 #
 #   --unit F        unit_tests filter (gtest), run --repeat times
 #   --components F  components_unittests filter, run --repeat times
@@ -13,12 +13,14 @@
 #   --suites F      stedding_browser_tests filter run once, around the new tests
 #   --repeat N      runs of each new-test filter (default 3)
 #   --targets "..." what to build (default: the binaries the filters need)
+#   --only "..."    send only the changed files under these paths (other work in progress
+#                   stays on the Mac)
 #   --no-build      run what the PC has built
 #   --no-sync       leave the PC's files as they are
 #   --dry-run       list the files that would go to the PC, and stop
 #
-# Both checkouts must be at the same series commit: a different HEAD stops the round (move the
-# PC's series first). Only files whose content differs between the two working trees are sent,
+# The PC's series follows the Mac's: a different HEAD there is moved to the Mac's commit
+# (a bundle of the series and `git reset --mixed`, its files left as they are). Only files whose content differs between the two working trees are sent,
 # so the branding both checkouts carry (tooling/apply-branding) is never touched. A file an
 # earlier round sent that the Mac no longer changes goes back to HEAD on the PC; the PC's own
 # changes (its chrome/VERSION, its Windows icons) are left alone.
@@ -37,6 +39,7 @@
 
 main() {
   local unit="" components="" browser="" suites="" repeat=3 targets="" build=1 sync=1 dry=0
+  only=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --unit) unit="${2:?}"; shift ;;
@@ -45,10 +48,11 @@ main() {
       --suites) suites="${2:?}"; shift ;;
       --repeat) repeat="${2:?}"; shift ;;
       --targets) targets="${2:?}"; shift ;;
+      --only) only="${2:?}"; shift ;;
       --no-build) build=0 ;;
       --no-sync) sync=0 ;;
       --dry-run) dry=1 ;;
-      -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
       *) die "unknown option $1 (tooling/pc-round --help)" ;;
     esac
     shift
@@ -71,7 +75,9 @@ main() {
   local mac_head pc_head
   mac_head="$(git -C "$CHROMIUM_SRC" rev-parse HEAD)"
   pc_head="$(pc_bash "$host" "git -C '$psrc' rev-parse HEAD" | tr -d '\r' | tail -1)"
-  [ "$mac_head" = "$pc_head" ] || die "the PC's checkout is at ${pc_head:-?}, the Mac's at $mac_head: move the PC's series first"
+  if [ "$mac_head" != "$pc_head" ]; then
+    move_series "$host" "$psrc" "$work" "$mac_head" || exit 1
+  fi
   log "both checkouts at ${mac_head:0:12}"
 
   if [ "$sync" = 1 ]; then
@@ -92,6 +98,27 @@ main() {
     die "the PC did not start the round"
   log "round started on the PC; waiting for it (its log: %TEMP%\\stedding-pc-round\\round.log)"
   wait_for_round "$host"
+}
+
+# The PC's branch to the Mac's series commit, its files left as they are: the series from the
+# pin as a bundle, fetched there, and `git reset --mixed` to it (a fold rewrites commits, so the
+# PC's commit is often no ancestor of the Mac's). The copy that follows makes the files equal.
+move_series() {
+  local host="$1" psrc="$2" work="$3" head="$4" pin
+  pin="$(sed -n 's/^CHROMIUM_COMMIT=//p' "$STEDDING_ROOT/tooling/chromium-version")"
+  [ -n "$pin" ] || die "no CHROMIUM_COMMIT in tooling/chromium-version"
+  log "moving the PC's series to ${head:0:12}"
+  git -C "$CHROMIUM_SRC" bundle create "$work/series.bundle" "$pin..HEAD" >/dev/null 2>&1 ||
+    die "could not bundle the series"
+  pc_put "$host" "$work/series.bundle" 'stedding-pc-round/series.bundle'
+  local out
+  out="$(pc_bash "$host" "set -e; cd '$psrc'
+git fetch -q /tmp/stedding-pc-round/series.bundle +HEAD:refs/remotes/mac/series
+[ \"\$(git rev-parse refs/remotes/mac/series)\" = $head ]
+git reset -q --mixed $head
+rm -f /tmp/stedding-pc-round/series.bundle
+git rev-parse HEAD")"
+  printf '%s' "$out" | tr -d '\r' | grep -q "^$head" || die "the PC's series did not move: $out"
 }
 
 # KEY from the environment, else from .stedding-local, read and never sourced (lib.sh).
@@ -120,7 +147,9 @@ pc_bash() {
   pc_put "$host" "$f" 'stedding-pc-round/cmd.sh'
   rm -f "$f"
   # shellcheck disable=SC2016  # PowerShell expands it on the PC
-  pc_ps "$host" '& "$env:ProgramFiles\Git\bin\bash.exe" "$env:TEMP\stedding-pc-round\cmd.sh"'
+  # A step that stalls on the PC (a disk held by a build) fails after ten minutes instead
+  # of hanging the round.
+  pc_ps "$host" '& "$env:ProgramFiles\Git\bin\bash.exe" -c "timeout 600 bash /tmp/stedding-pc-round/cmd.sh"'
 }
 
 # Copies a local file into the PC's %TEMP%, creating the folder.
@@ -143,6 +172,12 @@ list_changed_cmd() {
 sync_files() {
   local host="$1" psrc="$2" work="$3" dry="$4"
   bash -c "$(list_changed_cmd "'$CHROMIUM_SRC'")" | sort > "$work/mac.tsv"
+  if [ -n "$only" ]; then
+    local p keep=""
+    for p in $only; do keep="$keep|^${p//./\\.}"; done
+    grep -E "${keep#|}" "$work/mac.tsv" > "$work/mac-only.tsv" || true
+    mv "$work/mac-only.tsv" "$work/mac.tsv"
+  fi
   pc_bash "$host" "$(list_changed_cmd "'$psrc'")" | tr -d '\r' | grep $'\t' | sort > "$work/pc.tsv"
   # Files whose content differs between the two working trees.
   # What earlier rounds sent: only those may go back to HEAD on the PC. Changes the PC has
@@ -168,6 +203,15 @@ open(sys.argv[4], 'w').write(''.join(p + '\n' for p in send))
 open(sys.argv[5], 'w').write(''.join(p + '\n' for p in reset))
 open(sys.argv[6], 'w').write(''.join(p + '\n' for p in sent))
 PY
+  if [ -n "$only" ]; then
+    # Outside --only nothing goes back to HEAD, and what earlier rounds sent there is
+    # still recorded as sent.
+    local q re=""
+    for q in $only; do re="$re|^${q//./\\.}"; done
+    grep -E "${re#|}" "$work/reset.txt" > "$work/reset-only.txt" || true
+    mv "$work/reset-only.txt" "$work/reset.txt"
+    grep -vE "${re#|}" "$work/sent-before.txt" >> "$work/sent.txt" || true
+  fi
   local nsend nreset
   nsend="$(wc -l < "$work/send.txt" | tr -d ' ')"; nreset="$(wc -l < "$work/reset.txt" | tr -d ' ')"
   log "to the PC: $nsend file(s) from the Mac, $nreset back to HEAD there"

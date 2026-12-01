@@ -162,10 +162,10 @@ Turn off **Hold ⌘Q to quit** in Settings → Stedding → Pages and menus, or 
 quits at once. This is on the Mac only; Windows has no such reminder.
 
 **Can I divide the sidebar with lines?**
-Yes. Right-click a tab or a pinned tab in a Space’s list and choose **Add Separator
-Above**. A faint line goes above that row and stays after a restart. **Remove
-Separator** on the same menu takes it away. Essentials, folders and a split’s panes
-have no separator.
+Yes. Right-click a tab, a pinned tab or a folder in a Space’s list and choose **Add
+Separator Above**. A faint line goes above that row and stays after a restart.
+**Remove Separator** on the same menu takes it away. Essentials, a split’s panes, and
+the tabs and folders inside a folder have no separator.
 
 **What happens to tabs I do not close?**
 Nothing, until you choose a time in Settings → Stedding → Tabs → **Archive tabs

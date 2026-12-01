@@ -159,7 +159,14 @@ still open is a BACKLOG row that names its id.
     111, option A) and S-95's Mp1, with S-578 already on main, and waits for all of them rather
     than shipping the smaller ones first. They are built one at a time in one checkout, in that
     order; Arc's own behaviour with two windows, which S-572 needs, is checked early,
-    before Arc shuts down on 2026-12-22.
+    before Arc shuts down on 2026-12-22. Superseded on 2026-11-30 by decision 32.
+32. The owner, 2026-11-30, asked whether 0.7.4 could go out by the morning: 0.7.4 is released
+    now, with S-573, S-578, the review fixes of 2026-11-30 and translation (S-577) as far as
+    it is finished overnight; S-572 (issue 111) and S-95's Mp1 move to 0.7.5. The Mac's
+    real-input checks run once the owner has gone to bed (about 23:00 that night); until then
+    the Mac gets builds only, nothing on its screen. Quick fixes from the latest issues may
+    join. First, the work's own processes and tests are improved ("start with improving our
+    work processes and tests").
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

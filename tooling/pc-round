@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# One test round on the Windows PC from the Mac's working tree: the PC's Chromium files are
+# made the same as the Mac's, the test binaries are built there (win-release), the tests asked
+# for run N times each, the browser tests the project runs one at a time (tooling/dev's
+# SERIAL_BROWSER_TESTS) one at a time, and every failure is printed with its first lines.
+#
+#   tooling/pc-round [--unit F] [--components F] [--browser F] [--suites F] [--repeat N]
+#                    [--targets "a b"] [--no-build] [--no-sync] [--dry-run]
+#
+#   --unit F        unit_tests filter (gtest), run --repeat times
+#   --components F  components_unittests filter, run --repeat times
+#   --browser F     stedding_browser_tests filter, run --repeat times
+#   --suites F      stedding_browser_tests filter run once, around the new tests
+#   --repeat N      runs of each new-test filter (default 3)
+#   --targets "..." what to build (default: the binaries the filters need)
+#   --no-build      run what the PC has built
+#   --no-sync       leave the PC's files as they are
+#   --dry-run       list the files that would go to the PC, and stop
+#
+# Both checkouts must be at the same series commit: a different HEAD stops the round (move the
+# PC's series first). Only files whose content differs between the two working trees are sent,
+# so the branding both checkouts carry (tooling/apply-branding) is never touched. A file an
+# earlier round sent that the Mac no longer changes goes back to HEAD on the PC; the PC's own
+# changes (its chrome/VERSION, its Windows icons) are left alone.
+#
+# The PC is named in .stedding-local (local state, never committed), one KEY=value per line:
+#   STEDDING_PC_HOST        ssh host, as in ~/.ssh/config
+#   STEDDING_PC_SRC         the PC checkout's src, Windows form (C:\...\src)
+#   STEDDING_PC_REPO        this repository's clone on the PC, Windows form
+#   STEDDING_PC_DEPOT_TOOLS depot_tools on the PC, Windows form
+#   STEDDING_PC_VPYTHON     vpython's short root on the PC (docs/HANDOFF.md, trap 34)
+# The job runs in the PC's signed-in session (tooling/win/run-in-session.ps1), which browser
+# tests need; its log is %TEMP%\stedding-pc-round\round.log on the PC.
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=./lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib.sh"
+
+main() {
+  local unit="" components="" browser="" suites="" repeat=3 targets="" build=1 sync=1 dry=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --unit) unit="${2:?}"; shift ;;
+      --components) components="${2:?}"; shift ;;
+      --browser) browser="${2:?}"; shift ;;
+      --suites) suites="${2:?}"; shift ;;
+      --repeat) repeat="${2:?}"; shift ;;
+      --targets) targets="${2:?}"; shift ;;
+      --no-build) build=0 ;;
+      --no-sync) sync=0 ;;
+      --dry-run) dry=1 ;;
+      -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
+      *) die "unknown option $1 (tooling/pc-round --help)" ;;
+    esac
+    shift
+  done
+  case "$repeat" in ''|*[!0-9]*) die "--repeat takes a number" ;; esac
+  [ -n "$unit$components$browser$suites" ] || [ "$dry" = 1 ] || die "name some tests: --unit, --components, --browser or --suites"
+
+  local host src repo depot vpy
+  host="$(local_key STEDDING_PC_HOST)"; src="$(local_key STEDDING_PC_SRC)"
+  repo="$(local_key STEDDING_PC_REPO)"; depot="$(local_key STEDDING_PC_DEPOT_TOOLS)"
+  vpy="$(local_key STEDDING_PC_VPYTHON)"
+  for k in host src repo depot vpy; do
+    [ -n "${!k}" ] || die "no PC $k: set it in $STEDDING_LOCAL (tooling/pc-round --help)"
+  done
+  local psrc; psrc="$(posix_of "$src")"
+  work="$(mktemp -d "${TMPDIR:-/tmp}/pc-round.XXXXXX")"
+  trap 'rm -rf "${work:-}"' EXIT
+
+  # The same series on both sides.
+  local mac_head pc_head
+  mac_head="$(git -C "$CHROMIUM_SRC" rev-parse HEAD)"
+  pc_head="$(pc_bash "$host" "git -C '$psrc' rev-parse HEAD" | tr -d '\r' | tail -1)"
+  [ "$mac_head" = "$pc_head" ] || die "the PC's checkout is at ${pc_head:-?}, the Mac's at $mac_head: move the PC's series first"
+  log "both checkouts at ${mac_head:0:12}"
+
+  if [ "$sync" = 1 ]; then
+    sync_files "$host" "$psrc" "$work" "$dry" || exit 1
+  fi
+  [ "$dry" = 1 ] && exit 0
+
+  if [ -z "$targets" ]; then
+    [ -n "$unit" ] && targets="$targets unit_tests"
+    [ -n "$components" ] && targets="$targets components_unittests"
+    [ -n "$browser$suites" ] && targets="$targets stedding_browser_tests"
+  fi
+  local serial; serial="$(serial_patterns)"
+  write_job "$work/round.sh" "$psrc" "$repo" "$depot" "$vpy" "$src" "$build" "${targets# }" \
+    "$repeat" "$unit" "$components" "$browser" "$suites" "$serial"
+  pc_put "$host" "$work/round.sh" 'stedding-pc-round/round.sh'
+  pc_ps "$host" "& '$repo\\tooling\\win\\run-in-session.ps1' -Script \"\$env:TEMP\\stedding-pc-round\\round.sh\" -Name stedding-pc-round" >/dev/null ||
+    die "the PC did not start the round"
+  log "round started on the PC; waiting for it (its log: %TEMP%\\stedding-pc-round\\round.log)"
+  wait_for_round "$host"
+}
+
+# KEY from the environment, else from .stedding-local, read and never sourced (lib.sh).
+local_key() {
+  local key="$1" value="${!1:-}"
+  if [ -z "$value" ] && [ -f "$STEDDING_LOCAL" ]; then
+    value="$(sed -n "s/^$key=//p" "$STEDDING_LOCAL" | tail -1)"
+  fi
+  printf '%s' "$value"
+}
+
+# C:\a\b -> /c/a/b, as Git's bash on the PC takes it.
+posix_of() {
+  local p="${1//\\//}"
+  printf '/%s%s' "$(printf '%s' "${p:0:1}" | tr '[:upper:]' '[:lower:]')" "${p:2}"
+}
+
+# A PowerShell command on the PC (its ssh shell is PowerShell).
+pc_ps() { ssh -o ConnectTimeout=15 "$1" "$2" 2>/dev/null; }
+
+# A bash command on the PC, through Git's bash.
+pc_bash() {
+  local host="$1" cmd="$2" f
+  f="$(mktemp "${TMPDIR:-/tmp}/pc-round-cmd.XXXXXX")"
+  printf '%s\n' "$cmd" > "$f"
+  pc_put "$host" "$f" 'stedding-pc-round/cmd.sh'
+  rm -f "$f"
+  # shellcheck disable=SC2016  # PowerShell expands it on the PC
+  pc_ps "$host" '& "$env:ProgramFiles\Git\bin\bash.exe" "$env:TEMP\stedding-pc-round\cmd.sh"'
+}
+
+# Copies a local file into the PC's %TEMP%, creating the folder.
+pc_put() {
+  local host="$1" file="$2" dest="$3"
+  # shellcheck disable=SC2016  # PowerShell expands it on the PC
+  pc_ps "$host" 'New-Item -ItemType Directory -Force "$env:TEMP\stedding-pc-round" | Out-Null' >/dev/null
+  scp -q "$file" "$host:AppData/Local/Temp/$dest" 2>/dev/null || die "could not copy $(basename "$file") to the PC"
+}
+
+# The directories the series changes; listing untracked files in all of src is too slow.
+CHANGED_DIRS="chrome components content extensions third_party/blink ui base net services build testing tools"
+
+# path<TAB>blob of every file that differs from HEAD in a checkout, run there.
+list_changed_cmd() {
+  # shellcheck disable=SC2016  # expanded on the side that runs it
+  printf 'cd %s && { git diff --name-only HEAD -- %s; git ls-files --others --exclude-standard -- %s; } | sort -u | while IFS= read -r f; do if [ -f "$f" ]; then printf "%%s\\t%%s\\n" "$f" "$(git hash-object -- "$f")"; else printf "%%s\\tGONE\\n" "$f"; fi; done' "$1" "$CHANGED_DIRS" "$CHANGED_DIRS"
+}
+
+sync_files() {
+  local host="$1" psrc="$2" work="$3" dry="$4"
+  bash -c "$(list_changed_cmd "'$CHROMIUM_SRC'")" | sort > "$work/mac.tsv"
+  pc_bash "$host" "$(list_changed_cmd "'$psrc'")" | tr -d '\r' | grep $'\t' | sort > "$work/pc.tsv"
+  # Files whose content differs between the two working trees.
+  # What earlier rounds sent: only those may go back to HEAD on the PC. Changes the PC has
+  # of its own (its chrome/VERSION and Windows icons from tooling/apply-branding) stay.
+  pc_bash "$host" 'cat /tmp/stedding-pc-round/sent.txt 2>/dev/null' | tr -d '\r' > "$work/sent-before.txt"
+  python3 - "$work/mac.tsv" "$work/pc.tsv" "$work/sent-before.txt" "$work/send.txt" "$work/reset.txt" "$work/sent.txt" <<'PY'
+import sys
+def load(p):
+    out = {}
+    for line in open(p):
+        if '\t' in line:
+            path, blob = line.rstrip('\n').split('\t', 1)
+            out[path] = blob
+    return out
+mac, pc = load(sys.argv[1]), load(sys.argv[2])
+before = {l.strip() for l in open(sys.argv[3]) if l.strip()}
+send = sorted(p for p, b in mac.items() if b != 'GONE' and pc.get(p) != b)
+# Only what earlier rounds sent goes back: a file the Mac's branding deletes and the PC's
+# branding keeps is each machine's own.
+reset = sorted(p for p in pc if p in before and mac.get(p, 'GONE') == 'GONE')
+sent = sorted(p for p, b in mac.items() if b != 'GONE')
+open(sys.argv[4], 'w').write(''.join(p + '\n' for p in send))
+open(sys.argv[5], 'w').write(''.join(p + '\n' for p in reset))
+open(sys.argv[6], 'w').write(''.join(p + '\n' for p in sent))
+PY
+  local nsend nreset
+  nsend="$(wc -l < "$work/send.txt" | tr -d ' ')"; nreset="$(wc -l < "$work/reset.txt" | tr -d ' ')"
+  log "to the PC: $nsend file(s) from the Mac, $nreset back to HEAD there"
+  if [ "$dry" = 1 ]; then
+    sed 's/^/  send  /' "$work/send.txt"; sed 's/^/  reset /' "$work/reset.txt"
+    return 0
+  fi
+  [ "$nsend$nreset" = 00 ] && return 0
+  if [ "$nsend" != 0 ]; then
+    tar -C "$CHROMIUM_SRC" -cf "$work/files.tar" -T "$work/send.txt"
+    pc_put "$host" "$work/files.tar" 'stedding-pc-round/files.tar'
+  fi
+  pc_put "$host" "$work/reset.txt" 'stedding-pc-round/reset.txt'
+  pc_put "$host" "$work/sent.txt" 'stedding-pc-round/sent.txt'
+  local out
+  # shellcheck disable=SC2016  # runs on the PC
+  out="$(pc_bash "$host" "set -e; cd '$psrc'; J=/tmp/stedding-pc-round
+while IFS= read -r f; do [ -n \"\$f\" ] || continue
+  if git cat-file -e \"HEAD:\$f\" 2>/dev/null; then git checkout -q HEAD -- \"\$f\"; else rm -f -- \"\$f\"; fi
+done < \"\$J/reset.txt\"
+[ $nsend = 0 ] || tar -xf \"\$J/files.tar\"
+rm -f \"\$J/files.tar\"
+echo SYNCED")"
+  printf '%s' "$out" | grep -q SYNCED || die "the PC's files were not updated: $out"
+  # The PC now has the Mac's content for every file sent.
+  pc_bash "$host" "$(list_changed_cmd "'$psrc'")" | tr -d '\r' | grep $'\t' | sort > "$work/pc2.tsv"
+  # Every file the Mac changes now has the Mac's content on the PC.
+  local missing
+  missing="$(grep -v $'\tGONE$' "$work/mac.tsv" | grep -vxF -f "$work/pc2.tsv" || true)"
+  [ -z "$missing" ] || { printf '%s\n' "$missing" | head -5 >&2; die "after the copy these files still differ on the PC"; }
+  log "the PC's working tree matches the Mac's"
+}
+
+# tooling/dev's serial browser tests, the Windows list (its non-Darwin lines included).
+serial_patterns() {
+  # shellcheck disable=SC2016
+  grep -E '^\s*SERIAL_BROWSER_TESTS=' "$STEDDING_ROOT/tooling/dev" |
+    sed -E 's/^\s*SERIAL_BROWSER_TESTS=//; s/^"\$SERIAL_BROWSER_TESTS://; s/^["'\'']//; s/["'\'']$//' |
+    tr ':' '\n' | grep -v '^$' | sort -u | tr '\n' ' '
+}
+
+write_job() {
+  local f="$1" psrc="$2" repo="$3" depot="$4" vpy="$5" wsrc="$6" build="$7" targets="$8"
+  local repeat="$9" unit="${10}" components="${11}" browser="${12}" suites="${13}" serial="${14}"
+  cat > "$f" <<EOF
+#!/bin/bash
+# Written by tooling/pc-round on the Mac.
+J=/tmp/stedding-pc-round
+exec > "\$J/round.log" 2>&1
+cd '$psrc' || exit 1
+echo "== start \$(date +%T) head \$(git rev-parse --short=12 HEAD)"
+SERIAL='$serial'
+R='--test-launcher-retry-limit=0'
+summary() {
+  grep -aE '^\[  FAILED  \] [A-Za-z]|tests? (failed|crashed|timed out)|SUCCESS: all tests passed' "\$1" | sort -u | head -20
+  grep -aE '_(browser)?test\.cc\([0-9]+\): error|_unittest\.cc\([0-9]+\): error|Check failed|timed out\.' "\$1" | head -6
+}
+if [ $build = 1 ]; then
+  echo "== build $targets \$(date +%T)"
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "\\\$env:STEDDING_DEPOT_TOOLS='$depot'; \\\$env:STEDDING_VPYTHON_ROOT='$vpy'; \\\$env:STEDDING_CHROMIUM_SRC='$wsrc'; & '$repo\\tooling\\win\\build-until-done.ps1' -Config win-release -Jobs 14 -ChunkMinutes 60 -MaxChunks 3 -Src '$wsrc' -Targets '${targets// /,}'" 2>&1 | tail -2
+  grep -a 'SUPERVISOR_EXIT=' out/win-release/supervisor.log | tail -1 | grep -q 'SUPERVISOR_EXIT=0' || {
+    echo "== BUILD FAILED"; grep -a 'error' out/win-release/build.log | grep -v clang-cl | tail -15; echo "== ROUND_DONE"; exit 1; }
+  echo "== built \$(date +%T)"
+fi
+# Splits a browser filter into the tests run two at a time, as tooling/dev runs them on
+# Windows (trap 88), and those run alone.
+split() {
+  out/win-release/stedding_browser_tests.exe --gtest_list_tests --gtest_filter="\$1" 2>/dev/null | tr -d '\r' |
+    awk '/^[^ ]/{s=\$1} /^  /{print s \$1}' > "\$J/listed.txt"
+  : > "\$J/par.txt"; : > "\$J/ser.txt"
+  while IFS= read -r t; do
+    case "\$t" in DISABLED_*|*.DISABLED_*) continue ;; esac
+    hit=0
+    for p in \$SERIAL; do
+      # shellcheck disable=SC2254
+      case "\$t" in \$p) hit=1; break ;; esac
+    done
+    [ \$hit = 1 ] && echo "\$t" >> "\$J/ser.txt" || echo "\$t" >> "\$J/par.txt"
+  done < "\$J/listed.txt"
+}
+browser_runs() {
+  local name="\$1" filter="\$2" n="\$3" i
+  split "\$filter"
+  echo "== \$name: \$(wc -l < "\$J/par.txt") parallel, \$(wc -l < "\$J/ser.txt") alone"
+  for i in \$(seq 1 "\$n"); do
+    if [ -s "\$J/par.txt" ]; then
+      out/win-release/stedding_browser_tests.exe --test-launcher-filter-file="\$(cygpath -w "\$J/par.txt")" --test-launcher-jobs=2 \$R --force-device-scale-factor=1 > "\$J/\$name-par-\$i.out" 2>&1
+      echo "== \$name parallel run \$i exit=\$? \$(date +%T)"; summary "\$J/\$name-par-\$i.out"
+    fi
+    if [ -s "\$J/ser.txt" ]; then
+      out/win-release/stedding_browser_tests.exe --test-launcher-filter-file="\$(cygpath -w "\$J/ser.txt")" --test-launcher-jobs=1 \$R --force-device-scale-factor=1 > "\$J/\$name-ser-\$i.out" 2>&1
+      echo "== \$name alone run \$i exit=\$? \$(date +%T)"; summary "\$J/\$name-ser-\$i.out"
+    fi
+  done
+}
+gtest_runs() {
+  local name="\$1" binary="\$2" filter="\$3" n="\$4" i
+  for i in \$(seq 1 "\$n"); do
+    out/win-release/\$binary.exe --gtest_filter="\$filter" --test-launcher-jobs=6 \$R > "\$J/\$name-\$i.out" 2>&1
+    echo "== \$name run \$i exit=\$? \$(date +%T)"; summary "\$J/\$name-\$i.out"
+  done
+}
+[ -z '$unit' ] || gtest_runs unit unit_tests '$unit' $repeat
+[ -z '$components' ] || gtest_runs components components_unittests '$components' $repeat
+[ -z '$browser' ] || browser_runs browser '$browser' $repeat
+[ -z '$suites' ] || browser_runs suites '$suites' 1
+echo "== ROUND_DONE \$(date +%T)"
+EOF
+}
+
+# Prints the round's progress lines as they come, then its result.
+wait_for_round() {
+  local host="$1" seen=0 log=""
+  while :; do
+    # shellcheck disable=SC2016  # PowerShell expands it on the PC
+    log="$(pc_ps "$host" 'Get-Content "$env:TEMP\stedding-pc-round\round.log" -ErrorAction SilentlyContinue' | tr -d '\r')"
+    local n; n="$(printf '%s\n' "$log" | wc -l | tr -d ' ')"
+    if [ "$n" -gt "$seen" ]; then
+      printf '%s\n' "$log" | sed -n "$((seen + 1)),${n}p"
+      seen="$n"
+    fi
+    printf '%s' "$log" | grep -q '^== ROUND_DONE' && break
+    # A pause between reads of the PC's log; sleep is a real wait in this script's shell.
+    command sleep 30
+  done
+  printf '%s' "$log" | grep -qE 'exit=[1-9]|BUILD FAILED' && return 1
+  return 0
+}
+
+main "$@"

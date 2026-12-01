@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Folds many working-tree fixes into many patches of the series in one rewrite: what
+`tooling/fold-fix <patch> <files>` does for each line of a groups file, done in one pass
+instead of one rewrite per patch (fold-fix reads the whole Chromium tree into an index for
+every commit it rewrites; a few dozen calls over a hundred commits each take hours).
+
+  tooling/fold-all --propose               prints a groups file: each changed file with the
+                                           newest series patch that touches it (a new file:
+                                           the tip). Edit it: a fix belongs in the patch that
+                                           owns the code it changes, or a later one, never an
+                                           earlier one (docs/HANDOFF.md, trap 151)
+  tooling/fold-all GROUPS [--messages DIR] [--dry-run]
+
+GROUPS has a line per patch: "<patch number> <file> <file>...". DIR may hold NNNN.txt, the
+new commit message of patch NNNN (a message-only change counts too). Same rules as fold-fix:
+a file's change (the tip's blob to the working-tree file) is merged, three ways, into that
+file's version in its patch and every patch after it; a patch without the file is left
+alone; a file new to the tree is added from its patch on. A file whose change conflicts
+above its patch moves to the newest patch that touches it, and says so; with none, nothing
+moves. The branch moves only when the new tip's tree is the old tip's plus the fixed files
+(trap 50), and those files are then staged, so `git status` no longer lists them. Then run
+tooling/update-patches and tooling/check-repo.
+"""
+import os, subprocess, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def local_key(key, default=None):
+    if os.environ.get(key):
+        return os.environ[key]
+    path = os.path.join(ROOT, '.stedding-local')
+    if os.path.exists(path):
+        for line in open(path):
+            if line.startswith(key + '='):
+                default = line.rstrip('\n').split('=', 1)[1]
+    return default
+
+
+SRC = os.environ.get('CHROMIUM_SRC') or os.path.join(
+    local_key('CHROMIUM_ROOT', os.path.expanduser('~/chromium')), 'src')
+PIN = [l.split('=', 1)[1].strip() for l in open(os.path.join(ROOT, 'tooling', 'chromium-version'))
+       if l.startswith('CHROMIUM_COMMIT=')][0]
+args = [a for a in sys.argv[1:]]
+dry = '--dry-run' in args
+propose = '--propose' in args
+MSG = None
+if '--messages' in args:
+    MSG = os.path.abspath(args[args.index('--messages') + 1])
+positional = [a for i, a in enumerate(args) if not a.startswith('--') and
+              (i == 0 or args[i - 1] != '--messages')]
+
+
+def git(*a, env=None, inp=None):
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    r = subprocess.run(['git', '-C', SRC] + list(a), capture_output=True, env=e, input=inp)
+    if r.returncode not in (0,):
+        raise SystemExit('git %s failed: %s' % (' '.join(a[:3]), r.stderr.decode()[:400]))
+    return r.stdout.decode()
+
+
+class Conflict(Exception):
+    pass
+
+
+def blob_of(commit, path):
+    r = subprocess.run(['git', '-C', SRC, 'ls-tree', commit, '--', path], capture_output=True)
+    line = r.stdout.decode().strip()
+    if not line:
+        return None, None
+    mode, _type, rest = line.split(' ', 2)
+    sha = rest.split('\t', 1)[0]
+    return mode, sha
+
+
+BRAND = ('chrome/app/theme', 'chromium_strings', 'BRANDING', 'chrome_product', 'chrome_logo',
+         'default_favicon', 'chrome/VERSION', '.xtb', 'product_logo', 'product_refresh.icon')
+
+
+def changed_files():
+    dirs = ['chrome', 'components', 'content', 'extensions', 'third_party/blink', 'ui', 'base',
+            'net', 'services', 'build', 'testing', 'tools']
+    out = git('diff', '--name-only', 'HEAD', '--', *dirs).split()
+    out += git('ls-files', '--others', '--exclude-standard', '--', *dirs).split()
+    return sorted(f for f in set(out) if not any(b in f for b in BRAND))
+
+
+log = git('rev-list', '--reverse', PIN + '..HEAD').split()
+number = {sha: i for i, sha in enumerate(log, 1)}
+
+
+def touchers(f):
+    return [number[s] for s in git('log', '--format=%H', PIN + '..HEAD', '--', f).split()
+            if s in number]
+
+
+if propose:
+    groups = {}
+    for f in changed_files():
+        t = touchers(f)
+        groups.setdefault(t[0] if t else len(log), []).append(f)
+    for n in sorted(groups):
+        print('%d %s' % (n, ' '.join(groups[n])))
+    sys.exit(0)
+
+if len(positional) != 1:
+    raise SystemExit('usage: tooling/fold-all --propose | tooling/fold-all GROUPS '
+                     '[--messages DIR] [--dry-run]')
+targets = {}
+for line in open(positional[0]):
+    parts = line.split()
+    if not parts or not parts[0].isdigit():
+        continue
+    for f in parts[1:]:
+        targets[f] = int(parts[0])
+
+branch = git('rev-parse', '--abbrev-ref', 'HEAD').strip()
+assert branch != 'HEAD', 'detached'
+old_tip = git('rev-parse', 'HEAD').strip()
+commits = git('rev-list', '--reverse', PIN + '..' + old_tip).split()
+assert git('diff', '--cached', '--name-only').strip() == '', 'the index has staged changes'
+
+# The fix of each file: base = the tip's blob, fixed = the working-tree file.
+fix = {}
+for f, t in targets.items():
+    mode, base = blob_of(old_tip, f)
+    path = os.path.join(SRC, f)
+    if not os.path.exists(path):
+        raise SystemExit('%s: not in the working tree (removals are not handled here)' % f)
+    fixed = git('hash-object', '-w', '--', f).strip()
+    if base == fixed:
+        raise SystemExit('%s is unchanged against HEAD' % f)
+    newmode = '100755' if os.access(path, os.X_OK) else '100644'
+    fix[f] = dict(target=t, base=base, fixed=fixed, new=base is None, mode=mode or newmode)
+
+work = tempfile.mkdtemp()
+idx = os.path.join(work, 'index')
+env = {'GIT_INDEX_FILE': idx}
+memo = {}
+
+
+def rewrite():
+    global memo
+    memo = {}
+    msgs = [int(n[:4]) for n in os.listdir(MSG) if n[:4].isdigit()] if MSG else []
+    earliest = min([v['target'] for v in fix.values()] + msgs)
+    prev = commits[earliest - 2] if earliest > 1 else PIN
+    work = tempfile.mkdtemp()
+    idx = os.path.join(work, 'index')
+    env = {'GIT_INDEX_FILE': idx}
+    memo = {}
+    print('folding %d files into %d commits, rewriting %d..%d' %
+          (len(fix), len(set(v['target'] for v in fix.values())), earliest, len(commits)), flush=True)
+
+
+    def merged(f, cur):
+        key = (f, cur)
+        if key in memo:
+            return memo[key]
+        v = fix[f]
+        if cur == v['base']:
+            out = v['fixed']
+        else:
+            paths = []
+            for name, sha in (('cur', cur), ('base', v['base']), ('fixed', v['fixed'])):
+                p = os.path.join(work, name)
+                with open(p, 'wb') as o:
+                    o.write(subprocess.run(['git', '-C', SRC, 'cat-file', 'blob', sha],
+                                           capture_output=True, check=True).stdout)
+                paths.append(p)
+            r = subprocess.run(['git', 'merge-file', '-p'] + paths, capture_output=True)
+            if r.returncode != 0:
+                raise Conflict(f)
+            out = subprocess.run(['git', '-C', SRC, 'hash-object', '-w', '--stdin'], input=r.stdout,
+                                 capture_output=True, check=True).stdout.decode().strip()
+        memo[key] = out
+        return out
+
+
+    for pos in range(earliest, len(commits) + 1):
+        c = commits[pos - 1]
+        git('read-tree', c + '^{tree}', env=env)
+        info = []
+        live = [f for f, v in fix.items() if v['target'] <= pos]
+        have = {}
+        for line in git('ls-tree', c, '--', *[f for f in live if not fix[f]['new']]).splitlines():
+            meta_, path = line.split('\t', 1)
+            mode, _t, sha = meta_.split(' ')
+            have[path] = (mode, sha)
+        for f in live:
+            v = fix[f]
+            if v['new']:
+                info.append('%s %s\t%s' % (v['mode'], v['fixed'], f))
+                continue
+            if f not in have:
+                continue
+            mode, cur = have[f]
+            info.append('%s %s\t%s' % (mode, merged(f, cur), f))
+        if info:
+            git('update-index', '--index-info', env=env, inp=('\n'.join(info) + '\n').encode())
+        tree = git('write-tree', env=env).strip()
+        meta = git('log', '-1', '--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI', c).strip().split('\x00')
+        msg = subprocess.run(['git', '-C', SRC, 'cat-file', 'commit', c], capture_output=True,
+                             check=True).stdout.decode()
+        msg = msg.split('\n\n', 1)[1]
+        override = os.path.join(MSG, '%04d.txt' % pos) if MSG else None
+        if override and os.path.exists(override):
+            msg = open(override).read()
+        cenv = {'GIT_AUTHOR_NAME': meta[0], 'GIT_AUTHOR_EMAIL': meta[1], 'GIT_AUTHOR_DATE': meta[2],
+                'GIT_COMMITTER_NAME': meta[3], 'GIT_COMMITTER_EMAIL': meta[4],
+                'GIT_COMMITTER_DATE': meta[5]}
+        prev = git('commit-tree', tree, '-p', prev, env=cenv, inp=msg.encode()).strip()
+        if pos % 20 == 0:
+            print('  %d/%d' % (pos, len(commits)), flush=True)
+
+    return prev
+
+
+newest = {}
+for f in fix:
+    t = touchers(f)
+    if t:
+        newest[f] = t[0]
+
+
+def conflicts(f):
+    """True when the fix to f does not merge into its version in some commit from its target on
+    (only the commits that touch f, and the target, have a version of their own)."""
+    v = fix[f]
+    if v['new']:
+        return False
+    t = v['target']
+    touching = set(git('log', '--format=%H', commits[t - 1] + '^..' + old_tip, '--', f).split())
+    check = [commits[t - 1]] + [c for c in commits[t:] if c in touching]
+    pre = tempfile.mkdtemp()
+    for c in check:
+        line = git('ls-tree', c, '--', f).strip()
+        if not line:
+            continue
+        cur = line.split('\t', 1)[0].split(' ')[2]
+        if cur == v['base']:
+            continue
+        paths = []
+        for name, sha in (('cur', cur), ('base', v['base']), ('fixed', v['fixed'])):
+            pth = os.path.join(pre, name)
+            with open(pth, 'wb') as o:
+                o.write(subprocess.run(['git', '-C', SRC, 'cat-file', 'blob', sha],
+                                       capture_output=True, check=True).stdout)
+            paths.append(pth)
+        if subprocess.run(['git', 'merge-file', '-p'] + paths, capture_output=True).returncode != 0:
+            return True
+    return False
+
+
+moved = []
+for f in sorted(fix):
+    if conflicts(f):
+        n = newest.get(f)
+        if not n or n == fix[f]['target']:
+            raise SystemExit('the fix to %s conflicts above patch %d and has no later owner; nothing moved' % (f, fix[f]['target']))
+        print('  %s conflicts above patch %d: folding it into %d, its newest patch' % (f, fix[f]['target'], n), flush=True)
+        moved.append((f, fix[f]['target'], n))
+        fix[f]['target'] = n
+prev = rewrite()
+
+# Tree identity: the old tip plus every fixed file.
+git('read-tree', old_tip + '^{tree}', env=env)
+git('update-index', '--index-info', env=env,
+    inp=('\n'.join('%s %s\t%s' % (v['mode'], v['fixed'], f) for f, v in fix.items()) + '\n').encode())
+want = git('write-tree', env=env).strip()
+got = git('rev-parse', prev + '^{tree}').strip()
+if want != got:
+    raise SystemExit('tree identity failed (%s != %s); nothing moved' % (got, want))
+print('new tip %s, tree %s (the old tip plus %d files)' % (prev[:10], got[:10], len(fix)))
+if dry:
+    print('dry run: nothing moved')
+    sys.exit(0)
+git('update-ref', '-m', 'tooling/fold-all', 'refs/heads/' + branch, prev, old_tip)
+subprocess.run(['git', '-C', SRC, 'add', '-A', '--'] + sorted(fix), check=True)
+print('moved %s: %s -> %s' % (branch, old_tip[:10], prev[:10]))

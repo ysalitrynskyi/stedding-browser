@@ -36,11 +36,10 @@ built to the quality bar, and each visual choice is shown to the owner as render
 
 Still to choose from the small rows: S-158's open items, S-125, S-337.
 
-0.7.4 carries S-572 (issue 111, option A) and S-95's Mp1 (the player inside the window, off by
-default), both moved by the owner on 2026-11-28 so that 0.7.3 was not held for them, S-573,
-found by 0.7.3's checks and fixed on main, S-577, pages translated on the computer (the owner, 2026-11-29), and S-578, the
-Space swipe's scrollbar and essentials, fixed on main. It waits for all of them, built in the
-order S-573, S-577, S-572, Mp1 (`PLAN.md` decision 31). S-450 has a second report (GitHub issue 144, a video on Windows); 0.7.3
+0.7.4 is released on the morning of 2026-12-01 (`PLAN.md` decision 32): S-573 and S-578, fixed
+on main, the review fixes of 2026-11-30, and S-577, pages translated on the computer, as far as
+it is finished. 0.7.5 carries S-572 (issue 111, option A) and S-95's Mp1 (the player inside the
+window, off by default), moved there from 0.7.4 on 2026-11-30. S-450 has a second report (GitHub issue 144, a video on Windows); 0.7.3
 did not take it up.
 
 | Id | Item | Feature / spec | Notes |

@@ -140,7 +140,7 @@ Safari's own files: Safari's export file is the way in.
 
 From [stedding.dev](https://stedding.dev/#download) or the
 [Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases). The newest release
-is **0.7.3**, for macOS and Windows, on Chromium 158.0.8127.89.
+is **0.7.4**, for macOS and Windows, on Chromium 158.0.8127.89.
 
 | Platform | File | |
 |---|---|---|

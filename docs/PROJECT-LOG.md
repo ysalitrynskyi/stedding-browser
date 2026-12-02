@@ -2,6 +2,32 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-02 -- 0.7.5's acceptance on the Mac; S-587 and S-588 on the Mac and Linux; S-589 not reproduced
+
+In the evening, with the owner away for six hours and their own Stedding closed:
+
+- **0.7.5's acceptance on the Mac** (`run-mac.sh all`, a test copy of the app from the released
+  image, under a Latin layout): TST-7 and TST-9 passed. TST-6's first run exited 0 but its
+  setup's first capture showed the window inactive, so the folder its steps need was never made;
+  run again alone it passed. All 87 captures differ from 0.7.2's only where 0.7.5 meant them to
+  (the address over the page's middle, the Archived icon right above History).
+- **S-587 and S-588 on the Mac** (release build of the tip): the unit suite (1,779), the rail,
+  player, settings, window-button and compact-row suites (82), the two new tests three times
+  each; the playing card's menu looked at on the release build. **On Linux** (WSL): the unit
+  suite (1,737), the whole browser suite (1,623), the two new tests three times each. A first
+  Linux run overlapped an earlier run of the same job, and its failures were that overlap: run
+  alone, the suite passed, and of the tests that had failed each passed three times alone but
+  `WelcomeFocusW2B05Test.AKeyboardRingSurvivesARedrawInAnotherWindow` (2 of 3).
+- **S-589**, the traffic lights over the page in the tour's hide shot: the raw 0.7.2 take shows
+  them there for about three seconds after the sidebar closes. Nothing reproduces it on 0.7.2's
+  released image, 0.7.5's or the tip: the existing T64 test, a new one that reads AppKit's own
+  buttons under a still pointer with a row and with an Essential active (patch 0120), and a real
+  window of each build closed through its menu item with the pointer parked on the page. The
+  driven hide take is what is left; it, and the Spaces shot's retake, wait for the build Mac's
+  firewall prompts to be answered.
+- 0.7.5's own release build is kept aside for its full Mac suites after midnight.
+- Not checked: the tour's retakes; the full Mac suites of 0.7.5 (tonight).
+
 ## 2026-12-02 -- the site: Linux everywhere, a changelog, the tour with music
 
 stedding.dev, from the owner's looks at it through the day:

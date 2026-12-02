@@ -178,6 +178,11 @@ still open is a BACKLOG row that names its id.
     remaining rows that need no pick (Tr11, Tr13-Tr15) and bug fixes. S-572 (issue 111) and S-95's
     Mp1 move to 0.7.6 and after; the check of Arc's own two-window behaviour that S-572 needs still
     happens before Arc shuts down on 2026-12-22.
+35. The owner, 2026-12-02: "we should kind of try to avoid releasing version until all versions
+    for all platforms are ready". A release is published on the three platforms together: no
+    platform's image goes out ahead of the others' (0.7.5 went out for Windows and Linux first,
+    the Mac's image after). The Mac's checks fit the owner's short windows away from it where
+    they can; the long suites run while they are away for hours.
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

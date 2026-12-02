@@ -45,13 +45,8 @@ browser suite, the serial list, the DCHECK suites and acceptance did not run on 
 carries S-572 (issue 111, option A) and S-95's Mp1 (the player inside the window, off by default),
 moved there from 0.7.4 on 2026-11-30.
 
-First, before anything else on main: patch 0210 (Linux) declared a field that only Linux uses,
-`leading_buttons_reach_`, and the Mac and Windows builds refuse an unused private field, so main
-from `addda4d` does not build on either. The fix was being made, with the rail's Archived row and
-the placeholder clip (sidebar Y44, toolbar T18, T48), in a working tree on 2026-12-01 and was not
-yet committed; check `git log` for it, and if it is not there, make the field Linux-only (or use
-it on every platform) in patch 0210 and build all three. S-450 has a second report (GitHub issue 144, a video on Windows); 0.7.3
-did not take it up.
+Main builds on all three platforms again since `1177512` (2026-12-02): patch 0210 (Linux) had
+declared a field only Linux uses, which the Mac and Windows builds refused; it is guarded now.
 
 | Id | Item | Feature / spec | Notes |
 |---|---|---|---|

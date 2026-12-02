@@ -234,8 +234,9 @@ local heuristic (no spec row yet).
   picture-in-picture window. As a setting, off by default, a playing video pops out when its
   tab is left (`features/player.md` Mp2, Mp4, Mp5).
 - **What's playing** **[1.0]** — a card in the sidebar for a tab playing sound in the
-  background, on by default (`features/player.md` Mp3, Mp7–Mp10). A player inside the card
-  is not built (Mp1, `S-95`).
+  background, on by default (`features/player.md` Mp3, Mp7–Mp11). Its right-click menu can
+  hide it while the page plays on, until the tab plays something else (Mp11). A player inside
+  the card is not built (Mp1, `S-95`).
 - **Downloads** **[1.0]** — Chromium's downloads, with a progress ring on the sidebar's
   downloads button, which opens the Downloads panel (`features/toolbar.md` T14,
   `features/sidebar-panels.md`).
@@ -386,7 +387,7 @@ corner radius (sidebar Y1); Comfortable is the match below.
 | Tab row height | ~48 | 44 (`vertical_tab_height`); 36 and 30 at Compact and Dense (sidebar Y1) |
 | Favicon | ~18, left inset ~28 | 18 (`tab_favicon_size`); 16 at Compact and Dense. In the rail, 22, and 20 at Compact and Dense (sidebar Y1, Y8) |
 | Active tab | a filled rounded rect, radius ~10, inset ~10 | radius 10 (`vertical_tab_corner_radius`); 8 and 6 at Compact and Dense (Y1) |
-| Essentials | a grid of cards at the very top, ~150×50, radius ~12, icon only | 50 tall at Comfortable (40 and 34 at Compact and Dense). Up to four on one row, each a quarter of the row at most; a lone card spans the row (Y33) |
+| Essentials | a grid of cards at the very top, ~150×50, radius ~12, icon only | 50 tall at Comfortable (40 and 34 at Compact and Dense). Automatically up to four on one row, each a quarter of the row at most; a lone card spans the row. Settings can make it up to 2, 3, 5 or 6 a row, as many as the sidebar's width allows (Y33) |
 | Space switcher | at the bottom: ~24 icons, one per Space, and a trailing `+` | 24 DIP chips, 12 DIP apart. When they do not fit, the gaps close to 4 DIP, then the chips shrink to 16, then inactive chips become 6 DIP dots (`features/spaces.md` B11, B24). In the rail, past four Spaces, the active chip leads and the dots stand two to a line under it (`features/sidebar.md` Y56) |
 
 ### Sidebar, top to bottom

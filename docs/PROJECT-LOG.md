@@ -2,6 +2,31 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-02 -- the site: Linux everywhere, a changelog, the tour with music
+
+stedding.dev, from the owner's looks at it through the day:
+
+- **The look.** Slate, lit from the top, with hills drawn inline at the hero's foot (the site's
+  Content-Security-Policy blocks `data:` images, so the first hills never drew; a test now
+  fails a stylesheet with one). The dark hero takes dusk, the owner's pick from rendered
+  options. Linux is named wherever the platforms are, its download carries a larger New tag
+  inside the button, and the share image and the web manifest follow.
+- **A changelog.** `/changelog/` lists every release newest first, with the same pictures as
+  the page after an update, a date and a link to the release's notes for each, an index by
+  line, and an ItemList in its structured data. The home page's "What's new" pill opens the
+  current release there; the footer of every page links it.
+- **The tour.** The end card names Linux. The Spaces shot is cut around its stalled swipe
+  until the take is recorded again (S-589). The tour now has a quiet music track, no speech,
+  chosen by the owner from five; every player is built muted and without autoplay, and no
+  script turns the sound on, so the sound starts only from the player's controls (the owner:
+  never start sound in a visitor's browser). The captions say it has music and plays muted.
+  The site's tests fail a build with a video that is not muted or a script that unmutes one,
+  and a tour file without its sound track. The README's animation comes from the same cut.
+- Checked: the site's checks and the Cloudflare Pages build green on each push, the live files'
+  checksums equal to the commit's, every earlier tour name answering 301 to the current one,
+  and the changelog live with 23 dated releases.
+- Not checked: the tour's music on a phone's speaker.
+
 ## 2026-12-02 -- 0.7.5's Mac image
 
 In the owner's 15 minutes away from the Mac (06:30-06:45), from the series of the release:

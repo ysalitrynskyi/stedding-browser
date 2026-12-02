@@ -21,6 +21,21 @@ $version = (Get-Content (Join-Path $root "VERSION") -Raw).Trim()
 $installer = Join-Path $Src "out\$Config\mini_installer.exe"
 if (-not (Test-Path $installer)) { throw "no mini_installer.exe in out\$Config; run tooling\win\build.ps1 -Config $Config" }
 
+# The installer's own version (its version resource, chrome/VERSION when it was built) must be
+# the one this VERSION makes: an installer built before VERSION changed carries the old number
+# under the new name (2026-12-02: "Stedding-0.7.5-win-x64.exe" installed 158.7.4.999).
+$tagLine = Select-String -Path (Join-Path $root "tooling\chromium-version") -Pattern '^CHROMIUM_TAG=(.+)$'
+if (-not $tagLine) { throw "no CHROMIUM_TAG in tooling\chromium-version" }
+$milestone = $tagLine.Matches[0].Groups[1].Value.Trim().Split('.')[0]
+if ($version -notmatch '^(\d+)\.(\d+)\.(\d+)(-beta\.(\d+))?$') { throw "VERSION '$version' is not x.y.z or x.y.z-beta.n" }
+$beta = if ($Matches[5]) { $Matches[5] } else { "999" }
+$want = "$milestone.$(100 * [int]$Matches[1] + [int]$Matches[2]).$($Matches[3]).$beta"
+$built = (Get-Item $installer).VersionInfo.FileVersion
+if (-not $built) { throw "mini_installer.exe in out\$Config has no version resource" }
+if ($built.Trim() -ne $want) {
+  throw "mini_installer.exe in out\$Config is $built, not $want (VERSION $version): build it again with this VERSION"
+}
+
 $dist = Join-Path $root "dist"
 New-Item -ItemType Directory -Force $dist | Out-Null
 $name = "Stedding-$version-win-x64.exe"

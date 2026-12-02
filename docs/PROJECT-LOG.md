@@ -38,8 +38,13 @@ row did nothing. The command bar opened under the peek's widget, unseen. It now 
 first, as a click beside the card does. `PeekOverPageTest.TheCommandBarClosesThePeekAndShows`
 failed on the old code twice of two and passed three times of three with the fix.
 
-Found on the way: S-584, a second translation after Show original that sometimes never ends in
-two older tests, on the series without these changes too (the first of six runs). Three of
+Found on the way: S-584, translate tests whose translation sometimes never ended (on the series
+without these changes too). Not a hang: a probe in the page's script showed it was not asked to
+translate for 30 s; the test's window was behind another and its page's timers ran seldom. The
+tests' pages now come to the front first: 32 runs of 32 passed. `tooling/pc-round` had also left
+the files a fold changed at their old content when it moved the PC's series (it now takes them from
+the new commit), and `tooling/win/package-installer.ps1` had packaged an installer built at 0.7.4
+under 0.7.5's name (it now refuses an installer whose own version is not VERSION's). Three of
 Chromium's context-menu unit tests fail on the series as it was, outside the project's filters
 (the page and subframe menu's order, Lens's video search icon). `tooling/pc-round` no longer sends
 macOS's `._` files to the PC.

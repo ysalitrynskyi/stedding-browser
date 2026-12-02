@@ -6,12 +6,12 @@
 # Stedding Browser
 
 **Arc's way of browsing, open source, on Chromium.** Tabs in a sidebar, Spaces, pinned tabs
-and folders, and one command bar for everything. macOS (Apple silicon) and Windows. No
+and folders, and one command bar for everything. macOS (Apple silicon), Windows and Linux. No
 account, no telemetry, BSD-3-Clause.
 
 [![Latest release](https://img.shields.io/github/v/release/ysalitrynskyi/stedding-browser?label=download&color=2F4858)](https://github.com/ysalitrynskyi/stedding-browser/releases)
 [![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-E8B04B)](LICENSE)
-![Platforms: macOS and Windows](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-1C2B33)
+![Platforms: macOS, Windows and Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-1C2B33)
 ![Chromium 158](https://img.shields.io/badge/Chromium-158%20stable-2F4858)
 
 [stedding.dev](https://stedding.dev) · [Download](#download) · [Shortcuts](docs/SHORTCUTS.md) ·
@@ -26,6 +26,8 @@ account, no telemetry, BSD-3-Clause.
 Apple silicon, macOS 13 or later, signed with the project's Developer ID and notarized by Apple<br>
 **[Download for Windows](https://github.com/ysalitrynskyi/stedding-browser/releases/latest)** ·
 Windows 10 and 11, x64, installs for you alone<br>
+**[Download for Linux](https://github.com/ysalitrynskyi/stedding-browser/releases/latest)** ·
+x86_64, a `.deb` and an `.rpm`, updated by the system's package updates<br>
 Homebrew: `brew install --cask ysalitrynskyi/stedding/stedding` · [Install guide](docs/INSTALL.md)
 
 ## What Arc never had
@@ -140,12 +142,13 @@ Safari's own files: Safari's export file is the way in.
 
 From [stedding.dev](https://stedding.dev/#download) or the
 [Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases). The newest release
-is **0.7.4**, for macOS and Windows, on Chromium 158.0.8127.89.
+is **0.7.5**, for macOS, Windows and Linux, on Chromium 158.0.8127.89.
 
 | Platform | File | |
 |---|---|---|
 | macOS 13 or later, Apple silicon | `Stedding-<version>-arm64.dmg` | Signed with the project's Developer ID and notarized by Apple. Drag it to Applications and open it |
 | Windows 10 / 11, x64 | `Stedding-<version>-win-x64.exe` | Installs for you alone, with no administrator prompt. Not signed yet: SmartScreen → **More info** → **Run anyway**, once |
+| Linux, x86_64 | `stedding-stable_<package version>-1_amd64.deb`, `stedding-stable-<package version>-1.x86_64.rpm` | Debian and Ubuntu, Fedora and openSUSE. Installing it adds Stedding's signed repository, so the system's updates bring each new version |
 
 On a Mac, Homebrew installs it too:
 
@@ -156,7 +159,7 @@ brew install --cask ysalitrynskyi/stedding/stedding
 After that it updates itself (the Mac from 0.2.0 beta 16, Windows from 0.2.0 beta 19; an older
 Windows copy needs one install by hand). Checksums are in each release's notes;
 [docs/INSTALL.md](docs/INSTALL.md) covers verifying, updating and uninstalling. Intel Macs are
-not supported. Linux is not shipped.
+not supported. On Linux the system's package updates bring each new version.
 
 ## Keyboard shortcuts
 
@@ -215,7 +218,7 @@ behave as they do in Chrome.
 | Netflix, Disney+, Prime Video, Spotify | Need Widevine, which needs a licence from Google first (`S-270`) | Not yet |
 | Windows code signing | SmartScreen asks once (`S-56`) | Not yet |
 | Intel Macs | Apple silicon only | Not supported |
-| Linux | After Windows ([ROADMAP](docs/ROADMAP.md), M9) | Not yet |
+| Linux | x86_64, `.deb` and `.rpm`, from 0.7.5 | ✓ |
 
 </details>
 

@@ -174,7 +174,7 @@ Each choice can be changed later in Settings.
 
 ## Linux (x86_64)
 
-Linux packages arrive with the first release after 2026-12-01 that lists them: a `.deb` for
+From 0.7.5, each release has Linux packages: a `.deb` for
 Debian, Ubuntu and their derivatives, and an `.rpm` for Fedora, openSUSE and RHEL-likes, each
 with its checksum in `stedding-linux-SHA256SUMS`. They need a 64-bit Intel or AMD computer.
 

@@ -9,8 +9,11 @@
 #   tooling/linux/signing-key.sh public <file>     the public key, armored, for updates/linux/
 #   tooling/linux/signing-key.sh key-include <file>  Chromium's key.include for the packages
 #   tooling/linux/signing-key.sh backup <dir>      the secret key (still passphrase-protected),
-#                                                  the public key, the revocation certificate and
-#                                                  the passphrase, each a file in <dir>
+#                                                  the public key and the revocation certificate,
+#                                                  each a file in <dir>. Never the passphrase:
+#                                                  it goes elsewhere (the release Mac's Keychain,
+#                                                  through passphrase-file and a private folder
+#                                                  removed at once), so the folder alone is no key
 #   tooling/linux/signing-key.sh gpg <args>...     gpg with the key's home and passphrase
 #   tooling/linux/signing-key.sh passphrase-file <file>  the passphrase, for rpmsign
 #
@@ -115,9 +118,8 @@ print("PGP_KEY_CHECKSUM=\"=" + base64.b64encode(crc.to_bytes(3, "big")).decode()
       run_gpg --armor --export-secret-keys "$fpr" > "$out/stedding-linux-signing.secret.asc"
       gpg --homedir "$GNUPG" --batch --armor --export "$fpr" > "$out/stedding-linux-signing.public.asc"
       cp "$GNUPG/openpgp-revocs.d/$fpr.rev" "$out/stedding-linux-signing.revocation.asc"
-      passphrase > "$out/passphrase.txt"
       chmod 600 "$out"/*
-      echo "backed up $fpr to $out" ;;
+      echo "backed up $fpr to $out; keep its passphrase apart from it (passphrase-file)" ;;
     gpg) run_gpg "$@" ;;
     passphrase-file)
       # For a tool that runs gpg itself (rpmsign): the passphrase in a file only this user

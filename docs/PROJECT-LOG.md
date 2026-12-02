@@ -2,6 +2,40 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-01 -- Linux's gaps closed, a review, and its window's buttons on GNOME
+
+The owner: three equal versions, tested and reviewed, updates and sync working.
+
+- Closed in patch 0210 (`docs/features/linux.md` X6, X10–X14): the window's buttons at the
+  corner and on the sidebar's top line with the address in the sidebar or the row hidden, as
+  on Windows (sidebar Y48, Y54, toolbar T64); Move to Trash into the freedesktop.org Trash;
+  the DRM notice's "Open in Chrome" or "Open in Firefox"; links from other apps through the
+  desktop entry; the mouse's side buttons and the wheel over the sidebar; the clipboard hint
+  that keeps a private window's copies out of clipboard managers. X7 got its test.
+- A code review of the Linux work found ten things, all acted on: the apt repository's upload
+  order (an installed copy could find it half gone) and a check of its signatures before
+  upload; a Trash folder another user made, or a link, now refused; machine-wide policies read
+  from `/etc/stedding/policies`, not Chromium's; a change that reached Windows' code guarded
+  to Linux; the private copy's hint on the middle click's selection too; the window's buttons
+  following the desktop's button layout (GNOME's own has Close alone); the DRM notice's
+  look-up made once, Flatpak's browsers found; the key backup without its passphrase; an
+  unsigned `.rpm` refused. The null check in `NativeWidgetAura::Show` stays on every platform:
+  it only ends a call whose delegate is gone.
+- A visual review on the VM's GNOME found the window's glyphs in the frame's colour, not the
+  row's (white on a private window's light row): the colour check asked whether the buttons
+  overlapped the row's container, which ends short of them on Linux. Captures under three
+  button layouts (`tooling/linux/vm-buttons.sh`) then found buttons at the leading edge over
+  the page's corner, which Stedding's stand-ins now replace; the row hiding beside the rail
+  with them over it, which now keeps it as Windows' do (T22), with its contents past them;
+  and a layout changed while the browser ran leaving the row where it was. Two more defects,
+  and a question on where the address centres, are shared with the Mac and Windows, so Linux
+  was left as they are: S-582.
+- Checked on the last build: unit leg 1,736, all passing; the browser suite, 1,608 under
+  Xvfb, two failing only among the others (waiting on a window's focus) and a third in a
+  second pass of the serial tests, all three passing alone. On the VM: the package installed,
+  ten states and twelve button captures reviewed.
+- Not done: a Linux release; sync between two live computers; the site's Linux downloads.
+
 ## 2026-12-01 -- Three platforms: Linux's patch, packages, repositories and test VM
 
 The owner: every release is Windows, macOS and Linux from now on (`PLAN.md` decision 33,

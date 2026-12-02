@@ -48,7 +48,7 @@ main() {
   rm -f "$private/p"
   rpm -qpi "$rpm" 2>/dev/null | grep -qi "^Signature.*${fpr: -16}" ||
     rpm --checksig -v "$rpm" 2>/dev/null | grep -qi "${fpr: -8}" ||
-    warn "could not confirm the rpm's signature names ${fpr: -16}"
+    die "the rpm's signature does not name ${fpr: -16}: nothing is published unsigned"
   (cd "$dist" && sha256sum stedding-stable* > SHA256SUMS)
 
   log "apt: $apt"

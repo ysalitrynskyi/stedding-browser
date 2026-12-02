@@ -428,15 +428,25 @@ patch 0210.
    sets it); `chrome/VERSION` carries the product's version (BACKLOG S-72), as on Windows.
 5. **Tests.** `tooling/dev test unit --no-build`, `tooling/dev test browser --no-build`. Each
    binary runs under Chromium's `testing/xvfb.py` (Xvfb and openbox, through depot_tools'
-   `vpython3`), so no test window reaches a screen; `STEDDING_TEST_DISPLAY=native` uses
-   `$DISPLAY`. A browser leg needs more than the 900-second cap: `STEDDING_TEST_BUDGET_S`.
+   `vpython3`) on a 1600×1000 screen (`tooling/linux/xvfb-run.py`, `STEDDING_XVFB_WHD`), so
+   no test window reaches a screen; `STEDDING_TEST_DISPLAY=native` uses `$DISPLAY`. Five
+   browser tests read the screen's size, and 1600×1000 is the size that suits all five
+   (BACKLOG S-216). Linux takes Windows' serial list, focus being one window manager's to
+   give, plus its own (`tooling/dev`). A browser leg needs more than the 900-second cap:
+   `STEDDING_TEST_BUDGET_S=10800`; the whole suite took about 15 minutes, six at a time.
 6. **The VM** (Hyper-V on, which took one reboot of the PC on 2026-12-01). In WSL,
    `tooling/linux/vm-image.sh /mnt/c/HyperV/stedding-linux <public key files>` writes a 64 GB
    disk from Ubuntu's checked cloud image and a cloud-init seed; then, elevated on Windows,
    `tooling\win\linux-vm.ps1 -Dir C:\HyperV\stedding-linux`. The first boot installs GNOME
    (about ten minutes) and restarts into it, signed in, on X11 at 1920×1080. From the PC the VM
    is `stedding-linux.mshome.net`; from the Mac, `ssh -J <pc> <user>@stedding-linux.mshome.net`.
-   WSL cannot reach it (two NAT networks): files go through `C:` and the PC's `scp`. A capture
+   WSL cannot reach it (two NAT networks): files go through `C:` and the PC's `scp`.
+   `tooling/linux/vm-states.sh` captures the installed package in ten states (light, dark,
+   the command bar, the rail, the sidebar on the right, the address in the sidebar, the row
+   hidden, a private window, the welcome flow, a new tab) for the visual review beside the
+   Mac's and Windows' captures; `tooling/linux/vm-buttons.sh` captures the window's buttons
+   under three GTK button layouts (Ubuntu's, GNOME's Close alone, all at the left) in four
+   states each (linux X6). A capture
    is of one window by its X11 id: `xwininfo -root -tree`, the window whose `_NET_WM_PID` is the
    browser's, `import -window <id>`. Hyper-V's `GetVirtualSystemThumbnailImage` shows the
    console without a window or input when the VM does not answer.
@@ -453,7 +463,11 @@ patch 0210.
    stedding-stable`, launch, and upgrade from the previous release's package.
 8. **Publishing.** After `tooling/publish-release` made `v<VERSION>`, from the PC's Git Bash:
    `tooling/linux/publish.sh <WSL dist/linux>` (`--check` first), then commit `updates/rpm` and
-   `updates/linux` from the WSL clone to `main`.
+   `updates/linux` from the WSL clone to `main`. It checks the apt repository as apt will
+   (Release's hashes, both signatures by the key in `updates/linux/stedding.asc`) before
+   uploading anything, then uploads the new `.deb`, the index and the signed Release files in
+   that order and only then removes the old `.deb`, so an installed copy never finds the
+   repository half gone; a run stopped part way is run again.
 
 On WSLg the custom frame is off (Chromium does not know its window manager) and the window
 has no buttons; on GNOME they sit on the address row (linux X6). What Linux still lacks is

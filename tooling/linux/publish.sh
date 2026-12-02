@@ -16,6 +16,34 @@
 # shellcheck source=../lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/../lib.sh"
 
+# The apt repository as apt will judge it, before any of it is uploaded: Release lists the
+# Packages files as they are, InRelease is Release clearsigned, and both signatures are the
+# key in updates/linux/stedding.asc (the one the packages install). A repository that fails
+# here would fail every installed copy's update.
+check_apt_signed() {
+  local apt="$1" f want got
+  command -v gpg >/dev/null || die "gpg is not installed here: the repository's signatures cannot be checked"
+  for f in Packages Packages.gz; do
+    want="$(awk -v f="$f" '/^SHA256:/{s=1;next} /^[^ ]/{s=0} s && $3==f {print $1}' "$apt/Release")"
+    got="$(sha256sum "$apt/$f" | cut -d' ' -f1)"
+    [ -n "$want" ] && [ "$want" = "$got" ] || die "Release does not match $f: run tooling/linux/repo.sh again"
+  done
+  local home fpr
+  home="$(mktemp -d)"
+  # shellcheck disable=SC2064  # expand now
+  trap "rm -rf '$home'" EXIT
+  gpg --homedir "$home" --batch --quiet --import "$STEDDING_ROOT/updates/linux/stedding.asc" 2>/dev/null ||
+    die "updates/linux/stedding.asc is not a key"
+  fpr="$(gpg --homedir "$home" --batch --with-colons --list-keys | awk -F: '/^fpr:/{print $10; exit}')"
+  gpg --homedir "$home" --batch --status-fd 1 --verify "$apt/InRelease" 2>/dev/null |
+    grep -q "^\[GNUPG:\] VALIDSIG $fpr " || die "InRelease is not signed with $fpr"
+  gpg --homedir "$home" --batch --status-fd 1 --verify "$apt/Release.gpg" "$apt/Release" 2>/dev/null |
+    grep -q "^\[GNUPG:\] VALIDSIG $fpr " || die "Release.gpg is not a signature of Release by $fpr"
+  gpg --homedir "$home" --batch --quiet --decrypt "$apt/InRelease" 2>/dev/null | cmp -s - "$apt/Release" ||
+    die "InRelease does not hold this Release"
+  log "apt repository: Release matches Packages; InRelease and Release.gpg signed with $fpr"
+}
+
 main() {
   local dir="" check=0 arg repo="ysalitrynskyi/stedding-browser"
   for arg in "$@"; do
@@ -44,6 +72,7 @@ main() {
   done
   cmp -s "$deb" "$apt/$(basename "$deb")" || die "the apt repository holds another build of $(basename "$deb")"
   grep -q "^Filename: ./$(basename "$deb")$" "$apt/Packages" || die "Packages does not list $(basename "$deb")"
+  check_apt_signed "$apt"
 
   local flags
   flags="$(gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease \
@@ -69,16 +98,23 @@ main() {
       --notes "The apt repository that Stedding's .deb adds when it is installed (ADR 0039). Its files change with every release; install Stedding from the latest release instead of from here." ||
       die "could not create linux-apt"
   fi
+  # In the order that keeps the repository whole for an apt run at any moment: the new
+  # package beside the old one first (the old index still names the old package, which
+  # stays), then the index, the signed Release files last; the old package goes only once
+  # the new index is up. Between the index and InRelease (seconds) an update reports a
+  # mismatch and the next one succeeds; a failure part way leaves the old package there.
   local old
+  gh release upload linux-apt --repo "$repo" --clobber "$apt/$(basename "$deb")" ||
+    die "upload of $(basename "$deb") to linux-apt failed; the repository is as it was"
+  gh release upload linux-apt --repo "$repo" --clobber \
+    "$apt/Packages" "$apt/Packages.gz" "$apt/Release" "$apt/Release.gpg" "$apt/InRelease" ||
+    die "upload of the index to linux-apt failed part way; run tooling/linux/publish.sh again"
   for old in $(gh release view linux-apt --repo "$repo" --json assets --jq '.assets[].name'); do
     case "$old" in
       InRelease|Release|Release.gpg|Packages|Packages.gz|"$(basename "$deb")") ;;
       *) gh release delete-asset linux-apt "$old" --repo "$repo" --yes ;;
     esac
   done
-  gh release upload linux-apt --repo "$repo" --clobber \
-    "$apt/$(basename "$deb")" "$apt/Packages" "$apt/Packages.gz" "$apt/Release" \
-    "$apt/Release.gpg" "$apt/InRelease" || die "upload to linux-apt failed"
   log "published; now commit updates/rpm and updates/linux to main, then check an apt upgrade"
 }
 

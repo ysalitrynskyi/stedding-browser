@@ -2,6 +2,44 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-02 -- Translation's rows that need no pick, and a peek that hid the command bar
+
+For 0.7.5 (`PLAN.md` decision 34). Patch 0207 (S-577):
+
+- Tr11: Translate offers only the on-device translator's languages, the 39 of
+  `on_device_translation::kSupportedLanguageCodes`, also from a list Google's server would send a
+  build with a key. A Swahili page shows no icon, and the page menu's Translate says at once,
+  in the bubble, "Swahili cannot be translated on this computer", with nothing run in the page.
+- Tr13: offline, a page is still offered and translated: Chromium's offline check turned Translate
+  off. Tr14: a private window translates, and its Always and Never choices are not saved to the
+  profile (they are kept in its in-memory prefs, as in Chromium).
+- Tr15: the check found that Stedding detected no language at all. Chromium's TFLite model comes
+  from the optimization guide only with a Google API key
+  (`PredictionModelDownloadManager::ShouldFetchModels`), so it never arrived, and a page's language
+  was only what the page declared: a page without `lang` was never offered. Detection is CLD3 now,
+  built in, with nothing downloaded; the web's LanguageDetector reports unavailable instead of
+  waiting for that download (`PRIVACY.md`).
+- Tests: `OnDeviceTranslateTest.ALanguageNotOnTheComputerIsNotOffered`,
+  `.ADownloadedLanguageWorksOffline`, `.APrivateWindowSavesNoChoice`,
+  `.APagesLanguageIsDetectedOnTheComputer`, `TranslateLanguageListTest.SteddingOnlyOnDeviceLanguagesAreOffered`,
+  `TranslateManagerTest.SteddingOfflineStillTranslatesOnTheComputer`,
+  `TranslateUtilTest.SteddingDetectsWithTheBuiltInModel`; three times each on Windows' win-release,
+  with the translate, language, detection, peek, command-bar and little-window suites around them
+  (148 browser tests, the `Translate*` components and unit tests). Sixteen of Chromium's tests that
+  use languages the translator lacks (Zulu, Tagalog, Afrikaans, Ilocano) get Chromium's whole list
+  (`TranslateLanguageList::ScopedAllLanguagesForTesting`, or Chromium's own script).
+
+GitHub issue 153 (S-583), patches 0119 and 0204: with a peek over the page, Cmd-T and the New Tab
+row did nothing. The command bar opened under the peek's widget, unseen. It now closes the peek
+first, as a click beside the card does. `PeekOverPageTest.TheCommandBarClosesThePeekAndShows`
+failed on the old code twice of two and passed three times of three with the fix.
+
+Found on the way: S-584, a second translation after Show original that sometimes never ends in
+two older tests, on the series without these changes too (the first of six runs). Three of
+Chromium's context-menu unit tests fail on the series as it was, outside the project's filters
+(the page and subframe menu's order, Lens's video search icon). `tooling/pc-round` no longer sends
+macOS's `._` files to the PC.
+
 ## 2026-12-01 -- Three visual defects every platform shared (S-582)
 
 The Linux build's visual review found them; the code showed the Mac and Windows have them too.

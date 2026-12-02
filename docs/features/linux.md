@@ -1,8 +1,8 @@
 # Feature: Linux
 
 Status: **X1, X2, X5, X7 to X11, X13 and X14 built and tested; X6 partial (S-585); X3, X4 and X12 built and checked by hand (patch 0210), on a build in WSL and on a GNOME desktop in a VM,
-2026-12-01. Linux ships from the first release after ADR 0039; until then nothing is published
-for it.** Open on Linux: `BACKLOG.md` S-216.
+2026-12-01. Linux shipped first in 0.7.5 (2026-12-02), and every release since carries it.**
+Open on Linux: `BACKLOG.md` S-216, S-585; more ways to install it: S-586.
 
 Owner docs: `docs/decisions/0039-linux-ships.md`, `docs/decisions/0023-updates-on-windows-and-linux.md`,
 `docs/PLATFORMS.md`, `docs/HANDOFF.md` ("The Linux build").

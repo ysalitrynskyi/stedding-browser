@@ -86,9 +86,9 @@ isolated world like Translate's own:
 - The seam is proved in browser tests (patch 0207): Stedding's script under Chromium's
   `translate.js`, on https pages, through the icon's command, with Chromium's test
   TranslateKit. Still owed: the real engine through the script on real pages, on the real
-  build, on both platforms.
+  build, on all three platforms.
 - Check what Google says about using TranslateKit in a browser other than Chrome (ADR 0038,
   "Open").
 - Show the bubble with its download line (Tr9) and the Settings rows (Tr10) as rendered
-  options, light and dark, on both platforms, for the owner to pick. The icon was picked on
+  options, light and dark, on all three platforms, for the owner to pick. The icon was picked on
   2026-11-29 (option B, `PLAN.md` decision 30).

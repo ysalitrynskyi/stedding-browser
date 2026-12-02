@@ -28,8 +28,10 @@ summarises and does not restate them. The order of work is `BACKLOG.md`.
 
 "No spec row yet" marks a feature with no home but this document.
 
-Stedding ships on macOS and Windows (`decisions/0006-platform-order-macos-first.md`).
-Linux is not shipped. A behaviour that works on one platform only says so in its spec.
+Stedding ships on macOS, Windows and Linux, all three in every release
+(`decisions/0039-linux-ships.md`, amending `decisions/0006-platform-order-macos-first.md`).
+A behaviour that works on one platform only says so in its spec; Linux's own are in
+`features/linux.md`, and Linux takes Windows' keys.
 Shortcuts are Arc's macOS chords; on Windows ⌘ reads as Ctrl and ⌥⌘ as Ctrl+Alt
 (`features/windows.md` N7), except where a row names Chromium's own chord. Every chord, and
 every deliberate divergence from Chromium, is in `features/shortcuts.md` and `SHORTCUTS.md`.

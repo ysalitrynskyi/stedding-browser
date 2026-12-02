@@ -37,8 +37,10 @@ That covers a security defect as it covers any other defect.
 Stedding publishes pre-1.0 binaries on
 [Releases](https://github.com/ysalitrynskyi/stedding-browser/releases).
 The macOS file is an Apple silicon disk image, signed with the project's
-Developer ID and notarized by Apple. The Windows file is an x64 installer.
-Linux is not shipped.
+Developer ID and notarized by Apple. The Windows file is an x64 installer. The
+Linux files are x86_64 `.deb` and `.rpm` packages, and the apt and dnf
+repositories that serve them are signed with the project's Linux key
+([updates/linux/stedding.asc](updates/linux/stedding.asc)).
 
 In scope:
 
@@ -85,10 +87,9 @@ Only the newest release for a platform is supported. Support means a fix,
 when there is one, goes into a newer release. It is not a promise of help or
 of a fix.
 
-Not every release includes both platforms, so the newest macOS image and the
-newest Windows installer can come from different releases. An older release is
-superseded on the day a newer one for that platform is published, and it
-receives no fixes. There is no long-term support line, and there will not be
+Every release carries all three platforms, published together. An older
+release is superseded on the day a newer one is published, and it receives no
+fixes. There is no long-term support line, and there will not be
 one before 1.0.
 
 | Version | Supported |

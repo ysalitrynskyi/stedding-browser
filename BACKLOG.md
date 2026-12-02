@@ -17,42 +17,38 @@ infrastructure, then features. A request in chat comes before this list.
 
 ### The next release
 
-0.7.3 was released on 2026-11-29, still on Chromium 158.0.8127.89: the owner's picks of
-2026-11-28 from the open issues and discussions (`PLAN.md` decision 29). The mouse's side buttons
-and the wheel over the chips switch Spaces, a tab dropped on another tab makes a split, a drag
-brings out the hidden sidebar, Option-click opens a split and a held Esc closes a peek (each off
-by default), Right arrow edits a result's address in the command bar, a setting lets new
-extensions run in private windows, issues 147 and 140 and discussion 136 are fixed, and
-Translate's settings, which cannot work without a key, are gone (issue 133);
-what it carried is in `docs/PROJECT-LOG.md`. A release goes out only when everything in it has
-passed and nothing published with it is in doubt (`PLAN.md` decision 21).
+Where releases stand: 0.7.5, released on 2026-12-02 on Chromium 158.0.8127.89, is the first
+release on all three platforms -- macOS (Apple silicon), Windows (x64) and Linux (x86_64, a
+`.deb` and an `.rpm` from signed apt and dnf repositories). From now on a release goes out on the
+three together (`PLAN.md` decision 35), and only when everything in it has passed and nothing
+published with it is in doubt (decision 21). What each release carried is in
+`docs/PROJECT-LOG.md` and its notes on GitHub.
+
+Owed on 0.7.5 itself: the Mac's full release and DCHECK suites (they run after midnight, when the
+owner's Mac is free), and acceptance on the Mac, which needs the owner's yes to quit their own
+Stedding first. 0.7.4's Mac half was short of the same two lines.
+
+0.7.6, in this order (`PLAN.md` decisions 34 and 35):
+
+1. S-572 (GitHub issue 111, option A): a new window lists the same unpinned tabs as the others.
+   Arc's own two-window behaviour is checked on the Mac first, before Arc shuts down on
+   2026-12-22. About 12 to 18 days.
+2. S-95's Mp1: the player inside the window, off by default. Before building, the owner picks
+   the hover controls' look from rendered options, the closed sidebar's fallback, and whether
+   Mp4's drag inside the card goes. About 11 to 13 days.
+3. S-577's Tr10 (Settings' Translate rows, without "Google Translate") and Tr17 (a shortcut for
+   Translate page and Show original): the owner's pick from rendered options.
+4. S-586: more ways to install on Linux, the formats the owner picks; S-585 checked again on the
+   VM after a long run.
+5. Bug fixes as they come.
 
 The pin stays on Chromium 158 until the owner says to move (`PLAN.md` decision 26, 2026-11-21).
-M159 began its rollout on 2026-11-19; once it passes 1% of users, `tooling/check-pin` reports the
-pin behind and the `upstream` workflow opens its issue, both expected while the hold lasts.
+M159 began its rollout on 2026-11-19; `tooling/check-pin` reports the pin behind and the
+`upstream` workflow keeps its issue open, both expected while the hold lasts.
 
 The owner, 2026-11-13: more of what people leaving Arc expect, not only fixes. Each feature is
 built to the quality bar, and each visual choice is shown to the owner as rendered options first.
-
 Still to choose from the small rows: S-158's open items, S-125, S-337.
-
-0.7.4 was released on 2026-12-01 (`PLAN.md` decision 32), Windows in the morning and the Mac's
-image the same evening: S-573, S-578, the review fixes of 2026-11-30, S-577's translation on the
-computer with its first download (Tr9), issues 148 and 149. Its Mac half is short of the gate's
-first two lines, and no exception is recorded (`docs/PROJECT-LOG.md`, 2026-12-01): the full
-browser suite, the serial list, the DCHECK suites and acceptance did not run on the Mac.
-0.7.5 was released for Windows and Linux on 2026-12-02 (`PLAN.md` decision 34), Linux's first
-release: S-216's publish, S-582's fixes, translation's Tr11 and Tr13-Tr15 (S-577), issue 153
-(S-583). The Mac's image joined v0.7.5 the same morning, in the owner's 15 minutes away from the
-Mac: S-582's tests, the Sparkle n-1 from 0.7.4, signing and notarizing; the appcast and the
-Homebrew cask offer it. The Mac's full release and checks suites run after midnight (the owner:
-the Mac is free then); acceptance on the Mac waits for their yes to quit their own Stedding. From
-now on a release goes out on all three platforms together (`PLAN.md` decision 35). S-572 (issue 111, option A) and S-95's Mp1 (the player inside the
-window, off by default) move to 0.7.6 and after; Arc's own two-window behaviour, which S-572
-needs, is checked on the Mac before Arc shuts down on 2026-12-22.
-
-Main builds on all three platforms again since `1177512` (2026-12-02): patch 0210 (Linux) had
-declared a field only Linux uses, which the Mac and Windows builds refused; it is guarded now.
 
 | Id | Item | Feature / spec | Notes |
 |---|---|---|---|
@@ -73,10 +69,12 @@ Alongside, with no decision needed:
 
 Every release then waits until each line of the gate has passed:
 
-- the suites on the shipping and DCHECK builds on both platforms, and ASan on Windows;
-- acceptance on both platforms, and an update from the installed release on both;
-- every changed state captured from the release build on both platforms, light and dark, and
-  looked at against its spec;
+- the suites on the shipping and DCHECK builds on the Mac and Windows, ASan on Windows, and the
+  Linux suites under Xvfb;
+- acceptance on the Mac and Windows, and an update from the installed release on all three (the
+  Mac's Sparkle, Windows' own updater, Linux's apt repository on the GNOME VM);
+- every changed state captured from the release build on all three platforms, light and dark,
+  and looked at against its spec;
 - the what's-new entry looked at as an updater sees it on the live page, each capture included,
   down to what lies under the window's own buttons and edges; then the release notes, both feeds,
   Homebrew and the site, each checked live after publishing.
@@ -95,8 +93,9 @@ Waiting on the owner, holding no release back: the steps for S-490, the full-scr
 Developer ID certificate before 2027-02-01 (S-444), without which no Mac release can be signed;
 and S-458 on the PC's own 4K display at 150%.
 
-From 2026-12-01 every release is macOS, Windows and Linux (`PLAN.md` decision 33, ADR 0039,
-`docs/PLATFORMS.md`); what Linux still needs before its first release is S-216.
+Every release is macOS, Windows and Linux (`PLAN.md` decision 33, ADR 0039,
+`docs/PLATFORMS.md`), published on the three together (decision 35). Linux shipped first in
+0.7.5; what it still needs is S-216's "Left after", and more ways to install it is S-586.
 
 Not planned: Boosts (ADR 0012, discussion 105); Safe Browsing (S-75, discussion 107, issue 60),
 skipped on the owner's word; a Space's own essentials without a session of its own (S-445,

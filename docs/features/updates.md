@@ -1,6 +1,6 @@
 # Feature: Updates
 
-Status: **Up1–Up22 built** on macOS and Windows. **Up23 built. Up24 partial**: checked on Windows; the Mac's Sparkle path is built, its test not yet run (BACKLOG S-406). **Up25 built.** Linux is not shipped (BACKLOG S-216).
+Status: **Up1–Up22 built** on macOS and Windows. **Up23 built. Up24 partial**: checked on Windows; the Mac's Sparkle path is built, its test not yet run (BACKLOG S-406). **Up25 built.** These rows are the Mac's and Windows': on Linux the package system brings each new version from Stedding's signed apt and dnf repositories, and the browser downloads nothing and shows no update switch (linux X4, ADR 0023).
 
 On the Mac, Sparkle 2.10.1 checks the signed feed `updates/appcast.xml`, downloads a later version in the background, and installs it at quit (ADR 0022). On Windows the browser is the updater: it reads `updates/appcast-windows.xml`, signed with the Windows update key (ADR 0023, ADR 0026). Both feeds are served from GitHub. The site is not on the update path (ADR 0014). With "Update Stedding automatically" on (the default), each platform checks ten seconds after a launch when the last check is more than an hour old, and every six hours while it runs. No Sparkle window opens. The sidebar, the command bar, the About page and the app menu show what the updater is doing. After the install, and after each update, the browser opens one thank-you page on stedding.dev.
 

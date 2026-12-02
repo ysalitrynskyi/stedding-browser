@@ -29,8 +29,8 @@ A minimal patch series on Chromium stable, the Brave/Helium model, not a hard fo
 stays as high in the stack as it can, so tracking upstream stays cheap. Full Chrome
 extension compatibility is a hard requirement.
 
-macOS (Apple silicon) and Windows ship. Linux is next and is not shipped
-([ADR 0006](decisions/0006-platform-order-macos-first.md)). Every milestone ends in
+macOS (Apple silicon), Windows and Linux ship, all three in every release
+([ADR 0039](decisions/0039-linux-ships.md)). Every milestone ends in
 something installable. A feature ships with its shortcuts, settings, edge cases and polish,
 or it does not ship. The product, the engineering and the quality bar are
 [PRODUCT.md](PRODUCT.md), [ARCHITECTURE.md](ARCHITECTURE.md) and
@@ -374,9 +374,9 @@ embedded without copyleft. No other project in the table offers all three.
 
 - **It is before 1.0.** Releases are on
   [GitHub](https://github.com/ysalitrynskyi/stedding-browser/releases), for macOS on Apple
-  silicon (no Intel build) and Windows x64. The Mac image is signed and notarized. The
-  Windows installer is not code-signed, so SmartScreen asks once (S-56). Linux is not
-  shipped. Netflix, Disney+, Prime Video and Spotify's web player do not play: Widevine is
+  silicon (no Intel build), Windows x64 and Linux x86_64 (`.deb` and `.rpm`). The Mac image
+  is signed and notarized. The Windows installer is not code-signed, so SmartScreen asks once
+  (S-56). Netflix, Disney+, Prime Video and Spotify's web player do not play: Widevine is
   not built (S-270).
 - **The fork has to keep up.** Security updates mean rebasing onto Chromium stable, on a
   treadmill that has broken larger teams. The project started on 2026-08-30. Trusting it

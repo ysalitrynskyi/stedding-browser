@@ -68,8 +68,11 @@ automatically** turns it off. A Windows copy older than 0.2.0 beta 19 needs one 
 release installed by hand.
 
 **Intel Mac? Linux?**
-No. The downloads are macOS on Apple silicon and Windows x64. Intel Macs are not
-supported yet. Linux is not available ([ROADMAP.md](ROADMAP.md)).
+Linux, yes: from 0.7.5 every release has a `.deb` (Debian, Ubuntu and their relatives) and an
+`.rpm` (Fedora, openSUSE) for 64-bit Intel and AMD computers, and the system's updates bring
+new versions ([INSTALL.md](INSTALL.md#linux-x86_64)). Other formats, a tarball, an AppImage or
+a Flatpak, and ARM64 Linux are not built yet. Intel Macs, no: the Mac download is for Apple
+silicon.
 
 **Can it be my default browser?**
 Yes. The welcome flow asks, and so does Settings → Default browser.

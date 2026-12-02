@@ -153,7 +153,7 @@ commands.
 | File | What's in it |
 |---|---|
 | `docs/README.md` | The index of everything under `docs/`, grouped by who it is for |
-| `docs/INSTALL.md`, `docs/SHORTCUTS.md`, `docs/FAQ.md` | Installing and verifying, every shortcut on both platforms, questions and answers. Plain language; keep them true when behaviour changes |
+| `docs/INSTALL.md`, `docs/SHORTCUTS.md`, `docs/FAQ.md` | Installing and verifying, every shortcut on every platform, questions and answers. Plain language; keep them true when behaviour changes |
 | `docs/AGENT-LOOP.md` | The working procedure: ask once, order of evidence, long jobs, one pass finds everything, then research, spec, test, implement, patch |
 | `docs/PLATFORMS.md` | The three platforms: which machine builds and tests what, when, in parallel, with few rebuilds |
 | `docs/features/` | One spec per feature: numbered behaviours, each with its test. `acceptance.md` holds the scripts run on a real build before a release, and the record of each run |

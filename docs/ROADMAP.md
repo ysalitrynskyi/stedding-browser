@@ -23,7 +23,7 @@ every release.
 | M4 — Command bar | Done (`docs/features/commandbar.md`). ⌘L opens the bar with the page's address in it; a click on the address edits in place (K12). | The leftovers in S-158 |
 | M5 — Split view | Done: Chromium's split view, the sidebar's verbs on both panes, a split made by dragging a tab onto the page (J10–J15), ⌘W and the number keys on a split, and a Space pin in a split (J2, J3, J5). | — |
 | M6 — Settings, import, polish | Done except the open rows. | A 400-tab import inside the budgets (S-103, I5). The rows still short of one test or one look, including a screen reader on the rail's New Tab and Archived rows (S-129, sidebar Y15). |
-| M7 — Signed, notarized, auto-updating; site live | The Mac image is signed and notarized from 0.2.0 beta 10 and updates itself from 0.2.0 beta 16 (ADR 0022). Windows updates itself from 0.2.0 beta 19 (ADR 0023, ADR 0026). The site is https://stedding.dev. | The rollback path tried for real. Updates on Linux are M9 (S-216). |
+| M7 — Signed, notarized, auto-updating; site live | The Mac image is signed and notarized from 0.2.0 beta 10 and updates itself from 0.2.0 beta 16 (ADR 0022). Windows updates itself from 0.2.0 beta 19 (ADR 0023, ADR 0026). The site is https://stedding.dev. | The rollback path tried for real. Linux updates through its package system from 0.7.5 (M9). |
 
 ## M8 — Windows port
 
@@ -52,17 +52,22 @@ Acceptance criteria:
 
 **Goal:** feature parity on Linux x64, with packaging that can be kept up.
 
-In progress. Linux ships in every release from 2026-12-01 (ADR 0039): a `.deb` and an `.rpm`,
-built in WSL2 on the PC and checked on a GNOME VM there, updated by the package system from
-signed apt and dnf repositories on GitHub (ADR 0023). What is left is S-216; the plan is
-[PLATFORMS.md](PLATFORMS.md).
+Shipped from 0.7.5 (2026-12-02), in every release since (ADR 0039): a `.deb` and an `.rpm` for
+x86_64, built in WSL2 on the PC and checked on a GNOME VM there, updated by the package system
+from signed apt and dnf repositories on GitHub (ADR 0023). What is left is S-216's "Left after"
+(the suites on a real desktop, GNOME's Wayland session, ARM64), S-585 and S-586 (a tarball, an
+AppImage, a Flatpak, Arch's AUR); the plan is [PLATFORMS.md](PLATFORMS.md).
 
 Acceptance criteria:
 
 - At least one package format installs and runs on a clean install of a named mainstream
-  distribution, following the published instructions only.
-- Everything shipped works on Linux and passes its acceptance criteria.
-- The update story for each format that ships is documented and tested.
+  distribution, following the published instructions only. Met: the `.deb` on Ubuntu 24.04
+  under GNOME, from the signed apt repository, on the VM.
+- Everything shipped works on Linux and passes its acceptance criteria. Partial: the suites
+  pass under Xvfb; the acceptance scripts have not run on a Linux desktop.
+- The update story for each format that ships is documented and tested. The `.deb`: documented
+  (`INSTALL.md`) and tested, 0.7.4 to 0.7.5 through GitHub's `linux-apt` on the VM. The `.rpm`:
+  documented; an update on a Fedora or openSUSE install is TBD.
 
 ## M10 — Beyond parity
 
@@ -93,7 +98,7 @@ open:
 
 Acceptance criteria:
 
-- Each item meets its spec's rows on macOS and Windows, with tests that failed before the
+- Each item meets its spec's rows on macOS, Windows and Linux, with tests that failed before the
   change, and the UX completeness definition in "The quality bar" below.
 - With blocking on, a fresh profile's idle-network list in `docs/PRIVACY.md` gains only
   the filter-list fetches its ADR names. A site it breaks is fixed by that site's switch,

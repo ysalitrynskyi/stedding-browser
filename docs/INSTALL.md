@@ -118,7 +118,7 @@ version. If you quit instead, the Mac installs the new version as it quits. On
 Windows the next start is the new version. Before it runs that installer,
 Windows checks it against the signed update feed.
 
-On the Mac, **Stedding › Check for Updates…** looks at once. On both platforms,
+On the Mac, **Stedding › Check for Updates…** looks at once. On the Mac and Windows,
 **Check for Updates** in the command bar does the same. **Update Stedding
 automatically**, in Settings › Stedding › Updates, turns the scheduled checks
 off. Stedding then makes no update request until you ask. On the Mac, a version

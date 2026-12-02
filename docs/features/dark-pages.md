@@ -1,6 +1,6 @@
 # Feature: Dark pages
 
-Status: **Dk1–Dk6, Dk8–Dk22 and Dk24 built** (patch 0072; on macOS and Windows, BACKLOG S-100). **Dk7 partial**: the content area and the commit-time preference are tested; the frame-by-frame check `dk_no_flash_light` has no recorded run. **Dk23 partial**: the cost on a heavy page is TBD. The app menu has no row (the owner's call). The named live checks in `docs/features/acceptance.md` have no recorded run.
+Status: **Dk1–Dk6, Dk8–Dk22 and Dk24 built** (patch 0072; on macOS, Windows and Linux, BACKLOG S-100). **Dk7 partial**: the content area and the commit-time preference are tested; the frame-by-frame check `dk_no_flash_light` has no recorded run. **Dk23 partial**: the cost on a heavy page is TBD. The app menu has no row (the owner's call). The named live checks in `docs/features/acceptance.md` have no recorded run.
 Owner docs: `docs/PRODUCT.md` ("Dark mode for web pages"), `docs/PRIVACY.md`. Patch: `0072`.
 
 One switch turns every website dark, in every window and Space of the profile, until it is turned off. It is Chromium's own automatic dark mode for web contents (`prefs::kWebKitForceDarkModeEnabled`), not an injected stylesheet or a CSS filter. Blink draws bright backgrounds dark and dark text light at paint time. Pictures, video, canvas and the PDF page keep their pixels. A site with its own dark theme uses it. The switch is on or off (the owner): there is no "follow the window" mode.

@@ -6,8 +6,8 @@ Everything under `docs/`, grouped by who it is for.
 
 | Document | Contents |
 |---|---|
-| [INSTALL.md](INSTALL.md) | Installing on macOS (Apple silicon) and Windows: the checksum, updating, uninstalling, and where your data lives. Linux is not shipped yet |
-| [SHORTCUTS.md](SHORTCUTS.md) | Every shortcut Stedding adds or changes, on macOS and Windows, and where it differs from Chromium |
+| [INSTALL.md](INSTALL.md) | Installing on macOS (Apple silicon), Windows (x64) and Linux (x86_64, `.deb` and `.rpm`): the checksum, updating, uninstalling, and where your data lives |
+| [SHORTCUTS.md](SHORTCUTS.md) | Every shortcut Stedding adds or changes, on macOS, Windows and Linux, and where it differs from Chromium |
 | [FAQ.md](FAQ.md) | Questions and answers: the project, installing and updating, using it (including what Stedding has that Arc did not, and the reverse), privacy, and contributing |
 | [PRIVACY.md](PRIVACY.md) | The privacy principles, and every network connection the browser makes |
 | [release-notes/v0.7.5.md](release-notes/v0.7.5.md) | What the current release changed, with checksums. Earlier releases are on the [Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases) |

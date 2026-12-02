@@ -1,6 +1,6 @@
 # Feature: Recent-tabs switcher
 
-Status: **X1–X5 built** on macOS and Windows. Linux is not shipped. KDE's Ctrl+Esc is not checked (X3).
+Status: **X1–X5 built** on macOS, Windows and Linux (Linux takes Windows' keys, linux X1). KDE's Ctrl+Esc is not checked (X3).
 
 Owner docs: `docs/PRODUCT.md` §1. Patch: `0023`, with the Windows way out in `0072`.
 

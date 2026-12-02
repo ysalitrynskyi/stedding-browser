@@ -413,8 +413,11 @@ patch 0210.
 2. **Keep it up.** SSH ends a session's processes when it closes, so a one-off task in the
    signed-in session holds the distro: `tooling\win\run-in-session.ps1 -Script <keepalive.sh>`,
    the script `exec "/c/Program Files/WSL/wsl.exe" -d Ubuntu-24.04 -- sleep infinity` (16 h
-   limit; start it again after `wsl --shutdown` or a reboot). Long jobs inside start with
-   `setsid nohup`. Over SSH the shell is PowerShell: send a script as base64, `wsl -d
+   limit; start it again after `wsl --shutdown` or a reboot). A long job inside is a one-off task
+   of its own in that session: a Git-bash script running `MSYS_NO_PATHCONV=1 "/c/Program
+   Files/WSL/wsl.exe" -d Ubuntu-24.04 -u <user> -- bash -l <job script>` (without
+   `MSYS_NO_PATHCONV`, Git's bash turns the Linux path into a Windows one). A `setsid nohup` job
+   started over SSH died with the SSH command on 2026-12-02, before its first line. Over SSH the shell is PowerShell: send a script as base64, `wsl -d
    Ubuntu-24.04 -- bash -c 'echo <base64> | base64 -d | bash -l'`.
 3. **The checkout.** In the distro: `git clone` this repository, `tooling/bootstrap-depot-tools`,
    `tooling/sync-chromium` (about ten minutes and 29 GB), `sudo src/build/install-build-deps.sh

@@ -10,6 +10,10 @@ For 0.7.5 (`PLAN.md` decision 34). Patch 0207 (S-577):
   `on_device_translation::kSupportedLanguageCodes`, also from a list Google's server would send a
   build with a key. A Swahili page shows no icon, and the page menu's Translate says at once,
   in the bubble, "Swahili cannot be translated on this computer", with nothing run in the page.
+  On the installed `.deb` under GNOME that sentence ran under the bubble's close button and the
+  focus ring drawn round it; the error title now wraps and keeps a label's distance from it
+  (`OnDeviceTranslateTest.ALanguageNotOnTheComputerIsNotOffered` checks the gap: red on the old
+  layout under Xvfb, green three times; the bubble captured on the VM).
 - Tr13: offline, a page is still offered and translated: Chromium's offline check turned Translate
   off. Tr14: a private window translates, and its Always and Never choices are not saved to the
   profile (they are kept in its in-memory prefs, as in Chromium).

@@ -464,9 +464,11 @@ patch 0210.
    accept4 failed"): run it in the foreground of a WSL session. Check a package on the VM before publishing:
    copy `dist/linux/apt` there, add it as a `file:` source with the key, `apt install
    stedding-stable`, launch, and upgrade from the previous release's package.
-8. **Publishing.** After `tooling/publish-release` made `v<VERSION>`, from the PC's Git Bash:
-   `tooling/linux/publish.sh <WSL dist/linux>` (`--check` first), then commit `updates/rpm` and
-   `updates/linux` from the WSL clone to `main`. It checks the apt repository as apt will
+8. **Publishing.** After `tooling/publish-release` made `v<VERSION>`, on the Mac, with the WSL
+   clone's `dist/linux` copied over (through `C:` and `scp`): `tooling/linux/publish.sh <dir>`
+   (`--check` first), then commit `updates/rpm` and `updates/linux` from the WSL clone to `main`.
+   The PC's Git Bash cannot: its gpg fails the InRelease check, and the WSL path is no directory
+   there (2026-12-02). It checks the apt repository as apt will
    (Release's hashes, both signatures by the key in `updates/linux/stedding.asc`) before
    uploading anything, then uploads the new `.deb`, the index and the signed Release files in
    that order and only then removes the old `.deb`, so an installed copy never finds the
@@ -548,6 +550,7 @@ A newer Windows build installs over an older one as an ordinary upgrade, includi
 | The feeds (`updates/appcast.xml`, `updates/appcast-windows.xml`) | `tooling/publish-appcast --push` and `tooling\win\publish-appcast.ps1 -Push`, each on the operator's yes | |
 | stedding.dev | its Rebuild workflow reads GitHub's latest release, and older main releases for a platform that one lacks (ADR 0031: side releases are never read); `publish-release` starts it, and it runs every six hours | `gh workflow run rebuild.yml -R ysalitrynskyi/stedding.dev` |
 | stedding.dev's page after an update (`/thanks/updated/`) | what the release brought, each change with a capture and where its setting is: an entry in that repository's `src/data/whats-new.mjs` and its captures in `assets/whats-new/<tag>/`, pushed before the release; `publish-release` refuses a tag without one (the owner, 2026-11-02: people who update never read the notes) | the captures, from the release's own build, light, window only (that repository's `README.md`, "What's new after an update") |
+| The Linux repositories (the rolling `linux-apt` release; `updates/rpm` on `main`) | `tooling/linux/publish.sh` on the Mac, then a commit of `updates/rpm` and `updates/linux` ("The Linux build", step 8) | an apt upgrade on the VM from the previous release's package, through GitHub |
 | The Homebrew cask (`ysalitrynskyi/homebrew-stedding`, `Casks/stedding.rb`) | its Bump workflow reads the release marked latest and the DMG's `.sha256`; `publish-release` starts it once the Mac image is in, and it runs every six hours. A release with no Mac image yet changes nothing | `gh workflow run bump.yml -R ysalitrynskyi/homebrew-stedding` |
 
 Then nothing of the release's builds, tests and checks is left running or on disk: `tooling/leftovers --clean` on the Mac and `tooling\win\leftovers.ps1 -Clean` on the PC both end with "nothing left over" (trap 147).

@@ -2,6 +2,34 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-02 -- 0.7.5 released for Windows and Linux, Linux's first
+
+`v0.7.5` (`PLAN.md` decision 34), from the series of main `f039c6a` (stedding-work `d0847ed5d9`):
+Linux's first release, translation's Tr11 and Tr13-Tr15, issue 153, S-582's three fixes. The
+Mac's image follows once its checks have run on the Mac (the owner is away from it first).
+
+- Windows: the release gate (`tooling/win/release-gate.sh 0.7.5 0.7.4`) on the series before the
+  translate bubble's last fix: win-release unit 1,766 and browser 1,650 (`SiteControlsInstallTest`
+  failing only among the others, now run alone), the installer's cycle, the update from the
+  installed 0.7.4 with both windows' pins, acceptance 39 of 39 with real input; win-checks the
+  same, no DCHECK and no dangling pointer; win-asan unit 1,766, browser four failing only among
+  the others, no ASan report. Then on the final series: the translate suites and the bubble's tests,
+  the installer packaged again (`124c101f...`, its version resource checked) and the update from
+  0.7.4 and the cycle again. Published with `tooling/publish-release` from the PC; the installer
+  downloaded from the release is the one tested; the feed offers it (`af52ab7`).
+- Linux: built in WSL (unit 1,736; browser 1,622, `FolderTabsTest.TheMinusShowsOnlyOverItsHeader`
+  flaky under Xvfb's pointer), packaged, the repositories signed (`repo.sh`). On the GNOME VM:
+  the upgrade from 158.7.4.999 through the signed repository, ten states and twelve button
+  captures reviewed, the translate bubble on a real Swahili page. Published with
+  `tooling/linux/publish.sh` from the Mac (the PC's gpg failed its InRelease check); the dnf
+  repository on main (`c038cba`). Then, as a user gets it: the VM's 0.7.4 upgraded through
+  GitHub's `linux-apt` to 158.7.5.999.
+- Found on the VM and fixed before the release: the translate bubble's error title ran under its
+  close button (patch 0207). Found and recorded: S-585, the window's buttons with the address in
+  the sidebar never show on GNOME (the 0.7.4-series package too), a known limit in the notes.
+- stedding.dev: the Linux downloads (shown once a release carries the packages), the page after
+  an update with two GNOME captures, and its text naming Linux.
+
 ## 2026-12-02 -- Translation's rows that need no pick, and a peek that hid the command bar
 
 For 0.7.5 (`PLAN.md` decision 34). Patch 0207 (S-577):

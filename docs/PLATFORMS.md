@@ -70,9 +70,9 @@ The three builds run at once: the Mac's on the Mac, Windows' and Linux's on the 
 ## Publishing
 
 `tooling/publish-release` publishes the release; whichever platform is first creates it and
-the others add their files. The Mac adds the DMG; Windows the installer; Linux, from the PC's
-Git Bash (where `gh` is signed in, `tooling/linux/publish.sh`), the `.deb` and `.rpm` with their checksums, after
-`tooling/linux/repo.sh` signed them in WSL. Then the feeds: the Mac's appcast, Windows' appcast,
+the others add their files. The Mac adds the DMG; Windows the installer; Linux, from the Mac
+(`tooling/linux/publish.sh`, with WSL's `dist/linux` copied over), the `.deb` and `.rpm` with their
+checksums, after `tooling/linux/repo.sh` signed them in WSL. Then the feeds: the Mac's appcast, Windows' appcast,
 and for Linux the `linux-apt` release's assets and `updates/rpm` on `main`. `docs/HANDOFF.md`
 ("After a release") lists every place a release must reach.
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Publishes Linux's part of a release (ADR 0039): the .deb and .rpm into the v<VERSION> release
 # that tooling/publish-release made, and the apt repository's files as the assets of the
-# rolling "linux-apt" release that installed packages read. Run where gh is signed in (the
-# PC's Git Bash, or the Mac), after tooling/linux/package.sh and tooling/linux/repo.sh made
-# and signed the files in WSL.
+# rolling "linux-apt" release that installed packages read. Run on the Mac, where gh is signed
+# in, with dist/linux copied over, after tooling/linux/package.sh and tooling/linux/repo.sh made
+# and signed the files in WSL. Not from the PC's Git Bash: its gpg fails the InRelease check
+# below, and the WSL path is not a directory there (2026-12-02).
 #
 #   tooling/linux/publish.sh <dir> --check    what it would publish; touches nothing
 #   tooling/linux/publish.sh <dir>            publish

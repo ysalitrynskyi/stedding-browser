@@ -2,6 +2,38 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-01 -- Three visual defects every platform shared (S-582)
+
+The Linux build's visual review found them; the code showed the Mac and Windows have them too.
+
+- Sidebar Y44, patch 0104: in the rail the archive line stood upright but kept the Archived
+  row's flex, so it took the height offered (trap 43): with one tab the Archived icon stood
+  319 DIP above History, and with a long list the row shrank to nothing. In the rail the row
+  now has no flex, and the icon sits right above History's.
+- Toolbar T18, patch 0037: an empty field that is not being edited measured its box by its
+  text alone, 5 DIP, so the placeholder showed a sliver of its first letter (the welcome
+  flow). It is measured by the placeholder now, 182 DIP on Windows.
+- Toolbar T48, patch 0120, the owner's choice: a centred field gathered the address on its own
+  middle less its page actions, 37 to 50 DIP left of the page's middle, and 105 in a row too
+  tight for the cap. It gathers on the page's middle now, as full width does, as far as the
+  field allows; `LocationBarView` lays the cluster out again when the toolbar moves a field
+  without resizing it. In a 1200 DIP window Windows' caption buttons leave the field too
+  narrow, and the address stops at the page actions, 32 DIP short.
+- Tests, in patches 0104 and 0160: `SidebarRailTest.TheArchivedIconSitsRightAboveHistory`,
+  `AddressBandTest.AnEmptyFieldShowsItsWholePlaceholder`,
+  `AddressBandTest.TheAddressIsOnThePagesMiddleAtEveryWidth`. All three failed on the old code
+  on Windows, with the figures above, and passed three times of three on Windows and on Linux.
+  The suites around them passed: 55 tests on Windows, 149 on Linux under Xvfb. The real
+  windows, captured with no input: Windows' win-release (the rail with 1 and 31 tabs, the
+  welcome flow, Wide at 1400 and 1340 DIP) and the `.deb` installed on the GNOME VM (the
+  rail with 3 and 30 tabs, the welcome flow); the address's cluster within 3 DIP of the
+  page's middle in each.
+- The Mac built the series (release, `chrome` and `stedding_browser_tests`). Its browser
+  tests and a look at its rail wait for the owner to be away from the Mac.
+- Patch 0210 failed Windows' and the Mac's builds: `leading_buttons_reach_`, read only on
+  Linux, was declared for every platform (`-Wunused-private-field`). It is guarded now, and
+  `docs/PLATFORMS.md` says to build Windows' touched files before pushing a Linux patch.
+
 ## 2026-12-01 -- Linux's gaps closed, a review, and its window's buttons on GNOME
 
 The owner: three equal versions, tested and reviewed, updates and sync working.

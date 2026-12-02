@@ -35,8 +35,11 @@ What keeps rebuilds few:
 - **Fold with plumbing.** `fold-fix` and `fold-all` rewrite commits without checking files
   out, so the tree's times stay.
 - **Widen, don't move.** A Linux fix adds `|| BUILDFLAG(IS_LINUX)` to a guard or adds Linux-only
-  code; the Mac's and Windows' preprocessed code is unchanged, so their builds stay correct
-  without a rebuild to prove it, and only the touched files recompile there.
+  code, so only the touched files recompile on the Mac and Windows. Guard what that code alone
+  uses too, a member or a helper: a private field read only under `IS_LINUX` but declared for
+  every platform failed Windows' and the Mac's `-Werror` builds (`-Wunused-private-field`,
+  2026-12-01). Build Windows' touched files before pushing a Linux patch; a Linux build cannot
+  show it.
 - **Build only what is asked.** `chrome`, `unit_tests` and `stedding_browser_tests`. An
   incremental Linux build of a few files took 30 to 60 seconds on 2026-12-01.
 - **Keep the output directories.** A full Linux build took 2 h 28 min; an incremental one is

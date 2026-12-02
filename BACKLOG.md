@@ -41,9 +41,12 @@ image the same evening: S-573, S-578, the review fixes of 2026-11-30, S-577's tr
 computer with its first download (Tr9), issues 148 and 149. Its Mac half is short of the gate's
 first two lines, and no exception is recorded (`docs/PROJECT-LOG.md`, 2026-12-01): the full
 browser suite, the serial list, the DCHECK suites and acceptance did not run on the Mac.
-0.7.5 is the first release on all three platforms (`PLAN.md` decision 33, ADR 0039; S-216) and
-carries S-572 (issue 111, option A) and S-95's Mp1 (the player inside the window, off by default),
-moved there from 0.7.4 on 2026-11-30.
+0.7.5 ships within days (`PLAN.md` decision 34): the first release on all three platforms
+(decision 33, ADR 0039; S-216, whose row lists what Linux's first publish still needs), S-582's
+fixes, translation's rows that need no pick (S-577: Tr11, Tr13-Tr15) and bug fixes (S-450's issue
+144 first). S-572 (issue 111, option A) and S-95's Mp1 (the player inside the window, off by
+default) move to 0.7.6 and after; Arc's own two-window behaviour, which S-572 needs, is checked
+on the Mac before Arc shuts down on 2026-12-22.
 
 Main builds on all three platforms again since `1177512` (2026-12-02): patch 0210 (Linux) had
 declared a field only Linux uses, which the Mac and Windows builds refused; it is guarded now.

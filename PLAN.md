@@ -173,6 +173,11 @@ still open is a BACKLOG row that names its id.
     (`docs/PLATFORMS.md`, ADR 0039). Linux's updates come from a signed apt and dnf
     repository on GitHub; its key is backed up on the Mac ("make sure to backup it here
     properly"). The PC may run a Hyper-V VM for Linux's real screen, and reboot for it.
+34. The owner, 2026-12-02, asked to choose the next releases: "Linux first, soon". 0.7.5 ships
+    within days, the first release on all three platforms, with S-582's fixes, translation's
+    remaining rows that need no pick (Tr11, Tr13-Tr15) and bug fixes. S-572 (issue 111) and S-95's
+    Mp1 move to 0.7.6 and after; the check of Arc's own two-window behaviour that S-572 needs still
+    happens before Arc shuts down on 2026-12-22.
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

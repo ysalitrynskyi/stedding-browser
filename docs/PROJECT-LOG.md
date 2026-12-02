@@ -2,6 +2,27 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-02 -- 0.7.5's Mac image
+
+In the owner's 15 minutes away from the Mac (06:30-06:45), from the series of the release:
+S-582's three tests three times each, the Sparkle update from the installed 0.7.4, signing and
+notarizing in a worktree; then the image added to `v0.7.5`, the appcast and the Homebrew cask.
+
+- Checked: `SidebarRailTest.TheArchivedIconSitsRightAboveHistory` and
+  `AddressBandTest.AnEmptyFieldShowsItsWholePlaceholder` 3 of 3;
+  `AddressBandTest.TheAddressIsOnThePagesMiddleAtEveryWidth` failed 3 of 3 on its premise (the
+  field kept its 800 DIP cap in a 1340 DIP window, which only Windows' caption buttons narrow);
+  the test now narrows the window until the field is under its cap (patch 0160) and passed 3 of
+  3, `AddressBandTest.*` and `SidebarRailTest.*` with it (34). The n-1: both legs (the released
+  0.7.4, and this build lowered) offered, downloaded, verified and relaunched into 100705.999 with
+  their windows. Signing: `verify-build`'s checks passed, `syspolicy_check` ready for
+  distribution. The image downloaded from the release matched its checksum `2442809d...`, and
+  Gatekeeper accepted the app in it as notarized, the ticket stapled. The feed on GitHub equals
+  the repository's and its signature verifies; the cask names 0.7.5 and the checksum; the site
+  links the image.
+- Not checked: the Mac's full release and DCHECK suites (after midnight) and acceptance on the
+  Mac (the owner's own Stedding has to be quit first).
+
 ## 2026-12-02 -- 0.7.5 released for Windows and Linux, Linux's first
 
 `v0.7.5` (`PLAN.md` decision 34), from the series of main `f039c6a` (stedding-work `d0847ed5d9`):

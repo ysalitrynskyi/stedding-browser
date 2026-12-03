@@ -67,7 +67,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 # (2026-11-06). win-checks has no clean measurement: it ran out of commit at 22 jobs where
 # release did not, so it sits between the two. Each build's line in memory.log (start and
 # lowest free memory over its jobs) is what these numbers are corrected from.
-$GbPerJob = @{ "win-release" = 2.0; "win-checks" = 3.0; "win-asan" = 4.5 }
+$GbPerJob = @{ "win-release" = 2.0; "win-arm64-release" = 2.0; "win-checks" = 3.0; "win-asan" = 4.5 }
 $KeepFreeGb = 4
 
 function Get-FreeGb { (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB }

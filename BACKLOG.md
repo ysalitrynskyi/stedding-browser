@@ -46,7 +46,7 @@ series (`docs/PROJECT-LOG.md`, 2026-12-03).
    on an Essential sends it back to its pinned page; S-286's separators between a folder's rows
    (issue 149).
 4. S-586: a signed tarball for Linux (tooling and docs done 2026-12-03; ships with 0.7.6); the
-   AppImage next; the AUR package once the AUR's registration reopens (closed on 2026-12-03). S-585 checked again on the VM after a long run.
+   AppImage next; the AUR package once the AUR's registration reopens (closed on 2026-12-03). S-585 checked again on the VM after 9 h: not reproduced.
 5. Bug fixes as they come: S-590, a grey band over the Mac's full-screen title bar; S-591, the
    row beside the camera under an ordinary title bar.
 

@@ -177,6 +177,14 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "gn gen failed" }
   if ($GenOnly) { return }
 
+  # The installer's file list takes every *.*.*.*.manifest in the out directory
+  # (chrome/installer/mini_installer/chrome.release), and each build leaves its version's
+  # assembly manifest there: 0.7.5's installer carried 62 of them, back to 153.0.8010.12.
+  # Only this version's belongs in the installer.
+  Get-ChildItem $out -File -Filter "*.manifest" |
+    Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+\.manifest$' -and $_.Name -ne "$windowsVersion.manifest" } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName }
+
   $ninjaArgs = @("-C", $out)
   if ($KeepGoing) { $ninjaArgs += @("-k", "0") }
   $jobsHow = "set"

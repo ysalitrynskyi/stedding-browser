@@ -2,6 +2,29 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-03 -- 0.7.5's Mac suites; a swipe test that read a slow drawing as a flick
+
+After midnight, with the Mac idle, 0.7.5's own builds ran their whole suites:
+
+- **The release build** (kept aside from 0.7.5's image) passed everything: the unit suite
+  (1,778), the component and content suites (71 and 1), and the browser suite (1,411, and 285
+  serial).
+- **The DCHECK build** failed three browser tests, each run again alone twice:
+  - `AddressBandTest.TheAddressIsOnThePagesMiddleAtEveryWidth` failed alone: that binary was
+    built before 0.7.5's last fold, which narrows the window on the Mac until the field is under
+    its cap. Rebuilt from the tip, it passed twice.
+  - `MotionFramesTest.ASpaceSwitchAfterTheSidebarsMotionsSlides` stood still 325 ms with 1 frame
+    of 4 in the serial leg and passed alone: S-372.
+  - `SpaceSwitchTest.ASwipeDrawsTheSpaceBesideWhereItWasLeft` failed alone every time: its
+    50 DIP swipe switched the Space instead of springing back. The tests stamped each swipe
+    event with the time it was sent, and with DCHECKs drawing the long Space beside took 20 to
+    80 ms, so the two moves read as a flick (`SpaceSwipeIsFlick`: 0.5 DIP/ms over at least
+    20 ms). A trackpad's events carry the times the fingers moved, which drawing cannot stretch,
+    so the product is right. The space-switch tests' swipe events now carry times a tenth of a
+    second apart (patch 0202). On the DCHECK build of the tip that test passed 3 of 3 alone, and
+    the nine swipe tests passed twice there and twice on the release build.
+- Not checked: the whole DCHECK suite on the tip; 0.7.6 owes it.
+
 ## 2026-12-02 -- 0.7.5's acceptance on the Mac; S-587 and S-588 on the Mac and Linux; S-589 not reproduced
 
 In the evening, with the owner away for six hours and their own Stedding closed:

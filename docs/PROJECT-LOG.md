@@ -2,7 +2,7 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
-## 2026-12-03 -- 0.7.5's Mac suites; a swipe test that read a slow drawing as a flick
+## 2026-12-03 -- 0.7.5's Mac suites, a swipe test's clock, the tour again and S-589 closed
 
 After midnight, with the Mac idle, 0.7.5's own builds ran their whole suites:
 
@@ -24,6 +24,20 @@ After midnight, with the Mac idle, 0.7.5's own builds ran their whole suites:
     second apart (patch 0202). On the DCHECK build of the tip that test passed 3 of 3 alone, and
     the nine swipe tests passed twice there and twice on the release build.
 - Not checked: the whole DCHECK suite on the tip; 0.7.6 owes it.
+
+Later the same night the site's tour was recorded again on the tip build, its day and hide
+takes, and S-589 closed:
+
+- **S-589 is a recording artifact of macOS 27.** In the hide take the lights still sat over the
+  page. A probe in `UpdateWindowLights` logged them hidden the moment the sidebar finished
+  closing, and AppKit reported the three buttons hidden; window-id stills taken during the same
+  take, at those moments, show the page under them, while the ScreenCaptureKit recording drew
+  the lights there. Making the buttons transparent as well changed nothing in the recording.
+  The tour's hide shot has its corner put back from a window-id still.
+- **The tour** (`stedding-tour-2026-12-03`): the Spaces shot with one quick, continuous swipe;
+  the hide shot from the new take; the same length and music. Live on stedding.dev, its files
+  matching the site's commit, every earlier name answering 301 to it. The README's animation
+  is made again from it.
 
 ## 2026-12-02 -- 0.7.5's acceptance on the Mac; S-587 and S-588 on the Mac and Linux; S-589 not reproduced
 

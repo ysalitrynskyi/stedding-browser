@@ -454,8 +454,9 @@ patch 0210.
    browser's, `import -window <id>`. Hyper-V's `GetVirtualSystemThumbnailImage` shows the
    console without a window or input when the VM does not answer.
 7. **Packages and repositories.** `tooling/linux/package.sh` (the `.deb` and `.rpm`, about
-   136 MB each), then `tooling/linux/repo.sh` (signs the `.rpm`, makes the signed flat apt
-   repository in `dist/linux/apt/`, dnf's `updates/rpm/x86_64/repodata`, and
+   136 MB each, and the tarball of the `.deb`'s files, ADR 0040; its `xz -9` takes about seven
+   minutes beside a build), then `tooling/linux/repo.sh` (signs the `.rpm` and the tarball, makes
+   the signed flat apt repository in `dist/linux/apt/`, dnf's `updates/rpm/x86_64/repodata`, and
    `updates/linux/stedding.asc`). The key is `tooling/linux/signing-key.sh`'s: on the PC in
    WSL under `~/.stedding/linux-signing`, the passphrase DPAPI-protected; the backup is on the
    release Mac in `~/.stedding/linux-signing/`, its passphrase in the login Keychain
@@ -463,10 +464,14 @@ patch 0210.
    (`powershell.exe`), which a detached process (`setsid nohup`) cannot reach ("UtilAcceptVsock:
    accept4 failed"): run it in the foreground of a WSL session. Check a package on the VM before publishing:
    copy `dist/linux/apt` there, add it as a `file:` source with the key, `apt install
-   stedding-stable`, launch, and upgrade from the previous release's package.
+   stedding-stable`, launch, and upgrade from the previous release's package. Unpack the tarball
+   in the VM's home folder: it must stop at start until `chrome-sandbox` is setuid root, then
+   start and load a page (with the VM's keyring locked, pages wait on its prompt; a test profile
+   takes `--password-store=basic`).
 8. **Publishing.** After `tooling/publish-release` made `v<VERSION>`, on the Mac, with the WSL
    clone's `dist/linux` copied over (through `C:` and `scp`): `tooling/linux/publish.sh <dir>`
-   (`--check` first), then commit `updates/rpm` and `updates/linux` from the WSL clone to `main`.
+   (`--check` first; it checks the tarball's `.asc` too), then commit `updates/rpm` and
+   `updates/linux` from the WSL clone to `main`.
    The PC's Git Bash cannot: its gpg fails the InRelease check, and the WSL path is no directory
    there (2026-12-02). It checks the apt repository as apt will
    (Release's hashes, both signatures by the key in `updates/linux/stedding.asc`) before

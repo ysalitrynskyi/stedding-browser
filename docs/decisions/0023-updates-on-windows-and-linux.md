@@ -1,6 +1,6 @@
 # 0023 — Updates on Windows and Linux
 
-Status: Accepted. Windows signatures use a key of their own: [ADR 0026](0026-a-windows-update-key.md). Linux's part is carried out by [ADR 0039](0039-linux-ships.md) (2026-12-01): apt and dnf repositories on GitHub, signed with a key of Linux's own.
+Status: Accepted. Windows signatures use a key of their own: [ADR 0026](0026-a-windows-update-key.md). Linux's part is carried out by [ADR 0039](0039-linux-ships.md) (2026-12-01): apt and dnf repositories on GitHub, signed with a key of Linux's own. Its sentence on a self-contained Linux build is settled by [ADR 0040](0040-linux-tarball-aur-appimage.md) (2026-12-03).
 Date: 2026-10-16
 
 ## Context
@@ -17,7 +17,7 @@ The Windows installer version is `<milestone>.<100 × major + minor>.<patch>.<be
 
 Windows signatures use a key of their own ([ADR 0026](0026-a-windows-update-key.md)). `updates/appcast.xml` stays the Mac's feed.
 
-Linux, when it ships, is updated by its package system: a signed apt or dnf repository for a `.deb` or `.rpm`, and Flathub for a Flatpak. The browser downloads nothing, and the Settings switch is not shown. Since the upgrade detector does not run, S-216 either turns it on or checks with Stedding's own code. A self-contained build (an AppImage or a tarball), if M9 ships one, uses the Windows updater with a feed of its own.
+Linux, when it ships, is updated by its package system: a signed apt or dnf repository for a `.deb` or `.rpm`, and Flathub for a Flatpak. The browser downloads nothing, and the Settings switch is not shown. Since the upgrade detector does not run, S-216 either turns it on or checks with Stedding's own code. A self-contained build (an AppImage or a tarball), if M9 ships one, uses the Windows updater with a feed of its own. (Amended 2026-12-03 by [ADR 0040](0040-linux-tarball-aur-appimage.md): the tarball does not update itself, the AUR package is updated by pacman, and an AppImage by its zsync file; Linux has no updater of Stedding's.)
 
 The install page and the update page open as on the Mac, on both platforms (updates Up9, Up10).
 

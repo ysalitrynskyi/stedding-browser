@@ -3,10 +3,12 @@
 # Chromium's own installer targets (chrome/installer/linux), with the package's name, menu
 # entry, icons and signing key that the series and tooling/apply-branding put in the tree.
 # The packages add Stedding's apt or dnf repository on install, so the package system
-# updates them (ADR 0023). They land in dist/linux/ of this repository, with a SHA256SUMS.
+# updates them (ADR 0023). A tarball of the .deb's files comes with them (ADR 0040). They
+# land in dist/linux/ of this repository, with a SHA256SUMS.
 #
-#   tooling/linux/package.sh            build chrome and both packages
-#   tooling/linux/package.sh --no-build package what out/linux-release already holds
+#   tooling/linux/package.sh                 build chrome, both packages and the tarball
+#   tooling/linux/package.sh --no-build      package what out/linux-release already holds
+#   tooling/linux/package.sh --tarball <deb> only the tarball, from that .deb, into dist/linux
 #
 # Run tooling/build-chromium linux-release first or let this build; both write chrome/VERSION.
 
@@ -18,14 +20,22 @@ main() {
   is_linux || die "the packages are built on Linux (docs/HANDOFF.md, \"The Linux build\")"
   require_supported_host
   add_depot_tools_to_path
-  local build=1 out="out/linux-release" dist="$STEDDING_ROOT/dist/linux" arg
-  for arg in "$@"; do
-    case "$arg" in
-      --no-build) build=0 ;;
-      -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
-      *) die "unknown argument: $arg" ;;
-    esac
-  done
+  local build=1 out="out/linux-release" dist="$STEDDING_ROOT/dist/linux"
+  case "${1:-}" in
+    --tarball)
+      [ -f "${2:-}" ] || die "usage: tooling/linux/package.sh --tarball <.deb>"
+      mkdir -p "$dist"
+      rm -f "$dist"/stedding-*-linux-x86_64.tar.xz*
+      local base
+      base="$dist/stedding-$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")-linux-x86_64"
+      make_tarball "$2" "$base"
+      log "made $base.tar.xz; tooling/linux/repo.sh signs it and writes SHA256SUMS"
+      return 0 ;;
+    --no-build) build=0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    "") ;;
+    *) die "unknown argument: $1" ;;
+  esac
   [ -d "$CHROMIUM_SRC/$out" ] || die "no $out; run tooling/build-chromium linux-release first"
 
   # The repositories the installed package adds (linux X4). apt.include names the apt one
@@ -51,11 +61,38 @@ main() {
   # shellcheck disable=SC2012
   rpm="$(ls -t "$out"/stedding-stable-"$version"-*.x86_64.rpm 2>/dev/null | head -1)"
   [ -n "$deb" ] && [ -n "$rpm" ] || die "no package for $version in $out"
-  rm -f "$dist"/stedding-stable*
+  rm -f "$dist"/stedding-stable* "$dist"/stedding-*-linux-x86_64.tar.xz*
   cp "$deb" "$rpm" "$dist/"
-  (cd "$dist" && sha256sum stedding-stable* > SHA256SUMS)
-  log "packages for $(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION") ($version):"
-  (cd "$dist" && stat -c '    %s  %n' stedding-stable*) >&2
+  local product
+  product="$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")"
+  make_tarball "$deb" "$dist/stedding-$product-linux-x86_64"
+  (cd "$dist" && sha256sum stedding-stable* stedding-*-linux-x86_64.tar.xz > SHA256SUMS)
+  log "packages for $product ($version):"
+  (cd "$dist" && stat -c '    %s  %n' stedding-stable* stedding-*-linux-x86_64.tar.xz) >&2
+}
+
+# The tarball (linux X15): what the .deb installs in /opt/stedding, in one folder that runs from
+# wherever it is unpacked, for systems with neither apt nor dnf. It adds no repository and does
+# not update itself, so the .deb's repository job (cron/) stays out, and so do its AppArmor
+# profile and GNOME's default-browser entry, which name /opt/stedding. Its chrome-sandbox is an ordinary file: only root can make
+# it the setuid helper that Ubuntu 23.10 and later need, where AppArmor denies user namespaces
+# to programs without a profile (docs/INSTALL.md, "The tarball"). Files are stored as root's,
+# sorted, with the .deb's time, so the same .deb makes the same archive.
+make_tarball() {
+  local deb="$1" base="$2" name stage
+  name="$(basename "$base")"
+  command -v dpkg-deb >/dev/null || die "missing dpkg-deb"
+  stage="$(mktemp -d)"
+  dpkg-deb -x "$deb" "$stage/root"
+  [ -x "$stage/root/opt/stedding/stedding" ] || { rm -rf "$stage"; die "$deb has no /opt/stedding/stedding"; }
+  mv "$stage/root/opt/stedding" "$stage/$name"
+  rm -rf "$stage/$name/cron" "$stage/$name/apparmor.d" "$stage/$name/default-app-block"
+  chmod 0755 "$stage/$name/chrome-sandbox"
+  cp "$STEDDING_ROOT/tooling/linux/tarball-README" "$stage/$name/README"
+  tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner \
+    --mtime="@$(stat -c %Y "$deb")" -cf - "$name" | xz -T0 -9 > "$base.tar.xz" ||
+    { rm -rf "$stage"; die "could not make $base.tar.xz"; }
+  rm -rf "$stage"
 }
 
 main "$@"

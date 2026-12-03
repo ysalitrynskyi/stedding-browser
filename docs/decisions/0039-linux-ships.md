@@ -3,6 +3,7 @@
 Status: Accepted (the owner, 2026-12-01: "we aim to release all 3 versions: windows, macos and
 linux from now on"; the signing key and the GitHub repository on the owner's yes the same day).
 Amends ADR 0006 (Linux is no longer unshipped) and carries out ADR 0023's Linux part.
+Amended by ADR 0040 (2026-12-03: a signed tarball from 0.7.6, then the AUR and an AppImage).
 Date: 2026-12-01
 
 ## Context

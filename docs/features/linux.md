@@ -1,10 +1,10 @@
 # Feature: Linux
 
 Status: **X1, X2, X5, X7 to X11, X13 and X14 built and tested; X6 partial (S-585); X3, X4 and X12 built and checked by hand (patch 0210), on a build in WSL and on a GNOME desktop in a VM,
-2026-12-01. Linux shipped first in 0.7.5 (2026-12-02), and every release since carries it.**
+2026-12-01; X15, the tarball, built and checked by hand on 2026-12-03 for 0.7.6. Linux shipped first in 0.7.5 (2026-12-02), and every release since carries it.**
 Open on Linux: `BACKLOG.md` S-216, S-585; more ways to install it: S-586.
 
-Owner docs: `docs/decisions/0039-linux-ships.md`, `docs/decisions/0023-updates-on-windows-and-linux.md`,
+Owner docs: `docs/decisions/0039-linux-ships.md`, `docs/decisions/0040-linux-tarball-aur-appimage.md`, `docs/decisions/0023-updates-on-windows-and-linux.md`,
 `docs/PLATFORMS.md`, `docs/HANDOFF.md` ("The Linux build").
 
 Linux x86_64 behaves as Windows does wherever the series wrote Windows for "not the Mac", and
@@ -26,3 +26,4 @@ has an identity and packages of its own.
 | X12 | A link another app opens in Stedding (`xdg-open`, the default browser) comes through the package's desktop entry with `--stedding-link-from-app`, as Windows' come with `--single-argument`: it opens in a little window or in the Space for links from other apps, as on the Mac and Windows (little E1, E10, routing D3). A link typed on a command line is an ordinary tab. | none: the desktop entry on the VM | partial · no automated test |
 | X13 | A side button's release over the browser's own views that does not step a Space goes back or forward, as Windows' and the Mac's systems make it; over the page the page has it (spaces B49). The wheel, a tilt and Ctrl with the wheel step Spaces over the sidebar as on Windows (B39). | browser: `SpaceButtonsTest.OneSpaceLeavesTheButtonsToThePage`, `SpaceButtonsTest.APrivateWindowKeepsChromiumsButtons`, `SpaceWheelTest.CtrlWheelStepsOverTheSidebarOnly` | built |
 | X14 | A copy that must stay out of clipboard history -- every copy a private window makes, a password -- carries the `x-kde-passwordManagerHint` "secret" that KDE's Klipper, GPaste and CopyQ read, so they keep no record of it, and so does its copy in the primary selection (the middle click's) (PLAN.md WIN-5; Windows writes its own two formats). An ordinary copy carries none. | browser: `CopyLinkClipboardHintTest.AnOffTheRecordCopyTellsClipboardManagersToForgetIt` | built |
+| X15 | A signed tarball, `stedding-<version>-linux-x86_64.tar.xz` (ADR 0040): the `.deb`'s `/opt/stedding` in one folder that runs from wherever it is unpacked (`./stedding`), without what names `/opt/stedding` (the repository job, the AppArmor profile, GNOME's default-browser entry), with a `README`; its `.asc` is by the packages' key and it is in `stedding-linux-SHA256SUMS`. It adds no repository and does not update itself. On Ubuntu 23.10 and later it starts only once `chrome-sandbox` is setuid root; until then Chromium stops it at start with a message naming the helper (`tooling/linux/package.sh`, `repo.sh`, `publish.sh`). | by hand, 2026-12-03: made from 0.7.5's `.deb` and unpacked in the VM (Ubuntu 24.04, `apparmor_restrict_unprivileged_userns=1`): it stopped with "The SUID sandbox helper binary was found, but is not configured correctly"; after `chown root:root` and `chmod 4755` it started, its renderers under seccomp (`Seccomp: 2`), and loaded a page; the installed `.deb` behaved the same beside it | built |

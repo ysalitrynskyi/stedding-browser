@@ -207,3 +207,30 @@ On GNOME, the desktop keeps a few Ctrl+Alt shortcuts for itself
 Stedding keeps its saved passwords' key in the desktop's keyring, as Chrome does. On a
 computer that signs in without a password, the keyring is still locked, so the first start
 asks for a keyring password, and pages wait until that is answered. Chrome asks the same.
+
+### The tarball
+
+From 0.7.6, each release also has `stedding-<version>-linux-x86_64.tar.xz`, for a system with
+neither apt nor dnf, or a copy kept in your home folder. Its signature is
+`stedding-<version>-linux-x86_64.tar.xz.asc`, by the same key. Check it, unpack it anywhere and
+start it:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/ysalitrynskyi/stedding-browser/main/updates/linux/stedding.asc
+gpg --import stedding.asc
+gpg --verify stedding-*-linux-x86_64.tar.xz.asc
+tar -xJf stedding-*-linux-x86_64.tar.xz
+./stedding-*-linux-x86_64/stedding
+```
+
+On Ubuntu 23.10 and later, AppArmor keeps the sandbox from starting a program no package
+installed, and Stedding stops at once with "The SUID sandbox helper binary was found, but is
+not configured correctly". Make the helper setuid root, once, in the unpacked folder:
+
+```bash
+sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox
+```
+
+The tarball adds no repository and does not update itself: for a new version, unpack the next
+release's tarball and start that one. Its profile is `~/.config/stedding`, the packages' own, so
+nothing is lost moving between the tarball and a package. It makes no menu entry.

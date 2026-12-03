@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Publishes Linux's part of a release (ADR 0039): the .deb and .rpm into the v<VERSION> release
-# that tooling/publish-release made, and the apt repository's files as the assets of the
-# rolling "linux-apt" release that installed packages read. Run on the Mac, where gh is signed
-# in, with dist/linux copied over, after tooling/linux/package.sh and tooling/linux/repo.sh made
-# and signed the files in WSL. Not from the PC's Git Bash: its gpg fails the InRelease check
-# below, and the WSL path is not a directory there (2026-12-02).
+# Publishes Linux's part of a release (ADR 0039): the .deb, the .rpm and the signed tarball
+# (ADR 0040) into the v<VERSION> release that tooling/publish-release made, and the apt
+# repository's files as the assets of the rolling "linux-apt" release that installed packages
+# read. Run on the Mac, where gh is signed in, with dist/linux copied over, after
+# tooling/linux/package.sh and tooling/linux/repo.sh made and signed the files in WSL. Not from
+# the PC's Git Bash: its gpg fails the InRelease check below, and the WSL path is not a
+# directory there (2026-12-02).
 #
 #   tooling/linux/publish.sh <dir> --check    what it would publish; touches nothing
 #   tooling/linux/publish.sh <dir>            publish
@@ -45,19 +46,33 @@ check_apt_signed() {
   log "apt repository: Release matches Packages; InRelease and Release.gpg signed with $fpr"
 }
 
+# The tarball's .asc, as a user checks it: a good signature by the key in
+# updates/linux/stedding.asc, over this tarball.
+check_tarball_signed() {
+  local tarball="$1" home fpr
+  home="$(mktemp -d)"
+  gpg --homedir "$home" --batch --quiet --import "$STEDDING_ROOT/updates/linux/stedding.asc" 2>/dev/null ||
+    { rm -rf "$home"; die "updates/linux/stedding.asc is not a key"; }
+  fpr="$(gpg --homedir "$home" --batch --with-colons --list-keys | awk -F: '/^fpr:/{print $10; exit}')"
+  gpg --homedir "$home" --batch --status-fd 1 --verify "$tarball.asc" "$tarball" 2>/dev/null |
+    grep -q "^\[GNUPG:\] VALIDSIG $fpr " || { rm -rf "$home"; die "$(basename "$tarball").asc is not a signature of it by $fpr"; }
+  rm -rf "$home"
+  log "tarball: $(basename "$tarball").asc signed with $fpr"
+}
+
 main() {
   local dir="" check=0 arg repo="ysalitrynskyi/stedding-browser"
   for arg in "$@"; do
     case "$arg" in
       --check) check=1 ;;
-      -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
       *) [ -z "$dir" ] || die "one <dir>"; dir="$arg" ;;
     esac
   done
   [ -n "$dir" ] && [ -d "$dir" ] || die "usage: tooling/linux/publish.sh <dist/linux dir> [--check]"
   command -v gh >/dev/null || die "gh is not installed here"
 
-  local version tag deb rpm want_ver
+  local version tag deb rpm tarball want_ver
   version="$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")"
   tag="v$version"
   # The package version is the product's (linux X3): 0.7.5 on M158 is 158.7.5.999.
@@ -65,8 +80,11 @@ main() {
   want_ver="${CHROMIUM_TAG%%.*}.$((100 * BASH_REMATCH[1] + BASH_REMATCH[2])).${BASH_REMATCH[3]}.${BASH_REMATCH[5]:-999}"
   deb="$dir/stedding-stable_${want_ver}-1_amd64.deb"
   rpm="$dir/stedding-stable-${want_ver}-1.x86_64.rpm"
+  tarball="$dir/stedding-$version-linux-x86_64.tar.xz"
   [ -f "$deb" ] && [ -f "$rpm" ] || die "no packages for $version ($want_ver) in $dir"
+  [ -f "$tarball" ] && [ -f "$tarball.asc" ] || die "no signed $(basename "$tarball") in $dir; run tooling/linux/repo.sh"
   (cd "$dir" && sha256sum -c --quiet SHA256SUMS) || die "the packages do not match $dir/SHA256SUMS"
+  grep -q " $(basename "$tarball")$" "$dir/SHA256SUMS" || die "SHA256SUMS does not list $(basename "$tarball")"
   local apt="$dir/apt" f
   for f in InRelease Release Release.gpg Packages Packages.gz "$(basename "$deb")"; do
     [ -f "$apt/$f" ] || die "the apt repository in $apt has no $f; run tooling/linux/repo.sh"
@@ -74,6 +92,7 @@ main() {
   cmp -s "$deb" "$apt/$(basename "$deb")" || die "the apt repository holds another build of $(basename "$deb")"
   grep -q "^Filename: ./$(basename "$deb")$" "$apt/Packages" || die "Packages does not list $(basename "$deb")"
   check_apt_signed "$apt"
+  check_tarball_signed "$tarball"
 
   local flags
   flags="$(gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease \
@@ -81,7 +100,7 @@ main() {
     die "$tag is not on GitHub yet: tooling/publish-release makes it (the Mac's or Windows' part)"
   [ "$flags" = "false false" ] || die "$tag is a draft or a pre-release ($flags); Linux joins only a published main release"
 
-  log "$tag: $(basename "$deb"), $(basename "$rpm"), stedding-linux-SHA256SUMS"
+  log "$tag: $(basename "$deb"), $(basename "$rpm"), $(basename "$tarball") and .asc, stedding-linux-SHA256SUMS"
   log "linux-apt: InRelease Release Release.gpg Packages Packages.gz $(basename "$deb")"
   if [ "$check" -eq 1 ]; then
     log "--check: nothing published"
@@ -91,7 +110,8 @@ main() {
   local sums
   sums="$(mktemp -d)/stedding-linux-SHA256SUMS"
   cp "$dir/SHA256SUMS" "$sums"
-  gh release upload "$tag" --repo "$repo" --clobber "$deb" "$rpm" "$sums" || die "upload to $tag failed"
+  gh release upload "$tag" --repo "$repo" --clobber "$deb" "$rpm" "$tarball" "$tarball.asc" "$sums" ||
+    die "upload to $tag failed"
 
   if ! gh release view linux-apt --repo "$repo" >/dev/null 2>&1; then
     gh release create linux-apt --repo "$repo" --prerelease --latest=false --target main \

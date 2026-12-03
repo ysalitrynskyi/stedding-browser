@@ -56,7 +56,8 @@ still open is a BACKLOG row that names its id.
     (decision 29).
 16. An issue a user files on GitHub is a suggestion unless it reports a bug (2026-10-21).
     Bugs are fixed; a requested feature is built only once the owner has said yes. Nothing
-    is said or closed on GitHub (`AGENTS.md`, red lines). Labels only when the owner asks
+    is said or closed on GitHub (`AGENTS.md`, red lines), but for decision 36's notes that
+    something shipped or was fixed. Labels only when the owner asks
     (2026-10-23, widened 2026-11-07 and -08): a kind (`bug`, `enhancement`, `question`;
     `crash` or `regression` beside a bug), an `area: …`, a `platform: …` where it is one
     platform's, and a status: `needs decision`, `needs info` (waits on the reporter),
@@ -111,7 +112,8 @@ still open is a BACKLOG row that names its id.
 26. The owner, 2026-11-21: Stedding stays on Chromium 158 until the owner says to move. This
     holds over decision 22 and over the 7- and 14-day rebase in ADR 0007 for M159 and later; a
     point release of M158 is still M158. While M159 is ahead, `tooling/check-pin` reports the
-    pin behind and the `upstream` workflow keeps its issue open: both are expected.
+    pin behind and the `upstream` workflow keeps its issue open: both are expected. Ended on
+    2026-12-03 by decision 36: 0.7.6 moves to M159.
 27. The owner, 2026-11-21: the next release carries every fix that can be made and some small
     backlog items, and it is 0.7.1 ("it is 7.1.0 at most"), not 0.8.0 (decision 28). Three
     looks: the other Spaces' icons grey at 50%, not 35% (option
@@ -183,6 +185,26 @@ still open is a BACKLOG row that names its id.
     platform's image goes out ahead of the others' (0.7.5 went out for Windows and Linux first,
     the Mac's image after). The Mac's checks fit the owner's short windows away from it where
     they can; the long suites run while they are away for hours.
+
+36. The owner, 2026-12-03, from a page of choices on every open issue and discussion:
+    - 0.7.6 moves to Chromium 159, the newest M159 stable at release time, which ends decision
+      26's hold (S-595, issue 141). It goes out by about 9 December if the port allows, small and
+      safe: M159, S-587, S-588, a Save dialog for the sidebar's exports (S-592, issue 151), a
+      double-click on an Essential that sends it back to its pinned page, on by default with a
+      setting in Settings › Stedding › Tabs (S-593, issue 154), separators between a folder's rows
+      (S-286, issue 149), and bug fixes. S-572 and S-95's Mp1 go to 0.7.7.
+    - A Windows ARM64 test build (S-404, issue 69) now, before 0.7.6's own builds: a zip that does
+      not update itself, marked untested. Linux ARM64 too, if it can be built.
+    - Linux (S-586): a signed tarball in 0.7.6, the AUR package once the owner has made the AUR
+      account, the AppImage next; no Flatpak, Flathub or Snap for now.
+    - S-572 (issue 111) is a setting. A page live in one window moves to another only on a click
+      or a keyboard choice there, never because a window was focused. Each Space keeps its own
+      pins.
+    - Keyboard shortcuts go into the sidebar's export file and sync (S-594, issue 150, with issue
+      130's shortcut part); issue 130's other half, Chromium's own settings, stays later.
+    - GitHub: the agent posts only short notes that something shipped or was fixed, with the
+      closes that go with them (issues 148 and 153 and discussion 128, 2026-12-03). The owner
+      posts every other comment and moves issues to Discussions (146 and 152 are to move).
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

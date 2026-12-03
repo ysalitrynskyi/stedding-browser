@@ -2,6 +2,38 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-03, afternoon -- Chromium 159 builds on Linux; the Linux tarball; tooling for the ARM64 test build
+
+On the PC, with the Mac left to the owner:
+
+- **Chromium 159 on Linux (S-595).** The 211 patches were picked onto 159.0.8154.59 in WSL,
+  every conflict resolved by hand, then built with every error listed in one pass and each
+  fixed in the patch that owns its code: 60 failed steps in the first build, 12 in the
+  second, 1 in the third, none in the fourth. M159 moved the tab menu to tab handles, gated
+  confirm infobars behind an allowlist (Stedding's four bars and one test are named in it),
+  moved page actions, tab dialogs and the hover-card update type, renamed the flyout
+  durations and the layout manager's snap, added a context-menu switch and a toast id range
+  that Stedding's ids now follow, and writes the clipboard managers' marker itself. Under
+  Xvfb the unit suite (1,793) failed two tests and the browser suite (1,623) one; all three
+  were Stedding's code or tests meeting M159 (the commit names them), fixed in their patches
+  and seen passing. The series is on the branch `m159-port`; main stays on M158 until
+  Windows and the Mac are ported too.
+- **The Linux tarball (S-586, ADR 0040).** `tooling/linux/package.sh` repacks the `.deb`'s
+  `/opt/stedding`, `repo.sh` signs it, `publish.sh` checks the signature and uploads it. On the
+  VM (Ubuntu 24.04) it stopped at start until `chrome-sandbox` was setuid root, then ran
+  with its renderers under seccomp and loaded a page. It ships with 0.7.6.
+- **The ARM64 test build (S-404).** The Windows SDK's debuggers were installed on the
+  owner's word (Chromium copies `dbghelp.dll` for the target processor), and
+  `win-arm64-release` is building. `tooling/win/package-side-zip.ps1` makes the zip: on the
+  x64 build the unpacked copy's sandboxed network service could not read its folder, which
+  an installer grants, so it crashed and ran unsandboxed; the zip's `setup.cmd` makes the
+  installer's grant, after which the copy ran as the installed one does.
+- **Tooling.** `tooling/fold-fix` rewrites only the trees along the fixed paths (36 s for 126
+  commits, where reading Chromium's whole tree into an index took 10 to 20 minutes), checks
+  that every rewritten commit differs in the fixed files alone, and places a change whose
+  neighbouring lines moved by exact match. Windows' build no longer puts other versions'
+  assembly manifests into the installer: 0.7.5's carried 62 of them.
+
 ## 2026-12-03 -- 0.7.5's Mac suites, a swipe test's clock, the tour again and S-589 closed
 
 After midnight, with the Mac idle, 0.7.5's own builds ran their whole suites:

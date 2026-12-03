@@ -38,6 +38,10 @@ takes, and S-589 closed:
   the hide shot from the new take; the same length and music. Live on stedding.dev, its files
   matching the site's commit, every earlier name answering 301 to it. The README's animation
   is made again from it.
+- The swipe tests' event clock (`NextSwipeEventTime`, patch 0202) is used only by the Mac's
+  swipe tests, and on Windows and Linux an unused function fails the build (`-Wunused-function`):
+  the first Windows round on the new series stopped there. It now sits inside the Mac's guard;
+  on Windows (win-release) `SpaceSwitchTest.*` builds and passes, 26 in parallel and 6 alone.
 
 ## 2026-12-02 -- 0.7.5's acceptance on the Mac; S-587 and S-588 on the Mac and Linux; S-589 not reproduced
 

@@ -68,6 +68,7 @@ Over the sidebar, or over its icons, scroll sideways. With a wheel, and with a s
 | Go to the tab playing sound in the background, the one the card above Archived shows, in its Space | ⌥⇧⌘M | Ctrl+Alt+Shift+M |
 | Reopen closed tabs, one at a time, each in its Space and folder. With Settings → Stedding → Tabs → Offer Undo after closing tabs on, the toast's Undo brings back a whole close | ⇧⌘T | Ctrl+Shift+T |
 | On a pinned tab, while Settings → Stedding → Tabs → "⌘W on a pinned tab puts it to sleep" is on (on Windows the row is "Ctrl+W on a pinned tab puts it to sleep"; it is on at first): unload it and send it back to its pinned page, keeping its place. The minus on an awake pin, a middle click, and the menu's Close do the same. A pin already asleep at that page shows an x that asks before removing it | ⌘W | Ctrl+W |
+| Send an essential that left its pinned page back there, while Settings → Stedding → Tabs → "Double-click an essential to return to its pinned page" is on (on at first). Reset to Pinned Page on its menu does the same | double-click | double-click |
 
 ## Page
 

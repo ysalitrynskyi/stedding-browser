@@ -2,6 +2,27 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-04, night -- Chromium 159 on Windows; Translate's settings for 0.7.7
+
+On the PC and in WSL, with the Mac left to the owner:
+
+- **Windows on Chromium 159 (S-595):** the PC's checkout took the 215 patches on
+  159.0.8154.59, and win-release built chrome, mini_installer and the test binaries with no
+  error in one pass (202 minutes). The sweep: unit 1,827, components 60 and content 1 green
+  (the last two rebuilt for 159 after the first sweep ran 158's); browser 1,356 with two
+  failures. `ScreenshotCaptureTest.EachToastRevealsItsOwnFile` passes alone.
+  `NumberBadgeTest.TheNumbersAreTheKeysAndLeaveWithTheWindow` timed out through the runner
+  three times in the minutes after the sweep, then passed twice run directly and once through
+  the runner; it sends no input, so the machine's state at that moment is the likely cause.
+  The Remote Desktop session was disconnected all night; the drag tests passed anyway.
+- **Translate's settings, Tr10 (S-577), for 0.7.7:** patch 0216 on the branch `s577-tr10`.
+  Settings › Languages shows Translate's rows again where the on-device translator runs,
+  worded for translation on this computer, with "Downloaded for translation": each language
+  with the size its pack takes and Remove, which unregisters the pack. The engine is deleted
+  at the next start after its last language goes, before anything has loaded it. Two layouts
+  are built and rendered on Linux, light and dark, for the owner's pick. The two new browser
+  tests and the engine's unit test are green on Linux, with the translate suites run alone.
+
 ## 2026-12-03, evening and night -- 0.7.6's features on Chromium 159; the ARM64 test zip
 
 On the PC and in WSL, with the Mac left to the owner:

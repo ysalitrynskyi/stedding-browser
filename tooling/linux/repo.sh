@@ -9,7 +9,8 @@
 #        raw.githubusercontent.com), its packages found through xml:base on the version's
 #        own GitHub release; repomd.xml is signed (repomd.xml.asc), and the .rpm itself too.
 #   key  updates/linux/stedding.asc, the public key the rpm repository file names.
-#   tar  the tarball's detached signature, <tarball>.asc beside it (ADR 0040).
+#   tar  the tarball's detached signature, <tarball>.asc beside it (ADR 0040), and the
+#        AppImage's, <AppImage>.asc.
 #
 #   tooling/linux/repo.sh            after tooling/linux/package.sh, with VERSION the release's
 
@@ -20,7 +21,7 @@
 main() {
   is_linux || die "the repositories are made on Linux, where the key is"
   local key="$STEDDING_ROOT/tooling/linux/signing-key.sh" dist="$STEDDING_ROOT/dist/linux"
-  local version deb rpm tarball fpr apt="$dist/apt" rpmdir="$STEDDING_ROOT/updates/rpm/x86_64"
+  local version deb rpm tarball appimage fpr apt="$dist/apt" rpmdir="$STEDDING_ROOT/updates/rpm/x86_64"
   for tool in apt-ftparchive createrepo_c rpmsign gpg; do
     command -v "$tool" >/dev/null || die "missing $tool: sudo apt-get install -y apt-utils createrepo-c rpm"
   done
@@ -32,6 +33,8 @@ main() {
   [ -n "$deb" ] && [ -n "$rpm" ] || die "no packages in $dist; run tooling/linux/package.sh"
   tarball="$dist/stedding-$version-linux-x86_64.tar.xz"
   [ -f "$tarball" ] || die "no $(basename "$tarball"); run tooling/linux/package.sh"
+  appimage="$dist/stedding-$version-x86_64.AppImage"
+  [ -f "$appimage" ] && [ -f "$appimage.zsync" ] || die "no $(basename "$appimage") with its .zsync; run tooling/linux/package.sh"
   fpr="$("$key" fingerprint)"
   [ -n "$fpr" ] || die "no signing key; tooling/linux/signing-key.sh create (once, on the release PC)"
 
@@ -53,7 +56,8 @@ main() {
     rpm --checksig -v "$rpm" 2>/dev/null | grep -qi "${fpr: -8}" ||
     die "the rpm's signature does not name ${fpr: -16}: nothing is published unsigned"
   "$key" gpg --yes --armor --detach-sign -o "$tarball.asc" "$tarball"
-  (cd "$dist" && sha256sum stedding-stable* "$(basename "$tarball")" > SHA256SUMS)
+  "$key" gpg --yes --armor --detach-sign -o "$appimage.asc" "$appimage"
+  (cd "$dist" && sha256sum stedding-stable* "$(basename "$tarball")" "$(basename "$appimage")" > SHA256SUMS)
 
   log "apt: $apt"
   rm -rf "$apt" && mkdir -p "$apt"

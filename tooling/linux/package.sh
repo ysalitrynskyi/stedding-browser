@@ -3,12 +3,20 @@
 # Chromium's own installer targets (chrome/installer/linux), with the package's name, menu
 # entry, icons and signing key that the series and tooling/apply-branding put in the tree.
 # The packages add Stedding's apt or dnf repository on install, so the package system
-# updates them (ADR 0023). A tarball of the .deb's files comes with them (ADR 0040). They
-# land in dist/linux/ of this repository, with a SHA256SUMS.
+# updates them (ADR 0023). A tarball of the .deb's files comes with them, and an AppImage
+# of the same files (ADR 0040). They land in dist/linux/ of this repository, with a
+# SHA256SUMS.
 #
-#   tooling/linux/package.sh                 build chrome, both packages and the tarball
-#   tooling/linux/package.sh --no-build      package what out/linux-release already holds
-#   tooling/linux/package.sh --tarball <deb> only the tarball, from that .deb, into dist/linux
+#   tooling/linux/package.sh                  build chrome, both packages, the tarball and
+#                                             the AppImage
+#   tooling/linux/package.sh --no-build       package what out/linux-release already holds
+#   tooling/linux/package.sh --tarball <deb>  only the tarball, from that .deb, into dist/linux
+#   tooling/linux/package.sh --appimage <deb> only the AppImage, from that .deb
+#
+# The AppImage needs AppImage's own tools in $STEDDING_APPIMAGE_TOOLS (default
+# ~/appimage-tools): appimagetool-x86_64.AppImage and runtime-x86_64, from the
+# AppImage/appimagetool and AppImage/type2-runtime releases on GitHub, and zsyncmake (the
+# zsync package) for the file AppImage updaters read.
 #
 # Run tooling/build-chromium linux-release first or let this build; both write chrome/VERSION.
 
@@ -32,7 +40,14 @@ main() {
       log "made $base.tar.xz; tooling/linux/repo.sh signs it and writes SHA256SUMS"
       return 0 ;;
     --no-build) build=0 ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    --appimage)
+      [ -f "${2:-}" ] || die "usage: tooling/linux/package.sh --appimage <.deb>"
+      mkdir -p "$dist"
+      rm -f "$dist"/stedding-*-x86_64.AppImage*
+      make_appimage "$2" "$dist/stedding-$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")-x86_64.AppImage"
+      log "made the AppImage; tooling/linux/repo.sh signs it and writes SHA256SUMS"
+      return 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     "") ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -61,14 +76,15 @@ main() {
   # shellcheck disable=SC2012
   rpm="$(ls -t "$out"/stedding-stable-"$version"-*.x86_64.rpm 2>/dev/null | head -1)"
   [ -n "$deb" ] && [ -n "$rpm" ] || die "no package for $version in $out"
-  rm -f "$dist"/stedding-stable* "$dist"/stedding-*-linux-x86_64.tar.xz*
+  rm -f "$dist"/stedding-stable* "$dist"/stedding-*-linux-x86_64.tar.xz* "$dist"/stedding-*-x86_64.AppImage*
   cp "$deb" "$rpm" "$dist/"
   local product
   product="$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")"
   make_tarball "$deb" "$dist/stedding-$product-linux-x86_64"
-  (cd "$dist" && sha256sum stedding-stable* stedding-*-linux-x86_64.tar.xz > SHA256SUMS)
+  make_appimage "$deb" "$dist/stedding-$product-x86_64.AppImage"
+  (cd "$dist" && sha256sum stedding-stable* stedding-*-linux-x86_64.tar.xz stedding-*-x86_64.AppImage > SHA256SUMS)
   log "packages for $product ($version):"
-  (cd "$dist" && stat -c '    %s  %n' stedding-stable* stedding-*-linux-x86_64.tar.xz) >&2
+  (cd "$dist" && stat -c '    %s  %n' stedding-stable* stedding-*-linux-x86_64.tar.xz stedding-*-x86_64.AppImage*) >&2
 }
 
 # The tarball (linux X15): what the .deb installs in /opt/stedding, in one folder that runs from
@@ -93,6 +109,44 @@ make_tarball() {
     --mtime="@$(stat -c %Y "$deb")" -cf - "$name" | xz -T0 -9 > "$base.tar.xz" ||
     { rm -rf "$stage"; die "could not make $base.tar.xz"; }
   rm -rf "$stage"
+}
+
+# The AppImage (linux X16): the same files as the tarball in one file that runs where it is,
+# started by tooling/linux/AppRun, which refuses to run where Chromium's sandbox cannot (the
+# image is mounted nosuid, so only the user-namespace sandbox can work in it). It carries
+# where its next version is (a zsync file on the latest release), for AppImage's updaters;
+# Stedding itself does not update it. Its profile is ~/.config/stedding, as every Linux
+# format's is.
+make_appimage() {
+  local deb="$1" out="$2" tools="${STEDDING_APPIMAGE_TOOLS:-$HOME/appimage-tools}" stage app
+  [ -x "$tools/appimagetool-x86_64.AppImage" ] && [ -f "$tools/runtime-x86_64" ] ||
+    die "no appimagetool-x86_64.AppImage and runtime-x86_64 in $tools (see the top of this file)"
+  command -v zsyncmake >/dev/null || die "missing zsyncmake (the zsync package): AppImage updaters need its file"
+  stage="$(mktemp -d)"
+  app="$stage/Stedding.AppDir"
+  dpkg-deb -x "$deb" "$stage/root"
+  [ -x "$stage/root/opt/stedding/stedding" ] || { rm -rf "$stage"; die "$deb has no /opt/stedding/stedding"; }
+  mkdir -p "$app/opt"
+  mv "$stage/root/opt/stedding" "$app/opt/stedding"
+  rm -rf "$app/opt/stedding/cron" "$app/opt/stedding/apparmor.d" "$app/opt/stedding/default-app-block"
+  # The image is mounted nosuid: the setuid bit would do nothing there.
+  chmod 0755 "$app/opt/stedding/chrome-sandbox"
+  # The .deb's menu entry, run by the AppImage's own name, as AppImage's desktop
+  # integration expects; its icon beside it.
+  sed -e 's|^Exec=/usr/bin/stedding-stable|Exec=stedding|' \
+    "$stage/root/usr/share/applications/stedding.desktop" > "$app/stedding.desktop"
+  cp "$app/opt/stedding/product_logo_256.png" "$app/stedding.png"
+  ln -s stedding.png "$app/.DirIcon"
+  install -m 0755 "$STEDDING_ROOT/tooling/linux/AppRun" "$app/AppRun"
+  rm -f "$out" "$out.zsync"
+  (cd "$(dirname "$out")" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 \
+    "$tools/appimagetool-x86_64.AppImage" --no-appstream \
+      --runtime-file "$tools/runtime-x86_64" \
+      --updateinformation "gh-releases-zsync|ysalitrynskyi|stedding-browser|latest|stedding-*-x86_64.AppImage.zsync" \
+      "$app" "$(basename "$out")") >&2 ||
+    { rm -rf "$stage"; die "appimagetool could not make $out"; }
+  rm -rf "$stage"
+  [ -f "$out" ] && [ -f "$out.zsync" ] || die "appimagetool made no $(basename "$out") with its .zsync"
 }
 
 main "$@"

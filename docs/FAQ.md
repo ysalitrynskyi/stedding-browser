@@ -70,9 +70,10 @@ release installed by hand.
 **Intel Mac? Linux?**
 Linux, yes: from 0.7.5 every release has a `.deb` (Debian, Ubuntu and their relatives) and an
 `.rpm` (Fedora, openSUSE) for 64-bit Intel and AMD computers, and the system's updates bring
-new versions ([INSTALL.md](INSTALL.md#linux-x86_64)). From 0.7.6 a signed tarball comes with
-them, for any other distribution; it does not update itself. An Arch package (AUR) and an
-AppImage are planned; a Flatpak and ARM64 Linux are not built. Intel Macs, no: the Mac download is for Apple
+new versions ([INSTALL.md](INSTALL.md#linux-x86_64)). From 0.7.6 a signed tarball and an AppImage come with
+them, for any other distribution; the tarball does not update itself, and AppImage's own
+updaters update the AppImage (not on Ubuntu 23.10 and later, where it cannot run sandboxed).
+An Arch package (AUR) is planned; a Flatpak and ARM64 Linux are not built. Intel Macs, no: the Mac download is for Apple
 silicon.
 
 **Can it be my default browser?**

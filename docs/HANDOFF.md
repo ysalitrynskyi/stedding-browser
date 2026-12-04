@@ -467,10 +467,13 @@ patch 0210.
    stedding-stable`, launch, and upgrade from the previous release's package. Unpack the tarball
    in the VM's home folder: it must stop at start until `chrome-sandbox` is setuid root, then
    start and load a page (with the VM's keyring locked, pages wait on its prompt; a test profile
-   takes `--password-store=basic`).
+   takes `--password-store=basic`). The AppImage (`package.sh` needs AppImage's tools in
+   `~/appimage-tools` and `zsyncmake`, the `zsync` package): on the VM's Ubuntu it must refuse with
+   its dialog and exit 1; in WSL, with `APPIMAGE_EXTRACT_AND_RUN=1` under Xvfb, it must start, its
+   renderers in a user namespace of their own.
 8. **Publishing.** After `tooling/publish-release` made `v<VERSION>`, on the Mac, with the WSL
    clone's `dist/linux` copied over (through `C:` and `scp`): `tooling/linux/publish.sh <dir>`
-   (`--check` first; it checks the tarball's `.asc` too), then commit `updates/rpm` and
+   (`--check` first; it checks the tarball's and the AppImage's `.asc` too), then commit `updates/rpm` and
    `updates/linux` from the WSL clone to `main`.
    The PC's Git Bash cannot: its gpg fails the InRelease check, and the WSL path is no directory
    there (2026-12-02). It checks the apt repository as apt will

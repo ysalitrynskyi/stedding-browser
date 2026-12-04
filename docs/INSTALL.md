@@ -234,3 +234,20 @@ sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox
 The tarball adds no repository and does not update itself: for a new version, unpack the next
 release's tarball and start that one. Its profile is `~/.config/stedding`, the packages' own, so
 nothing is lost moving between the tarball and a package. It makes no menu entry.
+
+### The AppImage
+
+From 0.7.6, each release also has `stedding-<version>-x86_64.AppImage`, one file that runs
+where it is, with its signature `stedding-<version>-x86_64.AppImage.asc` by the same key:
+
+```bash
+gpg --verify stedding-*-x86_64.AppImage.asc
+chmod +x stedding-*-x86_64.AppImage
+./stedding-*-x86_64.AppImage
+```
+
+It needs a system that lets an ordinary program use user namespaces, which Chromium's sandbox
+is built on inside an AppImage. Ubuntu 23.10 and later do not (their AppArmor allows them only to
+installed programs), and there it says so and does not start: use the `.deb` there. It never
+runs without the sandbox. AppImage's own updaters (AppImageUpdate, for one) find the next version
+on GitHub through the file's update information; Stedding does not update it itself. Its profile is `~/.config/stedding`, the packages' own.

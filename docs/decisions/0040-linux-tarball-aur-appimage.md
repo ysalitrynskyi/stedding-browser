@@ -35,10 +35,30 @@ updater with a feed of its own; that updater has never run on Linux.
   is built.
 - **No Flatpak, Flathub or Snap for now**, and no ARM64 tarball until Linux ARM64 is built.
 
+## Amendment, 2026-12-04: the AppImage
+
+The owner, 2026-12-04, from the options shown: build it, with AppImage's own tools. The AppImage,
+`stedding-<version>-x86_64.AppImage`, is the tarball's files in one file, made with
+`appimagetool` and AppImage's type-2 runtime (downloaded from the AppImage/appimagetool and
+AppImage/type2-runtime releases on GitHub, kept beside the build, not in this repository). It is
+signed like the tarball (`.asc`), listed in `stedding-linux-SHA256SUMS`, and carries
+`gh-releases-zsync` update information, with its `.zsync` on the release, so AppImage's own
+updaters fetch the next version; Stedding does not update it.
+
+- **Its sandbox.** An AppImage is mounted nosuid, so the setuid helper cannot work in it, and
+  Chromium's sandbox there is the one on unprivileged user namespaces. Where those are denied
+  to it (Ubuntu 23.10 and later, by AppArmor), it cannot run sandboxed. It then refuses to
+  start, says why, and names the `.deb`, the `.rpm` and the tarball. It never starts without its
+  sandbox: no `--no-sandbox`, and no AppArmor profile for a path a user can write
+  (`tooling/linux/AppRun`).
+- Its profile is `~/.config/stedding`, as every Linux format's.
+
 ## Consequences
 
 - Every Linux release is one more file to build, sign and upload, and one more check: the
-  tarball unpacked on the VM, refused without the setuid helper, started with it.
+  tarball unpacked on the VM, refused without the setuid helper, started with it. The AppImage
+  adds two files and a check of its own: refused on the VM's Ubuntu, started where user
+  namespaces are allowed.
 - A tarball copy stays on its version until its user fetches the next one. The release notes
   and `docs/INSTALL.md` say so.
 - The profile is `~/.config/stedding` for every Linux format, so a user can move between the

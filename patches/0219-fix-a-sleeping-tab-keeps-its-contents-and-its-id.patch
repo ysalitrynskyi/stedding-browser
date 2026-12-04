@@ -1,0 +1,552 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Fri, 4 Dec 2026 15:39:39 -0500
+Subject: [PATCH] fix: a sleeping tab keeps its contents and its id (S-599)
+
+tabs R69. features::kWebContentsDiscard on everywhere, as on Android: every
+sleep (a Space's, an idle tab's, Sleep Tab and the others, Chromium's urgent
+discards) unloads the page in the same WebContents, so the tab keeps the id
+extensions know it by and no tabs.onReplaced is sent. Bitwarden's inline menu
+kept the id of the tab it last filled and stopped in every tab once that tab
+slept with a new one.
+
+What waited for a sleep's new contents now also follows a sleep that keeps
+them: the archiver sleeps the rest of a split once a pane sleeps in place
+(tabs R42, splits J4), and the tab's alerts of its page -- sound, a capture,
+a device, picture-in-picture -- go with the page (pins H3, tabs R4).
+
+New contents that still take a tab's place -- a pin sent home from another
+page, a tab moving into a Space with its own session -- keep the tab's id:
+TabStripModel::DiscardWebContents gives it to them before their helpers
+attach, the session keeps the tab's record and drops only the old
+contents' history, and extensions get no tabs.onReplaced for the same tab.
+
+Why: tabs R69, R42, R4, pins H3 (docs/features/tabs.md, docs/features/pins.md;
+BACKLOG S-599).
+Removable when: Chromium discards a desktop tab in place (kWebContentsDiscard on by
+default) and keeps a tab's id when its contents are replaced.
+---
+ .../extensions/api/tabs/tabs_event_router.cc  | 17 ++++--
+ chrome/browser/ui/archive/tab_archiver.cc     | 36 ++++++++++-
+ chrome/browser/ui/archive/tab_archiver.h      |  8 +++
+ chrome/browser/ui/tabs/BUILD.gn               |  1 +
+ .../ui/tabs/alert/tab_alert_controller.cc     | 20 +++++++
+ .../ui/tabs/alert/tab_alert_controller.h      |  1 +
+ chrome/browser/ui/tabs/tab_features.cc        | 31 +++++++++-
+ chrome/browser/ui/tabs/tab_strip_model.cc     |  5 ++
+ chrome/test/stedding/restore_browsertest.cc   | 14 +++--
+ .../test/stedding/sleep_timer_browsertest.cc  | 60 ++++++++++++++++++-
+ .../sessions/content/session_tab_helper.cc    | 36 ++++++++++-
+ .../sessions/content/session_tab_helper.h     |  8 +++
+ content/public/common/content_features.cc     | 11 ++--
+ 13 files changed, 225 insertions(+), 23 deletions(-)
+
+diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.cc b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+index cdb97bc620..2d86f50f18 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+@@ -779,13 +779,18 @@ void TabsEventRouter::OnWebContentsReplaced(
+   // WebContents being swapped.
+   const int new_tab_id = ExtensionTabUtil::GetTabId(new_contents);
+   const int old_tab_id = ExtensionTabUtil::GetTabId(old_contents);
+-  auto args = base::MakeRefCounted<EventArgs>();
+-  args->data.Append(new_tab_id);
+-  args->data.Append(old_tab_id);
++  // Stedding (tabs R69): new contents that kept the tab's id are the same tab
++  // to extensions; nothing was replaced.
++  if (new_tab_id != old_tab_id) {
++    auto args = base::MakeRefCounted<EventArgs>();
++    args->data.Append(new_tab_id);
++    args->data.Append(old_tab_id);
+ 
+-  DispatchEvent(Profile::FromBrowserContext(new_contents->GetBrowserContext()),
+-                events::TABS_ON_REPLACED, api::tabs::OnReplaced::kEventName,
+-                std::move(args), EventRouter::UserGestureState::kUnknown);
++    DispatchEvent(
++        Profile::FromBrowserContext(new_contents->GetBrowserContext()),
++        events::TABS_ON_REPLACED, api::tabs::OnReplaced::kEventName,
++        std::move(args), EventRouter::UserGestureState::kUnknown);
++  }
+ 
+   UnregisterForTabNotifications(*old_contents,
+                                 /*expect_registered=*/true);
+diff --git a/chrome/browser/ui/archive/tab_archiver.cc b/chrome/browser/ui/archive/tab_archiver.cc
+index 94302aa94f..320ca1f2aa 100644
+--- a/chrome/browser/ui/archive/tab_archiver.cc
++++ b/chrome/browser/ui/archive/tab_archiver.cc
+@@ -266,16 +266,20 @@ void TabArchiver::OnTabStripModelChanged(
+   if (change.type() == TabStripModelChange::kInserted) {
+     for (const auto& contents : change.GetInsert()->contents) {
+       Arrive(contents.tab);
++      NoteAsleep(contents.tab);
+     }
+   } else if (change.type() == TabStripModelChange::kRemoved) {
+     for (const auto& removed : change.GetRemove()->contents) {
+       last_active_.erase(removed.tab->GetHandle());
+       sleep_since_.erase(removed.tab->GetHandle());
++      asleep_.erase(removed.tab->GetHandle());
+     }
+   } else if (change.type() == TabStripModelChange::kReplaced) {
+-    // A sleep or a jar change gives the tab new contents (sessions S9): its
+-    // idle time goes on, and the new contents carry it to the session.
++    // A jar change, and a pin sent home, give the tab new contents (sessions
++    // S9, pins H3): its idle time goes on, and the new contents carry it to
++    // the session. A sleep keeps the contents (tabs R69).
+     tabs::TabInterface* const tab = change.GetReplace()->tab;
++    NoteAsleep(tab);
+     if (const auto it = tab ? last_active_.find(tab->GetHandle())
+                             : last_active_.end();
+         it != last_active_.end()) {
+@@ -308,6 +312,34 @@ void TabArchiver::OnTabStripModelChanged(
+   }
+ }
+ 
++void TabArchiver::OnTabChangedAt(tabs::TabInterface* tab,
++                                 TabChangeType change_type) {
++  // tabs R42, R69: a sleep keeps the tab's contents, and the strip tells of
++  // it as a change to the tab. Once the discard is done, the rest of its
++  // split sleeps too, as when the sleep gave the pane new contents. Only the
++  // first change that finds the page unloaded counts: a later one to a pane
++  // asleep beside a pane awake is not a sleep.
++  if (!NoteAsleep(tab) || !tab->IsSplit()) {
++    return;
++  }
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(&TabArchiver::SleepTheRestOfTheSplit,
++                     weak_factory_.GetWeakPtr(), tab->GetWeakPtr()));
++}
++
++bool TabArchiver::NoteAsleep(tabs::TabInterface* tab) {
++  if (!tab) {
++    return false;
++  }
++  content::WebContents* const contents = tab->GetContents();
++  if (!contents || !contents->WasDiscarded()) {
++    asleep_.erase(tab->GetHandle());
++    return false;
++  }
++  return asleep_.insert(tab->GetHandle()).second;
++}
++
+ void TabArchiver::OnSplitTabChanged(const SplitTabChange& change) {
+   // A12, tabs R40: the panes of the split on screen are on screen together,
+   // so the one beside the active tab keeps the clocks of when it was last
+diff --git a/chrome/browser/ui/archive/tab_archiver.h b/chrome/browser/ui/archive/tab_archiver.h
+index 8f3f9bd2fe..e77ffdc9d2 100644
+--- a/chrome/browser/ui/archive/tab_archiver.h
++++ b/chrome/browser/ui/archive/tab_archiver.h
+@@ -6,6 +6,7 @@
+ #define CHROME_BROWSER_UI_ARCHIVE_TAB_ARCHIVER_H_
+ 
+ #include <map>
++#include <set>
+ #include <string>
+ 
+ #include "base/memory/raw_ptr.h"
+@@ -94,6 +95,8 @@ class TabArchiver : public TabStripModelObserver {
+       const TabStripModelChange& change,
+       const TabStripSelectionChange& selection) override;
+   void OnSplitTabChanged(const SplitTabChange& change) override;
++  void OnTabChangedAt(tabs::TabInterface* tab,
++                      TabChangeType change_type) override;
+ 
+  private:
+   // Threshold from the preference; zero means the feature is off.
+@@ -124,6 +127,8 @@ class TabArchiver : public TabStripModelObserver {
+   // pressure, an extension) takes the other pane with it when R6's gate
+   // lets it, as a split sleeps whole (splits J4).
+   void SleepTheRestOfTheSplit(base::WeakPtr<tabs::TabInterface> tab);
++  // Notes whether `tab`'s page is unloaded; true when it was not before.
++  bool NoteAsleep(tabs::TabInterface* tab);
+ 
+   base::Time Now() const;
+ 
+@@ -133,6 +138,9 @@ class TabArchiver : public TabStripModelObserver {
+   std::map<tabs::TabHandle, base::Time> last_active_;
+   // tabs R40: when each tab's sleep clock started (sleep_since_for_testing).
+   std::map<tabs::TabHandle, base::Time> sleep_since_;
++  // tabs R42, R69: the tabs whose page is unloaded, to tell a sleep that keeps
++  // the tab's contents from a later change to a tab asleep.
++  std::set<tabs::TabHandle> asleep_;
+   PrefChangeRegistrar pref_registrar_;
+   base::RepeatingTimer timer_;
+   base::RepeatingTimer sleep_timer_;
+diff --git a/chrome/browser/ui/tabs/BUILD.gn b/chrome/browser/ui/tabs/BUILD.gn
+index 67c6d734d1..27ab8091de 100644
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -431,6 +431,7 @@ if (!is_android) {
+       "//components/omnibox/common:features",
+       "//components/pref_registry",
+       "//components/reading_list/core",
++      "//components/sessions",
+       "//components/tab_groups",
+       "//components/web_modal",
+     ]
+diff --git a/chrome/browser/ui/tabs/alert/tab_alert_controller.cc b/chrome/browser/ui/tabs/alert/tab_alert_controller.cc
+index 6c62baabaa..0343b9f22a 100644
+--- a/chrome/browser/ui/tabs/alert/tab_alert_controller.cc
++++ b/chrome/browser/ui/tabs/alert/tab_alert_controller.cc
+@@ -403,6 +403,26 @@ void TabAlertController::OnDiscardContents(TabInterface* tab_interface,
+                    vr::VrTabHelper::IsContentDisplayedInHeadset(new_contents));
+ }
+ 
++void TabAlertController::WasDiscarded() {
++  // Stedding (pins H3, tabs R4, R69): a sleep that keeps the tab's contents
++  // unloads its page, and with it whatever the page was doing; the helpers
++  // that report sound, a capture or a device tell of it later, or not at all
++  // (sound stays "recently audible" for a while). The alerts of the page go
++  // now, as when a sleep gave the tab new contents. The actor's and Glic's
++  // belong to the tab and stay.
++  ScopedAlertNotifier notifier(this);
++  for (const TabAlert alert :
++       {TabAlert::kAudioPlaying, TabAlert::kAudioMuting,
++        TabAlert::kMediaRecording, TabAlert::kVideoRecording,
++        TabAlert::kAudioRecording, TabAlert::kTabCapturing,
++        TabAlert::kDesktopCapturing, TabAlert::kBluetoothConnected,
++        TabAlert::kBluetoothScanActive, TabAlert::kUsbConnected,
++        TabAlert::kHidConnected, TabAlert::kSerialConnected,
++        TabAlert::kPipPlaying, TabAlert::kVrPresentingInHeadset}) {
++    active_alerts_.erase(alert);
++  }
++}
++
+ void TabAlertController::OnCapabilityTypesChanged(
+     content::WebContentsCapabilityType capability_type,
+     bool used) {
+diff --git a/chrome/browser/ui/tabs/alert/tab_alert_controller.h b/chrome/browser/ui/tabs/alert/tab_alert_controller.h
+index 4a486ae0b1..277fc95e6d 100644
+--- a/chrome/browser/ui/tabs/alert/tab_alert_controller.h
++++ b/chrome/browser/ui/tabs/alert/tab_alert_controller.h
+@@ -88,6 +88,7 @@ class TabAlertController
+       bool used) override;
+   void MediaPictureInPictureChanged(bool is_picture_in_picture) override;
+   void DidUpdateAudioMutingState(bool muted) override;
++  void WasDiscarded() override;
+ 
+   // MediaStreamCaptureIndicator::Observer:
+   void OnIsCapturingVideoChanged(content::WebContents* contents,
+diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
+index 939ecf54c2..140f8f68f6 100644
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -94,6 +94,8 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_key.h"
+ #include "chrome/browser/resource_coordinator/tab_helper.h"
++#include "chrome/browser/sessions/session_service_base.h"
++#include "chrome/browser/sessions/session_service_lookup.h"
+ #include "chrome/browser/sessions/session_tab_helper_factory.h"
+ #include "chrome/browser/signin/identity_manager_factory.h"
+ #include "chrome/browser/site_protection/site_protection_metrics_observer.h"
+@@ -1555,7 +1557,10 @@ void TabFeatures::GiveTabIdentityToContents(TabInterface& tab,
+                                             content::WebContents* contents) {
+   // Stedding (sessions S20): the tab's ids, which a navigation's request takes
+   // as it starts, and the observer that sends onBeforeNavigate, as a tab of
+-  // the window has them. WillDiscardContents makes neither again.
++  // the window has them. WillDiscardContents makes neither again. tabs R69:
++  // the tab keeps its id in its new contents.
++  sessions::SessionTabHelper::KeepIdForContents(
++      contents, sessions::SessionTabHelper::IdForTab(tab.GetContents()));
+   CreateSessionServiceTabHelper(contents);
+   sessions::SessionTabHelper::FromWebContents(contents)->SetWindowID(
+       sessions::SessionTabHelper::IdForWindowContainingTab(tab.GetContents()));
+@@ -1571,7 +1576,31 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+ 
+   Profile* profile = tab->GetBrowserWindowInterface()->GetProfile();
+ 
++  // Stedding (tabs R69, BACKLOG S-599): the new contents kept the tab's id
++  // (TabStripModel::DiscardWebContents), the one extensions and the session
++  // know it by, as a sleep that keeps the contents does; Chromium gave them a
++  // new one and sent tabs.onReplaced. The session keeps the tab's record --
++  // its window, place, Space, folder and name -- and drops only the old
++  // contents' history, which the new contents' replaces once they are in;
++  // the old contents write nothing more. Closed and written again, the tab
++  // lost what is written only when it changes, such as its folder.
++  const SessionID tab_id = sessions::SessionTabHelper::IdForTab(old_contents);
++  sessions::SessionTabHelper::KeepIdForContents(new_contents, tab_id);
+   CreateSessionServiceTabHelper(new_contents);
++  if (tab_id.is_valid() &&
++      sessions::SessionTabHelper::IdForTab(new_contents) == tab_id) {
++    sessions::SessionTabHelper* const old_helper =
++        sessions::SessionTabHelper::FromWebContents(old_contents);
++    const int old_entries = old_contents->GetController().GetEntryCount();
++    if (SessionServiceBase* const session =
++            GetAppropriateSessionServiceIfExisting(
++                tab->GetBrowserWindowInterface());
++        session && old_entries > 0) {
++      session->TabNavigationPathPruned(old_helper->window_id(), tab_id,
++                                       /*index=*/0, old_entries);
++    }
++    old_helper->SetWindowID(SessionID::InvalidValue());
++  }
+ 
+   zoom::ZoomController::CreateForWebContents(new_contents);
+ 
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
+index 3f31d5752d..8282569a5e 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -99,6 +99,7 @@
+ #include "components/feature_engagement/public/feature_constants.h"
+ #include "components/omnibox/common/composebox_features.h"
+ #include "components/reading_list/core/reading_list_model.h"
++#include "components/sessions/content/session_tab_helper.h"
+ #include "components/sessions/core/session_id.h"
+ #include "components/split_tabs/split_tab_id.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+@@ -513,6 +514,10 @@ std::unique_ptr<content::WebContents> TabStripModel::DiscardWebContents(
+     std::unique_ptr<WebContents> new_contents) {
+   ReentrancyCheck reentrancy_check(&reentrancy_guard_);
+ 
++  // Stedding (tabs R69, BACKLOG S-599): the new contents keep the tab's id,
++  // given before WillAddWebContents attaches the helper that holds it.
++  sessions::SessionTabHelper::KeepIdForContents(
++      new_contents.get(), sessions::SessionTabHelper::IdForTab(contents));
+   delegate()->WillAddWebContents(new_contents.get());
+ 
+   int index = GetIndexOfWebContents(contents);
+diff --git a/chrome/test/stedding/restore_browsertest.cc b/chrome/test/stedding/restore_browsertest.cc
+index feec07dcbb..471267f3f9 100644
+--- a/chrome/test/stedding/restore_browsertest.cc
++++ b/chrome/test/stedding/restore_browsertest.cc
+@@ -1024,9 +1024,10 @@ class RestoreFolderTest : public VerticalTabsBrowserTestMixin<RestoreTest> {
+ 
+ // F17: the tree changes and no tab changes index -- a tab dropped on the
+ // header of the folder just above it, a nested folder's and a top-level
+-// folder's tabs moved out with Move Tabs Out of Folder -- and a folder's tab
+-// gets new contents, a new session tab, from Sleep Tab and from its Space
+-// getting a session of its own. After a restart each tab is in the folder it
++// folder's tabs moved out with Move Tabs Out of Folder -- a folder's tab
++// sleeps with Sleep Tab, keeping its contents (tabs R69), and a folder's tab
++// gets new contents, keeping its id, from its Space getting a session of its
++// own. After a restart each tab is in the folder it
+ // was in, or out of the one it left.
+ IN_PROC_BROWSER_TEST_F(RestoreFolderTest,
+                        PRE_ADropAMoveOutAndNewContentsKeepTheirFolders) {
+@@ -1099,7 +1100,7 @@ IN_PROC_BROWSER_TEST_F(RestoreFolderTest,
+     stedding::SleepTabs(browser(), s1, stedding::SleepScope::kThisTab);
+     ASSERT_TRUE(base::test::RunUntil(
+         [&]() { return s1->GetContents()->WasDiscarded(); }));
+-    EXPECT_NE(awake, SessionIdOf(s1)) << "the sleep kept the contents";
++    EXPECT_EQ(awake, SessionIdOf(s1)) << "the sleep replaced the contents";
+     EXPECT_EQ(later, FolderOf(s1));
+   }
+ 
+@@ -1115,6 +1116,7 @@ IN_PROC_BROWSER_TEST_F(RestoreFolderTest,
+     kept->SetTitle("Kept");
+     ASSERT_TRUE(m->SetActiveSpace(home));
+     const SessionID shared = SessionIdOf(j1);
++    const content::WebContents* const shared_contents = j1->GetContents();
+     m->SetSpaceIsolated(jar, true);
+     ASSERT_TRUE(base::test::RunUntil([&]() {
+       return spaces::IsSpaceStoragePartition(
+@@ -1124,7 +1126,9 @@ IN_PROC_BROWSER_TEST_F(RestoreFolderTest,
+                  spaces::StoragePartitionConfigForWebContents(
+                      j2->GetContents()));
+     })) << "the Space's tabs did not move to its own jar";
+-    EXPECT_NE(shared, SessionIdOf(j1)) << "the rebind kept the contents";
++    EXPECT_NE(shared_contents, j1->GetContents())
++        << "the rebind kept the contents";
++    EXPECT_EQ(shared, SessionIdOf(j1)) << "the tab's id changed (tabs R69)";
+     EXPECT_EQ(kept, FolderOf(j1));
+   }
+ }
+diff --git a/chrome/test/stedding/sleep_timer_browsertest.cc b/chrome/test/stedding/sleep_timer_browsertest.cc
+index e1e3299a19..9f0f506edc 100644
+--- a/chrome/test/stedding/sleep_timer_browsertest.cc
++++ b/chrome/test/stedding/sleep_timer_browsertest.cc
+@@ -21,6 +21,7 @@
+ #include "base/test/simple_test_clock.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/performance_manager/policies/cannot_discard_reason.h"
+ #include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
+ #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
+@@ -48,6 +49,7 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/visibility.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/common/content_features.h"
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
+ #include "net/test/embedded_test_server/embedded_test_server.h"
+@@ -97,7 +99,8 @@ class SleepTimerTestBase
+     return tabs()->GetActiveTab();
+   }
+ 
+-  // A sleep replaces the tab's contents: ask the tab.
++  // A sleep unloads the tab's page, in the same contents (tabs R69): ask the
++  // tab.
+   static bool Asleep(tabs::TabInterface* tab) {
+     return tab->GetContents()->WasDiscarded();
+   }
+@@ -155,6 +158,61 @@ IN_PROC_BROWSER_TEST_F(SleepSweepTest,
+   prefs->SetInteger(stedding::prefs::kTabsIdleSleepMinutes, 0);
+ }
+ 
++// tabs R69 (BACKLOG S-599): a sleep keeps the tab's contents, so the id
++// extensions know the tab by stays the same and no tabs.onReplaced is sent;
++// waking it loads the page again in those same contents. Bitwarden's inline
++// menu kept the id of the tab it last filled and stopped in every tab once
++// that tab slept with a new one.
++IN_PROC_BROWSER_TEST_F(SleepSweepTest, ASleepKeepsTheTabsContentsAndItsId) {
++  ASSERT_TRUE(base::FeatureList::IsEnabled(features::kWebContentsDiscard));
++  const GURL page = embedded_test_server()->GetURL("/title1.html");
++  tabs::TabInterface* const slept = Open("/title1.html");
++  Open("/title2.html");
++  content::WebContents* const contents = slept->GetContents();
++  const int id = extensions::ExtensionTabUtil::GetTabId(contents);
++  ASSERT_GT(id, 0);
++
++  stedding::SleepTabList({slept});
++  ASSERT_TRUE(base::test::RunUntil([&]() { return Asleep(slept); }))
++      << "the tab never slept";
++  EXPECT_EQ(slept->GetContents(), contents) << "the sleep replaced the contents";
++  EXPECT_EQ(extensions::ExtensionTabUtil::GetTabId(slept->GetContents()), id)
++      << "the tab's id changed with its sleep";
++
++  tabs()->ActivateTabAt(Index(slept));
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return !Asleep(slept) && !slept->GetContents()->IsLoading();
++  })) << "the tab never woke";
++  EXPECT_EQ(slept->GetContents(), contents);
++  EXPECT_EQ(slept->GetContents()->GetLastCommittedURL(), page);
++  EXPECT_EQ(extensions::ExtensionTabUtil::GetTabId(slept->GetContents()), id);
++}
++
++// tabs R69 (BACKLOG S-599): new contents taking a tab's place -- a pin sent
++// home from another page, a tab moving into a Space with its own session --
++// keep the tab's id, so an extension that kept it still finds the tab.
++IN_PROC_BROWSER_TEST_F(SleepSweepTest, NewContentsKeepTheTabsId) {
++  tabs::TabInterface* const tab = Open("/title1.html");
++  Open("/title2.html");
++  content::WebContents* const old_contents = tab->GetContents();
++  const int id = extensions::ExtensionTabUtil::GetTabId(old_contents);
++  ASSERT_GT(id, 0);
++
++  std::unique_ptr<content::WebContents> fresh = content::WebContents::Create(
++      content::WebContents::CreateParams(browser()->GetProfile()));
++  content::WebContents* const raw = fresh.get();
++  std::unique_ptr<content::WebContents> gone =
++      tabs()->DiscardWebContents(old_contents, std::move(fresh));
++  gone.reset();
++  ASSERT_EQ(raw, tab->GetContents());
++  EXPECT_EQ(id, extensions::ExtensionTabUtil::GetTabId(raw))
++      << "the tab's id changed with its contents";
++  content::WebContents* found = nullptr;
++  EXPECT_TRUE(extensions::ExtensionTabUtil::GetTabById(
++      id, browser()->GetProfile(), /*include_incognito=*/false, &found));
++  EXPECT_EQ(raw, found) << "the kept id finds another tab";
++}
++
+ // tabs R44, commandbar K34 (BACKLOG S-111): the command bar's "Sleep Other
+ // Tabs" puts to sleep, through the real lifecycle unit, the rows of every
+ // Space of every window but each window's row on screen and the essentials.
+diff --git a/components/sessions/content/session_tab_helper.cc b/components/sessions/content/session_tab_helper.cc
+index a10de7603d..8dfc61b13b 100644
+--- a/components/sessions/content/session_tab_helper.cc
++++ b/components/sessions/content/session_tab_helper.cc
+@@ -7,6 +7,7 @@
+ #include "base/functional/bind.h"
+ #include "base/location.h"
+ #include "base/memory/ptr_util.h"
++#include "base/supports_user_data.h"
+ #include "components/sessions/content/content_serialized_navigation_builder.h"
+ #include "components/sessions/content/session_tab_helper_delegate.h"
+ #include "components/sessions/core/serialized_navigation_entry.h"
+@@ -18,14 +19,47 @@
+ 
+ namespace sessions {
+ 
++namespace {
++
++// Stedding (tabs R69): the id KeepIdForContents left on contents for the
++// helper made next.
++const char kKeptIdKey = 0;
++
++struct KeptId : public base::SupportsUserData::Data {
++  explicit KeptId(SessionID id) : id(id) {}
++  const SessionID id;
++};
++
++SessionID TakeKeptIdOrNew(content::WebContents* contents) {
++  const KeptId* const kept =
++      static_cast<const KeptId*>(contents->GetUserData(&kKeptIdKey));
++  if (!kept) {
++    return SessionID::NewUnique();
++  }
++  const SessionID id = kept->id;
++  contents->RemoveUserData(&kKeptIdKey);
++  return id;
++}
++
++}  // namespace
++
+ SessionTabHelper::SessionTabHelper(content::WebContents* contents,
+                                    DelegateLookup lookup)
+     : content::WebContentsObserver(contents),
+       content::WebContentsUserData<SessionTabHelper>(*contents),
+       delegate_lookup_(std::move(lookup)),
+-      session_id_(SessionID::NewUnique()),
++      session_id_(TakeKeptIdOrNew(contents)),
+       window_id_(SessionID::InvalidValue()) {}
+ 
++// static
++void SessionTabHelper::KeepIdForContents(content::WebContents* contents,
++                                         SessionID id) {
++  if (!contents || !id.is_valid() || FromWebContents(contents)) {
++    return;
++  }
++  contents->SetUserData(&kKeptIdKey, std::make_unique<KeptId>(id));
++}
++
+ SessionTabHelper::~SessionTabHelper() = default;
+ 
+ void SessionTabHelper::SetWindowID(SessionID id) {
+diff --git a/components/sessions/content/session_tab_helper.h b/components/sessions/content/session_tab_helper.h
+index dc6a896766..4bf9c2a73d 100644
+--- a/components/sessions/content/session_tab_helper.h
++++ b/components/sessions/content/session_tab_helper.h
+@@ -50,6 +50,14 @@ class SESSIONS_EXPORT SessionTabHelper
+   // no SessionTabHelper.
+   static SessionID IdForTab(const content::WebContents* tab);
+ 
++  // Stedding (tabs R69, BACKLOG S-599): new contents taking a tab's place --
++  // a pin sent home from another page, a tab moving into a Space with its own
++  // session -- keep the tab's id, which extensions and the session know it
++  // by. The helper made next for `contents` takes `id`, not a new one; call
++  // it before the helper exists. A tab that changed ids broke an extension
++  // that kept the old one: Bitwarden's inline menu stopped in every tab.
++  static void KeepIdForContents(content::WebContents* contents, SessionID id);
++
+   // If the specified WebContents has a SessionTabHelper (probably because it
+   // was used as the contents of a tab), and has ever been attached to a Browser
+   // window, returns Browser::session_id().id() for that Browser. If the tab is
+diff --git a/content/public/common/content_features.cc b/content/public/common/content_features.cc
+index 12c055af6d..2a36ad3fef 100644
+--- a/content/public/common/content_features.cc
++++ b/content/public/common/content_features.cc
+@@ -389,13 +389,10 @@ BASE_FEATURE(kWebRtcHWEncoding,
+ 
+ // Enables a discard operation on WebContents to free associated resources.
+ // Eliminates the need to destroy the WebContents object to free its resources.
+-BASE_FEATURE(kWebContentsDiscard,
+-#if BUILDFLAG(IS_ANDROID)
+-             base::FEATURE_ENABLED_BY_DEFAULT
+-#else
+-             base::FEATURE_DISABLED_BY_DEFAULT
+-#endif
+-);
++// Stedding (tabs R69, BACKLOG S-599): on everywhere, as on Android, so every
++// sleep keeps the tab's contents and the id extensions know the tab by; a
++// replaced tab's id broke extensions that kept it (Bitwarden's inline menu).
++BASE_FEATURE(kWebContentsDiscard, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Enables fast-shutdown to ignore workers during urgent discards on certain
+ // platforms.
+-- 
+2.43.0
+

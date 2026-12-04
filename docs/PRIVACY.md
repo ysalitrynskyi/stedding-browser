@@ -318,7 +318,8 @@ folder is removed only if that box is ticked.
 join and off for a computer that synced before them (Sf58–Sf69,
 [ADR 0037](decisions/0037-settings-and-extensions-in-sync.md)). Settings adds
 Stedding's own settings, those chosen in Settings › Stedding, and the sites
-routed to Spaces. Sync's own name, place and sign-in, shortcuts, sizes measured
+routed to Spaces, and the keyboard shortcuts, one set for Macs and one for Windows
+and Linux. Sync's own name, place and sign-in, sizes measured
 against the screen and what only a Mac or only Windows has stay on each
 computer, and Chromium's own settings never travel. Extensions adds the list of
 extensions installed from the Chrome Web Store, each by its id and name,

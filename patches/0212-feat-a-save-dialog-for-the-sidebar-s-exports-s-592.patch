@@ -1,0 +1,532 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 3 Dec 2026 16:21:26 -0500
+Subject: feat: a Save dialog for the sidebar's exports (S-592)
+
+Export Space... and Export all Spaces... in Settings > Stedding ask where to
+save, in a Save dialog that starts in Downloads with the name an export had
+before ("Stedding Space <name> <date> <time>.json", "Stedding sidebar <date>
+<time>.json"), and write the file the person chose, whole or not at all
+(GitHub issue 151). The sidebar is taken as it was at the click. A dialog
+closed without a choice writes nothing, and the page says nothing; a click
+while another of the page's pickers is open asks nothing.
+
+Spec: docs/features/sidebar-file.md Sf6, Sf70; import.md I20.
+Tests: browser: SidebarFileTest.ExportAllSpacesWritesEverySpace,
+SidebarFileTest.AnExportClosedWithoutAChoiceWritesNothing (both red on the
+old code, which wrote straight to Downloads).
+Why: GitHub issue 151; the owner, 2026-12-03 (PLAN.md decision 36).
+Removable when: never; the sidebar file's own export.
+---
+ .../settings/stedding_page/stedding_page.ts   |  17 +-
+ chrome/browser/ui/spaces/sidebar_backup.cc    |  65 ++++---
+ chrome/browser/ui/spaces/sidebar_backup.h     |  11 ++
+ .../webui/settings/stedding_spaces_handler.cc |  66 +++++--
+ .../webui/settings/stedding_spaces_handler.h  |  16 +-
+ .../test/stedding/sidebar_file_browsertest.cc | 167 ++++++++++++++++--
+ 6 files changed, 290 insertions(+), 52 deletions(-)
+
+diff --git a/chrome/browser/resources/settings/stedding_page/stedding_page.ts b/chrome/browser/resources/settings/stedding_page/stedding_page.ts
+index adad506bb9405..ee0130382782c 100644
+--- a/chrome/browser/resources/settings/stedding_page/stedding_page.ts
++++ b/chrome/browser/resources/settings/stedding_page/stedding_page.ts
+@@ -678,8 +678,7 @@ export class SettingsSteddingPageElement extends
+     // The browser exports the Space the window shows at the moment of the
+     // click, which may have changed since this list was drawn.
+     sendWithPromise('steddingExportSpace').then((path: unknown) => {
+-      this.exportStatus_ = path ? loadTimeData.getStringF('steddingExported', String(path)) :
+-                                  loadTimeData.getString('steddingExportFailed');
++      this.showExported_(path);
+     });
+   }
+ 
+@@ -687,10 +686,20 @@ export class SettingsSteddingPageElement extends
+     // sidebar-file Sf6: every Space of the window, with its pins, pinned
+     // folders and essentials, as one file.
+     sendWithPromise('steddingExportAllSpaces').then((path: unknown) => {
+-      this.exportStatus_ = path ? loadTimeData.getStringF('steddingExported', String(path)) :
+-                                  loadTimeData.getString('steddingExportFailed');
++      this.showExported_(path);
+     });
+   }
++
++  // S-592: null is the Save dialog closed without a choice, which needs no
++  // word; "" is a file that could not be written.
++  private showExported_(path: unknown) {
++    if (path === null) {
++      this.exportStatus_ = '';
++      return;
++    }
++    this.exportStatus_ = path ? loadTimeData.getStringF('steddingExported', String(path)) :
++                                loadTimeData.getString('steddingExportFailed');
++  }
+   protected onImportSidebarClick_() {
+     chrome.send('steddingImportSidebarFile');
+   }
+diff --git a/chrome/browser/ui/spaces/sidebar_backup.cc b/chrome/browser/ui/spaces/sidebar_backup.cc
+index 1f648ffdaabdd..35dacf72512a9 100644
+--- a/chrome/browser/ui/spaces/sidebar_backup.cc
++++ b/chrome/browser/ui/spaces/sidebar_backup.cc
+@@ -561,27 +561,10 @@ void ApplyRestore(base::WeakPtr<BrowserWindowInterface> browser,
+ base::FilePath WriteExportOnPool(const base::FilePath& directory,
+                                  const std::string& stem,
+                                  const std::string& json) {
+-  base::Time::Exploded exploded;
+-  base::Time::Now().LocalExplode(&exploded);
+-  // import I20: a Space's name may be of any length, and a long one made a
+-  // file name past 255 bytes, or on Windows a path past MAX_PATH, so the
+-  // export failed every time. The stem is cut on a character's boundary.
+-  std::string short_stem;
+-  base::TruncateUTF8ToByteSize(stem, kMaxExportStemBytes, &short_stem);
+-  // The stem carries the Space's name, which is the user's text: UTF-8, not
+-  // ASCII (AppendASCII DCHECKs on anything else, and mangles it on Windows).
+-  // It is one file name in `directory`: a "/" in the name made it a path, so
+-  // the export failed, or with ".." and a folder of that name went elsewhere
+-  // (2026-10-15).
+-  base::FilePath::StringType name =
+-      base::FilePath::FromUTF8Unsafe(
+-          base::StringPrintf("%s %04d-%02d-%02d %02d.%02d.json",
+-                             short_stem.c_str(), exploded.year,
+-                             exploded.month, exploded.day_of_month,
+-                             exploded.hour, exploded.minute))
+-          .value();
+-  base::i18n::ReplaceIllegalCharactersInPath(&name, '_');
+-  const base::FilePath wanted = directory.Append(name);
++  // It is one file name in `directory`: a "/" in a Space's name made it a
++  // path, so the export failed, or with ".." and a folder of that name went
++  // elsewhere (2026-10-15).
++  const base::FilePath wanted = directory.Append(ExportFileName(stem));
+   if (wanted.DirName() != directory.StripTrailingSeparators() ||
+       !base::CreateDirectory(directory)) {
+     return base::FilePath();
+@@ -598,6 +581,16 @@ base::FilePath WriteExportOnPool(const base::FilePath& directory,
+              : base::FilePath();
+ }
+ 
++// S-592: the file the person chose; the Save dialog has asked already
++// whether to replace one that is there.
++base::FilePath WriteExportToPathOnPool(const base::FilePath& path,
++                                       const std::string& json) {
++  return !path.empty() &&
++                 base::ImportantFileWriter::WriteFileAtomically(path, json)
++             ? path
++             : base::FilePath();
++}
++
+ }  // namespace
+ 
+ void ImportSidebarFileAsync(BrowserWindowInterface* browser,
+@@ -623,4 +616,34 @@ void ExportPlanAsync(const ArcImportPlan& plan,
+       std::move(done));
+ }
+ 
++base::FilePath::StringType ExportFileName(const std::string& stem) {
++  base::Time::Exploded exploded;
++  base::Time::Now().LocalExplode(&exploded);
++  // import I20: a Space's name may be of any length, and a long one made a
++  // file name past 255 bytes, or on Windows a path past MAX_PATH, so the
++  // export failed every time. The stem is cut on a character's boundary.
++  std::string short_stem;
++  base::TruncateUTF8ToByteSize(stem, kMaxExportStemBytes, &short_stem);
++  // The stem carries the Space's name, which is the user's text: UTF-8, not
++  // ASCII (AppendASCII DCHECKs on anything else, and mangles it on Windows).
++  base::FilePath::StringType name =
++      base::FilePath::FromUTF8Unsafe(
++          base::StringPrintf("%s %04d-%02d-%02d %02d.%02d.json",
++                             short_stem.c_str(), exploded.year,
++                             exploded.month, exploded.day_of_month,
++                             exploded.hour, exploded.minute))
++          .value();
++  base::i18n::ReplaceIllegalCharactersInPath(&name, '_');
++  return name;
++}
++
++void ExportPlanToFileAsync(const ArcImportPlan& plan,
++                           const base::FilePath& path,
++                           base::OnceCallback<void(base::FilePath)> done) {
++  g_export_runner.Get()->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(&WriteExportToPathOnPool, path, PlanToJson(plan)),
++      std::move(done));
++}
++
+ }  // namespace spaces
+diff --git a/chrome/browser/ui/spaces/sidebar_backup.h b/chrome/browser/ui/spaces/sidebar_backup.h
+index 1d434dec2916c..4bcf01dfbfc6e 100644
+--- a/chrome/browser/ui/spaces/sidebar_backup.h
++++ b/chrome/browser/ui/spaces/sidebar_backup.h
+@@ -62,6 +62,17 @@ void ExportPlanAsync(const ArcImportPlan& plan,
+                      const std::string& stem,
+                      base::OnceCallback<void(base::FilePath)> done);
+ 
++// S-592: the name an export is offered under in the Save dialog, "<stem>
++// <date> <time>.json", the stem cut to fit and the whole one file name.
++base::FilePath::StringType ExportFileName(const std::string& stem);
++
++// S-592: writes `plan` to `path`, the file the person chose in the Save
++// dialog, on the thread pool and atomically (whole or not at all), and
++// answers with `path`, or an empty path when nothing was written.
++void ExportPlanToFileAsync(const ArcImportPlan& plan,
++                           const base::FilePath& path,
++                           base::OnceCallback<void(base::FilePath)> done);
++
+ }  // namespace spaces
+ 
+ #endif  // CHROME_BROWSER_UI_SPACES_SIDEBAR_BACKUP_H_
+diff --git a/chrome/browser/ui/webui/settings/stedding_spaces_handler.cc b/chrome/browser/ui/webui/settings/stedding_spaces_handler.cc
+index cecf7b614f78f..6bd6b5f53d9b5 100644
+--- a/chrome/browser/ui/webui/settings/stedding_spaces_handler.cc
++++ b/chrome/browser/ui/webui/settings/stedding_spaces_handler.cc
+@@ -543,13 +543,9 @@ void SteddingSpacesHandler::HandleExportSpace(const base::ListValue& args) {
+     return;
+   }
+   const spaces::SpaceId id = model->active_id();
+-  base::FilePath downloads;
+-  base::PathService::Get(chrome::DIR_DEFAULT_DOWNLOADS, &downloads);
+-  spaces::ExportPlanAsync(
+-      spaces::SnapshotSpace(browser, id), downloads,
+-      "Stedding Space " + base::UTF16ToUTF8(model->DisplayName(id)),
+-      base::BindOnce(&SteddingSpacesHandler::OnExportDone,
+-                     weak_factory_.GetWeakPtr(), callback_id));
++  AskWhereToExport(
++      callback_id, spaces::SnapshotSpace(browser, id),
++      "Stedding Space " + base::UTF16ToUTF8(model->DisplayName(id)));
+ }
+ 
+ // sidebar-file Sf6: every Space of the window this page is in, its pins,
+@@ -572,12 +568,38 @@ void SteddingSpacesHandler::HandleExportAllSpaces(
+                               base::Value(std::string()));
+     return;
+   }
++  AskWhereToExport(callback_id, spaces::SnapshotWindow(browser),
++                   "Stedding sidebar");
++}
++
++void SteddingSpacesHandler::AskWhereToExport(const std::string& callback_id,
++                                             spaces::ArcImportPlan plan,
++                                             const std::string& stem) {
++  if (select_file_dialog_) {
++    // A picker of this page is open already; this click asks nothing.
++    ResolveJavascriptCallback(base::Value(callback_id), base::Value());
++    return;
++  }
+   base::FilePath downloads;
+   base::PathService::Get(chrome::DIR_DEFAULT_DOWNLOADS, &downloads);
+-  spaces::ExportPlanAsync(
+-      spaces::SnapshotWindow(browser), downloads, "Stedding sidebar",
+-      base::BindOnce(&SteddingSpacesHandler::OnExportDone,
+-                     weak_factory_.GetWeakPtr(), callback_id));
++  picker_ = Picker::kExport;
++  export_plan_ = std::move(plan);
++  export_callback_id_ = callback_id;
++  select_file_dialog_ = ui::SelectFileDialog::Create(
++      this,
++      std::make_unique<ChromeSelectFilePolicy>(web_ui()->GetWebContents()));
++  ui::SelectFileDialog::FileTypeInfo file_types;
++  file_types.extensions = {{FILE_PATH_LITERAL("json")}};
++  file_types.include_all_files = true;
++  BrowserWindowInterface* const browser =
++      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
++          web_ui()->GetWebContents());
++  select_file_dialog_->SelectFile(
++      ui::SelectFileDialog::SELECT_SAVEAS_FILE, std::u16string(),
++      downloads.Append(spaces::ExportFileName(stem)), &file_types, 1,
++      FILE_PATH_LITERAL("json"),
++      browser ? browser->GetWindow()->GetNativeWindow() : gfx::NativeWindow(),
++      nullptr);
+ }
+ 
+ void SteddingSpacesHandler::OnExportDone(const std::string& callback_id,
+@@ -614,6 +636,18 @@ void SteddingSpacesHandler::HandleImportSidebarFile(
+ void SteddingSpacesHandler::FileSelected(const ui::SelectedFileInfo& file,
+                                          int index) {
+   select_file_dialog_ = nullptr;
++  if (picker_ == Picker::kExport) {
++    const std::string callback_id = std::exchange(export_callback_id_, {});
++    std::optional<spaces::ArcImportPlan> plan =
++        std::exchange(export_plan_, std::nullopt);
++    if (plan) {
++      spaces::ExportPlanToFileAsync(
++          *plan, file.path(),
++          base::BindOnce(&SteddingSpacesHandler::OnExportDone,
++                         weak_factory_.GetWeakPtr(), callback_id));
++    }
++    return;
++  }
+   // sidebar-file Sf8: the folder to sync through. Nothing is written until
+   // the user answers the sheet.
+   if (picker_ == Picker::kSyncFolder) {
+@@ -637,6 +671,16 @@ void SteddingSpacesHandler::FileSelected(const ui::SelectedFileInfo& file,
+ 
+ void SteddingSpacesHandler::FileSelectionCanceled() {
+   select_file_dialog_ = nullptr;
++  if (picker_ == Picker::kExport) {
++    // S-592: closed without a choice; nothing is written and the page
++    // says nothing.
++    export_plan_.reset();
++    if (IsJavascriptAllowed()) {
++      ResolveJavascriptCallback(
++          base::Value(std::exchange(export_callback_id_, {})), base::Value());
++    }
++    return;
++  }
+   if (picker_ == Picker::kSyncFolder && IsJavascriptAllowed()) {
+     PushSyncStatus();
+   }
+diff --git a/chrome/browser/ui/webui/settings/stedding_spaces_handler.h b/chrome/browser/ui/webui/settings/stedding_spaces_handler.h
+index 471136f913b06..5ed1503ecb51e 100644
+--- a/chrome/browser/ui/webui/settings/stedding_spaces_handler.h
++++ b/chrome/browser/ui/webui/settings/stedding_spaces_handler.h
+@@ -58,9 +58,9 @@ class SteddingSpacesHandler : public settings::SettingsPageUIHandler,
+   void OnSidebarSyncChanged() override;
+ 
+  private:
+-  // Which picker is open: the sidebar file to import, or the folder to sync
+-  // through (sidebar-file Sf8).
+-  enum class Picker { kImportFile, kSyncFolder };
++  // Which picker is open: the sidebar file to import, the folder to sync
++  // through (sidebar-file Sf8), or where an export goes (S-592).
++  enum class Picker { kImportFile, kSyncFolder, kExport };
+   // The Space model of the window this settings page lives in, or null for a
+   // page hosted somewhere without Spaces (a popup, a detached tab).
+   spaces::SpaceModel* GetModel();
+@@ -102,6 +102,13 @@ class SteddingSpacesHandler : public settings::SettingsPageUIHandler,
+   // sidebar-file Sf6: steddingExportAllSpaces(callback) -> path of the file
+   // holding every Space of the window, or "" when nothing was written.
+   void HandleExportAllSpaces(const base::ListValue& args);
++  // S-592: the Save dialog for `plan`, the sidebar as it was at the click,
++  // starting in Downloads with "<stem> <date> <time>.json". The callback
++  // gets the path written, "" when nothing could be, or null when the
++  // dialog was closed without a choice or another picker was open.
++  void AskWhereToExport(const std::string& callback_id,
++                        spaces::ArcImportPlan plan,
++                        const std::string& stem);
+   void OnExportDone(const std::string& callback_id, base::FilePath path);
+   void HandleImportSidebarFile(const base::ListValue& args);
+   // import I45: steddingOpenImportStep() opens the welcome flow on its
+@@ -193,6 +200,9 @@ class SteddingSpacesHandler : public settings::SettingsPageUIHandler,
+   PrefChangeRegistrar routes_registrar_;
+   Picker picker_ = Picker::kImportFile;
+   scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
++  // S-592: the export waiting on the Save dialog, and its page's callback.
++  std::optional<spaces::ArcImportPlan> export_plan_;
++  std::string export_callback_id_;
+   // sidebar-file Sf49: this page, to the profile's sync, so that its going
+   // cancels only the join, test or new sign-in it set going.
+   const base::Token sync_page_ = base::Token::CreateRandom();
+diff --git a/chrome/test/stedding/sidebar_file_browsertest.cc b/chrome/test/stedding/sidebar_file_browsertest.cc
+index 25ede6b7ca90f..68fc412698614 100644
+--- a/chrome/test/stedding/sidebar_file_browsertest.cc
++++ b/chrome/test/stedding/sidebar_file_browsertest.cc
+@@ -24,6 +24,7 @@
+ #include "base/files/scoped_temp_dir.h"
+ #include "base/run_loop.h"
+ #include "base/strings/string_util.h"
++#include "base/test/run_until.h"
+ #include "base/test/scoped_path_override.h"
+ #include "base/test/test_future.h"
+ #include "base/threading/thread_restrictions.h"
+@@ -49,6 +50,10 @@
+ #include "content/public/test/browser_test_utils.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/window_open_disposition.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++#include "ui/shell_dialogs/select_file_dialog_factory.h"
++#include "ui/shell_dialogs/select_file_policy.h"
++#include "ui/shell_dialogs/selected_file_info.h"
+ #include "url/gurl.h"
+ 
+ namespace {
+@@ -59,11 +64,84 @@ using Node = spaces::ArcImportPlan::Node;
+ // folder, which the restart keeps.
+ constexpr char kExportName[] = "Exported sidebar.json";
+ 
+-// The page's own request, as the row's "Export all Spaces..." makes it.
+-constexpr char kExportAll[] = R"(
+-  import('chrome://resources/js/cr.js')
+-      .then(cr => cr.sendWithPromise('steddingExportAllSpaces'))
++// The page's own requests, as the rows' "Export all Spaces..." and "Export
++// Space..." make them; the answer waits on the Save dialog (S-592).
++constexpr char kStartExportAll[] = R"(
++  window.exported = import('chrome://resources/js/cr.js')
++      .then(cr => cr.sendWithPromise('steddingExportAllSpaces'));
++  true;  // Not the promise, which waits on the dialog.
+ )";
++constexpr char kStartExportSpace[] = R"(
++  window.exported = import('chrome://resources/js/cr.js')
++      .then(cr => cr.sendWithPromise('steddingExportSpace'));
++  true;  // Not the promise, which waits on the dialog.
++)";
++
++// S-592: a Save dialog that never shows. It keeps what it was opened with
++// and answers as the person would.
++class SaveAsDialog : public ui::SelectFileDialog {
++ public:
++  SaveAsDialog(Listener* listener, std::unique_ptr<ui::SelectFilePolicy> policy)
++      : ui::SelectFileDialog(listener, std::move(policy)) {}
++
++  bool opened() const { return opened_; }
++  Type type() const { return type_; }
++  const base::FilePath& default_path() const { return default_path_; }
++
++  void Choose(const base::FilePath& path) {
++    if (listener_) {
++      listener_->FileSelected(ui::SelectedFileInfo(path), 0);
++    }
++  }
++  void Cancel() {
++    if (listener_) {
++      listener_->FileSelectionCanceled();
++    }
++  }
++
++  // ui::SelectFileDialog:
++  bool IsRunning(gfx::NativeWindow owning_window) const override {
++    return opened_;
++  }
++  void ListenerDestroyed() override { listener_ = nullptr; }
++
++ protected:
++  ~SaveAsDialog() override = default;
++
++  void SelectFileImpl(Type type,
++                      const std::u16string& title,
++                      const base::FilePath& default_path,
++                      const FileTypeInfo* file_types,
++                      int file_type_index,
++                      const base::FilePath::StringType& default_extension,
++                      gfx::NativeWindow owning_window,
++                      const GURL* caller) override {
++    opened_ = true;
++    type_ = type;
++    default_path_ = default_path;
++  }
++  bool HasMultipleFileTypeChoicesImpl() override { return false; }
++
++ private:
++  bool opened_ = false;
++  Type type_ = SELECT_NONE;
++  base::FilePath default_path_;
++};
++
++class SaveAsDialogFactory : public ui::SelectFileDialogFactory {
++ public:
++  ui::SelectFileDialog* Create(
++      ui::SelectFileDialog::Listener* listener,
++      std::unique_ptr<ui::SelectFilePolicy> policy) override {
++    dialog_ = base::MakeRefCounted<SaveAsDialog>(listener, std::move(policy));
++    return dialog_.get();
++  }
++  // Kept alive here, as the operating system keeps a real dialog open.
++  SaveAsDialog* dialog() { return dialog_.get(); }
++
++ private:
++  scoped_refptr<SaveAsDialog> dialog_;
++};
+ 
+ Node Tab(const char* id, const char* url) {
+   Node node;
+@@ -219,15 +297,59 @@ IN_PROC_BROWSER_TEST_F(SidebarFileTest, TheSameFileAfterARestartAddsNothing) {
+   EXPECT_EQ(spaces_before, model().size());
+ }
+ 
+-// Sf6: the page's "Export all Spaces..." writes "Stedding sidebar <date>
+-// <time>.json" to Downloads, holding every Space of the window in the
+-// switcher's order, with their pins and the essentials.
++// S-592: "Export Space..." asks where to save too, starting in Downloads
++// with "Stedding Space <name> <date> <time>.json"; the dialog closed without
++// a choice writes nothing, and the page gets no path and says nothing.
++IN_PROC_BROWSER_TEST_F(SidebarFileTest,
++                       AnExportClosedWithoutAChoiceWritesNothing) {
++  base::ScopedAllowBlockingForTesting allow_blocking;
++  base::ScopedTempDir downloads;
++  ASSERT_TRUE(downloads.CreateUniqueTempDir());
++  base::ScopedPathOverride downloads_override(chrome::DIR_DEFAULT_DOWNLOADS,
++                                              downloads.GetPath());
++  auto owned_factory = std::make_unique<SaveAsDialogFactory>();
++  SaveAsDialogFactory* const factory = owned_factory.get();
++  ui::SelectFileDialog::SetFactory(std::move(owned_factory));
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), GURL("chrome://settings/stedding"),
++      WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  content::WebContents* const page = tabs().GetActiveWebContents();
++  ASSERT_TRUE(content::ExecJs(page, kStartExportSpace));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return factory->dialog() && factory->dialog()->opened(); }))
++      << "no Save dialog";
++  SaveAsDialog* const dialog = factory->dialog();
++  EXPECT_EQ(ui::SelectFileDialog::SELECT_SAVEAS_FILE, dialog->type());
++  EXPECT_EQ(base::MakeAbsoluteFilePath(downloads.GetPath()),
++            base::MakeAbsoluteFilePath(dialog->default_path().DirName()));
++  EXPECT_TRUE(base::StartsWith(
++      dialog->default_path().BaseName().AsUTF8Unsafe(), "Stedding Space "))
++      << dialog->default_path();
++
++  dialog->Cancel();
++  EXPECT_EQ(true,
++            content::EvalJs(page, "window.exported.then(p => p === null)"));
++  EXPECT_TRUE(base::IsDirectoryEmpty(downloads.GetPath()));
++}
++
++// Sf6, S-592: the page's "Export all Spaces..." asks where to save, in a
++// Save dialog that starts in Downloads with "Stedding sidebar <date>
++// <time>.json", and writes there the file the person chose, holding every
++// Space of the window in the switcher's order, with their pins and the
++// essentials.
+ IN_PROC_BROWSER_TEST_F(SidebarFileTest, ExportAllSpacesWritesEverySpace) {
+   base::ScopedAllowBlockingForTesting allow_blocking;
+   base::ScopedTempDir downloads;
+   ASSERT_TRUE(downloads.CreateUniqueTempDir());
+   base::ScopedPathOverride downloads_override(chrome::DIR_DEFAULT_DOWNLOADS,
+                                               downloads.GetPath());
++  base::ScopedTempDir elsewhere;
++  ASSERT_TRUE(elsewhere.CreateUniqueTempDir());
++  auto owned_factory = std::make_unique<SaveAsDialogFactory>();
++  SaveAsDialogFactory* const factory = owned_factory.get();
++  ui::SelectFileDialog::SetFactory(std::move(owned_factory));
+   spaces::ArcImportPlan start;
+   start.essentials.push_back(
+       Tab("start-essential", "https://essential.example/"));
+@@ -244,15 +366,34 @@ IN_PROC_BROWSER_TEST_F(SidebarFileTest, ExportAllSpacesWritesEverySpace) {
+       WindowOpenDisposition::kNewForegroundTab,
+       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+   content::WebContents* const page = tabs().GetActiveWebContents();
+-  const std::string written = content::EvalJs(page, kExportAll).ExtractString();
+-  ASSERT_FALSE(written.empty()) << "nothing was written";
+-  const base::FilePath path = base::FilePath::FromUTF8Unsafe(written);
++  ASSERT_TRUE(content::ExecJs(page, kStartExportAll));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return factory->dialog() && factory->dialog()->opened(); }))
++      << "no Save dialog";
++  SaveAsDialog* const dialog = factory->dialog();
++  EXPECT_EQ(ui::SelectFileDialog::SELECT_SAVEAS_FILE, dialog->type());
+   // The path service resolves the folder it is given (on the Mac, /var is
+   // /private/var), so both sides are compared resolved.
+   EXPECT_EQ(base::MakeAbsoluteFilePath(downloads.GetPath()),
+-            base::MakeAbsoluteFilePath(path.DirName()));
+-  EXPECT_TRUE(base::StartsWith(path.BaseName().AsUTF8Unsafe(),
+-                               "Stedding sidebar "));
++            base::MakeAbsoluteFilePath(dialog->default_path().DirName()))
++      << "the dialog starts in " << dialog->default_path();
++  EXPECT_TRUE(base::StartsWith(
++      dialog->default_path().BaseName().AsUTF8Unsafe(), "Stedding sidebar "));
++  EXPECT_EQ(FILE_PATH_LITERAL(".json"),
++            dialog->default_path().FinalExtension());
++  EXPECT_TRUE(base::IsDirectoryEmpty(downloads.GetPath()))
++      << "something was written before the person chose";
++
++  const base::FilePath chosen = elsewhere.GetPath().AppendASCII("Mine.json");
++  dialog->Choose(chosen);
++  const std::string written =
++      content::EvalJs(page, "window.exported").ExtractString();
++  ASSERT_FALSE(written.empty()) << "nothing was written";
++  const base::FilePath path = base::FilePath::FromUTF8Unsafe(written);
++  EXPECT_EQ(base::MakeAbsoluteFilePath(chosen),
++            base::MakeAbsoluteFilePath(path));
++  EXPECT_TRUE(base::IsDirectoryEmpty(downloads.GetPath()))
++      << "the file went to Downloads too";
+ 
+   std::string json;
+   ASSERT_TRUE(base::ReadFileToString(path, &json));

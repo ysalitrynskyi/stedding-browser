@@ -352,7 +352,9 @@ Yes. Settings → Stedding → Shortcuts. Press Add on a command’s row and pre
 keys. If another command has them, the row says which, and Replace moves them. A
 switch turns a command’s keys off, and Reset puts its own keys back. Your shortcuts
 apply to every profile and window on the computer, including private windows. A page
-you installed as an app on the Mac keeps the original keys.
+you installed as an app on the Mac keeps the original keys. With Settings on in sync,
+they reach your other computers of the same kind (Macs, or Windows and Linux), and
+Export sidebar… puts them in the file too.
 
 **Why does ⌃1 switch desktops instead of Spaces?**
 With a second desktop, macOS Mission Control takes ⌃1–⌃9 before the browser sees

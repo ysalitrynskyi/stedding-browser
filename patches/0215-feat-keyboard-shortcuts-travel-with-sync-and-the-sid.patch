@@ -1,0 +1,897 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 3 Dec 2026 18:07:20 -0500
+Subject: feat: keyboard shortcuts travel with sync and the sidebar file
+ (S-594)
+
+The person's chords (stedding.shortcuts.user) join the settings that sync
+carries (sidebar-file Sf58), under one key per kind of keyboard: a Mac's
+under stedding.shortcuts.user.mac, Windows' and Linux's, whose key map is
+one, under stedding.shortcuts.user.other. Each computer applies its own
+kind's and keeps the other kind's in its file as it came, so a Mac and a
+Windows PC syncing together keep both sets, and neither overwrites the
+other. A setting rule may now name the preference it is kept in apart from
+its key in the file (SettingRule::pref); the service reads, watches and sets
+the preference and keys the file by the rule's path.
+
+Export sidebar... and Export Space... write this computer's chords too, at
+the file's top level under stedding_shortcuts and its kind of keyboard.
+Import sidebar... brings a Stedding file's chords for this kind into the
+rows this computer left at their defaults, one by one as Add takes them: a
+chord another row or the system holds here is left out, a row changed here
+keeps its own, and a row is never emptied because every chord it wanted is
+held here (ImportShortcuts).
+
+Spec: docs/features/shortcuts.md Z27, sidebar-file.md Sf71, Sf72; ADR 0037.
+Tests: SidebarSyncSettingsTest.ShortcutsTravelPerKindOfKeyboard,
+SidebarSyncSettingsTest.EverySettingIsInOneList,
+ShortcutServiceTest.AFilesChordsComeIntoRowsLeftAtTheirDefaults; browser:
+SidebarSyncPartsTest.ShortcutsTravelForTheirKindOfKeyboard (red on the old
+table), SidebarFileTest.TheShortcutsGoWithTheFileAndComeBack, the rest of
+SidebarSyncPartsTest and SidebarFileTest.
+Why: GitHub issues 150 and 130; the owner, 2026-12-03 (PLAN.md decision 36).
+Removable when: never; sync's and the file's own scope.
+---
+ .../browser/ui/spaces/arc_sidebar_importer.h  |  4 ++
+ chrome/browser/ui/spaces/sidebar_backup.cc    | 42 ++++++++++-
+ chrome/browser/ui/spaces/sidebar_backup.h     |  6 ++
+ .../browser/ui/spaces/sidebar_sync_parts.cc   | 21 +++++-
+ chrome/browser/ui/spaces/sidebar_sync_parts.h | 10 +++
+ .../browser/ui/spaces/sidebar_sync_service.cc | 53 +++++++++-----
+ .../spaces/sidebar_sync_settings_unittest.cc  | 66 +++++++++++++++--
+ .../browser/ui/stedding/shortcut_service.cc   | 70 +++++++++++++++++++
+ chrome/browser/ui/stedding/shortcut_service.h | 14 ++++
+ .../ui/stedding/shortcut_service_unittest.cc  | 47 +++++++++++++
+ .../webui/settings/stedding_spaces_handler.cc | 16 ++++-
+ .../test/stedding/sidebar_file_browsertest.cc | 65 +++++++++++++++++
+ .../sidebar_sync_settings_browsertest.cc      | 59 +++++++++++++++-
+ 13 files changed, 441 insertions(+), 32 deletions(-)
+
+diff --git a/chrome/browser/ui/spaces/arc_sidebar_importer.h b/chrome/browser/ui/spaces/arc_sidebar_importer.h
+index eca21ca6396cb..ca4f64453eaf8 100644
+--- a/chrome/browser/ui/spaces/arc_sidebar_importer.h
++++ b/chrome/browser/ui/spaces/arc_sidebar_importer.h
+@@ -158,6 +158,10 @@ struct ArcImportPlan {
+   // tab closed since comes back at the next import. Arc's ids are remembered
+   // in the profile (I12).
+   bool written_by_stedding = false;
++  // S-594 (sidebar-file Sf72): the shortcuts a sidebar file carries for
++  // this computer's kind of keyboard, as JSON text (the plan is copied, a
++  // dictionary is not), read by Import sidebar… alone. Empty: none.
++  std::string shortcuts_json;
+ 
+   // The counts the summary shows (I2).
+   size_t pinned_tab_count() const;
+diff --git a/chrome/browser/ui/spaces/sidebar_backup.cc b/chrome/browser/ui/spaces/sidebar_backup.cc
+index 35dacf72512a9..dcefb8cc4f49b 100644
+--- a/chrome/browser/ui/spaces/sidebar_backup.cc
++++ b/chrome/browser/ui/spaces/sidebar_backup.cc
+@@ -16,6 +16,7 @@
+ #include "base/files/important_file_writer.h"
+ #include "base/functional/bind.h"
+ #include "base/i18n/file_util_icu.h"
++#include "base/json/json_reader.h"
+ #include "base/json/json_writer.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/strings/string_util.h"
+@@ -24,12 +25,14 @@
+ #include "base/task/lazy_thread_pool_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "base/values.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/live_folders/live_folder_note.h"
+ #include "chrome/browser/ui/spaces/space.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/stedding/pin_home.h"
++#include "chrome/browser/ui/stedding/shortcut_service.h"
+ #include "chrome/browser/ui/stedding/tab_names.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
+ #include "chrome/browser/ui/stedding/tab_separators.h"
+@@ -545,7 +548,23 @@ std::optional<ArcImportPlan> ReadSidebarOnPool(const base::FilePath& path) {
+   if (!base::ReadFileToStringWithMaxSize(path, &json, kMaxSidebarFileBytes)) {
+     return std::nullopt;
+   }
+-  return ParseArcSidebar(json);
++  std::optional<ArcImportPlan> plan = ParseArcSidebar(json);
++  // S-594 (sidebar-file Sf72): the shortcuts for this computer's kind of
++  // keyboard, from a file Stedding wrote.
++  if (plan && plan->written_by_stedding) {
++    const std::optional<base::Value> root =
++        base::JSONReader::Read(json, base::JSON_PARSE_RFC);
++    const base::DictValue* const all =
++        root && root->is_dict()
++            ? root->GetDict().FindDict(stedding::shortcuts::kShortcutsFileKey)
++            : nullptr;
++    if (const base::DictValue* const mine =
++            all ? all->FindDict(stedding::shortcuts::ShortcutsKindKey())
++                : nullptr) {
++      base::JSONWriter::Write(*mine, &plan->shortcuts_json);
++    }
++  }
++  return plan;
+ }
+ 
+ void ApplyRestore(base::WeakPtr<BrowserWindowInterface> browser,
+@@ -555,7 +574,16 @@ void ApplyRestore(base::WeakPtr<BrowserWindowInterface> browser,
+     std::move(done).Run(std::nullopt);
+     return;
+   }
+-  std::move(done).Run(ApplyArcImport(browser.get(), *plan, ArcImportOptions()));
++  auto result = ApplyArcImport(browser.get(), *plan, ArcImportOptions());
++  // S-594 (sidebar-file Sf72): the file's shortcuts, into the rows this
++  // computer left at their defaults.
++  if (const std::optional<base::Value> shortcuts = base::JSONReader::Read(
++          plan->shortcuts_json, base::JSON_PARSE_RFC);
++      shortcuts && shortcuts->is_dict()) {
++    stedding::shortcuts::ImportShortcuts(g_browser_process->local_state(),
++                                         shortcuts->GetDict());
++  }
++  std::move(done).Run(std::move(result));
+ }
+ 
+ base::FilePath WriteExportOnPool(const base::FilePath& directory,
+@@ -640,9 +668,17 @@ base::FilePath::StringType ExportFileName(const std::string& stem) {
+ void ExportPlanToFileAsync(const ArcImportPlan& plan,
+                            const base::FilePath& path,
+                            base::OnceCallback<void(base::FilePath)> done) {
++  ExportPlanToFileAsync(plan, path, base::DictValue(), std::move(done));
++}
++
++void ExportPlanToFileAsync(const ArcImportPlan& plan,
++                           const base::FilePath& path,
++                           base::DictValue extra,
++                           base::OnceCallback<void(base::FilePath)> done) {
+   g_export_runner.Get()->PostTaskAndReplyWithResult(
+       FROM_HERE,
+-      base::BindOnce(&WriteExportToPathOnPool, path, PlanToJson(plan)),
++      base::BindOnce(&WriteExportToPathOnPool, path,
++                     PlanToJson(plan, std::move(extra))),
+       std::move(done));
+ }
+ 
+diff --git a/chrome/browser/ui/spaces/sidebar_backup.h b/chrome/browser/ui/spaces/sidebar_backup.h
+index 4bcf01dfbfc6e..903a4d4ce9f6f 100644
+--- a/chrome/browser/ui/spaces/sidebar_backup.h
++++ b/chrome/browser/ui/spaces/sidebar_backup.h
+@@ -72,6 +72,12 @@ base::FilePath::StringType ExportFileName(const std::string& stem);
+ void ExportPlanToFileAsync(const ArcImportPlan& plan,
+                            const base::FilePath& path,
+                            base::OnceCallback<void(base::FilePath)> done);
++// S-594 (sidebar-file Sf72): the same, with `extra`'s keys at the file's top
++// level beside the sidebar (the shortcuts).
++void ExportPlanToFileAsync(const ArcImportPlan& plan,
++                           const base::FilePath& path,
++                           base::DictValue extra,
++                           base::OnceCallback<void(base::FilePath)> done);
+ 
+ }  // namespace spaces
+ 
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_parts.cc b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+index 3dd67d9e3dcc4..34a02c18abac4 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_parts.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "build/build_config.h"
+ #include "chrome/browser/ui/spaces/sidebar_sync_parts.h"
+ 
+ #include <algorithm>
+@@ -142,7 +143,16 @@ constexpr SettingRule kRules[] = {
+     {p::kLiveFolderGitHubToken, kP, kPlain, kLiveFolder},
+     // Browser-wide.
+     {p::kGlobalPrivacyControl, kB, kPlain, ""},
+-    {p::kShortcutsUser, kB, kPlain, kThisComputer},
++    // S-594: the shortcuts travel, one key per kind of keyboard: a Mac's
++    // chords mean nothing on Windows or Linux, whose key map is one. Each
++    // computer applies its own kind's and keeps the other's as it came.
++#if BUILDFLAG(IS_MAC)
++    {"stedding.shortcuts.user.mac", kB, kPlain, "", p::kShortcutsUser},
++    {"stedding.shortcuts.user.other", kB, kPlain, "", ""},
++#else
++    {"stedding.shortcuts.user.mac", kB, kPlain, "", ""},
++    {"stedding.shortcuts.user.other", kB, kPlain, "", p::kShortcutsUser},
++#endif
+     {p::kBlockerEnabled, kB, kPlain, ""},
+     {p::kBlockerEasyList, kB, kPlain, ""},
+     {p::kBlockerEasyPrivacy, kB, kPlain, ""},
+@@ -198,6 +208,15 @@ const SettingRule* FindSettingRule(std::string_view path) {
+   return nullptr;
+ }
+ 
++const SettingRule* FindSettingRuleByPref(std::string_view pref) {
++  for (const SettingRule& rule : kRules) {
++    if (rule.kept_here() && pref == rule.local()) {
++      return &rule;
++    }
++  }
++  return nullptr;
++}
++
+ bool IsSyncedSetting(std::string_view path) {
+   const SettingRule* const rule = FindSettingRule(path);
+   return rule && rule->synced();
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_parts.h b/chrome/browser/ui/spaces/sidebar_sync_parts.h
+index ee61166ebea8a..72a6c6ea8c72d 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_parts.h
++++ b/chrome/browser/ui/spaces/sidebar_sync_parts.h
+@@ -67,13 +67,23 @@ struct SettingRule {
+   SettingShape shape;
+   // Empty: the setting travels. Otherwise why it stays on this computer.
+   const char* stays_because;
++  // S-594: the preference this setting is kept in here, when it travels
++  // under a key of its own (`path`), as the shortcuts do, one key per kind
++  // of keyboard. Null: `path` itself. Empty: it travels and is never applied
++  // here (the other kind's shortcuts), kept in the file as it came.
++  const char* pref = nullptr;
+ 
+   bool synced() const { return !stays_because || !*stays_because; }
++  // The preference's path here.
++  const char* local() const { return pref ? pref : path; }
++  bool kept_here() const { return *local() != '\0'; }
+ };
+ 
+ // The table, in the order of stedding_prefs.cc.
+ base::span<const SettingRule> SettingRules();
+ const SettingRule* FindSettingRule(std::string_view path);
++// The rule kept in the preference `pref` here (SettingRule::local()).
++const SettingRule* FindSettingRuleByPref(std::string_view pref);
+ bool IsSyncedSetting(std::string_view path);
+ 
+ // One setting's value, as canonical JSON text, and the time of its last
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_service.cc b/chrome/browser/ui/spaces/sidebar_sync_service.cc
+index 9cbb74c582781..908f51b572ed4 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_service.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_service.cc
+@@ -3018,7 +3018,7 @@ void SidebarSyncService::UpdatePartObservers() {
+     }
+     for (const sidebar_sync::SettingRule& rule :
+          sidebar_sync::SettingRules()) {
+-      if (!rule.synced()) {
++      if (!rule.synced() || !rule.kept_here()) {
+         continue;
+       }
+       PrefChangeRegistrar& registrar =
+@@ -3028,7 +3028,7 @@ void SidebarSyncService::UpdatePartObservers() {
+       if (!registrar.prefs()) {
+         continue;
+       }
+-      registrar.Add(rule.path,
++      registrar.Add(rule.local(),
+                     PrefChangeRegistrar::NamedChangeCallback(
+                         base::BindRepeating(
+                             &SidebarSyncService::OnSettingChanged,
+@@ -3056,18 +3056,24 @@ void SidebarSyncService::UpdatePartObservers() {
+   }
+ }
+ 
+-void SidebarSyncService::OnSettingChanged(const std::string& path) {
++void SidebarSyncService::OnSettingChanged(const std::string& pref_path) {
+   // Sf60: a value applied from another computer is no edit made here.
+   if (applying_settings_ || !settings_on()) {
+     return;
+   }
++  // The setting's key in the file, which for the shortcuts is not the
++  // preference's path (S-594).
++  const sidebar_sync::SettingRule* const rule =
++      sidebar_sync::FindSettingRuleByPref(pref_path);
++  if (!rule) {
++    return;
++  }
++  const std::string path = rule->path;
+   // Nor is one another profile's sync applies to a browser-wide setting.
+   if (sidebar_sync::g_applying_browser_settings > 0) {
+-    const sidebar_sync::SettingRule* const rule =
+-        sidebar_sync::FindSettingRule(path);
+-    if (ledger_ && rule) {
++    if (ledger_) {
+       if (const PrefService::Preference* const pref =
+-              PrefsFor(*rule)->FindPreference(path)) {
++              PrefsFor(*rule)->FindPreference(pref_path)) {
+         ledger_->browser_seen[path] =
+             sidebar_sync::SettingJson(*pref->GetValue());
+       }
+@@ -3097,9 +3103,12 @@ PrefService* SidebarSyncService::PrefsFor(
+ std::optional<base::Value> SidebarSyncService::WireNow(
+     const sidebar_sync::SettingRule& rule,
+     const sidebar_sync::SpaceMap& spaces) const {
++  if (!rule.kept_here()) {
++    return std::nullopt;
++  }
+   PrefService* const prefs = PrefsFor(rule);
+   const PrefService::Preference* const pref =
+-      prefs ? prefs->FindPreference(rule.path) : nullptr;
++      prefs ? prefs->FindPreference(rule.local()) : nullptr;
+   if (!pref || !pref->GetValue()) {
+     return std::nullopt;
+   }
+@@ -3136,12 +3145,12 @@ sidebar_sync::SpaceMap SidebarSyncService::Spaces() const {
+ 
+ bool SidebarSyncService::SettingsAllDefault() const {
+   for (const sidebar_sync::SettingRule& rule : sidebar_sync::SettingRules()) {
+-    if (!rule.synced()) {
++    if (!rule.synced() || !rule.kept_here()) {
+       continue;
+     }
+     PrefService* const prefs = PrefsFor(rule);
+     const PrefService::Preference* const pref =
+-        prefs ? prefs->FindPreference(rule.path) : nullptr;
++        prefs ? prefs->FindPreference(rule.local()) : nullptr;
+     if (pref && !pref->IsDefaultValue()) {
+       return false;
+     }
+@@ -3209,12 +3218,15 @@ void SidebarSyncService::ApplySettings() {
+   for (const auto& [path, field] : ledger_->settings) {
+     const sidebar_sync::SettingRule* const rule =
+         sidebar_sync::FindSettingRule(path);
+-    if (!rule || !rule->synced()) {
++    if (!rule || !rule->synced() || !rule->kept_here()) {
+       continue;
+     }
++    // The preference here, which for the shortcuts is not the file's key
++    // (S-594).
++    const std::string local_path = rule->local();
+     PrefService* const prefs = PrefsFor(*rule);
+     const PrefService::Preference* const pref =
+-        prefs ? prefs->FindPreference(path) : nullptr;
++        prefs ? prefs->FindPreference(local_path) : nullptr;
+     if (!pref || !pref->GetValue() || !pref->IsUserModifiable()) {
+       continue;
+     }
+@@ -3251,11 +3263,11 @@ void SidebarSyncService::ApplySettings() {
+       }
+       ++sidebar_sync::g_applying_browser_settings;
+     }
+-    const base::Value* const fallback = prefs->GetDefaultPrefValue(path);
++    const base::Value* const fallback = prefs->GetDefaultPrefValue(local_path);
+     if (fallback && *fallback == *value) {
+-      prefs->ClearPref(path);
++      prefs->ClearPref(local_path);
+     } else {
+-      prefs->Set(path, std::move(*value));
++      prefs->Set(local_path, std::move(*value));
+     }
+     if (browser_wide) {
+       --sidebar_sync::g_applying_browser_settings;
+@@ -3283,10 +3295,12 @@ void SidebarSyncService::NoteBrowserEditsWhileAway() {
+   const base::DictValue& by_sync =
+       local->GetDict(stedding::prefs::kSidebarSyncBrowserApplied);
+   for (const sidebar_sync::SettingRule& rule : sidebar_sync::SettingRules()) {
+-    if (!rule.synced() || rule.scope != sidebar_sync::SettingScope::kBrowser) {
++    if (!rule.synced() || !rule.kept_here() ||
++        rule.scope != sidebar_sync::SettingScope::kBrowser) {
+       continue;
+     }
+-    const PrefService::Preference* const pref = local->FindPreference(rule.path);
++    const PrefService::Preference* const pref =
++        local->FindPreference(rule.local());
+     if (!pref) {
+       continue;
+     }
+@@ -3308,9 +3322,10 @@ void SidebarSyncService::NoteBrowserSettingsSeen() {
+     return;
+   }
+   for (const sidebar_sync::SettingRule& rule : sidebar_sync::SettingRules()) {
+-    if (rule.synced() && rule.scope == sidebar_sync::SettingScope::kBrowser) {
++    if (rule.synced() && rule.kept_here() &&
++        rule.scope == sidebar_sync::SettingScope::kBrowser) {
+       if (const PrefService::Preference* const pref =
+-              local->FindPreference(rule.path)) {
++              local->FindPreference(rule.local())) {
+         ledger_->browser_seen[rule.path] =
+             sidebar_sync::SettingJson(*pref->GetValue());
+       }
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_settings_unittest.cc b/chrome/browser/ui/spaces/sidebar_sync_settings_unittest.cc
+index 3746868cc4610..71694f95f3a9b 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_settings_unittest.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_settings_unittest.cc
+@@ -83,6 +83,55 @@ std::string FileOf(const FileParts& parts) {
+ 
+ }  // namespace
+ 
++// S-594 (GitHub issues 150, 130): the shortcuts travel, under one key per
++// kind of keyboard. This computer's kind is kept in its shortcuts' preference;
++// the other kind travels and is never applied here, and a file read and
++// written again keeps it as it came.
++TEST(SidebarSyncSettingsTest, ShortcutsTravelPerKindOfKeyboard) {
++  const SettingRule* const mac = FindSettingRule("stedding.shortcuts.user.mac");
++  const SettingRule* const other =
++      FindSettingRule("stedding.shortcuts.user.other");
++  ASSERT_TRUE(mac && other);
++  EXPECT_TRUE(mac->synced());
++  EXPECT_TRUE(other->synced());
++  EXPECT_EQ(SettingScope::kBrowser, mac->scope);
++  const SettingRule* const here =
++      FindSettingRuleByPref(stedding::prefs::kShortcutsUser);
++  ASSERT_TRUE(here);
++#if BUILDFLAG(IS_MAC)
++  EXPECT_EQ(mac, here);
++  EXPECT_FALSE(other->kept_here());
++#else
++  EXPECT_EQ(other, here);
++  EXPECT_FALSE(mac->kept_here());
++#endif
++  EXPECT_FALSE(FindSettingRule(stedding::prefs::kShortcutsUser))
++      << "the shortcuts travel only under the keys of a kind of keyboard";
++
++  // A file holding both kinds reads and writes back with both.
++  const auto chords = [](const char* chord) {
++    return base::Value(base::DictValue().Set(
++        "commands",
++        base::DictValue().Set(
++            "new_tab",
++            base::DictValue().Set("keys", base::ListValue().Append(chord)))));
++  };
++  Settings both =
++      OneSetting("stedding.shortcuts.user.mac", chords("Cmd+Shift+Y"), 5,
++                 kOffice);
++  both.merge(OneSetting("stedding.shortcuts.user.other", chords("Ctrl+Shift+Y"),
++                        6, kLaptop));
++  const base::DictValue file = SettingsToValue(both);
++  const std::optional<Settings> read =
++      SettingsFromValue(base::Value(file.Clone()));
++  ASSERT_TRUE(read.has_value());
++  EXPECT_TRUE(read->contains("stedding.shortcuts.user.mac"));
++  EXPECT_TRUE(read->contains("stedding.shortcuts.user.other"));
++  const base::DictValue again = SettingsToValue(*read);
++  EXPECT_TRUE(again.Find("stedding.shortcuts.user.mac"));
++  EXPECT_TRUE(again.Find("stedding.shortcuts.user.other"));
++}
++
+ // Sf59: every Stedding preference is in the synced list or the staying
+ // list, each staying one with its reason; and the table names no preference
+ // that is not registered.
+@@ -97,21 +146,26 @@ TEST(SidebarSyncSettingsTest, EverySettingIsInOneList) {
+   ASSERT_FALSE(profile_names.empty());
+   ASSERT_FALSE(browser_names.empty());
+   for (const std::string& name : profile_names) {
+-    const SettingRule* const rule = FindSettingRule(name);
++    const SettingRule* const rule = FindSettingRuleByPref(name);
+     ASSERT_TRUE(rule) << name << " is in neither list";
+     EXPECT_EQ(SettingScope::kProfile, rule->scope) << name;
+   }
+   for (const std::string& name : browser_names) {
+-    const SettingRule* const rule = FindSettingRule(name);
++    const SettingRule* const rule = FindSettingRuleByPref(name);
+     ASSERT_TRUE(rule) << name << " is in neither list";
+     EXPECT_EQ(SettingScope::kBrowser, rule->scope) << name;
+   }
+   std::set<std::string> listed;
++  std::set<std::string> kept;
+   for (const SettingRule& rule : SettingRules()) {
+     EXPECT_TRUE(listed.insert(rule.path).second) << rule.path << " twice";
+-    EXPECT_TRUE(profile_names.contains(rule.path) ||
+-                browser_names.contains(rule.path))
+-        << rule.path << " is not registered";
++    if (!rule.kept_here()) {
++      continue;
++    }
++    EXPECT_TRUE(kept.insert(rule.local()).second) << rule.local() << " twice";
++    EXPECT_TRUE(profile_names.contains(rule.local()) ||
++                browser_names.contains(rule.local()))
++        << rule.local() << " is not registered";
+   }
+ 
+   // What the ADR names: Mac-only and Windows-only settings, sync's own,
+@@ -119,7 +173,7 @@ TEST(SidebarSyncSettingsTest, EverySettingIsInOneList) {
+   // choices and the routes travel.
+   for (const char* stays :
+        {stedding::prefs::kCameraRowFullscreen,
+-        stedding::prefs::kUpdatesAutomatic, stedding::prefs::kShortcutsUser,
++        stedding::prefs::kUpdatesAutomatic,
+         stedding::prefs::kSidebarSyncFolder,
+         stedding::prefs::kSidebarSyncDeviceName,
+         stedding::prefs::kSidebarSyncPlace,
+diff --git a/chrome/browser/ui/stedding/shortcut_service.cc b/chrome/browser/ui/stedding/shortcut_service.cc
+index 79a736a40eac5..db25969e045c0 100644
+--- a/chrome/browser/ui/stedding/shortcut_service.cc
++++ b/chrome/browser/ui/stedding/shortcut_service.cc
+@@ -13,6 +13,7 @@
+ #include "base/no_destructor.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++#include "chrome/browser/ui/stedding/shortcut_chord.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "components/prefs/pref_change_registrar.h"
+ #include "components/prefs/pref_service.h"
+@@ -141,6 +142,75 @@ bool SetNumberKeys(PrefService* local_state, NumberKeys layout) {
+   return ShortcutEditor(update.Get(), DefaultBindings()).SetNumberKeys(layout);
+ }
+ 
++const char* ShortcutsKindKey() {
++#if BUILDFLAG(IS_MAC)
++  return "mac";
++#else
++  return "other";
++#endif
++}
++
++int ImportShortcuts(PrefService* local_state, const base::DictValue& part) {
++  const base::DictValue* const commands = part.FindDict(kCommandsKey);
++  if (!local_state || !commands) {
++    return 0;
++  }
++  int rows = 0;
++  for (const auto [name, value] : *commands) {
++    const Entry* const entry = EntryForName(name);
++    const base::DictValue* const stored = value.GetIfDict();
++    if (!entry || !stored || IsFixed(*entry) ||
++        RowStateOf(local_state, *entry).changed) {
++      continue;
++    }
++    if (stored->FindBool("off").value_or(false)) {
++      if (CanTurnOff(*entry) && SetShortcutOff(local_state, *entry, true)) {
++        ++rows;
++      }
++      continue;
++    }
++    const base::ListValue* const keys = stored->FindList("keys");
++    if (!keys || !CanRebind(*entry)) {
++      continue;
++    }
++    std::vector<Chord> wanted;
++    for (const base::Value& key : *keys) {
++      if (const std::string* const text = key.GetIfString()) {
++        if (std::optional<Chord> chord = ChordFromString(*text)) {
++          wanted.push_back(*chord);
++        }
++      }
++    }
++    // A row the file emptied is emptied. Otherwise at least one of the
++    // file's chords must be the row's here, already or by Add, before the
++    // shipped ones it did not keep go: a row is never left with none
++    // because every chord it wanted is held here.
++    bool landed = keys->empty();
++    bool changed = false;
++    for (const Chord& chord : wanted) {
++      OutsideHolders outside;
++      outside.system_hotkey = IsSystemHotKey(chord);
++      const CheckKind kind =
++          AddShortcut(local_state, *entry, chord, /*replace=*/false, outside)
++              .kind;
++      landed |= kind == CheckKind::kOk || kind == CheckKind::kSame;
++      changed |= kind == CheckKind::kOk;
++    }
++    if (!landed) {
++      continue;
++    }
++    for (const Chord& chord : RowStateOf(local_state, *entry).defaults) {
++      if (std::ranges::find(wanted, chord) == wanted.end()) {
++        changed |= RemoveShortcut(local_state, *entry, chord);
++      }
++    }
++    if (changed) {
++      ++rows;
++    }
++  }
++  return rows;
++}
++
+ bool IsSystemHotKey(const Chord& chord) {
+   if (const std::optional<std::vector<Chord>>& injected =
+           SystemHotKeysForTesting()) {
+diff --git a/chrome/browser/ui/stedding/shortcut_service.h b/chrome/browser/ui/stedding/shortcut_service.h
+index 33303f229b6c5..b6e894da2c337 100644
+--- a/chrome/browser/ui/stedding/shortcut_service.h
++++ b/chrome/browser/ui/stedding/shortcut_service.h
+@@ -46,6 +46,20 @@ void ResetAllShortcuts(PrefService* local_state);
+ // Z23: the layout of the number keys.
+ bool SetNumberKeys(PrefService* local_state, NumberKeys layout);
+ 
++// S-594 (sidebar-file Sf72): the sidebar file's key for the shortcuts, and
++// this computer's kind of keyboard under it: "mac", or "other" for Windows
++// and Linux, whose key map is one.
++inline constexpr char kShortcutsFileKey[] = "stedding_shortcuts";
++const char* ShortcutsKindKey();
++
++// Brings a sidebar file's chords for this kind of keyboard (`part`, in the
++// stored value's shape). A row the person changed here keeps its own. Any
++// other row takes the file's chords as Add takes them, one by one: a chord
++// another row or the system holds here is left out, and the row's shipped
++// chords the file's row did not keep go. A row the file turned off is turned
++// off. Returns how many rows changed.
++int ImportShortcuts(PrefService* local_state, const base::DictValue& part);
++
+ // Z15 on the Mac: whether macOS has `chord` enabled as one of its own
+ // shortcuts (System Settings, Keyboard, Keyboard Shortcuts), read from this
+ // Mac alone. False elsewhere.
+diff --git a/chrome/browser/ui/stedding/shortcut_service_unittest.cc b/chrome/browser/ui/stedding/shortcut_service_unittest.cc
+index 2a888e4f1914c..fb2e37c0c0636 100644
+--- a/chrome/browser/ui/stedding/shortcut_service_unittest.cc
++++ b/chrome/browser/ui/stedding/shortcut_service_unittest.cc
+@@ -29,6 +29,53 @@ class ShortcutServiceTest : public testing::Test {
+   TestingPrefServiceSimple local_state_;
+ };
+ 
++// S-594 (sidebar-file Sf72): a sidebar file's chords come into the rows left
++// at their defaults, as Add takes them; a row changed here keeps its own, a
++// chord another row holds here is left out, and a row the file turned off is
++// turned off. A shipped chord the file's row kept stays; the others go.
++TEST_F(ShortcutServiceTest, AFilesChordsComeIntoRowsLeftAtTheirDefaults) {
++  const Chord held(ui::VKEY_J, ui::EF_CONTROL_DOWN | ui::EF_ALT_DOWN |
++                                   ui::EF_SHIFT_DOWN);
++  const Chord wanted(ui::VKEY_K, ui::EF_CONTROL_DOWN | ui::EF_ALT_DOWN |
++                                     ui::EF_SHIFT_DOWN);
++  ASSERT_EQ(CheckKind::kOk,
++            AddShortcut(&local_state_, *EntryForName("clear-space"), held,
++                        /*replace=*/false, OutsideHolders())
++                .kind);
++  const std::vector<Chord> clear_space_before =
++      RowStateOf(&local_state_, *EntryForName("clear-space")).chords;
++  const Chord new_tab_shipped =
++      RowStateOf(&local_state_, *EntryForName("new-tab")).defaults.front();
++  const auto keys = [](const char* chord) {
++    return base::DictValue().Set("keys", base::ListValue().Append(chord));
++  };
++  base::DictValue commands;
++  commands.Set("new-tab", base::DictValue().Set(
++                              "keys", base::ListValue()
++                                          .Append(ChordToString(new_tab_shipped))
++                                          .Append("Ctrl+Alt+Shift+K")));
++  commands.Set("reload", keys("Ctrl+Alt+Shift+J"));
++  commands.Set("clear-space", keys("Ctrl+Alt+Shift+K"));
++  commands.Set("new-window", base::DictValue().Set("off", true));
++  commands.Set("no-such-row", keys("Ctrl+Alt+Shift+L"));
++  const base::DictValue part = base::DictValue().Set("commands",
++                                                     std::move(commands));
++
++  EXPECT_EQ(2, ImportShortcuts(&local_state_, part));
++  const RowState new_tab = RowStateOf(&local_state_, *EntryForName("new-tab"));
++  EXPECT_TRUE(new_tab.changed);
++  EXPECT_EQ((std::vector<Chord>{new_tab_shipped, wanted}), new_tab.chords)
++      << "the row's chords became other than the file's";
++  EXPECT_FALSE(RowStateOf(&local_state_, *EntryForName("reload")).changed)
++      << "a chord another row holds here came in";
++  EXPECT_EQ(clear_space_before,
++            RowStateOf(&local_state_, *EntryForName("clear-space")).chords)
++      << "a row changed here took the file's";
++  EXPECT_TRUE(RowStateOf(&local_state_, *EntryForName("new-window")).off);
++  // Again, nothing more changes.
++  EXPECT_EQ(0, ImportShortcuts(&local_state_, part));
++}
++
+ // docs/features/shortcuts.md Z10: Local State starts with no entry, and the
+ // rows have their defaults.
+ TEST_F(ShortcutServiceTest, NothingIsStoredUntilARowChanges) {
+diff --git a/chrome/browser/ui/webui/settings/stedding_spaces_handler.cc b/chrome/browser/ui/webui/settings/stedding_spaces_handler.cc
+index 6bd6b5f53d9b5..a16cec207059d 100644
+--- a/chrome/browser/ui/webui/settings/stedding_spaces_handler.cc
++++ b/chrome/browser/ui/webui/settings/stedding_spaces_handler.cc
+@@ -21,6 +21,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "base/token.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -30,6 +31,7 @@
+ #include "chrome/browser/ui/spaces/isolation_mark.h"
+ #include "chrome/browser/ui/spaces/sidebar_sync_file.h"
+ #include "chrome/browser/ui/spaces/sidebar_sync_place.h"
++#include "chrome/browser/ui/stedding/shortcut_service.h"
+ #include "chrome/browser/ui/webui/settings/stedding_extension_install.h"
+ #include "chrome/browser/ui/spaces/sidebar_sync_service_factory.h"
+ #include "chrome/browser/ui/spaces/space_id.h"
+@@ -641,8 +643,20 @@ void SteddingSpacesHandler::FileSelected(const ui::SelectedFileInfo& file,
+     std::optional<spaces::ArcImportPlan> plan =
+         std::exchange(export_plan_, std::nullopt);
+     if (plan) {
++      // S-594 (sidebar-file Sf72): this computer's shortcuts go with the
++      // sidebar, under its kind of keyboard.
++      base::DictValue extra;
++      if (PrefService* const local = g_browser_process->local_state()) {
++        const base::DictValue& mine =
++            local->GetDict(stedding::prefs::kShortcutsUser);
++        if (!mine.empty()) {
++          extra.Set(stedding::shortcuts::kShortcutsFileKey,
++                    base::DictValue().Set(
++                        stedding::shortcuts::ShortcutsKindKey(), mine.Clone()));
++        }
++      }
+       spaces::ExportPlanToFileAsync(
+-          *plan, file.path(),
++          *plan, file.path(), std::move(extra),
+           base::BindOnce(&SteddingSpacesHandler::OnExportDone,
+                          weak_factory_.GetWeakPtr(), callback_id));
+     }
+diff --git a/chrome/test/stedding/sidebar_file_browsertest.cc b/chrome/test/stedding/sidebar_file_browsertest.cc
+index 68fc412698614..9d06780350fdd 100644
+--- a/chrome/test/stedding/sidebar_file_browsertest.cc
++++ b/chrome/test/stedding/sidebar_file_browsertest.cc
+@@ -22,6 +22,7 @@
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_temp_dir.h"
++#include "base/json/json_reader.h"
+ #include "base/run_loop.h"
+ #include "base/strings/string_util.h"
+ #include "base/test/run_until.h"
+@@ -29,6 +30,8 @@
+ #include "base/test/test_future.h"
+ #include "base/threading/thread_restrictions.h"
+ #include "base/token.h"
++#include "build/build_config.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/prefs/session_startup_pref.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -37,11 +40,13 @@
+ #include "chrome/browser/ui/spaces/space.h"
+ #include "chrome/browser/ui/spaces/space_id.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/common/chrome_paths.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
++#include "components/prefs/pref_service.h"
+ #include "components/tabs/public/folder_tab_collection.h"
+ #include "components/tabs/public/tab_collection.h"
+ #include "components/tabs/public/tab_interface.h"
+@@ -297,6 +302,66 @@ IN_PROC_BROWSER_TEST_F(SidebarFileTest, TheSameFileAfterARestartAddsNothing) {
+   EXPECT_EQ(spaces_before, model().size());
+ }
+ 
++// S-594 (sidebar-file Sf72; GitHub issues 150, 130): the export carries this
++// computer's shortcuts under its kind of keyboard, and Import sidebar... brings
++// them into rows left at their defaults on a computer that has none.
++IN_PROC_BROWSER_TEST_F(SidebarFileTest, TheShortcutsGoWithTheFileAndComeBack) {
++  base::ScopedAllowBlockingForTesting allow_blocking;
++  base::ScopedTempDir elsewhere;
++  ASSERT_TRUE(elsewhere.CreateUniqueTempDir());
++  auto owned_factory = std::make_unique<SaveAsDialogFactory>();
++  SaveAsDialogFactory* const factory = owned_factory.get();
++  ui::SelectFileDialog::SetFactory(std::move(owned_factory));
++  PrefService* const local = g_browser_process->local_state();
++  const base::DictValue chords =
++      base::DictValue().Set("v", 1).Set(
++          "commands",
++          base::DictValue().Set(
++              "new-tab", base::DictValue().Set(
++                             "keys", base::ListValue().Append(
++                                         "Ctrl+Alt+Shift+K"))));
++  local->SetDict(stedding::prefs::kShortcutsUser, chords.Clone());
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), GURL("chrome://settings/stedding"),
++      WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  content::WebContents* const page = tabs().GetActiveWebContents();
++  ASSERT_TRUE(content::ExecJs(page, kStartExportAll));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return factory->dialog() && factory->dialog()->opened(); }));
++  const base::FilePath file = elsewhere.GetPath().AppendASCII("Mine.json");
++  factory->dialog()->Choose(file);
++  ASSERT_FALSE(
++      content::EvalJs(page, "window.exported").ExtractString().empty());
++  std::string json;
++  ASSERT_TRUE(base::ReadFileToString(file, &json));
++  const std::optional<base::Value> root =
++      base::JSONReader::Read(json, base::JSON_PARSE_RFC);
++  ASSERT_TRUE(root && root->is_dict());
++  const base::DictValue* const kinds =
++      root->GetDict().FindDict("stedding_shortcuts");
++  ASSERT_TRUE(kinds) << "the file carries no shortcuts";
++#if BUILDFLAG(IS_MAC)
++  const char* const kind = "mac";
++#else
++  const char* const kind = "other";
++#endif
++  const base::DictValue* const mine = kinds->FindDict(kind);
++  ASSERT_TRUE(mine);
++  EXPECT_EQ(chords, *mine);
++
++  // A computer with none of its own takes them from the file.
++  local->ClearPref(stedding::prefs::kShortcutsUser);
++  base::test::TestFuture<std::optional<spaces::ArcImportResult>> done;
++  spaces::ImportSidebarFileAsync(browser(), file, done.GetCallback());
++  ASSERT_TRUE(done.Get().has_value());
++  const base::DictValue* const back =
++      local->GetDict(stedding::prefs::kShortcutsUser).FindDict("commands");
++  ASSERT_TRUE(back) << "no shortcut came back";
++  EXPECT_TRUE(back->FindDict("new-tab")) << *back;
++}
++
+ // S-592: "Export Space..." asks where to save too, starting in Downloads
+ // with "Stedding Space <name> <date> <time>.json"; the dialog closed without
+ // a choice writes nothing, and the page gets no path and says nothing.
+diff --git a/chrome/test/stedding/sidebar_sync_settings_browsertest.cc b/chrome/test/stedding/sidebar_sync_settings_browsertest.cc
+index 8a740a1dad245..50e77e4c85dce 100644
+--- a/chrome/test/stedding/sidebar_sync_settings_browsertest.cc
++++ b/chrome/test/stedding/sidebar_sync_settings_browsertest.cc
+@@ -24,6 +24,7 @@
+ #include "base/time/time.h"
+ #include "base/token.h"
+ #include "base/values.h"
++#include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -226,6 +227,56 @@ class SidebarSyncPartsTest : public InProcessBrowserTest {
+   std::vector<base::ScopedTempDir> left_;
+ };
+ 
++// S-594 (GitHub issues 150, 130): the shortcuts travel under the key of
++// their kind of keyboard. This computer takes its own kind's chords from the
++// other computer, keeps the other kind's in its file as they came, and its
++// own edit travels under its own kind's key alone.
++IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest,
++                       ShortcutsTravelForTheirKindOfKeyboard) {
++#if BUILDFLAG(IS_MAC)
++  const std::string own_key = "stedding.shortcuts.user.mac";
++  const std::string other_key = "stedding.shortcuts.user.other";
++#else
++  const std::string own_key = "stedding.shortcuts.user.other";
++  const std::string other_key = "stedding.shortcuts.user.mac";
++#endif
++  const auto chords = [](const char* chord) {
++    return base::DictValue().Set("v", 1).Set(
++        "commands",
++        base::DictValue().Set(
++            "new_tab",
++            base::DictValue().Set("keys", base::ListValue().Append(chord))));
++  };
++  const auto json = [](base::DictValue value) {
++    return sb::SettingJson(base::Value(std::move(value)));
++  };
++  const std::string space = base::Token::CreateRandom().ToString();
++  const int64_t start = NowMs();
++  WritePeer(PeerState(space, start), 1);
++  Join(sb::JoinParts());
++  ASSERT_TRUE(service()->settings_on());
++
++  sb::FileParts parts;
++  parts.settings =
++      Setting(own_key, base::Value(chords("Ctrl+Shift+Y")), start + 60'000);
++  parts.settings->merge(
++      Setting(other_key, base::Value(chords("Cmd+Shift+U")), start + 60'000));
++  WritePeer(PeerState(space, start), 2, parts);
++  Scan();
++  EXPECT_EQ(json(chords("Ctrl+Shift+Y")),
++            json(local_state()->GetDict(p::kShortcutsUser).Clone()))
++      << "this kind's chords did not arrive";
++  EXPECT_TRUE(OwnFileSays(other_key, json(chords("Cmd+Shift+U"))))
++      << "the other kind's chords were not kept as they came";
++
++  // An edit here travels under this kind's key; the other kind's stays.
++  local_state()->SetDict(p::kShortcutsUser, chords("Ctrl+Alt+Y"));
++  service()->CommitSettingsForTesting();
++  ASSERT_TRUE(OwnFileSays(own_key, json(chords("Ctrl+Alt+Y"))));
++  EXPECT_EQ(OwnInstall(), OwnSetting(own_key)->s.w);
++  EXPECT_TRUE(OwnFileSays(other_key, json(chords("Cmd+Shift+U"))));
++}
++
+ // Sf58, Sf59, Sf60: a setting changed on the other computer arrives here, a
+ // browser-wide one too; a Mac-only one does not, whatever the file says.
+ // An edit here is stamped here and travels; a value that arrived keeps the
+@@ -300,7 +351,7 @@ IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest,
+   for (const char* never :
+        {p::kSidebarSyncPlaceSignIn, p::kSidebarSyncPlace,
+         p::kSidebarSyncInstallId, p::kSidebarSyncFolder,
+-        p::kCameraRowFullscreen, p::kShortcutsUser, p::kLittleWidth,
++        p::kCameraRowFullscreen, p::kLittleWidth,
+         p::kUpdatesAutomatic, p::kSidebarSyncBrowserApplied}) {
+     EXPECT_EQ(std::string::npos, text.find(never)) << never;
+   }
+@@ -587,11 +638,15 @@ IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest, AFreshInstallTakesTheOthers) {
+   parts.settings = Setting(p::kUiAnimate, base::Value(false), NowMs());
+   WritePeer(PeerState(space, NowMs()), 1, parts);
+   for (const sb::SettingRule& rule : sb::SettingRules()) {
++    // S-594: the other kind of keyboard's shortcuts have no preference here.
++    if (!rule.kept_here()) {
++      continue;
++    }
+     PrefService* const where = rule.scope == sb::SettingScope::kBrowser
+                                    ? local_state()
+                                    : prefs();
+     const PrefService::Preference* const pref =
+-        where->FindPreference(rule.path);
++        where->FindPreference(rule.local());
+     ASSERT_TRUE(pref) << rule.path;
+     EXPECT_TRUE(!rule.synced() || pref->IsDefaultValue())
+         << rule.path << " is not its default in a fresh profile";

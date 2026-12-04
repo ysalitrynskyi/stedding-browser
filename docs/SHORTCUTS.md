@@ -19,6 +19,7 @@ Keys: ⌘ Command, ⌥ Option, ⇧ Shift, ⌃ Control, ⇥ Tab.
 | Jump to Space 1 to 9 | ⌃1 – ⌃9 | Alt+1 – Alt+9 |
 | Next Space / previous Space | ⌥⌘→ / ⌥⌘← | Ctrl+Alt+→ / Ctrl+Alt+← |
 | Move the tab to the next / previous Space | ⌥⇧⌘→ / ⌥⇧⌘← | Ctrl+Alt+Shift+→ / ← |
+| Go to the AI agents' tabs, or back to the Space. Only while the window has an agent's tabs | ⌃⌘A | Ctrl+Alt+Shift+A |
 | Pin the tab in its Space, or unpin it | ⌘D | Ctrl+D |
 | Clear: close the Space's unpinned tabs | ⇧⌘K | Ctrl+Shift+K |
 | New Blank Window: a window with Spaces of its own | ⌥⇧⌘N | Ctrl+Alt+Shift+N |
@@ -30,6 +31,8 @@ Keys: ⌘ Command, ⌥ Option, ⇧ Shift, ⌃ Control, ⇥ Tab.
 | Open a link in split view beside the page, with no setting: Chromium's own. A middle click with ⌥ / Alt does it too | ⌘⌥-click | Ctrl+Alt+click |
 
 In a private window, which has no Spaces, ⌥⌘→ / ⌥⌘← step through the tabs and ⌘D makes a bookmark, as in Chromium.
+
+A tab group an extension made of tabs it opened itself, such as an AI agent's, is kept out of your Spaces: it sits behind the **Agents** chip and in the tray at the sidebar's foot. ⌃⌘A (Ctrl+Alt+Shift+A) shows those tabs and goes back to the Space; so do the chip, **Go to Agents** in the command bar and, on the Mac, the Spaces menu. To make a tab yours, drag it onto a Space's chip or use **Move to Space**. Settings → Stedding → Spaces → **Keep AI agents' tab groups in their own place** turns this off.
 
 ### Switching Spaces with the mouse
 
@@ -129,6 +132,6 @@ The tab-group chords are not bound, and their rows are absent from the short tab
 - **Windows:** A tap of Alt on its own still focuses the app menu, as in Chromium. The digit goes with the key held.
 - **Windows:** Ctrl+Alt with an arrow is also the display-rotation hotkey some Intel graphics drivers install. Turn that off in the driver if the two collide.
 - **Windows:** Windows takes Ctrl+Esc for the Start menu before any app sees it, so Escape does not cancel a Ctrl+Tab walk: the Start menu opens and the walk stops on the tab it had reached. To go back without changing the order of recent tabs, keep Ctrl held and press Shift+Tab until the tab you started from is highlighted, then let go. Letting go and pressing Ctrl+Tab once also returns, but moves the tab you had reached up the recent tabs, just behind the one you are on. After Ctrl+Esc, close the Start menu with Escape first.
-- **Windows:** On a keyboard with AltGr, Windows treats Ctrl+Alt as AltGr. Where AltGr types a character on one of these chords (Polish (Programmers) gives Ctrl+Alt+Shift+C as Ć and Ctrl+Alt+Shift+N as Ń), press the chord with Ctrl and the left Alt: that runs the command, and AltGr (the right Alt) still types the character. With a digit the right Alt is AltGr too, so it types; Space 1–9 are the left Alt's.
+- **Windows:** On a keyboard with AltGr, Windows treats Ctrl+Alt as AltGr. Where AltGr types a character on one of these chords (Polish (Programmers) gives Ctrl+Alt+Shift+A as Ą, Ctrl+Alt+Shift+C as Ć and Ctrl+Alt+Shift+N as Ń), press the chord with Ctrl and the left Alt: that runs the command, and AltGr (the right Alt) still types the character. With a digit the right Alt is AltGr too, so it types; Space 1–9 are the left Alt's.
 - **Linux:** The desktop answers its own shortcuts before the browser sees them. GNOME uses Ctrl+Alt with the arrows to switch workspaces, and Ctrl+Alt+Tab and Ctrl+Alt+Esc to move between its panels, so there Stedding's Ctrl+Alt arrows do nothing. Alt+1–Alt+9, the Space chips and the command bar still switch Spaces. Change GNOME's under Settings → Keyboard → View and Customize Shortcuts, or Stedding's under Settings → Stedding → Shortcuts.
 - **Linux:** A tap of Alt on its own focuses the app menu, as on Windows. AltGr is its own key on Linux, so it never stands in for Ctrl+Alt.

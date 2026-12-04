@@ -314,6 +314,16 @@ on Windows) runs one from the keyboard: hold the keys and press E again to choos
 let go to run it. The command bar’s actions mode lists them too, including when the
 address row is hidden.
 
+**Where did my agent’s tabs go?**
+When an extension opens tabs and puts them in a tab group of its own, as AI agents do,
+Stedding keeps that group out of your Spaces. Its tabs are behind the **Agents** chip
+and in the tray at the sidebar’s foot, which shows what the agents are doing. ⌃⌘A
+(Ctrl+Alt+Shift+A on Windows and Linux) shows them and goes back to your Space; so does
+**Go to Agents** in the command bar, and a search there finds them by title. To keep a
+tab, drag it onto a Space’s chip or use **Move to Space**: it is yours from then on.
+Settings › Stedding › Spaces › **Keep AI agents’ tab groups in their own place** turns
+this off, and the tabs show in the Space they opened in.
+
 **Does uBlock Origin work?**
 uBlock Origin Lite does; it installs from the Chrome Web Store. The full uBlock Origin is
 a Manifest V2 extension, and Chromium turns those off. Stedding leaves that as Chromium

@@ -205,6 +205,8 @@ history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its d
 | S-362 | Manifest V2 extensions (GitHub issue 59) | Closed 2026-10-30, declined for now (the owner): Chromium 157 still has the code, but turning it back on would be a patch every Chromium update could break, kept for one kind of extension. `docs/FAQ.md` points to uBlock Origin Lite and the built-in blocker. |
 | S-363 | Duplicate in the short tab menu (GitHub issue 63) | Closed 2026-10-30, after 0.4.0 beta 2 (patch 0110; tabs R64, menus M1): a copy of an essential or Space pin is a plain tab (the owner's choice). |
 | S-356 | A slept pin stayed listed in a collapsed folder (GitHub issue 35) | Closed 2026-10-29, after 0.4.0 beta 2 (patch 0112; folders F3). |
+| S-329 | Peek from any tab, and a link straight into a split | Asked 2026-10-27 (owner; merged 2026-12-04). Built since: Shift-click on any link peeks from any tab (peek P27) and Option-click opens a link in split view (splits J19, settings T77). |
+| S-330 | Translation on this computer | Asked 2026-10-27 (owner; merged 2026-12-04). Done as S-577: Chromium's Translate over its on-device translator, nothing sent to Google (0.7.4 onward; ADR 0038). |
 | S-352 | An extension's keyword in the command bar is not handed to the extension | Closed 2026-10-29 (patch 0109; commandbar K18): through `chrome.omnibox.onInputEntered`. |
 | S-354 | A little window brought back with ⇧⌘T comes back as a plain popup | Not reproduced 2026-10-29: a popup leaves no entry for ⇧⌘T. Whether it should is S-355, for the owner. |
 | S-309 | Docs brought up to date and trimmed | Done 2026-10-28 (`docs/PROJECT-LOG.md`, 2026-10-28). |

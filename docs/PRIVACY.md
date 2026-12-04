@@ -91,8 +91,9 @@ choose are run by others, under their own terms. Using them is your choice.
   (GitHub issue 133), and Translate selection, which sends the selected text to Google, is
   not offered (Tr16). A build with a key, built in or from the `GOOGLE_API_KEY`
   environment variable, asks for the list and offers Translate selection, as Chromium
-  does; only then does Settings › Languages show Translate's settings, until translate
-  Tr10 words them for translation on the computer (`features/privacy.md` Q19).
+  does. Settings › Languages shows Translate's settings worded for translation on the
+  computer, with the languages downloaded for it and a way to remove each
+  (`features/translate.md` Tr10, `features/privacy.md` Q19).
 - Nothing downloaded to tell a page's language. Chromium's TFLite language model comes from
   Google's optimization guide server (`optimizationguide-pa.googleapis.com`), only with a
   Google API key. Stedding does not use it, and detects a page's language on the computer

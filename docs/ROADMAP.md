@@ -19,7 +19,7 @@ the build docs. The quality bar at the end applies to every release.
 | M3 — Workspaces | Done as Spaces (ADR 0015, ADR 0016), with a Space's own cookies (ADR 0019). | — |
 | M4 — Command bar | Done (`docs/features/commandbar.md`), ⌘L and editing the address in place included (K12). | The leftovers in S-158 |
 | M5 — Split view | Done on Chromium's split view (J2, J3, J5, J10–J15). | — |
-| M6 — Settings, import, polish | Done except the open rows. | A 400-tab import inside the budgets (S-103, I5). Rows short of a test or a look, including a screen reader on the rail's New Tab and Archived rows (S-129, sidebar Y15). |
+| M6 — Settings, import, polish | Done except the open rows. | Cookies from Chrome, Brave and Edge (S-328). A 400-tab import inside the budgets (S-103, I5). Rows short of a test or a look, including a screen reader on the rail's New Tab and Archived rows (S-129, sidebar Y15). |
 | M7 — Signed, notarized, auto-updating; site live | Mac signed and notarized from 0.2.0 beta 10, self-updating from 0.2.0 beta 16 (ADR 0022); Windows self-updating from 0.2.0 beta 19 (ADR 0023, ADR 0026); https://stedding.dev. | The rollback path tried for real. Linux updates through its package system from 0.7.5 (M9). |
 
 ## M8 — Windows port

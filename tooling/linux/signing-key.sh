@@ -16,6 +16,11 @@
 #                                                  removed at once), so the folder alone is no key
 #   tooling/linux/signing-key.sh gpg <args>...     gpg with the key's home and passphrase
 #   tooling/linux/signing-key.sh passphrase-file <file>  the passphrase, for rpmsign
+#   tooling/linux/signing-key.sh with-agent <command>...   runs a command that signs through
+#                                                  gpg-agent (Flatpak, OSTree), with GNUPGHOME a
+#                                                  private copy of the key's home whose agent holds
+#                                                  the passphrase, and STEDDING_LINUX_KEY the
+#                                                  fingerprint; the copy and its agent end with it
 #
 # STEDDING_LINUX_KEY_HOME overrides the home.
 
@@ -126,7 +131,27 @@ print("PGP_KEY_CHECKSUM=\"=" + base64.b64encode(crc.to_bytes(3, "big")).decode()
       # reads, which the caller removes as soon as the tool is done.
       [ -n "${1:-}" ] || die "passphrase-file <file>"
       (umask 077; passphrase > "$1") ;;
-    *) sed -n '2,17p' "$0"; exit 2 ;;
+    with-agent)
+      [ "$#" -gt 0 ] || die "with-agent <command>..."
+      local tmp fpr status=0 preset=/usr/lib/gnupg/gpg-preset-passphrase pass
+      [ -x "$preset" ] || preset="$(command -v gpg-preset-passphrase || true)"
+      [ -n "$preset" ] || die "no gpg-preset-passphrase (the gnupg-agent package)"
+      fpr="$(fingerprint)"
+      tmp="$(mktemp -d)"
+      chmod 700 "$tmp"
+      cp -a "$GNUPG/." "$tmp/"
+      printf 'allow-preset-passphrase\n' > "$tmp/gpg-agent.conf"
+      gpgconf --homedir "$tmp" --launch gpg-agent
+      pass="$(passphrase)" || { rm -rf "$tmp"; die "cannot read the passphrase"; }
+      gpg --homedir "$tmp" --batch --with-keygrip --with-colons --list-secret-keys "$fpr" |
+        awk -F: '$1 == "grp" { print $10 }' | while read -r grip; do
+          printf '%s' "$pass" | GNUPGHOME="$tmp" "$preset" --preset "$grip"
+        done
+      GNUPGHOME="$tmp" STEDDING_LINUX_KEY="$fpr" "$@" || status=$?
+      gpgconf --homedir "$tmp" --kill gpg-agent
+      rm -rf "$tmp"
+      return "$status" ;;
+    *) sed -n '2,22p' "$0"; exit 2 ;;
   esac
 }
 

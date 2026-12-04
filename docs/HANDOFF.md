@@ -465,9 +465,21 @@ real screen is a Hyper-V VM on the same PC. Linux-only code is patch 0210.
    (`package.sh` needs AppImage's tools in `~/appimage-tools` and `zsyncmake`, the `zsync`
    package) must refuse with its dialog and exit 1 on the VM's Ubuntu, and start in WSL with
    `APPIMAGE_EXTRACT_AND_RUN=1` under Xvfb, its renderers in a user namespace of their own.
+   The Flatpak: `tooling/linux/flatpak.sh build` after `repo.sh`, in the foreground of a WSL
+   session (it signs through `signing-key.sh with-agent`, which reads the passphrase through
+   Windows). It needs flatpak, flatpak-builder and, in the user installation, Flathub's
+   `org.freedesktop.Platform`, `org.freedesktop.Sdk` (it builds zypak) and
+   `org.chromium.Chromium.BaseApp` (25.08). If dl.flathub.org's `flathub.flatpakrepo` loops on redirects, add the remote from
+   `https://dl.flathub.org/repo/flathub.gpg` and `https://dl.flathub.org/repo/` instead. When a
+   runtime's static delta answers 503 (the Sdk did for hours on 2026-12-04), install it with
+   `--no-static-deltas`. Check
+   it on the VM: `flatpak install --user` from a local `.flatpakref` pointing at the built
+   repository, start it, load a page, and update from the previous version's commit.
 8. **Publishing.** After `tooling/publish-release` has made `v<VERSION>`, copy the WSL clone's
    `dist/linux` to the Mac (through `C:` and `scp`) and run `tooling/linux/publish.sh <dir>`
-   there (`--check` first; it checks the tarball's and the AppImage's `.asc` too). The PC's Git
+   there (`--check` first; it checks the tarball's and the AppImage's `.asc` too), then, with the
+   WSL clone's `~/stedding-flatpak` copied over the same way, `tooling/linux/flatpak.sh publish
+   <dir>` with `STEDDING_FLATPAK_REMOTE` set to the R2 bucket's rclone destination. The PC's Git
    Bash cannot: its gpg fails the InRelease check, and the WSL path is no directory there
    (docs/PROJECT-LOG.md, 2026-12-02). Then commit `updates/rpm` and `updates/linux` from the WSL
    clone to `main`. `publish.sh` checks the apt repository as apt will (Release's hashes, both

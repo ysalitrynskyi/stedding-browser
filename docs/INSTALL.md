@@ -253,3 +253,21 @@ the `.deb`. It never runs without the sandbox. AppImage's own updaters (AppImage
 for one) find the next version on GitHub through the file's update information;
 Stedding does not update it itself. Its profile is `~/.config/stedding`, the packages'
 own.
+
+### The Flatpak
+
+From 0.7.6, Stedding is also a Flatpak, `dev.stedding.Stedding`, from Stedding's own
+repository at `flatpak.stedding.dev` (not Flathub). One command adds the repository, its
+signing key and the app; Flatpak fetches the runtime and Chromium's base from Flathub:
+
+```bash
+flatpak install --user https://flatpak.stedding.dev/stedding.flatpakref
+flatpak run dev.stedding.Stedding
+```
+
+`flatpak update` brings each new version. Chromium's sandbox runs through Flatpak's own
+(zypak), so it works on Ubuntu 23.10 and later without the setuid step. The repository is
+signed with the packages' key (fingerprint above). The Flatpak keeps its profile in
+`~/.var/app/dev.stedding.Stedding`, apart from the packages' `~/.config/stedding`: to move,
+export the sidebar or use sync. Password managers' desktop apps and other native helpers
+outside the Flatpak are not reached from it.

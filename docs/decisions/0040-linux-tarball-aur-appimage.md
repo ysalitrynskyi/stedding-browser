@@ -13,7 +13,7 @@ Linux ships a `.deb` and an `.rpm` that add Stedding's signed repository, so the
 - **The tarball does not update itself** and adds no repository: the next version is the next tarball, unpacked beside the old one. No Linux updater is written for it.
 - **Its sandbox.** On Ubuntu 23.10 and later, AppArmor denies user namespaces to a program without a profile, so the tarball's Chromium sandbox needs `chrome-sandbox` made setuid root once (`sudo chown root:root` and `chmod 4755`), as Chromium's own documentation says. The tarball installs no AppArmor profile: one for a folder the user can write would lift the restriction for anything placed there.
 - **Then the AUR package** `stedding-bin`, built from the tarball, once the owner has an AUR account (registration was closed on 2026-12-03); pacman updates it. **Then an AppImage**, updated through its own zsync file on the release. Each gets its own amendment here when it is built.
-- **No Flatpak, Flathub or Snap for now**, and no ARM64 tarball until Linux ARM64 is built.
+- **No Flatpak, Flathub or Snap for now**, and no ARM64 tarball until Linux ARM64 is built. (The Flatpak and the ARM64 test tarball came later: the amendments below and BACKLOG S-404.)
 
 ## Amendment, 2026-12-04: the AppImage
 
@@ -21,6 +21,14 @@ The owner, 2026-12-04, from the options shown: build it, with AppImage's own too
 
 - **Its sandbox.** An AppImage is mounted nosuid, so the setuid helper cannot work in it; Chromium's sandbox there is the one on unprivileged user namespaces. Where those are denied to it (Ubuntu 23.10 and later, by AppArmor), it cannot run sandboxed, so it refuses to start, says why, and names the `.deb`, the `.rpm` and the tarball. It never starts without its sandbox: no `--no-sandbox`, and no AppArmor profile for a path a user can write (`tooling/linux/AppRun`).
 - Its profile is `~/.config/stedding`, as every Linux format's.
+
+## Amendment, 2026-12-04: a Flatpak from Stedding's own repository
+
+The owner, 2026-12-04, asked to choose between Flathub and a repository of Stedding's own, and chose the own repository; the Flatpak ships with 0.7.6 if its checks pass by the release, else with 0.7.7. Flathub was set aside (BACKLOG S-597): it builds open-source apps from source on its own builders, and its rules on AI-written packaging and disclosure would make the owner write and submit it.
+
+- **The Flatpak** `dev.stedding.Stedding` repackages the release's tarball on Flathub's `org.freedesktop.Platform` and `org.chromium.Chromium.BaseApp` (branch 25.08), with zypak built in for Chromium's sandbox inside Flatpak and started by the BaseApp's cobalt, as Flathub's Brave and Chrome do; the setuid helper is left out (`tooling/linux/flatpak/`, `tooling/linux/flatpak.sh`). It runs the same build as every other Linux format.
+- **The repository** is an OSTree repository on the branch `stable`, signed with the packages' key, keeping the last three versions with static deltas, in the R2 bucket `stedding-flatpak` of the project's Cloudflare account, served at `https://flatpak.stedding.dev`. Users add it with `stedding.flatpakref` (which also points Flatpak at Flathub for the runtime and BaseApp); Flatpak updates the app. Stedding does not update it itself.
+- **Its profile** is the Flatpak's own (`~/.var/app/dev.stedding.Stedding`), not `~/.config/stedding`: a user moving between the Flatpak and another format imports or syncs instead.
 
 ## Consequences
 

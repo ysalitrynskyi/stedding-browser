@@ -30,30 +30,33 @@ browser listed or removed them.
 Removable when: Chromium's own settings list and remove the on-device
 translator's languages.
 ---
- .../translate_kit_component_installer.cc      |  46 +++++
- ...nslate_kit_component_installer_unittest.cc |  42 ++++
+ .../translate_kit_component_installer.cc      |  94 +++++++
+ ...nslate_kit_component_installer_unittest.cc | 101 +++++++
+ ...e_kit_language_pack_component_installer.cc |  19 ++
+ ...guage_pack_component_installer_unittest.cc |  54 ++++
  .../settings/languages_page/languages_page.ts |   7 +-
  .../languages_page_index.html.ts              |   5 +-
- .../languages_page/translate_page.html.ts     |  38 ++++
- .../settings/languages_page/translate_page.ts |  55 +++++
+ .../languages_page/translate_page.html.ts     |  43 +++
+ .../settings/languages_page/translate_page.ts |  55 ++++
  chrome/browser/ui/webui/settings/BUILD.gn     |  16 ++
- .../settings_localized_strings_provider.cc    |  39 +++-
+ .../settings_localized_strings_provider.cc    |  44 ++-
  .../browser/ui/webui/settings/settings_ui.cc  |   9 +
- .../stedding_translation_languages_handler.cc | 192 ++++++++++++++++++
- .../stedding_translation_languages_handler.h  |  68 +++++++
- .../stedding/settings_security_browsertest.cc | 173 ++++++++++++++--
- 12 files changed, 662 insertions(+), 28 deletions(-)
+ .../stedding_translation_languages_handler.cc | 192 +++++++++++++
+ .../stedding_translation_languages_handler.h  |  68 +++++
+ .../stedding/settings_security_browsertest.cc | 258 ++++++++++++++++--
+ 14 files changed, 937 insertions(+), 28 deletions(-)
  create mode 100644 chrome/browser/ui/webui/settings/stedding_translation_languages_handler.cc
  create mode 100644 chrome/browser/ui/webui/settings/stedding_translation_languages_handler.h
 
 diff --git a/chrome/browser/component_updater/translate_kit_component_installer.cc b/chrome/browser/component_updater/translate_kit_component_installer.cc
-index e45f1504f2a74..13ac4bb75eeec 100644
+index e45f1504f2a74..0dc2b3b67e4f5 100644
 --- a/chrome/browser/component_updater/translate_kit_component_installer.cc
 +++ b/chrome/browser/component_updater/translate_kit_component_installer.cc
-@@ -20,13 +20,17 @@
+@@ -20,13 +20,18 @@
  #include "base/functional/callback_helpers.h"
  #include "base/logging.h"
  #include "base/metrics/histogram_functions.h"
++#include "base/no_destructor.h"
 +#include "base/path_service.h"
 +#include "base/task/thread_pool.h"
  #include "base/values.h"
@@ -68,7 +71,7 @@ index e45f1504f2a74..13ac4bb75eeec 100644
  #include "components/on_device_translation/public/paths.h"
  #include "components/on_device_translation/public/pref_names.h"
  #include "components/update_client/update_client_errors.h"
-@@ -204,6 +208,24 @@ const std::string TranslateKitComponentInstallerPolicy::GetExtensionId() {
+@@ -204,6 +209,52 @@ const std::string TranslateKitComponentInstallerPolicy::GetExtensionId() {
    return crx_file::id_util::GenerateIdFromHash(kTranslateKitPublicKeySHA256);
  }
  
@@ -87,36 +90,83 @@ index e45f1504f2a74..13ac4bb75eeec 100644
 +  return false;
 +}
 +
++// Stedding (translate Tr10): the start's deletion of the engine's files, while
++// it runs. A registration that comes meanwhile (force_install: a translation,
++// or a site's Translator API) waits for it, so the component updater does not
++// find the files about to go and record them as installed.
++struct EngineDeletion {
++  bool pending = false;
++  base::OnceClosure then;
++};
++
++EngineDeletion& GetEngineDeletion() {
++  static base::NoDestructor<EngineDeletion> deletion;
++  return *deletion;
++}
++
++void OnEngineDeleted(PrefService* pref_service, bool deleted) {
++  EngineDeletion& deletion = GetEngineDeletion();
++  deletion.pending = false;
++  // The engine is forgotten only once its files are gone: a deletion that
++  // failed, or never ran because the browser quit first, is tried again at
++  // the next start.
++  if (deleted) {
++    pref_service->SetBoolean(prefs::kTranslateKitPreviouslyRegistered, false);
++  }
++  if (deletion.then) {
++    std::move(deletion.then).Run();
++  }
++}
++
 +}  // namespace
 +#endif  // !BUILDFLAG(IS_CHROMEOS)
 +
  void RegisterTranslateKitComponent(ComponentUpdateService* cus,
                                     PrefService* pref_service,
                                     bool force_install,
-@@ -215,6 +237,30 @@ void RegisterTranslateKitComponent(ComponentUpdateService* cus,
+@@ -215,6 +266,49 @@ void RegisterTranslateKitComponent(ComponentUpdateService* cus,
      return;
    }
  
 +#if !BUILDFLAG(IS_CHROMEOS)
++  // Stedding (translate Tr10): while the start deletes the engine's files,
++  // a registration waits for the deletion (EngineDeletion).
++  EngineDeletion& deletion = GetEngineDeletion();
++  if (deletion.pending) {
++    base::OnceClosure registration = base::BindOnce(
++        &RegisterTranslateKitComponent, base::Unretained(cus),
++        base::Unretained(pref_service), force_install,
++        std::move(registered_callback), std::move(on_ready_callback));
++    deletion.then = deletion.then
++                        ? std::move(deletion.then).Then(std::move(registration))
++                        : std::move(registration);
++    return;
++  }
 +  // Stedding (translate Tr10, BACKLOG S-577): the engine goes with the last
 +  // language. Settings > Languages removes a language by unregistering its
 +  // pack; at the next start with no pack left, before anything has loaded the
-+  // engine, it is forgotten and its files are deleted. A translation, or a
-+  // site's Translator API, registers it again (force_install).
++  // engine, its files are deleted and then it is forgotten. A translation, or
++  // a site's Translator API, registers it again (force_install).
 +  if (!force_install && !AnyLanguagePackRegistered(pref_service)) {
-+    pref_service->SetBoolean(prefs::kTranslateKitPreviouslyRegistered, false);
++    // No path at once, so nothing loads the engine while its files go; a
++    // translation registers it instead, which waits for the deletion.
 +    SetBinaryPathInPrefs(pref_service, base::FilePath());
 +    base::FilePath components;
-+    if (base::PathService::Get(DIR_COMPONENT_USER, &components)) {
-+      base::ThreadPool::PostTask(
-+          FROM_HERE,
-+          {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
-+           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
-+          base::BindOnce(
-+              base::IgnoreResult(&base::DeletePathRecursively),
-+              components.Append(
-+                  on_device_translation::GetBinaryRelativeInstallDir())));
++    if (!base::PathService::Get(DIR_COMPONENT_USER, &components)) {
++      pref_service->SetBoolean(prefs::kTranslateKitPreviouslyRegistered, false);
++      return;
 +    }
++    const base::FilePath engine =
++        components.Append(on_device_translation::GetBinaryRelativeInstallDir());
++    // USER_VISIBLE, not BEST_EFFORT: a BEST_EFFORT task waits until the start
++    // is over, and may not run at all before the browser quits.
++    deletion.pending = true;
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE,
++        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
++        base::BindOnce(&base::DeletePathRecursively, engine),
++        base::BindOnce(&OnEngineDeleted, base::Unretained(pref_service)));
 +    return;
 +  }
 +#endif  // !BUILDFLAG(IS_CHROMEOS)
@@ -125,7 +175,7 @@ index e45f1504f2a74..13ac4bb75eeec 100644
    const std::vector<std::string> component_ids = cus->GetComponentIDs();
    if (std::find(component_ids.begin(), component_ids.end(),
 diff --git a/chrome/browser/component_updater/translate_kit_component_installer_unittest.cc b/chrome/browser/component_updater/translate_kit_component_installer_unittest.cc
-index 37adc37fdda31..9ac556f7cc3dd 100644
+index 37adc37fdda31..c0a690e03a7f0 100644
 --- a/chrome/browser/component_updater/translate_kit_component_installer_unittest.cc
 +++ b/chrome/browser/component_updater/translate_kit_component_installer_unittest.cc
 @@ -29,6 +29,7 @@
@@ -149,7 +199,7 @@ index 37adc37fdda31..9ac556f7cc3dd 100644
    pref_service()->SetFilePath(
        prefs::kTranslateKitBinaryPath,
        install_dir().AppendASCII("stale_installation_dir"));
-@@ -200,6 +207,41 @@ TEST_F(RegisterTranslateKitComponentTest,
+@@ -200,6 +207,100 @@ TEST_F(RegisterTranslateKitComponentTest,
        pref_service()->GetBoolean(prefs::kTranslateKitPreviouslyRegistered));
  }
  
@@ -186,11 +236,170 @@ index 37adc37fdda31..9ac556f7cc3dd 100644
 +      pref_service()->GetFilePath(prefs::kTranslateKitBinaryPath).empty());
 +  EXPECT_FALSE(base::PathExists(engine)) << "the engine's files are kept";
 +}
++
++// translate Tr10: the start's deletion of the engine. The engine is forgotten
++// only once its files are deleted, so a start that ends before the deletion
++// runs tries again at the next; and a translation that registers the engine
++// meanwhile waits for the deletion, so the component updater does not find the
++// files about to go and record them as installed.
++TEST_F(RegisterTranslateKitComponentTest,
++       SteddingARegistrationWaitsForTheEngineDeletion) {
++  auto service =
++      std::make_unique<TranslateKitComponentMockComponentUpdateService>();
++  base::ScopedTempDir components;
++  ASSERT_TRUE(components.CreateUniqueTempDir());
++  base::ScopedPathOverride user_components(
++      component_updater::DIR_COMPONENT_USER, components.GetPath());
++  const base::FilePath version =
++      components.GetPath()
++          .Append(on_device_translation::GetBinaryRelativeInstallDir())
++          .AppendASCII("0.0.1");
++  ASSERT_TRUE(base::CreateDirectory(version));
++  ASSERT_TRUE(base::WriteFile(version.AppendASCII("library"), "engine"));
++  pref_service()->SetBoolean(prefs::kTranslateKitPreviouslyRegistered, true);
++  pref_service()->SetFilePath(prefs::kTranslateKitBinaryPath,
++                              version.AppendASCII("library"));
++
++  RegisterTranslateKitComponent(
++      service.get(), pref_service(),
++      /*force_install=*/false,
++      /*registered_callback=*/base::BindOnce([]() { NOTREACHED(); }),
++      base::DoNothing());
++  // Nothing has run since: the files are still there.
++  EXPECT_TRUE(
++      pref_service()->GetBoolean(prefs::kTranslateKitPreviouslyRegistered))
++      << "the engine was forgotten before its files were deleted";
++  EXPECT_TRUE(
++      pref_service()->GetFilePath(prefs::kTranslateKitBinaryPath).empty())
++      << "the engine can be loaded while its files are deleted";
++
++  scoped_refptr<update_client::CrxInstaller> installer;
++  EXPECT_CALL(*service, GetComponentIDs()).WillOnce([&]() {
++    EXPECT_FALSE(base::PathExists(version))
++        << "the engine was registered while its files were being deleted";
++    return std::vector<std::string>();
++  });
++  EXPECT_CALL(*service, RegisterComponent)
++      .WillOnce([&](const ComponentRegistration& registration) {
++        installer = registration.installer;
++        return true;
++      });
++  base::RunLoop registered;
++  RegisterTranslateKitComponent(
++      service.get(), pref_service(),
++      /*force_install=*/true,
++      /*registered_callback=*/registered.QuitClosure(),
++      /*on_ready_callback=*/base::DoNothing());
++  registered.Run();
++  EXPECT_FALSE(base::PathExists(version)) << "the engine's files are kept";
++  EXPECT_TRUE(
++      pref_service()->GetBoolean(prefs::kTranslateKitPreviouslyRegistered));
++}
 +#endif  // !BUILDFLAG(IS_CHROMEOS)
 +
  TEST_F(RegisterTranslateKitComponentTest, ComponentRegistrationForceInstall) {
    auto service =
        std::make_unique<TranslateKitComponentMockComponentUpdateService>();
+diff --git a/chrome/browser/component_updater/translate_kit_language_pack_component_installer.cc b/chrome/browser/component_updater/translate_kit_language_pack_component_installer.cc
+index 90a3bb2270c2e..b8d71517a58c2 100644
+--- a/chrome/browser/component_updater/translate_kit_language_pack_component_installer.cc
++++ b/chrome/browser/component_updater/translate_kit_language_pack_component_installer.cc
+@@ -91,6 +91,18 @@ void TranslateKitLanguagePackComponentInstallerPolicy::ComponentReady(
+     const base::FilePath& install_dir,
+     base::DictValue manifest) {
+   CHECK(pref_service_);
++  // Stedding (translate Tr10, BACKLOG S-577): a pack removed while it
++  // downloaded or updated. The component updater unregisters it only once
++  // that ends (CrxUpdateService::UnregisterComponent), installing it first,
++  // and then deletes its files. Recorded here, the path would name a deleted
++  // directory, and the language would count as installed for good
++  // (InstalledLanguagePacks reads the path) and never be downloaded again.
++  if (!pref_service_->GetBoolean(
++          on_device_translation::GetRegisteredFlagPrefName(GetConfig()))) {
++    pref_service_->ClearPref(
++        on_device_translation::GetComponentPathPrefName(GetConfig()));
++    return;
++  }
+   pref_service_->SetFilePath(
+       on_device_translation::GetComponentPathPrefName(GetConfig()),
+       install_dir);
+@@ -192,6 +204,13 @@ void RegisterTranslateKitLanguagePackComponentsForUpdate(
+       RegisterTranslateKitLanguagePackComponent(
+           cus, pref_service, language_pack_key, base::OnceClosure(),
+           base::RepeatingClosure());
++    } else {
++      // Stedding (translate Tr10): a pack that is not registered is not
++      // installed. One removed while it downloaded, before ComponentReady
++      // checked the registered flag, kept the path of its deleted files;
++      // cleared, the language is downloaded again when a page needs it.
++      pref_service->ClearPref(
++          on_device_translation::GetComponentPathPrefName(*config));
+     }
+   }
+ }
+diff --git a/chrome/browser/component_updater/translate_kit_language_pack_component_installer_unittest.cc b/chrome/browser/component_updater/translate_kit_language_pack_component_installer_unittest.cc
+index 1d6fc421a17b5..efe747c7d7c70 100644
+--- a/chrome/browser/component_updater/translate_kit_language_pack_component_installer_unittest.cc
++++ b/chrome/browser/component_updater/translate_kit_language_pack_component_installer_unittest.cc
+@@ -219,4 +219,58 @@ TEST_F(TranslateKitLanguagePackComponentTest, AutoDownloadInvalidPair) {
+   run_loop.Run();
+ }
+ 
++// translate Tr10 (BACKLOG S-577): a language removed while its pack
++// downloads. The component updater unregisters the pack only once the download
++// ends, and installs it first; its files are deleted right after, so the pack
++// is not recorded as installed, and is downloaded again when a page needs it.
++TEST_F(TranslateKitLanguagePackComponentTest,
++       SteddingAPackRemovedWhileDownloadingIsNotInstalled) {
++  const auto key = on_device_translation::LanguagePackKey::kEn_Es;
++  const on_device_translation::LanguagePackComponentConfig& config =
++      on_device_translation::GetLanguagePackComponentConfig(key);
++  const std::string path =
++      on_device_translation::GetComponentPathPrefName(config);
++  // Registered, as RegisterTranslateKitLanguagePackComponent leaves it.
++  pref_service()->SetBoolean(
++      on_device_translation::GetRegisteredFlagPrefName(config), true);
++  bool ready = false;
++  TranslateKitLanguagePackComponentInstallerPolicy policy(
++      pref_service(), key, base::BindLambdaForTesting([&]() { ready = true; }));
++
++  // Remove, while the pack downloads: the component updater keeps it
++  // registered until the download ends.
++  auto service = std::make_unique<MockComponentUpdateService>();
++  EXPECT_CALL(*service, UnregisterComponent(_)).WillOnce(Return(true));
++  UninstallTranslateKitLanguagePackComponent(service.get(), pref_service(),
++                                             key);
++
++  // The download ends: the pack is installed, then unregistered.
++  policy.ComponentReady(version(), install_dir(), manifest().Clone());
++  EXPECT_TRUE(pref_service()->GetFilePath(path).empty())
++      << "the removed pack counts as installed at "
++      << pref_service()->GetFilePath(path);
++  EXPECT_FALSE(ready) << "the removed pack was announced as installed";
++}
++
++// translate Tr10: a start clears the path of a pack that is not registered
++// (one removed while it downloaded, before ComponentReady checked the
++// registered flag), so the language counts as not installed and is downloaded
++// again when a page needs it.
++TEST_F(TranslateKitLanguagePackComponentTest,
++       SteddingAStartForgetsARemovedPacksPath) {
++  const on_device_translation::LanguagePackComponentConfig& config =
++      on_device_translation::GetLanguagePackComponentConfig(
++          on_device_translation::LanguagePackKey::kEn_Es);
++  const std::string path =
++      on_device_translation::GetComponentPathPrefName(config);
++  pref_service()->SetFilePath(path, install_dir().AppendASCII("deleted"));
++
++  auto service = std::make_unique<MockComponentUpdateService>();
++  EXPECT_CALL(*service, RegisterComponent(_)).Times(0);
++  RegisterTranslateKitLanguagePackComponentsForUpdate(service.get(),
++                                                      pref_service());
++  EXPECT_TRUE(pref_service()->GetFilePath(path).empty())
++      << "a pack that is not registered still counts as installed";
++}
++
+ }  // namespace component_updater
 diff --git a/chrome/browser/resources/settings/languages_page/languages_page.ts b/chrome/browser/resources/settings/languages_page/languages_page.ts
 index b597084f0ae20..9a5273df288ba 100644
 --- a/chrome/browser/resources/settings/languages_page/languages_page.ts
@@ -226,10 +435,10 @@ index 4a1bc6c107fe3..ff5256f8ea61a 100644
        ?hidden="${!this.translateAvailable_}">
    </settings-translate-page>
 diff --git a/chrome/browser/resources/settings/languages_page/translate_page.html.ts b/chrome/browser/resources/settings/languages_page/translate_page.html.ts
-index 91468ce447b13..5d9e547636efd 100644
+index 91468ce447b13..9f3db62203e12 100644
 --- a/chrome/browser/resources/settings/languages_page/translate_page.html.ts
 +++ b/chrome/browser/resources/settings/languages_page/translate_page.html.ts
-@@ -92,6 +92,44 @@ export function getHtml(this: SettingsTranslatePageElement) {
+@@ -92,6 +92,49 @@ export function getHtml(this: SettingsTranslatePageElement) {
        </div>
      </div>
    </cr-collapse>
@@ -249,13 +458,18 @@ index 91468ce447b13..5d9e547636efd 100644
 +                    item.size}
 +              </div>
 +            </div>
-+            <cr-icon-button class="icon-delete-gray"
-+                aria-label="${this.i18n(
-+                    'steddingTranslationRemoveAriaLabel', item.name)}"
-+                title="$i18n{steddingTranslationRemove}"
-+                data-code="${item.code}"
-+                @click="${this.onRemoveTranslationLanguageClick_}">
-+            </cr-icon-button>
++            <!-- translate Tr10: no Remove while the language downloads;
++                 the component updater would hold the removal until the
++                 download ends. -->
++            ${!item.downloading ? html`
++              <cr-icon-button class="icon-delete-gray"
++                  aria-label="${this.i18n(
++                      'steddingTranslationRemoveAriaLabel', item.name)}"
++                  title="$i18n{steddingTranslationRemove}"
++                  data-code="${item.code}"
++                  @click="${this.onRemoveTranslationLanguageClick_}">
++              </cr-icon-button>
++            ` : ''}
 +          </div>
 +        `)}
 +      </div>
@@ -426,7 +640,7 @@ index 443f295cbd96a..5325980b37dd0 100644
      sources += [
        "mac_system_settings_handler.cc",
 diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-index 05864411a4132..a3a12198a42d8 100644
+index 05864411a4132..7f71ff811c49c 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 @@ -120,6 +120,7 @@
@@ -437,7 +651,7 @@ index 05864411a4132..a3a12198a42d8 100644
  #include "components/translate/core/common/translate_features.h"
  #include "components/wallet/core/browser/walletable_permission_utils.h"
  #include "components/wallet/core/common/wallet_features.h"
-@@ -1576,12 +1577,40 @@ void AddLanguagesStrings(content::WebUIDataSource* html_source,
+@@ -1576,12 +1577,45 @@ void AddLanguagesStrings(content::WebUIDataSource* html_source,
        base::FeatureList::IsEnabled(translate::kEnableTranslatePdf)
            ? IDS_SETTINGS_LANGUAGES_OFFER_TO_ENABLE_TRANSLATE_SUBLABEL_WITH_PDF
            : IDS_SETTINGS_LANGUAGES_OFFER_TO_ENABLE_TRANSLATE_SUBLABEL);
@@ -463,23 +677,28 @@ index 05864411a4132..a3a12198a42d8 100644
 +        "Pages in other languages are translated on this computer: nothing "
 +        "on them is sent anywhere. The languages you choose below are "
 +        "translated as their pages open.");
-+    html_source->AddBoolean("steddingTranslationDownloads", true);
-+    html_source->AddString("steddingTranslationDownloadsTitle",
-+                           "Downloaded for translation");
-+    html_source->AddString(
-+        "steddingTranslationDownloadsEmpty",
-+        "None yet. A language is downloaded the first time a page is "
-+        "translated from it or into it.");
-+    html_source->AddString("steddingTranslationDownloading",
-+                           "Downloading\u2026");
-+    html_source->AddString("steddingTranslationRemove", "Remove");
-+    html_source->AddString("steddingTranslationRemoveAriaLabel",
-+                           "Remove $1 from this computer");
-+    html_source->AddString(
-+        "steddingTranslationEngine",
-+        "The translation engine takes $1 more. It is removed with the last "
-+        "language, the next time the browser starts.");
 +  }
++  // translate Tr10: "Downloaded for translation" is drawn only with the
++  // on-device script, but its words are in the page's template
++  // (translate_page.html.ts), and a word missing from it stops the browser
++  // as it serves the page (with --translate-script-url, say); so the words
++  // are there in every build, and the boolean decides.
++  html_source->AddBoolean("steddingTranslationDownloads",
++                          translate::stedding::UsesOnDeviceScript());
++  html_source->AddString("steddingTranslationDownloadsTitle",
++                         "Downloaded for translation");
++  html_source->AddString(
++      "steddingTranslationDownloadsEmpty",
++      "None yet. A language is downloaded the first time a page is "
++      "translated from it or into it.");
++  html_source->AddString("steddingTranslationDownloading", "Downloading\u2026");
++  html_source->AddString("steddingTranslationRemove", "Remove");
++  html_source->AddString("steddingTranslationRemoveAriaLabel",
++                         "Remove $1 from this computer");
++  html_source->AddString(
++      "steddingTranslationEngine",
++      "The translation engine takes $1 more. It is removed with the last "
++      "language, the next time the browser starts.");
  #endif  // !BUILDFLAG(IS_CHROMEOS)
  #if BUILDFLAG(IS_CHROMEOS)
    html_source->AddString("osSettingsLanguagesPageUrl",
@@ -783,10 +1002,10 @@ index 0000000000000..6f7a67dd2174b
 +
 +#endif  // CHROME_BROWSER_UI_WEBUI_SETTINGS_STEDDING_TRANSLATION_LANGUAGES_HANDLER_H_
 diff --git a/chrome/test/stedding/settings_security_browsertest.cc b/chrome/test/stedding/settings_security_browsertest.cc
-index 77d4b5da92ceb..edf9864321cfa 100644
+index 77d4b5da92ceb..d7c9454e3b44f 100644
 --- a/chrome/test/stedding/settings_security_browsertest.cc
 +++ b/chrome/test/stedding/settings_security_browsertest.cc
-@@ -14,31 +14,43 @@
+@@ -14,31 +14,45 @@
  // The rows beside it -- the toolbar, the colour scheme, the font size and the
  // page zoom -- stay.
  //
@@ -806,6 +1025,7 @@ index 77d4b5da92ceb..edf9864321cfa 100644
  
  #include <string>
  
++#include "base/command_line.h"
 +#include "base/files/file_util.h"
 +#include "base/files/scoped_temp_dir.h"
  #include "base/strings/escape.h"
@@ -823,6 +1043,7 @@ index 77d4b5da92ceb..edf9864321cfa 100644
 +#include "components/on_device_translation/buildflags/buildflags.h"
 +#include "components/prefs/pref_service.h"
 +#include "components/translate/core/browser/stedding_translate.h"
++#include "components/translate/core/common/translate_switches.h"
  #include "content/public/test/browser_test_utils.h"
  #include "google_apis/api_key_cache.h"
  #include "google_apis/google_api_keys.h"
@@ -836,7 +1057,7 @@ index 77d4b5da92ceb..edf9864321cfa 100644
  namespace {
  
  using SettingsSecurityTest = InProcessBrowserTest;
-@@ -240,6 +252,75 @@ constexpr char kHits[] = R"(
+@@ -240,6 +254,105 @@ constexpr char kHits[] = R"(
    })()
  )";
  
@@ -909,10 +1130,40 @@ index 77d4b5da92ceb..edf9864321cfa 100644
 +  })()
 +)";
 +
++// Whether German's Remove, on its row of "Downloaded for translation", is
++// drawn: "drawn", "hidden" (in the page, not drawn), or "absent", searched for
++// through every shadow root.
++constexpr char kGermanRemoveState[] = R"(
++  (() => {
++    const find = root => {
++      const hit = root.querySelector
++          ? root.querySelector('#translationDownloadsList [data-code="de"]')
++          : null;
++      if (hit) {
++        return hit;
++      }
++      for (const element of root.querySelectorAll('*')) {
++        if (element.shadowRoot) {
++          const found = find(element.shadowRoot);
++          if (found) {
++            return found;
++          }
++        }
++      }
++      return null;
++    };
++    const button = find(document);
++    if (!button) {
++      return 'absent';
++    }
++    return button.offsetParent !== null ? 'drawn' : 'hidden';
++  })()
++)";
++
  // The ids of the Translate card's rows (translate_page.html.ts).
  constexpr const char* kTranslateRows[] = {
      "offerTranslateOtherLanguages", "targetLanguage", "alwaysTranslateList",
-@@ -266,26 +347,84 @@ class SettingsLanguagesTest : public InProcessBrowserTest {
+@@ -266,26 +379,110 @@ class SettingsLanguagesTest : public InProcessBrowserTest {
    }
  };
  
@@ -1000,11 +1251,69 @@ index 77d4b5da92ceb..edf9864321cfa 100644
 +      [&]() { return State(page, "noTranslationDownloads") == "drawn"; }))
 +      << "the list still shows: " << list();
  }
-+#endif  // BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
  
 -// privacy Q19: Settings' search finds no Translate row without a key.
++// translate Tr10: a language still downloading says so and offers no Remove;
++// the component updater would hold the removal until the download ends.
++IN_PROC_BROWSER_TEST_F(SettingsLanguagesTest, ADownloadingLanguageHasNoRemove) {
++  PrefService* const local_state = g_browser_process->local_state();
++  const on_device_translation::LanguagePackComponentConfig& german =
++      on_device_translation::GetLanguagePackComponentConfig(
++          on_device_translation::LanguagePackKey::kDe_En);
++  // Registered, with no path yet: on its way.
++  local_state->SetBoolean(
++      on_device_translation::GetRegisteredFlagPrefName(german), true);
++
++  content::WebContents* const page = OpenLanguages();
++  const auto list = [&]() {
++    return content::EvalJs(
++               page, content::JsReplace(kDrawnText, "translationDownloadsList"))
++        .ExtractString();
++  };
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return list().find("German") != std::string::npos;
++  })) << "the list: "
++      << list();
++  EXPECT_NE(std::string::npos, list().find("Downloading")) << list();
++  EXPECT_NE("drawn", content::EvalJs(page, kGermanRemoveState).ExtractString())
++      << "a language still downloading offers Remove";
++}
++#endif  // BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
++
 +// privacy Q19, translate Tr10: Settings' search finds nothing naming Google
 +// Translate without a key.
  IN_PROC_BROWSER_TEST_F(SettingsLanguagesTest, SearchFindsNoTranslateRow) {
    if (google_apis::HasAPIKeyConfigured()) {
      GTEST_SKIP() << "an API key: Translate's settings are offered";
+@@ -357,4 +554,31 @@ IN_PROC_BROWSER_TEST_F(SettingsLanguagesWithKeyTest,
+   EXPECT_TRUE(controller->HasGoogleApiDispatcherForTesting());
+ }
+ 
++// translate Tr10: with Translate's script from --translate-script-url, pages
++// are not translated by Stedding's on-device script, so "Downloaded for
++// translation" is not drawn. The page still opens: the list's words in its
++// template are filled all the same, as a word missing from a WebUI page's
++// strings stops the browser as it serves the page.
++class SettingsLanguagesWithScriptUrlTest : public SettingsLanguagesTest {
++ protected:
++  void SetUpCommandLine(base::CommandLine* command_line) override {
++    SettingsLanguagesTest::SetUpCommandLine(command_line);
++    command_line->AppendSwitchASCII(translate::switches::kTranslateScriptURL,
++                                    "https://translate.test/script.js");
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(SettingsLanguagesWithScriptUrlTest,
++                       ThePageOpensWithAScriptUrl) {
++  ASSERT_FALSE(translate::stedding::UsesOnDeviceScript());
++  content::WebContents* const page = OpenLanguages();
++  if (translate::stedding::TranslateRunsHere()) {
++    EXPECT_TRUE(base::test::RunUntil([&]() {
++      return State(page, "offerTranslateOtherLanguages") == "drawn";
++    })) << "the Translate card is not drawn";
++  }
++  EXPECT_NE("drawn", State(page, "translationDownloads"))
++      << "\"Downloaded for translation\" is drawn without the on-device script";
++}
++
+ }  // namespace

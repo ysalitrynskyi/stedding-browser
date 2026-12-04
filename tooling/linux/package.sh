@@ -12,6 +12,10 @@
 #   tooling/linux/package.sh --no-build       package what out/linux-release already holds
 #   tooling/linux/package.sh --tarball <deb>  only the tarball, from that .deb, into dist/linux
 #   tooling/linux/package.sh --appimage <deb> only the AppImage, from that .deb
+#   tooling/linux/package.sh --arm64 <side version>
+#                                             the ARM64 test build's tarball (BACKLOG S-404),
+#                                             from out/linux-arm64-release, into
+#                                             dist/linux-arm64, named for tooling/publish-side
 #
 # The AppImage needs AppImage's own tools in $STEDDING_APPIMAGE_TOOLS (default
 # ~/appimage-tools): appimagetool-x86_64.AppImage and runtime-x86_64, from the
@@ -47,7 +51,11 @@ main() {
       make_appimage "$2" "$dist/stedding-$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")-x86_64.AppImage"
       log "made the AppImage; tooling/linux/repo.sh signs it and writes SHA256SUMS"
       return 0 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --arm64)
+      [ -n "${2:-}" ] || die "usage: tooling/linux/package.sh --arm64 <side version>, as tooling/publish-side takes it"
+      package_arm64 "$2"
+      return 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     "") ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -95,7 +103,7 @@ main() {
 # to programs without a profile (docs/INSTALL.md, "The tarball"). Files are stored as root's,
 # sorted, with the .deb's time, so the same .deb makes the same archive.
 make_tarball() {
-  local deb="$1" base="$2" name stage
+  local deb="$1" base="$2" arch="${3:-x86_64}" name stage
   name="$(basename "$base")"
   command -v dpkg-deb >/dev/null || die "missing dpkg-deb"
   stage="$(mktemp -d)"
@@ -104,11 +112,33 @@ make_tarball() {
   mv "$stage/root/opt/stedding" "$stage/$name"
   rm -rf "$stage/$name/cron" "$stage/$name/apparmor.d" "$stage/$name/default-app-block"
   chmod 0755 "$stage/$name/chrome-sandbox"
-  cp "$STEDDING_ROOT/tooling/linux/tarball-README" "$stage/$name/README"
+  sed "s/(x86_64)/($arch)/" "$STEDDING_ROOT/tooling/linux/tarball-README" > "$stage/$name/README"
   tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner \
     --mtime="@$(stat -c %Y "$deb")" -cf - "$name" | xz -T0 -9 > "$base.tar.xz" ||
     { rm -rf "$stage"; die "could not make $base.tar.xz"; }
   rm -rf "$stage"
+}
+
+# The ARM64 test build (BACKLOG S-404; PLAN.md decision 36): the .deb made from
+# out/linux-arm64-release, cross-compiled on the x64 PC, turned into a tarball like the x64 one
+# and named for a side release (ADR 0031), Stedding-side-linux-arm64-<side version>.tar.xz.
+# The .deb itself is not shipped: it would add the x64 repository. Nobody here has run it on
+# an ARM computer; its notes say so.
+package_arm64() {
+  local side="$1" out="out/linux-arm64-release" dist="$STEDDING_ROOT/dist/linux-arm64" version deb
+  [ -d "$CHROMIUM_SRC/$out" ] || die "no $out; run tooling/build-chromium linux-arm64-release chrome first"
+  export STEDDING_PACKAGE_XZ=1
+  cd "$CHROMIUM_SRC" || die "cannot enter $CHROMIUM_SRC"
+  log "packaging: chrome/installer/linux stable_deb for arm64"
+  autoninja -C "$out" chrome/installer/linux:stable_deb
+  version="$(sed -n 's/^MAJOR=//p; s/^MINOR=//p; s/^BUILD=//p; s/^PATCH=//p' chrome/VERSION | paste -sd. -)"
+  # shellcheck disable=SC2012  # the names are the build's own
+  deb="$(ls -t "$out"/stedding-stable_"$version"-*_arm64.deb 2>/dev/null | head -1)"
+  [ -n "$deb" ] || die "no arm64 package for $version in $out"
+  mkdir -p "$dist"
+  rm -f "$dist"/Stedding-side-linux-arm64-*
+  make_tarball "$deb" "$dist/Stedding-side-linux-arm64-$side" ARM64
+  log "made $dist/Stedding-side-linux-arm64-$side.tar.xz ($version); tooling/publish-side linux-arm64 $side publishes it"
 }
 
 # The AppImage (linux X16): the same files as the tarball in one file that runs where it is,

@@ -2,6 +2,36 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-03, evening and night -- 0.7.6's features on Chromium 159; the ARM64 test zip
+
+On the PC and in WSL, with the Mac left to the owner:
+
+- **S-592, S-593 and S-286 (issues 151, 154, 149)** as three new patches at the end of the
+  M159 series (branch `m159-port`): the Save dialog for the sidebar's exports, a double-click
+  that sends an essential back to its pinned page (on by default, with a switch), and
+  separators between a folder's rows. Each test was red on the old code and green on Linux,
+  and each was seen on the VM's GNOME with a 159 `.deb`. The VM showed one fault first: right
+  after Add Separator Above on a folder's row, a line in the light accent under the next row.
+  Under Xvfb the row after the folder was cut by the band's height, because the band was set
+  in a layout pass after the list had measured the folder. The row now sets its folder's
+  margins as its separator changes, and the line no longer comes.
+- **S-594 (issues 150 and 130):** the keyboard shortcuts travel. Sync carries one set per
+  kind of keyboard (`stedding.shortcuts.user.mac` and `.other`), so a Mac and a PC keep their
+  own chords; the export file carries the set, and Import sidebar… fills only the commands
+  left at their defaults. Planned for 0.7.7, built on the 0.7.6 branch, so it ships with
+  0.7.6 (ADR 0037's amendment; shortcuts Z27, sidebar-file Sf71 and Sf72).
+- **Issue 155** (a pinned tab dropped on another makes no split) is the split spec's own
+  refusal, so changing it is a feature, waiting on the owner (a row on the branch's backlog).
+- **The ARM64 test build (S-404)** is published as the side release
+  `side-win-arm64-0.7.5.1`: 0.7.5's tree as `win-arm64-release` (chrome in 443 minutes, part
+  of it shared with WSL's builds), its installer archive repacked by
+  `tooling/win/package-side-zip.ps1` (184 MB). All 12 of its programs and libraries are
+  ARM64, and the zip downloaded from the release matches its checksum. Nobody has run it on
+  an ARM computer yet; issue 69 asks. `tooling/publish-side` failed after publishing, on its
+  exit trap's local variable; fixed.
+- **Windows' move to Chromium 159** started once the zip was packed: the PC's checkout is
+  syncing to 159.0.8154.59, to take the series and build every target with each error listed.
+
 ## 2026-12-03, afternoon -- Chromium 159 builds on Linux; the Linux tarball; tooling for the ARM64 test build
 
 On the PC, with the Mac left to the owner:

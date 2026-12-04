@@ -1,108 +1,95 @@
 # Roadmap
 
-Milestones from zero to 1.0. Each ends in something a person can install, and is done when
-every criterion below passes. This is a sequence, not a schedule; the order changes only by
-an ADR in `docs/decisions/`.
+Milestones to 1.0, each ending in something a person can install and done when its
+criteria pass. A sequence, not a schedule; the order changes only by an ADR in
+`docs/decisions/`. Releases: the
+[GitHub Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases) and
+`docs/release-notes/`; open work: `BACKLOG.md`; features: `docs/features/`.
 
-What is released is on the [GitHub Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases),
-with the current release's notes in `docs/release-notes/`. What is open is `BACKLOG.md`;
-what a feature does is its spec under `docs/features/`.
-
-"Installable" means a fresh account installs the artifact and runs it without developer
-tools, a terminal or the build docs. The quality bar at the end of this page applies to
-every release.
+"Installable": a fresh account installs and runs it without developer tools, a terminal or
+the build docs. The quality bar at the end applies to every release.
 
 ## Done so far
 
 | Milestone | State | Still open |
 |---|---|---|
-| M0 — A vanilla Chromium build, reproduced (macOS arm64) | Done. The pin moves by `tooling/update-pin --apply` (ADR 0007). The same series builds on Windows. | — |
-| M1 — Branded build, installable image | Done: `Stedding.app`, bundle id `dev.stedding.Stedding` (ADR 0009), `tooling/package-dmg`, codecs (ADR 0008). | A recorded idle-network run on a real keychain, long enough for the push service (S-50) |
-| M2 — Sidebar with vertical tabs | Done, on Chromium's own vertical tabs (ADR 0010), with folders (ADR 0013), pinned tabs, the rail, density, and a sidebar that hides completely. | — |
-| M3 — Workspaces | Done as Spaces (ADR 0015, ADR 0016). A Space can have cookies of its own (ADR 0019). | — |
-| M4 — Command bar | Done (`docs/features/commandbar.md`). ⌘L opens the bar with the page's address in it; a click on the address edits in place (K12). | The leftovers in S-158 |
-| M5 — Split view | Done: Chromium's split view, the sidebar's verbs on both panes, a split made by dragging a tab onto the page (J10–J15), ⌘W and the number keys on a split, and a Space pin in a split (J2, J3, J5). | — |
-| M6 — Settings, import, polish | Done except the open rows. | A 400-tab import inside the budgets (S-103, I5). The rows still short of one test or one look, including a screen reader on the rail's New Tab and Archived rows (S-129, sidebar Y15). |
-| M7 — Signed, notarized, auto-updating; site live | The Mac image is signed and notarized from 0.2.0 beta 10 and updates itself from 0.2.0 beta 16 (ADR 0022). Windows updates itself from 0.2.0 beta 19 (ADR 0023, ADR 0026). The site is https://stedding.dev. | The rollback path tried for real. Linux updates through its package system from 0.7.5 (M9). |
+| M0 — A vanilla Chromium build, reproduced (macOS arm64) | Done. The pin moves by `tooling/update-pin --apply` (ADR 0007). | — |
+| M1 — Branded build, installable image | Done: `Stedding.app`, `dev.stedding.Stedding` (ADR 0009), `tooling/package-dmg`, codecs (ADR 0008). | A recorded idle-network run on a real keychain, long enough for the push service (S-50) |
+| M2 — Sidebar with vertical tabs | Done on Chromium's vertical tabs (ADR 0010), folders included (ADR 0013). | — |
+| M3 — Workspaces | Done as Spaces (ADR 0015, ADR 0016), with a Space's own cookies (ADR 0019). | — |
+| M4 — Command bar | Done (`docs/features/commandbar.md`), ⌘L and editing the address in place included (K12). | The leftovers in S-158 |
+| M5 — Split view | Done on Chromium's split view (J2, J3, J5, J10–J15). | — |
+| M6 — Settings, import, polish | Done except the open rows. | A 400-tab import inside the budgets (S-103, I5). Rows short of a test or a look, including a screen reader on the rail's New Tab and Archived rows (S-129, sidebar Y15). |
+| M7 — Signed, notarized, auto-updating; site live | Mac signed and notarized from 0.2.0 beta 10, self-updating from 0.2.0 beta 16 (ADR 0022); Windows self-updating from 0.2.0 beta 19 (ADR 0023, ADR 0026); https://stedding.dev. | The rollback path tried for real. Linux updates through its package system from 0.7.5 (M9). |
 
 ## M8 — Windows port
 
 **Goal:** feature parity on Windows x64, with a signed installer and updates.
 
-Windows x64 ships in every release and updates itself: the series and the window, the
-branding (N3–N4), Chromium's `mini_installer` (ADR 0018), the keyboard (N7), little windows
-(E10) and import from Arc. What is left is in S-56:
+Windows x64 ships and updates itself in every release (branding N3–N4, `mini_installer`
+ADR 0018, keyboard N7, little windows E10, the Arc import). Left, in S-56:
 
 - Signing and SmartScreen.
-- A builder that builds the product. GitHub-hosted runners cannot build Chromium, so CI
-  checks the repository only (S-49, `docs/ARCHITECTURE.md`, "CI reality").
+- A builder for the product; CI checks the repository only (S-49, `docs/ARCHITECTURE.md`,
+  "CI reality").
 - Performance budgets on Windows: `tooling/measure/harness.py` takes a macOS app bundle.
-- A Space swipe that follows the fingers, as the Mac's does (B35). On Windows a sideways
-  touchpad scroll steps one Space (B39); those tests pass, but a real touchpad has not been
-  tried.
+- A Space swipe that follows the fingers, as on the Mac (B35); Windows steps (B39), tested
+  but not tried on a real touchpad.
 
 Acceptance criteria:
 
-- A signed Windows installer is published, and the SmartScreen state is stated as it is.
-- Everything shipped in M2–M6 works on Windows and passes the same acceptance criteria.
-- An update from the previous Windows release works, with the same n-1 and rollback gates
-  as M7.
+- A signed Windows installer is published, its SmartScreen state stated as it is.
+- Everything shipped in M2–M6 works on Windows and passes the same criteria.
+- An update from the previous Windows release works, with M7's n-1 and rollback gates.
 
 ## M9 — Linux port
 
 **Goal:** feature parity on Linux x64, with packaging that can be kept up.
 
-Shipped from 0.7.5 (2026-12-02), in every release since (ADR 0039): a `.deb` and an `.rpm` for
-x86_64, built in WSL2 on the PC and checked on a GNOME VM there, updated by the package system
-from signed apt and dnf repositories on GitHub (ADR 0023). What is left is S-216's "Left after"
-(the suites on a real desktop, GNOME's Wayland session, ARM64), S-585 and S-586 (a tarball, an
-AppImage, a Flatpak, Arch's AUR); the plan is [PLATFORMS.md](PLATFORMS.md).
+Shipped from 0.7.5 (2026-12-02), in every release since (ADR 0039): `.deb` and `.rpm` for
+x86_64, built in WSL2 on the PC, checked on a GNOME VM, updated from signed apt and dnf
+repositories on GitHub (ADR 0023). Left: S-216's "Left after" (suites on a real desktop,
+GNOME's Wayland session, ARM64), S-585 and S-586 (tarball, AppImage, Flatpak, Arch's AUR);
+the plan is [PLATFORMS.md](PLATFORMS.md).
 
 Acceptance criteria:
 
-- At least one package format installs and runs on a clean install of a named mainstream
-  distribution, following the published instructions only. Met: the `.deb` on Ubuntu 24.04
-  under GNOME, from the signed apt repository, on the VM.
-- Everything shipped works on Linux and passes its acceptance criteria. Partial: the suites
-  pass under Xvfb; the acceptance scripts have not run on a Linux desktop.
-- The update story for each format that ships is documented and tested. The `.deb`: documented
-  (`INSTALL.md`) and tested, 0.7.4 to 0.7.5 through GitHub's `linux-apt` on the VM. The `.rpm`:
-  documented; an update on a Fedora or openSUSE install is TBD.
+- A package format installs and runs on a clean install of a named mainstream distribution
+  from the published instructions alone. **Met:** the `.deb` on Ubuntu 24.04 under GNOME,
+  from the signed apt repository, on the VM.
+- Everything shipped works on Linux and passes its criteria. **Partial:** the suites pass
+  under Xvfb; the acceptance scripts have not run on a Linux desktop.
+- Each shipped format's update story is documented and tested. `.deb`: documented
+  (`INSTALL.md`), tested 0.7.4 to 0.7.5 through `linux-apt` on the VM. `.rpm`: documented;
+  an update on Fedora or openSUSE is TBD.
 
 ## M10 — Beyond parity
 
-**Goal:** behaviour Arc does not have, taken from what Nook and Aura showed people want
-(ADR 0021), without their code. Each item stands on its own, behind its spec rows and the
-quality bar; `BACKLOG.md` sets the order. M10 runs alongside M8 and M9. Built-in AI stays
-out (ADR 0020).
-
-What is released is marked in `docs/VISION.md` ("Competitors", the Nook and Aura tables)
-and as **[M10]** in `docs/PRODUCT.md`; what was read and left out is in ADR 0021. Still
-open:
+**Goal:** behaviour Arc lacks, from what Nook and Aura showed people want (ADR 0021),
+without their code; each item behind its spec rows and the quality bar, in `BACKLOG.md`'s
+order, alongside M8 and M9. Built-in AI stays out (ADR 0020). Released: `docs/VISION.md`
+("Competitors") and **[M10]** in `docs/PRODUCT.md`; left out: ADR 0021. Still open:
 
 - Blocking's later slices: element hiding, the blocked-page card, optional lists, a count
-  (S-88, Bk20–Bk23). Lists are fetched at run time, never built in. ADR 0030 waits on the
+  (S-88, Bk20–Bk23); lists fetched at run time, never built in. ADR 0030 waits on the
   owner's acceptance.
-- A web app that binds the same chord gets the first press, and Stedding the second
-  (S-90).
-- Pins and essentials in every window are released. A window whose pinned run holds a split
-  does not follow another window's order (windows G13), and the Mac's checks are owed
-  (S-94).
-- The player inside the sidebar's audio card (S-95, Mp1). Picture in picture by key, the
-  pop-out and the audio card are released.
-- A Space's two-colour gradient, and the command bar's selected row in the Space's colour.
+- A web app binding the same chord gets the first press, Stedding the second (S-90).
+- A window whose pinned run holds a split does not follow another window's order
+  (windows G13); the Mac's checks are owed (S-94).
+- The player inside the sidebar's audio card (S-95, Mp1).
+- A Space's two-colour gradient; the command bar's selected row in the Space's colour.
 - Dia's sidebar (S-101, I33).
 - Site controls' captures (S-118, Si12).
-- Three conveniences (S-125): an empty essentials row that is a drop target; each Space's
-  stored size in Settings; "Open in the system viewer" on the PDF toolbar.
+- Three conveniences (S-125): an empty essentials row as a drop target; each Space's stored
+  size in Settings; "Open in the system viewer" on the PDF toolbar.
 
 Acceptance criteria:
 
-- Each item meets its spec's rows on macOS, Windows and Linux, with tests that failed before the
-  change, and the UX completeness definition in "The quality bar" below.
-- With blocking on, a fresh profile's idle-network list in `docs/PRIVACY.md` gains only
-  the filter-list fetches its ADR names. A site it breaks is fixed by that site's switch,
-  in one click.
+- Each item meets its spec rows on macOS, Windows and Linux, with tests that failed before
+  the change, and the UX completeness definition in "The quality bar".
+- With blocking on, a fresh profile's idle-network list in `docs/PRIVACY.md` gains only the
+  filter-list fetches its ADR names, and a site it breaks is fixed by its switch in one
+  click.
 - Nothing in the series comes from Nook's or Aura's files (ADR 0021).
 
 ## 1.0 — Quality gate
@@ -111,32 +98,29 @@ Acceptance criteria:
 
 Acceptance criteria:
 
-- Every gate in "The quality bar" below is green on every platform that ships, checked
-  against the current release, with the measurements, test runs and checklists linked from
-  the release notes.
+- Every gate in "The quality bar" is green on every shipping platform against the current
+  release, with the measurements, test runs and checklists linked from the release notes.
 - No open release-blocker.
-- The Chromium base is current stable, and the security-update gate below has been met
-  for the releases before this one.
+- The base is current stable, and the security-update gate was met for the releases before.
 
 ## Out of scope for this ladder
 
-Mobile, a built-in model, a sync service of Stedding's own, and paid add-ons are not on
-the path to 1.0; any of them entering the roadmap takes an ADR and a revision of this file.
-Sync through a folder the user's own tool keeps, or through WebDAV or S3 storage the user
-sets up, is not a service (ADR 0029, ADR 0032). ADR 0020 keeps models out, including the
-AI features Nook and Aura carry (ADR 0021).
+Mobile, a built-in model, a Stedding sync service and paid add-ons each need an ADR and a
+revision of this file to join. Sync through the user's own folder, or WebDAV or S3 storage,
+is not a service (ADR 0029, ADR 0032); ADR 0020 keeps models out, Nook's and Aura's AI
+included (ADR 0021).
 
 ## Deferred, with the intent to return
 
-Arc features specified in `docs/PRODUCT.md` and not in the releases are listed here so they
-stay visible. Deferred is not cancelled (`docs/decisions/0012-defer-boosts-and-easels.md`).
+Arc features in `docs/PRODUCT.md` that are not released, kept visible. Deferred is not
+cancelled (`docs/decisions/0012-defer-boosts-and-easels.md`).
 
 | Feature | Why deferred | What brings it back |
 |---|---|---|
-| **Boosts** (per-site CSS/JS, Zap) | Extensions already cover it (Stylus, Violentmonkey, uBlock's element picker), and full extension support stays a hard requirement. A script host is security work nothing else here does. | The workflow features have shipped and meet the quality bar, and a threat model exists. The threat model comes first. Aura's editor is the model then: a live preview while typing, and a switch per site in the page menu (ADR 0021). |
-| **Easels** (whiteboards) | A drawing application inside a browser, and the largest item in `docs/PRODUCT.md`. It has almost nothing to do with browsing. | Capacity after the features people stay in Arc for, or evidence that users want it. |
+| **Boosts** (per-site CSS/JS, Zap) | Extensions cover it (Stylus, Violentmonkey, uBlock's element picker), and extension support stays a hard requirement; a script host is security work nothing else here does. | The workflow features shipped at the quality bar, and a threat model, which comes first. Then Aura's editor is the model: live preview while typing, a per-site switch in the page menu (ADR 0021). |
+| **Easels** (whiteboards) | A drawing application in a browser, the largest item in `docs/PRODUCT.md`, barely about browsing. | Capacity after the features people stay in Arc for, or evidence users want it. |
 
-Page capture is not deferred. A capture is useful with or without a canvas.
+Page capture is not deferred: a capture is useful without a canvas.
 
 ## The quality bar
 

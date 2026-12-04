@@ -1,97 +1,83 @@
 # Vision, name, brand and competitors
 
-Stedding Browser is an open-source, Chromium-based desktop browser: a sidebar of vertical
-tabs, Spaces, pinned tabs and folders, split view, and a command bar. It is for technical
-users who want privacy, control and a productive UI, without betting a daily workflow on a
-company's pivot, acquisition or monetization. This page records why it exists, what it
-values, who it is for and what it will not be, its name and brand, and the browsers it is
-measured against.
+Stedding Browser is an open-source, Chromium-based desktop browser (a sidebar of vertical
+tabs, Spaces, pinned tabs and folders, split view, a command bar) for technical users who
+want privacy, control and a productive UI without betting a daily workflow on a company's
+pivot, acquisition or monetization. This page records why it exists, its values, audience
+and non-goals, its name and brand, and the browsers it is measured against.
 
 ## Why this exists
 
-Arc showed that a sidebar, workspaces and a command bar beat a row of horizontal tabs, and
-people who adopted that model rarely wanted to go back. Arc was never open source, so when its
-maker moved on, nobody outside the company could pick it up.
+Arc showed that a sidebar, workspaces and a command bar beat horizontal tabs, and its users
+rarely went back. It was never open source, so when its maker moved on, nobody outside could
+pick it up. The open browsers nearby do not fill the gap: Zen is Firefox, so no Chrome
+extensions; Nook is WebKit, Mac-only and copyleft; Brave is Chromium with a conventional UI
+and crypto and rewards ("Competitors", below). No permissively licensed Chromium browser
+carries the workflow forward, UI included. Stedding does.
 
-The open browsers nearby do not fill that space: Zen is built on Firefox, so it does not run
-Chrome extensions; Nook is built on WebKit, for the Mac, under a copyleft licence; Brave is
-open Chromium with a conventional UI, bundling crypto and rewards ("Competitors", below).
-No permissively licensed Chromium browser carries that workflow forward, UI included.
-Stedding fills that gap.
-
-The core is BSD-3-Clause: if the maintainers lose interest, pivot or sell, anyone can fork
-the browser and keep going. The licence is the exit Arc never gave anyone.
+The core is BSD-3-Clause: if the maintainers stop, pivot or sell, anyone can fork it. The
+licence is the exit Arc never gave anyone.
 
 ## What we are building
 
-A minimal patch series on Chromium stable (the Brave/Helium model, not a hard fork), with UI
-work as high in the stack as it can go, so tracking upstream stays cheap. Full Chrome
-extension compatibility is a hard requirement.
-
-macOS (Apple silicon), Windows and Linux ship, all three in every release
-([ADR 0039](decisions/0039-linux-ships.md)). Every milestone ends in something
-installable. A feature ships with its shortcuts, settings, edge cases and polish, or not at
-all. The product, the engineering and the quality bar are [PRODUCT.md](PRODUCT.md),
-[ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md#the-quality-bar).
+A minimal patch series on Chromium stable (the Brave/Helium model, not a hard fork), UI as
+high in the stack as it can go, and full Chrome extension compatibility as a hard
+requirement, on macOS (Apple silicon), Windows and Linux in every release
+([ADR 0039](decisions/0039-linux-ships.md)). Every milestone is installable, and a feature
+ships with its shortcuts, settings, edge cases and polish, or not at all:
+[PRODUCT.md](PRODUCT.md), [ARCHITECTURE.md](ARCHITECTURE.md),
+[ROADMAP.md](ROADMAP.md#the-quality-bar).
 
 ## Values
 
-**User control.** The browser answers to the person using it. Defaults are opinionated, and
-everything meaningful is configurable. Nothing has to ask a server for permission. The
-profile, the data and the machine stay the user's.
+**User control.** The browser answers to its user: opinionated defaults, everything
+meaningful configurable, nothing that asks a server for permission. The profile, the data
+and the machine stay the user's.
 
 **Privacy by default.** No telemetry by default, and none in the builds to turn on. Privacy
-protections are product features held to the same bar as the rest, not checkboxes buried
-three menus deep. The defaults are in [PRIVACY.md](PRIVACY.md).
+protections are product features held to the same bar, not buried checkboxes
+([PRIVACY.md](PRIVACY.md)).
 
-**Openness.** The browser is developed in public under BSD-3-Clause. A decision that is hard
-to reverse is an ADR in [decisions/](decisions/), written before or with the change. Closed
-or paid add-ons may exist someday; the core — everything needed to build, run and fork the
-browser — stays permissively licensed.
+**Openness.** Developed in public under BSD-3-Clause; a hard-to-reverse decision is an ADR
+in [decisions/](decisions/), written before or with the change. Closed or paid add-ons may
+exist someday; the core — everything needed to build, run and fork the browser — stays
+permissively licensed.
 
-**Craft.** Shipping polished beats shipping first. A feature that is 90% done is 0% done.
-Performance, keyboard support and detail work are part of every feature, not a later pass.
+**Craft.** Polished beats first; a feature 90% done is 0% done. Performance, keyboard
+support and detail are part of every feature, not a later pass.
 
 ## Who it is for
 
-Technical users — developers, researchers, power users — who live in a browser all day, keep
-dozens of tabs across several projects, rely on extensions, notice when software wastes
-their time, and read a privacy policy or would rather use software that makes reading one
-unnecessary. Former Arc users who want that workflow on a foundation nobody can take away.
-
-It is not, at least at first, for someone who wants a browser that manages itself. Stedding
-is opinionated and rewards investment. The defaults should be good; the payoff is in the
-Spaces, the command bar and the keyboard.
+Technical users — developers, researchers, power users — who live in a browser, keep dozens
+of tabs across projects, rely on extensions, notice wasted time, and read privacy policies
+or prefer software that makes them unnecessary; former Arc users who want that workflow on a
+foundation nobody can take away. Not, at first, someone who wants a browser that manages
+itself: Stedding is opinionated, and the payoff is in the Spaces, the command bar and the
+keyboard.
 
 ## Non-goals
 
-These are commitments, not omissions: absence from this list is not a promise, presence on
-it is.
+Commitments, not omissions: absence from this list is not a promise, presence is.
 
-- **No crypto or web3 features.** No wallet, tokens, rewards program or blockchain
-  integration of any kind. Anyone who wants these can install an extension.
-- **No ads or sponsored placements, ever.** No sponsored tiles, paid default shortcuts,
+- **No crypto or web3 features:** no wallet, tokens, rewards program or blockchain
+  integration. Extensions exist for that.
+- **No ads or sponsored placements, ever:** no sponsored tiles, paid default shortcuts,
   affiliate-injected results or "partner" content. The new tab page belongs to the user.
-- **No AI gimmicks bolted on.** Stedding ships no bundled model: no command-bar chat, no
-  agent that holds a Space's cookies ([ADR 0020](decisions/0020-no-bundled-model.md)). Any
-  later feature that sends page content or browsing data to a model needs an ADR of its
-  own, and is opt-in, clearly labelled and off by default. Dia is for people who want an AI
-  browser; Stedding is not that.
-- **No mobile, for now.** Desktop — macOS, Windows, Linux — is the whole scope until 1.0 is
-  shipped and stable. A mobile browser is a different product, and doing it badly would
-  violate the quality bar.
-- **Not a Chrome re-skin.** Stedding is an opinionated workflow browser; the point is the
-  sidebar, Spaces, split view and the command bar. A change that merely recolors Chrome is
-  not worth a patch.
+- **No AI gimmicks bolted on.** No bundled model, no command-bar chat, no agent holding a
+  Space's cookies ([ADR 0020](decisions/0020-no-bundled-model.md)). A later feature that
+  sends page content or browsing data to a model needs its own ADR, and is opt-in, clearly
+  labelled and off by default. Dia is the AI browser; Stedding is not.
+- **No mobile, for now.** Desktop (macOS, Windows, Linux) is the whole scope until 1.0 is
+  shipped and stable; mobile is a different product, and a poor one would break the quality
+  bar.
+- **Not a Chrome re-skin.** The point is the sidebar, Spaces, split view and the command
+  bar; a mere recolour of Chrome is not worth a patch.
 
 ## What success looks like
 
-A technical user downloads an installer, opens it, imports a profile, and prefers it to
-Chrome or Arc within a day.
-
-Success is not a user count we would have to invent. The project succeeds when it is
-someone's daily browser and they stop thinking about it — and when, if this project ends,
-its users are not stranded.
+A technical user downloads an installer, imports a profile, and prefers it to Chrome or Arc
+within a day. Not an invented user count: success is being someone's daily browser that
+they stop thinking about, and, if the project ends, users who are not stranded.
 
 ## The name
 
@@ -248,73 +234,67 @@ When in doubt: the word, its meaning, our own artwork. Nothing else.
 
 ## Competitors
 
-Where Stedding sits among the browsers that matter to technical users who want an
-Arc-style workflow, privacy and control.
-
-Nook and Aura were read on 2026-10-11
-([ADR 0021](decisions/0021-ideas-from-nook-and-aura.md)). Arc's sunset notice and the four
-browsers named after the summary table were read on 2026-10-22; the other rows were last
-checked on 2026-08-30. Re-check a rival before quoting it, preferably on the vendor's own
-site.
+The browsers that matter to technical users who want an Arc-style workflow, privacy and
+control. Nook and Aura were read on 2026-10-11
+([ADR 0021](decisions/0021-ideas-from-nook-and-aura.md)); Arc's sunset notice and the four
+browsers named after the summary table on 2026-10-22; the other rows were last checked on
+2026-08-30. Re-check a rival, preferably on the vendor's own site, before quoting it.
 
 ### The reference point: Arc
 
-**Arc** (The Browser Company of New York) defined the model: a sidebar of vertical tabs,
-spaces, split view, a command bar, and an opinionated macOS-first design. It showed there is
-demand for a browser that treats tab management as a product problem.
-
-Arc is closed source, and its development has wound down. In May 2025 The Browser Company
-announced security and Chromium updates only, with no new features, as the team moved to
-Dia. In September 2025 Atlassian announced it was acquiring the company. On 2026-10-22 The
-Browser Company told Arc users that Arc will be sunset on December 22, 2026: basic updates
-until then; that day the app stops working on the Mac and on Windows, accounts close, and
-personal data tied to an account is deleted within 30 days (its notice to users, read again
-on 2026-10-23). stedding.dev/arc/ is the page for people moving. Stedding's core is
-BSD-licensed and forkable, so an acquisition or a pivot cannot take the product away.
+**Arc** (The Browser Company of New York) defined the model — a sidebar of vertical tabs,
+spaces, split view, a command bar, an opinionated macOS-first design — and showed demand for
+tab management as a product problem. It is closed source: security and Chromium updates only
+from May 2025 as the team moved to Dia; Atlassian announced buying the company in September
+2025. On 2026-10-22 users were told Arc will be sunset on December 22, 2026: basic updates
+until then; that day the app stops working on the Mac and Windows, accounts close, and
+account data is deleted within 30 days (the notice, read again on 2026-10-23).
+stedding.dev/arc/ is the page for people moving. Stedding's core is BSD and forkable, so no
+acquisition or pivot can take it away.
 
 ### Nook and Aura
 
-Their behaviours are rebuilt from the descriptions here, never from their files
-(ADR 0021): copyleft would stop the core being all BSD-3-Clause. Their AI features are not
-taken ([ADR 0020](decisions/0020-no-bundled-model.md)). Boosts stay deferred
-([ADR 0012](decisions/0012-defer-boosts-and-easels.md)). What is still open is
+Rebuilt from the descriptions here, never from their files (ADR 0021): copyleft would end
+the all-BSD-3-Clause core. Their AI features are not taken
+([ADR 0020](decisions/0020-no-bundled-model.md)); Boosts stay deferred
+([ADR 0012](decisions/0012-defer-boosts-and-easels.md)). What is open is
 [ROADMAP.md](ROADMAP.md) M10.
 
 #### Nook
 
-Open source, Arc-style, for macOS on Apple silicon, in Swift and SwiftUI on WebKit
-(`WKWebView`), GPL-3.0, with its name and icon reserved. Chrome extensions run only as far
-as WebKit supports them. No Windows build.
+Open source, Arc-style, macOS on Apple silicon, Swift and SwiftUI on WebKit (`WKWebView`),
+GPL-3.0, name and icon reserved. Chrome extensions only as far as WebKit supports them; no
+Windows build.
 
 | What was read | In Stedding |
 |---|---|
-| An ad blocker, with a "blocked page, continue?" screen | Blocking built, off by default (blocker Bk1–Bk13). The blocked-page screen is not (Bk20). |
+| An ad blocker, with a "blocked page, continue?" screen | Blocking built, off by default (blocker Bk1–Bk13); the blocked-page screen is not (Bk20). |
 | Tracking parameters stripped from every link opened | Built, off by default (clean links). |
 | Child tabs under their opener, and Back returning to it | Built (tabs R56–R60). |
 | A second press of a chord a web app also binds reaches the browser | Not built (S-90). |
 | Shortcuts the user can change | Built (shortcuts Z10–Z22). |
-| A video left playing moves into the sidebar | A card for what plays in the background, and a video that pops out to picture in picture (player Mp2–Mp10). The player inside the sidebar is not built (Mp1, S-95). |
+| A video left playing moves into the sidebar | A background-audio card and picture-in-picture pop-out (player Mp2–Mp10); the player in the sidebar is not built (Mp1, S-95). |
 | Peek and a little window: one page that becomes a tab without reloading | Built (peek). |
-| "This page is open in another window: show here / go to window" | Built (windows G12). Pins and essentials are in every window (G2, ADR 0035). |
+| "This page is open in another window: show here / go to window" | Built (windows G12); pins and essentials in every window (G2, ADR 0035). |
 | The sidebar on the right | Built (sidebar Y34–Y43). |
-| Closed tabs reopened from a stack kept across launches | A closed tab can be reopened (⇧⌘T), and Recently Closed lists it. Undo after closing is a setting (tabs R25–R30). |
+| Closed tabs reopened from a stack kept across launches | ⇧⌘T and Recently Closed; Undo after closing is a setting (tabs R25–R30). |
 | History and Downloads in the sidebar | Built (sidebar panels). |
-| Import from Dia, and from Safari's export file | Built (import I28–I42), except Dia's sidebar (I33). |
+| Import from Dia, and from Safari's export file | Built (import I28–I42), but not Dia's sidebar (I33). |
 | Folders in the pinned list | Built (folders F38). |
 | A launch that loads only the selected tab | Built (tabs R45–R48). |
 | Tabs that sleep on a timer | Built (tabs R39–R44). |
-| One panel of site controls | Built into the page-info panel (site controls Si1–Si11). |
+| One panel of site controls | Built into page info (site controls Si1–Si11). |
 | A sidebar chat, a tab organizer, an agent-control server | Not taken (ADR 0020). |
 
 #### Aura
 
-Open source, Arc-style, iPad first (iPhone and visionOS too; the Mac through Catalyst), in
-Swift and SwiftUI on WebKit. MPL-2.0 since 2025-06-06, and archived since then. Its rewrite
-has no licence.
+Open source, Arc-style, iPad first (iPhone and visionOS too; the Mac through Catalyst), Swift
+and SwiftUI on WebKit. MPL-2.0 since 2025-06-06, and archived since; its rewrite has no
+licence.
 
 | What was read | In Stedding |
 |---|---|
-| A free colour or gradient per Space, and a searchable icon picker | Any emoji and any colour (spaces B41–B44). A two-colour gradient is not built. |
+| A free colour or gradient per Space, and a searchable icon picker | Any emoji and colour (spaces B41–B44); no two-colour gradient. |
 | Per-site CSS ("Boosts"), written in a side panel with a live preview | Deferred (ADR 0012). |
 | Dark mode forced on web pages | Built (dark pages). |
 | The sidebar on the right | Built (sidebar Y34–Y43). |
@@ -336,60 +316,52 @@ has no licence.
 | Horse | Chromium | No (Trails) | No | — | Yes (recent) | Active, paid |
 | Nook | WebKit | Yes | Yes | GPL-3.0 | Partial (WebKit's support) | Active (2026-10), macOS on Apple silicon |
 | Aura | WebKit | Yes (iPad first) | Yes | MPL-2.0 | No | Archived (2025) |
-| **Stedding** | Chromium | Yes | Yes | BSD-3-Clause | Yes | Before 1.0 ([releases](https://github.com/ysalitrynskyi/stedding-browser/releases)). macOS (Apple silicon) signed and notarized, Windows x64 unsigned ([S-56](../BACKLOG.md)), both updating themselves; Linux x86_64 (`.deb` and `.rpm`), updated by its package system (ADR 0039). |
+| **Stedding** | Chromium | Yes | Yes | BSD-3-Clause | Yes | Before 1.0 ([releases](https://github.com/ysalitrynskyi/stedding-browser/releases)): macOS (Apple silicon) signed and notarized and Windows x64 unsigned ([S-56](../BACKLOG.md)), both self-updating; Linux x86_64 (`.deb`, `.rpm`) through its package system (ADR 0039). |
 
-Also read on 2026-10-22, and not re-checked since: Ora and Refrax (WebKit, Mac, GPL-3.0),
-Crest (WebKit and a second engine, Mac, iPhone and iPad, MPL-2.0), Nez (Chromium, Windows,
-no source found).
+Also read on 2026-10-22, not re-checked: Ora and Refrax (WebKit, Mac, GPL-3.0), Crest
+(WebKit and a second engine, Mac, iPhone and iPad, MPL-2.0), Nez (Chromium, Windows, no
+source found).
 
 ### Chromium's own vertical tabs
 
-Chromium has shipped vertical tabs since 153, and split view. A stock build hides the
-vertical strip until the user turns it on. Stedding's sidebar is built on that view rather
-than on a replaced tab strip ([ADR 0010](decisions/0010-ride-upstream-vertical-tabs.md)).
-What is not upstream is the rest of the workflow — Spaces, pinned tabs and folders as
-Stedding does them, the command bar — together with the privacy defaults and who controls
-the roadmap. The positioning is [ADR 0011](decisions/0011-full-arc-parity.md): full
-functional parity with Arc, plus what Arc could not offer.
+Chromium has shipped vertical tabs since 153, and split view; a stock build hides the
+vertical strip until turned on. Stedding's sidebar is built on that view
+([ADR 0010](decisions/0010-ride-upstream-vertical-tabs.md)). Not upstream: Spaces, pinned
+tabs and folders as Stedding does them, the command bar, the privacy defaults, and who
+controls the roadmap. The positioning is [ADR 0011](decisions/0011-full-arc-parity.md):
+full parity with Arc, plus what Arc could not offer.
 
 ### The gap
 
-Users can already have:
-
-- An Arc-style UI, open source, on Gecko (Zen, Floorp): no Chrome extensions.
-- An Arc-style UI, open source, on WebKit (Nook; Aura is archived): partial or no Chrome
-  extension support, and no Windows build from Nook.
-- Open-source Chromium with a partial workflow (Helium has vertical tabs and split view, but
-  not Spaces or a command bar; Thorium keeps Chrome's UI), or with a crypto business
-  attached (Brave).
-- The workflow on Chromium, closed source (Arc, now being shut down; Vivaldi's UI layer).
-
-Stedding occupies the remaining cell: Chromium, so Chrome extensions and mainstream web
-compatibility; the UI open with the rest; BSD-3-Clause, so it can be audited, forked and
-embedded without copyleft. No other project in the table offers all three.
+Already on offer: an open Arc-style UI on Gecko (Zen, Floorp), without Chrome extensions,
+or on WebKit (Nook; Aura is archived), with partial or no Chrome extension support and no
+Windows build from Nook; open
+Chromium with part of the workflow (Helium has vertical tabs and split view but no Spaces or
+command bar; Thorium keeps Chrome's UI) or with crypto (Brave); the workflow on closed
+Chromium (Arc, being shut down; Vivaldi's UI layer). Stedding takes the remaining cell:
+Chromium, for Chrome extensions and web compatibility; the UI open with the rest;
+BSD-3-Clause, so it can be audited, forked and embedded without copyleft. No other project
+in the table offers all three.
 
 ### Why a person might not switch yet
 
 - **It is before 1.0.** Releases are on
   [GitHub](https://github.com/ysalitrynskyi/stedding-browser/releases), for macOS on Apple
-  silicon (no Intel build), Windows x64 and Linux x86_64 (`.deb` and `.rpm`). The Mac image
-  is signed and notarized. The Windows installer is not code-signed, so SmartScreen asks
-  once (S-56). Netflix, Disney+, Prime Video and Spotify's web player do not play: Widevine
-  is not built (S-270).
-- **The fork has to keep up.** Security updates mean rebasing onto Chromium stable, a
-  treadmill that has broken larger teams. The project started on 2026-08-30; trusting it
-  with daily browsing is still a bet on that work continuing.
-- **No sync service of our own.** Google Sync is not available to a Chromium fork
-  ([PRIVACY.md](PRIVACY.md)). The sidebar can sync, off by default, through a folder the
-  user picks ([ADR 0029](decisions/0029-sidebar-sync-through-a-folder.md)), with no network
-  request from Stedding, or through WebDAV or S3 storage the user sets up
-  ([ADR 0032](decisions/0032-sidebar-sync-through-webdav-or-s3.md)), with requests only to the
-  address they typed. Either carries Spaces, pins, pinned folders and essentials, and, each
-  with its own box, Stedding's settings and the extension list
-  ([ADR 0037](decisions/0037-settings-and-extensions-in-sync.md)). Open tabs, history and
+  silicon (no Intel build), Windows x64 and Linux x86_64. The Windows installer is not
+  code-signed, so SmartScreen asks once (S-56). Netflix, Disney+, Prime Video and Spotify's web player do
+  not play: Widevine is not built (S-270).
+- **The fork has to keep up** with Chromium stable's security updates, a treadmill that has
+  broken larger teams; begun on 2026-08-30, it is still a bet on the work continuing.
+- **No sync service of our own;** Google Sync is unavailable to a Chromium fork
+  ([PRIVACY.md](PRIVACY.md)). Off by default, the sidebar, and optionally settings and
+  the extension list, syncs through a folder the user picks, with no network request from
+  Stedding ([ADR 0029](decisions/0029-sidebar-sync-through-a-folder.md)), or WebDAV or S3
+  storage, with requests only to the address they typed
+  ([ADR 0032](decisions/0032-sidebar-sync-through-webdav-or-s3.md),
+  [ADR 0037](decisions/0037-settings-and-extensions-in-sync.md)). Open tabs, history and
   passwords stay on each machine.
-- **One maintainer.** Brave has a company. Zen has a large community. The BSD licence means
-  anyone can pick the work up, but a licence is not a maintainer.
+- **One maintainer.** Brave has a company and Zen a large community. Under BSD anyone can
+  pick the work up, but a licence is not a maintainer.
 
-The bet is that the cell above is worth occupying, and that shipping complete milestones
-([the quality bar](ROADMAP.md#the-quality-bar)) is how the trust is earned.
+The bet is that this cell is worth occupying, and that shipping complete milestones
+([the quality bar](ROADMAP.md#the-quality-bar)) earns the trust.

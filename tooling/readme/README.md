@@ -1,29 +1,28 @@
 # tooling/readme/
 
-The README's pictures and its animation, made on a Mac from a build, the same way every time. What the animation shows is [docs/images/readme/STORYBOARD.md](../../docs/images/readme/STORYBOARD.md). The page that shows the pictures is [README.md](../../README.md); `promote-readme.py` turns `docs/readme-draft.md` into that page once nothing blocks it.
+The README's pictures and animation, made on a Mac from a build, the same way every time. What the animation shows: [docs/images/readme/STORYBOARD.md](../../docs/images/readme/STORYBOARD.md). [README.md](../../README.md) is written by `promote-readme.py` from `docs/readme-draft.md`.
 
 | File | What it does |
 |---|---|
-| `capture-stills.sh` | **(macOS)** Every still, one function per picture. Each is `tooling/capture-state`: no pointer, no keys, no focus change, so it can run while someone works at the Mac. |
-| `make-animation.sh` | The README's current animation: `demo.webp` and `demo-dark.webp`, the site's tour cut in its light and dark looks, as animated WebP at the lowest priority, ending on the end card as one still, lossless frame. `make-animation.sh <tour-video> <out>`; copy the pair into `docs/images/readme/` after a look. Needs `img2webp` (`brew install webp`). |
-| `record-demo.sh` | **(macOS)** The animation. The fixture and the scenes go through `tooling/drive` with real input, the window is recorded, then the GIF and the MP4 are made. Also `check` (no launch), `layout`, `rehearse`, `convert`, `slideshow` and `probe`. |
-| `steps/` | One steps file per scene, plus `setup` (the fixture) and `preroll` (the pages loaded before the first scene). `tooling/drive`'s language, plus `glide`, which `media.py render` turns into one eased `move`. |
-| `captions.tsv` | One caption per scene and per still: the keys, then the words. |
-| `arc-demo-sidebar.py` | A made-up Arc sidebar for the `welcome-import` still, written under a scratch home folder. |
-| `media.py` | A seeded profile, the rendered steps, the caption strips, the window's rectangle, and the timeline that cuts the recording. |
-| `common.sh` | What both scripts share: the pages, the local servers, the checks before a launch. |
-| `pages/` | Two local pages, served on localhost:5173 and localhost:8797 while the scripts run. |
-| `promote-readme.py` | Checks `docs/readme-draft.md` and, with `--write`, replaces `README.md`. |
-| `win-stills.ps1` | **(Windows)** The Windows pictures, `win-wide` and `win-rail`, light and dark, through `tooling/win/capture.ps1`. |
-| `round-corners.py` | Clears a Windows capture's corners the way Windows 11 rounds the window on screen. |
+| `capture-stills.sh` | **(macOS)** Every still, through `tooling/capture-state`: no input or focus change, so it runs while someone works. |
+| `make-animation.sh` | The README's current animation, `demo.webp` and `demo-dark.webp`: the site's tour cut in each look as animated WebP, at the lowest priority, ending on the end card as one lossless frame. `make-animation.sh <tour-video> <out>`; copy the pair into `docs/images/readme/` after a look. Needs `img2webp` (`brew install webp`). |
+| `record-demo.sh` | **(macOS)** The storyboard's animation, driven by `tooling/drive` with real input, recorded, then made into a GIF and an MP4. Modes: `check`, `layout`, `rehearse`, `record`, `convert`, `slideshow`, `probe`. |
+| `steps/` | One steps file per scene, plus `setup` (the fixture) and `preroll` (pages loaded first), in `tooling/drive`'s language plus `glide` (one eased `move`, rendered by `media.py render`). |
+| `captions.tsv` | One caption per scene and still: keys, then words. |
+| `arc-demo-sidebar.py` | A made-up Arc sidebar for the `welcome-import` still, under a scratch home folder. |
+| `media.py` | Seeded profiles, rendered steps, caption strips, the window's rectangle, the timeline that cuts the recording. |
+| `common.sh` | Shared by both scripts: pages, local servers, pre-launch checks. |
+| `pages/` | Two local pages, on localhost:5173 and localhost:8797 during a run. |
+| `promote-readme.py` | Checks `docs/readme-draft.md`; `--write` replaces `README.md`. |
+| `win-stills.ps1` | **(Windows)** `win-wide` and `win-rail`, light and dark, through `tooling/win/capture.ps1`. |
+| `round-corners.py` | Clears a Windows capture's corners as Windows 11 rounds the window. |
 
 ## What it needs
 
-- macOS, with **Screen Recording** (the window capture and the recorder) and **Accessibility** (`tooling/drive`'s input) for the terminal under System Settings → Privacy and Security.
-- A build in `out/release` (`tooling/dev build`), or an installed copy with `--app`. The capture params (`pin_tabs`, `folder_tabs`, `space_pin_tabs`, `drift_tabs`, `open_command_bar`) are compiled into that build. An official build leaves them out, and its pictures lack the essentials, folders, pins and open command bar those params add.
-- A `python3` with PyObjC, as `tooling/drive` and `tooling/capture-state` need.
-- `ffmpeg` and `ffprobe` for the animation (`brew install ffmpeg`, or set `FFMPEG` and `FFPROBE`).
-- Your own Stedding quit, or a copy of the build with its own identity passed as `--app`: every launching mode refuses to start beside another app with the same bundle id. To run beside the owner's Stedding, copy `out/release/Stedding.app` (`ditto`), give the copy's `Info.plist` its own `CFBundleIdentifier`, `CrProductDirName` and `SUDefaultsDomain`, point `SUFeedURL` at nothing, and sign it again ad hoc (`codesign --force --deep --sign -`).
+- **Screen Recording** and **Accessibility** for the terminal (System Settings → Privacy and Security).
+- A build in `out/release` (`tooling/dev build`), or an installed copy with `--app`, that has the capture params (`pin_tabs`, `folder_tabs`, `space_pin_tabs`, `drift_tabs`, `open_command_bar`); an official build lacks them.
+- `python3` with PyObjC; `ffmpeg` and `ffprobe` (`brew install ffmpeg`, or `FFMPEG` and `FFPROBE`).
+- Your own Stedding quit (no launching mode starts beside the same bundle id), or a copy passed as `--app`: `ditto` `out/release/Stedding.app`, give its `Info.plist` its own `CFBundleIdentifier`, `CrProductDirName` and `SUDefaultsDomain`, point `SUFeedURL` at nothing, and `codesign --force --deep --sign -`.
 - Ports 5173 and 8797 free.
 
 ## Order of work
@@ -46,101 +45,90 @@ tooling/readme/promote-readme.py
 tooling/readme/promote-readme.py --write
 ```
 
-`--with-new` on the stills also takes `dark-pages`, `local-tabs`, `isolated-space` and `web-app`; on `slideshow` it adds `isolated-space`, `local-tabs` and `dark-pages` to the crossfade (not `web-app`).
+`--with-new` adds `dark-pages`, `local-tabs`, `isolated-space` and `web-app` to the stills, and all but `web-app` to `slideshow`.
 
-Each script writes only under the folder it is given, and refuses one inside the repository's `docs/` or `tooling/`. Pictures go into `docs/images/readme/` by hand, after a look ("Looking at a still" below). Running a step again replaces what it wrote. Do not edit these scripts, or `common.sh`, during a run: bash reads a running script from where it left off, so an edit shifts the text under it (a run ended in `-z: command not found`).
+The scripts write only under their folder, never inside `docs/` or `tooling/`, and a rerun replaces a step's output. Pictures go into `docs/images/readme/` by hand, after a look. Never edit these scripts or `common.sh` mid-run: bash reads a running script by offset (`-z: command not found`).
 
-The site keeps its own copies of most stills, the Windows picture and the press kit's files. Its repository's README ("Screenshots and their close-ups") says which file goes where; its close-ups are cut again after a change.
+The site keeps its own copies; its repository's README ("Screenshots and their close-ups") says which file goes where, and its close-ups are cut again after a change.
 
 ## The stills
 
-`capture-stills.sh <out> [still ...]`. `--list` names them. `--build` chooses the output directory under `out/` (default `release`). `--scheme light` or `dark` sets the scheme for every still except `hero-dark`, which is always dark. `--keep-profiles` leaves the seeded profiles in place. `--settle S` waits S seconds for the pages before each capture (18 by default). A tab whose page is slow keeps the plain globe until its icon arrives, so look at the icons and take such a still again with a longer wait. Before each launch `capture-state` parks the pointer off the window's area once nobody has used the Mac for ten seconds, and refuses to capture while the pointer is over the window, because a resting pointer leaves its hover in the picture (`docs/HANDOFF.md`, trap 136).
+`capture-stills.sh <out> [still ...]`, with `--list`, `--build` (the directory under `out/`, `release` by default), `--scheme light` or `dark` (all but `hero-dark`, always dark), `--keep-profiles`, and `--settle S` (seconds for pages, 18 by default). `capture-state` parks the pointer off the window once the Mac is idle ten seconds and will not capture under a resting pointer, which leaves a hover (`docs/HANDOFF.md`, trap 136).
 
-Each still is `<out>/<still>.png` at 1800 px wide, the size `docs/images/readme/` keeps; a window already narrower (a web app's) is copied as captured. The capture as taken is in `<out>/raw/`, a second window as `raw/<still>-2.png`. `<out>/captures.tsv` names the still, the file, the app version, the time, the fixture and the arguments.
+Each still is `<out>/<still>.png`, 1800 px wide as `docs/images/readme/` keeps it (a narrower window as captured); raw captures are in `<out>/raw/`, a second window as `raw/<still>-2.png`; `<out>/captures.tsv` records still, file, version, time, fixture and arguments.
 
 | Still | The state |
 |---|---|
-| `hero`, `hero-dark` | The demo fixture: four essentials and a folder holding a nested one (`pin_tabs/4/folder_tabs/6`), three Spaces, light and dark |
-| `spaces` | Five Spaces with their colours and icons (the `spaces` fixture, `pin_tabs/2`) |
-| `command-bar` | The bar open over the page (`open_command_bar/true`) |
+| `hero`, `hero-dark` | The demo fixture (`pin_tabs/4/folder_tabs/6`): four essentials, a nested folder, three Spaces |
+| `spaces` | Five Spaces (the `spaces` fixture, `pin_tabs/2`) |
+| `command-bar` | The bar open (`open_command_bar/true`) |
 | `folders` | Two essentials and a nested folder (`pin_tabs/2/folder_tabs/5`) |
-| `pins` | Three pinned tabs, the first wandered off to the next one's page (`space_pin_tabs/3/drift_tabs/1`) |
-| `rail` | The sidebar closed to the rail (the seed's `collapsed`) |
+| `pins` | Three pins, the first wandered off (`space_pin_tabs/3/drift_tabs/1`) |
+| `rail` | The rail (the seed's `collapsed`) |
 | `private` | A private window (`--incognito`) |
-| `welcome-<step>` | The welcome flow on `search`, `import`, `appearance`, `behaviour`, `default` or `keys` (`--stedding-welcome=<step>`). The dialog can be the second window |
-| `dark-pages` | Dark pages on. The seed sets Chromium's `force_dark_mode_enabled`. The page is Hacker News, which has no dark theme of its own |
-| `local-tabs` | The sample app and the sample API, the app's page the one the still is for |
-| `isolated-space` | The `isolated` fixture: Personal, with its own session, on screen |
-| `web-app` | A page in a window of its own (`--app=`). Chromium's app window stands in for an app made with the feature |
+| `welcome-<step>` | The welcome flow on `search`, `import`, `appearance`, `behaviour`, `default` or `keys` (`--stedding-welcome=<step>`); the dialog may be the second window |
+| `dark-pages` | Dark pages (the seed's `force_dark_mode_enabled`) over Hacker News |
+| `local-tabs` | The sample app and sample API, the app on screen |
+| `isolated-space` | The `isolated` fixture: Personal, with its own session |
+| `web-app` | A page in its own window (`--app=`), standing in for an app made with the feature |
 
-`media.py seed` writes a fresh profile: the Spaces (names, colours, icons, and a Space with its own session), the colour scheme, the rail, dark pages, the welcome flow marked as shown, and the version that last ran. It is passed as a second `--user-data-dir` after `capture-state`'s. Chromium keeps the last value of a repeated switch, so the browser runs on the seeded profile, and `capture-state`'s empty one is deleted unused. Essentials, folders and pins are not in that profile; the testing params apply them about a second after the tabs exist.
+`media.py seed` writes the fresh profile, passed as a second `--user-data-dir` after `capture-state`'s, which Chromium's last-switch-wins rule makes the one used. Essentials, folders and pins come from the testing params about a second after the tabs exist.
 
-`welcome-import` runs with a scratch home folder holding the made-up Arc sidebar (`arc-demo-sidebar.py`: four Spaces, pinned tabs and folders, four essentials, on example sites). That home is handed to the browser alone through `STEDDING_LAUNCH_ENV` (`tooling/lib.sh`), so the step reads that sidebar and the dialog sits on GitHub's home page.
+`welcome-import` gets a scratch home holding `arc-demo-sidebar.py`'s sidebar, handed to the browser alone through `STEDDING_LAUNCH_ENV` (`tooling/lib.sh`).
 
 ### Looking at a still
 
-A capture can pass every check and still be wrong. Look at each one before it goes in:
+A capture can pass every check and still be wrong. Look for:
 
-- **No hover.** No bar along the sidebar's edge and no row lit as if the pointer were on
-  it. Both come from a pointer resting over the window (trap 136).
-- **Every tab's icon.** A plain globe, or a globe with a spinner or a dot, is a page still
-  loading, on a slow page or a busy Mac (trap 137). Take that still again with
-  `--settle 60` once the machine is quiet.
-- **The corners** are transparent, not the desktop and not a solid colour.
-- **The page.** No advert, banner, pop-up, cookie notice, political headline or AI
-  product. Live pages change between runs: on 2026-10-28 Wikipedia showed a fundraising
-  banner, MDN an advert, GitHub's home page an AI coding advert around the import dialog,
-  example.com a dark theme, and Hacker News' front page politics. Hence the map, GitHub's
-  trending page, the Python tutorial and one day's Hacker News front page
-  (`URL_HN_DAY` in `common.sh`) in the stills.
+- **No hover:** no bar along the sidebar's edge, no lit row (trap 136).
+- **Every tab's icon:** a plain globe, or one with a spinner or dot, is still loading
+  (trap 137); retake with `--settle 60` on a quiet machine.
+- **Transparent corners**, not desktop or a solid colour.
+- **A clean page:** no advert, banner, pop-up, cookie notice, political headline or AI
+  product. Live pages change: on 2026-10-28 Wikipedia, MDN, GitHub and Hacker News each showed
+  one of these, and example.com a dark theme (git history). Hence the map, GitHub's trending page, the
+  Python tutorial and one day's Hacker News (`URL_HN_DAY` in `common.sh`).
 
 ## The Windows pictures
 
-`docs/images/win-wide.png` (the open sidebar) and `win-rail.png` (the rail) come from the
-PC's `win-release` build, which is not an official one, so the capture params work. They
-show the stills' demo fixture: four essentials, a folder holding a nested one, three
-Spaces, GitHub's trending page on screen, the sample app left out.
+`docs/images/win-wide.png` and `win-rail.png` come from the PC's `win-release` build (not
+official, so the capture params work), with the demo fixture on GitHub's trending page.
 
 1. On the Mac, seed four profiles: `media.py seed <dir>/wide-light --fixture demo
    --version-file VERSION --scheme light`, the same for `wide-dark` with `--scheme dark`,
    and `rail-light` and `rail-dark` with `--collapsed` added. Copy them to the PC.
 2. Run `win-stills.ps1 -Exe <src>\out\win-release\chrome.exe -Profiles <dir> -Out <folder>`
-   in the signed-in session. Over SSH, register a one-off task with an interactive token
-   (`New-ScheduledTaskPrincipal -LogonType Interactive`, `-Priority 4` in its settings),
-   start it, read `<folder>\run.log` until it says `end`, and unregister the task (trap 67).
-3. Clear the corners: `round-corners.py <in> <out>`. PrintWindow gives the window's full
-   rectangle, and Windows 11 rounds its corners on screen with an 8 px radius, so a
-   capture kept as it is shows square corners the window never has, and a capture of the
-   screen shows the desktop in them.
-4. Look at each as "Looking at a still" says: no hover on a row, every icon, the corners.
+   in the signed-in session; over SSH, register a one-off task with an interactive token
+   (`New-ScheduledTaskPrincipal -LogonType Interactive`, `-Priority 4`), start it, read
+   `<folder>\run.log` until it says `end`, then unregister it (trap 67).
+3. `round-corners.py <in> <out>`: PrintWindow gives square corners where Windows 11 draws
+   an 8 px radius.
+4. Look at each as "Looking at a still" says.
 
-A Windows page shows its scrollbar while it can scroll, as Chrome does there; the
-sidebar's does not.
+A Windows page shows its scrollbar while it can scroll; the sidebar does not.
 
 ## The animation
 
-`record-demo.sh <mode> <out>`. The modes, in the order you use them:
+`record-demo.sh <mode> <out>`, modes in the order of use:
 
-- `check` renders the steps of the chosen scenes into `<out>/steps/`, checks every line with `tooling/drive-window.py --check`, and checks that every scene has a caption. It launches nothing.
-- `probe` records two seconds of a corner of the screen with `screencapture` and with ffmpeg, and says which produced frames. It starts no browser and does not try the window recorder.
-- `layout` seeds a profile, starts the local pages, waits until nobody has touched the Mac for `--idle` seconds (15 by default, at most ten minutes), and builds the fixture with `steps/setup.steps`. The coordinates in `steps/`, which the log calls GUESS, are read from the pictures in `<out>/shots/`. Fix the numbers in the steps before a take.
-- `rehearse` does the same, then runs the scenes without recording. The window at the start of each scene is in `<out>/marks/`.
-- `record` does the same, recording the window from the moment it appears, then converts.
-- `convert` makes the GIF and the MP4 again from the kept recording (`raw.mov`, `recording.env`, `marks/`). `--offset` shifts the cut and the captions when they run early or late; with no offset, the cut is synced on the command bar opening.
-- `slideshow --stills <capture-stills out>` makes a GIF and an MP4 from the stills, each held and crossfaded, with the same captions. No browser and no input: the fallback when the Mac cannot be left alone.
+- `check` renders the scenes' steps into `<out>/steps/`, checks them with `tooling/drive-window.py --check`, and checks each scene has a caption. Launches nothing.
+- `probe` says whether `screencapture` or ffmpeg records frames, from two seconds of a screen corner.
+- `layout` seeds a profile, starts the pages, waits for `--idle` seconds of no use (15 by default, at most ten minutes), and builds the fixture with `steps/setup.steps`. Fix the GUESS coordinates in `steps/` from `<out>/shots/` before a take.
+- `rehearse` also runs the scenes unrecorded, each scene's start in `<out>/marks/`.
+- `record` also records the window, then converts.
+- `convert` remakes the GIF and MP4 from `raw.mov`, `recording.env` and `marks/`; `--offset` shifts cut and captions, which otherwise sync on the command bar opening.
+- `slideshow --stills <capture-stills out>` makes a GIF and an MP4 from the stills, crossfaded, with captions: the fallback when the Mac cannot be left alone.
 
-The default scenes are `hero colour bar spaces split dark end`. `--scenes` picks others, and `end` stays last. `rail` and `local` are left out of the default so the take stays under 40 seconds; `rail` goes anywhere before `end`, and `local` right after `colour`, where Work is on screen. `--scheme dark` records the dark scheme. `--max-mb` is the GIF's budget (default 8). `--show-clicks` draws a ring at each click, for the `screencapture` recorder only. `--keep-profile` leaves the demo profile.
+Default scenes: `hero colour bar spaces split dark end` (`--scenes` for others, `end` last); `rail` and `local` are out to stay under 40 seconds (`rail` anywhere before `end`, `local` after `colour`). Also `--scheme dark`, `--max-mb` (the GIF's budget, 8), `--show-clicks` (a ring at each click; `screencapture` only), `--keep-profile`.
 
-A take uses `tooling/record-window` when `swiftc` is available: the browser's window alone, never the screen ([docs/HANDOFF.md](../../docs/HANDOFF.md) trap 133). `--recorder screencapture` or `--recorder ffmpeg` records the screen instead; ffmpeg records the whole display, and convert cuts the window out. The option parser accepts `auto`, `screencapture` and `ffmpeg`.
+The recorder is `tooling/record-window` when `swiftc` exists: the window alone ([docs/HANDOFF.md](../../docs/HANDOFF.md) trap 133). `--recorder screencapture` or `--recorder ffmpeg` record the screen (ffmpeg the whole display); the parser takes `auto`, `screencapture` and `ffmpeg`. Composition and the GIF: the storyboard's "Recording and conversion".
 
-Between the fixture and the scenes the script checks again that nobody used the Mac, as `tooling/acceptance/mac/run-mac.sh` does, and stops if someone did. Ctrl-C lets go of every key and button, quits the launched browser, and stops the recorder and the local pages. `check`, `convert` and `slideshow` start no browser and record nothing, so they also run beside your own Stedding.
+Between fixture and scenes the script stops if anyone used the Mac, as `tooling/acceptance/mac/run-mac.sh` does. Ctrl-C releases every key and button and stops browser, recorder and pages. `check`, `convert` and `slideshow` start no browser, so they run beside your own Stedding.
 
-The first scene's marker is a capture of the window by its id; its transparent corners become the mask that cuts the desktop out of every frame. With the window recorder, convert paints the traffic lights over the system's capture badge and keeps that picture as `raw-clean.mov`.
+Outputs under `<out>`: `demo.gif`, `demo.mp4`, `timeline.txt` (scene starts and lengths, the offset and its source), `raw.mov` (delete it and `raw-clean.mov` when done), `steps/`, `marks/`, `shots/`, `logs/`, `work/`.
 
-Outputs under `<out>`: `demo.gif` and `demo.mp4`, `timeline.txt` (each scene's start and length, the offset and how it was found), `raw.mov` (kept for `convert`; delete it, and `raw-clean.mov` with it, when done), `steps/`, `marks/`, `shots/`, `logs/` and `work/` (the profile, the captions, the palette).
-
-Check by hand, from `layout` and `rehearse`, the coordinates in `steps/` against `shots/` and `marks/`: the essentials card, the two pinned rows, the folder headers, the sample app's row, the rest point, and Reading's rows (`marks/split.png`). The chips and the sidebar toggles are the acceptance runs' coordinates. The storyboard says what each scene must show.
+From `layout` and `rehearse`, check the coordinates against `shots/` and `marks/`: the essentials card, the two pinned rows, the folder headers, the sample app's row, the rest point, Reading's rows (`marks/split.png`). Chips and sidebar toggles use the acceptance runs' coordinates.
 
 ## Promoting the README
 
-`promote-readme.py` reads `docs/readme-draft.md`. The draft's links are written from `docs/`, so `tooling/check-repo` checks them where the draft stands, and the script rewrites them for the repository root. It drops the draft's notes (the HTML comment that opens with "draft notes"). It refuses while a line carries a `confirm-when-built` marker, a linked file or picture is missing, or the animation (`demo.gif`, or `demo.webp` and `demo-dark.webp`) is over 8 MB. `--write` replaces `README.md`; then run `tooling/check-repo links` and delete the draft.
+`promote-readme.py` rewrites `docs/readme-draft.md`'s links (written from `docs/`, where `tooling/check-repo` checks them) for the root and drops the HTML comment opening with "draft notes". It refuses while a `confirm-when-built` marker remains, a linked file is missing, or the animation (`demo.gif`, or `demo.webp` and `demo-dark.webp`) is over 8 MB. After `--write`, run `tooling/check-repo links` and delete the draft.

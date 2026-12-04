@@ -1,224 +1,228 @@
 # Plan: the owner's decisions and the rules of done
 
-The order of work is [BACKLOG.md](BACKLOG.md). This file holds what does not change from item
-to item: the owner's standing decisions, and when an item counts as done. The audit of
+The order of work is [BACKLOG.md](BACKLOG.md). This file holds what does not change from
+item to item: the owner's standing decisions, and when an item counts as done. The audit of
 2026-09-26, with every item it raised (TAB-1, SPC-4, WIN-29, ...), is
-[docs/history/plan-2026-09-26.md](docs/history/plan-2026-09-26.md). An item from it that is
-still open is a BACKLOG row that names its id.
+[docs/history/plan-2026-09-26.md](docs/history/plan-2026-09-26.md); an item from it that is
+still open is a BACKLOG row naming its id.
 
 ## The owner's decisions (2026-09-26)
 
-1. Horizontal tab mode stays. Do not remove or hide the toggle. Switching either way must not
-   crash, Stedding's views are torn down and rebuilt with the strip, menu ids are
+1. Horizontal tab mode stays; do not remove or hide the toggle. Switching either way must
+   not crash, Stedding's views are torn down and rebuilt with the strip, menu ids are
    range-checked, and Spaces, pins and folders keep working in horizontal mode
    (`docs/features/spaces.md` B34, `docs/features/menus.md` M9).
-2. Peek is on by default (the owner, 2026-10-25; `S-93`): `stedding.peek.enabled` registers
-   true.
+2. Peek is on by default (owner, 2026-10-25; `S-93`): `stedding.peek.enabled` registers true.
 3. The Space sleep timer defaults to Never (`stedding.spaces.sleep_minutes` is 0). A tab
    sleeps only when `MaySleep` in `sleep_tabs.cc` allows it; a pin or essential sent home by
    decision 11 is unloaded whatever it is doing (`docs/features/tabs.md` R6).
-4. The cuts in patch 0055's message are approved and applied (`S-61`). The old sidebar folder
-   stays withdrawn (`docs/features/sidebar-file.md` Sf3); sync through a folder, decision 18,
-   replaced it.
+4. The cuts in patch 0055's message are approved and applied (`S-61`). The old sidebar
+   folder stays withdrawn (`docs/features/sidebar-file.md` Sf3); sync through a folder,
+   decision 18, replaced it.
 5. ⌘9 selects the last visible row (`docs/features/tabs.md` R10, R11).
-6. Collapsing the folder that holds the active tab keeps that tab showing under the header.
-   No tab switch (`docs/features/folders.md` F3).
-7. Deleting a Space asks first. Deleting the active Space then shows its neighbour. Only the
+6. Collapsing the folder that holds the active tab keeps that tab showing under the header,
+   with no tab switch (`docs/features/folders.md` F3).
+7. Deleting a Space asks first; deleting the active Space then shows its neighbour. Only the
    last Space cannot be deleted (`docs/features/spaces.md` B5).
-8. Document an importer only once it exists. Since 2026-11-01 Chrome, Edge, Brave, Vivaldi and
-   Opera come in as Dia does (`docs/features/import.md` I43; the earlier reader was dropped, WEB-15).
-9. Little windows get no Space commands. "Open in Stedding" is the way into the main window
+8. Document an importer only once it exists. Since 2026-11-01 Chrome, Edge, Brave, Vivaldi
+   and Opera come in as Dia does (`docs/features/import.md` I43; the earlier reader was
+   dropped, WEB-15).
+9. Little windows get no Space commands; "Open in Stedding" is the way into the main window
    (`docs/features/little.md` E2, E7).
-10. Tests that pin a bug are decided from the spec row and Arc's behaviour. Ask the owner only
-    where those two disagree.
+10. Tests that pin a bug are decided from the spec row and Arc's behaviour. Ask the owner
+    only where the two disagree.
 
 ## Later decisions
 
 11. ⌘W, a middle click and the tab menu's Close unload a Space pin or an essential and send
     it back to its home, in its place, whatever it is doing, after the page's own "Leave
-    site?" if it asks (2026-10-20; `docs/features/pins.md` H3, H16). The close button on a
-    Space pin is a minus while the pin is awake, and that minus does the same. Once the pin
-    is asleep at its home the button is an x that asks "Remove this pinned tab?" before it
-    removes the pin (2026-10-28; pins H29, GitHub issue 50). With the setting off, ⌘W, the
-    close button and a middle click close the pin (H9).
-12. A top-level folder can join a Space's pinned run, and its tabs are then pins
-    (2026-10-20; `docs/features/folders.md` F38). Essentials take no folder.
-13. On Windows the extension chord is Ctrl+Alt+E (2026-10-20; `docs/features/toolbar.md` T39).
+    site?" if it asks (2026-10-20; `docs/features/pins.md` H3, H16). The close button on an
+    awake Space pin is a minus that does the same. Once the pin is asleep at its home the
+    button is an x that asks "Remove this pinned tab?" before removing it (2026-10-28; pins
+    H29, GitHub issue 50). With the setting off, ⌘W, the close button and a middle click
+    close the pin (H9).
+12. A top-level folder can join a Space's pinned run, and its tabs are then pins (2026-10-20;
+    `docs/features/folders.md` F38). Essentials take no folder.
+13. On Windows the extension chord is Ctrl+Alt+E (2026-10-20; `docs/features/toolbar.md`
+    T39).
 14. Essentials stay shared by every Space, as in Arc (2026-10-21). A Space with an
-    Independent session has essentials of its own and shows those instead of the shared ones
-    (2026-10-22, ADR 0028; `S-254`, GitHub issue 8). When every Space has its own session,
-    the shared essentials show in each, so they can still be reached. There is no setting
-    for them.
+    Independent session shows essentials of its own instead (2026-10-22, ADR 0028; `S-254`,
+    GitHub issue 8). When every Space has its own session, the shared essentials show in
+    each, so they can still be reached. There is no setting for them.
 15. Spaces switch with a sideways scroll over the sidebar, as in Arc (2026-10-21, GitHub
-    issue 10): a tilt wheel and Shift with the wheel, on Windows also a touchpad's sideways
-    scroll and Ctrl with the wheel. No Control with the wheel on the Mac, and a vertical
-    scroll never switches (`docs/features/spaces.md` B39), but over the Space chips
-    (decision 29).
+    issue 10): a tilt wheel and Shift with the wheel, and on Windows also a touchpad's
+    sideways scroll and Ctrl with the wheel. No Control with the wheel on the Mac. A
+    vertical scroll never switches (`docs/features/spaces.md` B39), except over the Space
+    chips (decision 29).
 16. An issue a user files on GitHub is a suggestion unless it reports a bug (2026-10-21).
     Bugs are fixed; a requested feature is built only once the owner has said yes. Nothing
-    is said or closed on GitHub (`AGENTS.md`, red lines), but for decision 36's notes that
-    something shipped or was fixed. Labels only when the owner asks
-    (2026-10-23, widened 2026-11-07 and -08): a kind (`bug`, `enhancement`, `question`;
-    `crash` or `regression` beside a bug), an `area: …`, a `platform: …` where it is one
-    platform's, and a status: `needs decision`, `needs info` (waits on the reporter),
-    `planned`, `later` (in the backlog), `in progress`, `fixed on main` (ships next),
-    `released`, `verify` (released, waiting for the reporter), each as `status: …`.
-    `upstream` is the pin workflow's own.
+    is said or closed on GitHub (`AGENTS.md`, red lines), except decision 36's notes that
+    something shipped or was fixed. Labels only when the owner asks (2026-10-23, widened
+    2026-11-07 and -08): a kind (`bug`, `enhancement`, `question`; `crash` or `regression`
+    beside a bug), an `area: …`, a `platform: …` where it is one platform's, and a status,
+    each as `status: …`: `needs decision`, `needs info` (waits on the reporter), `planned`,
+    `later` (in the backlog), `in progress`, `fixed on main` (ships next), `released`,
+    `verify` (released, waiting for the reporter). `upstream` is the pin workflow's own.
 17. The address does not jump when the field takes focus (2026-10-23, GitHub issue 14;
     `S-275`; `docs/features/toolbar.md` T18). The field is the whole row in every state
-    (the owner, 2026-10-24; toolbar T34). Its width is a setting: full width, or a field
-    centred on the page at 800, 640 or 480 DIP (the owner, 2026-10-28; toolbar T48). Wide
-    and centred, 800, is the default (the owner, 2026-11-02).
-18. Sync has no account and no Stedding server. It goes through a folder the user picks,
-    and it is off by default (2026-10-23, GitHub issue 20; `S-282`; ADR 0029;
+    (owner, 2026-10-24; toolbar T34). Its width is a setting: full width, or a field centred
+    on the page at 800, 640 or 480 DIP (owner, 2026-10-28; toolbar T48). Wide and centred,
+    800, is the default (owner, 2026-11-02).
+18. Sync has no account and no Stedding server. It goes through a folder the user picks, and
+    is off by default (2026-10-23, GitHub issue 20; `S-282`; ADR 0029;
     `docs/features/sidebar-file.md` Sf7–Sf41). WebDAV or S3 storage the user sets up is an
     alternative to the folder, never a replacement, and nothing for it ships with the
-    browser: no provider, key or sign-in client (the owner, 2026-11-06, GitHub issue 77;
+    browser: no provider, key or sign-in client (owner, 2026-11-06, GitHub issue 77;
     `S-426`; ADR 0032; Sf43–Sf57).
-19. A peek shows over the page, inside the pinned tab's window, as Arc's does (the owner,
+19. A peek shows over the page, inside the pinned tab's window, as Arc's does (owner,
     2026-11-01, GitHub issue 62: "current behaviour must be possible to set up in settings
     too"). "Show a peek: In a small window" keeps the little window; over the page is the
     default (`stedding.peek.style`, `docs/features/peek.md` P20). Its card wears a frosted
-    rim, so it shows on a page as dark as itself; a soft glow or none is a setting (the owner,
+    rim, so it shows on a page as dark as itself; a soft glow or none is a setting (owner,
     2026-11-02, from four rendered styles; peek P21).
 20. Privacy choices that cost the user something are theirs, asked in the welcome flow's
-    privacy step (the owner, 2026-11-02; `docs/features/welcome.md` W19): Global Privacy
-    Control stays on by default, ad and tracker blocking stays off until chosen, and link
-    cleaning is off by default because it can strip the code a site credits a referral by.
-    The blocker's step says how it works and that an extension can block more, without
-    running Stedding down.
+    privacy step (owner, 2026-11-02; `docs/features/welcome.md` W19): Global Privacy Control
+    stays on by default, ad and tracker blocking stays off until chosen, and link cleaning
+    is off by default because it can strip the code a site credits a referral by. The
+    blocker's step says how it works and that an extension can block more, without running
+    Stedding down.
 21. A release goes out only when everything in it has passed and nothing published with it
     is in doubt: the build, the notes, the feeds, and the site's text and captures, each
-    looked at as a user meets it (the owner, 2026-11-10). An item that is not ready moves to
-    the next release; it does not go out half-checked. A capture that makes the browser look
+    looked at as a user meets it (owner, 2026-11-10). An item that is not ready moves to the
+    next release rather than going out half-checked. A capture that makes the browser look
     wrong is a defect, even when the browser is right.
-22. The 0.4.0 betas ended at 0.5.0 (the owner, 2026-11-13). A release's pin is its milestone's
+22. The 0.4.0 betas ended at 0.5.0 (owner, 2026-11-13). A release's pin is its milestone's
     newest point release at more than 1% of users when the release is cut (ADR 0007), unless
     the owner names another.
-23. Superseded by decision 28. It had made a release that carries features a new minor version
-    (0.6.0, the owner, 2026-11-15: pins in every window, ADR 0035; settings in sync, ADR 0037;
-    Live Folders, ADR 0036), which moved the version a minor every week or so.
-24. The owner, 2026-11-16, from pictured options: (a) on Windows with the address in the sidebar, the
-    window's buttons show only from a thin strip along the window's top edge, never over the page,
-    and stay while the pointer is on them (GitHub issues 118, 119); (b) closing the last tab of a
-    Space shows only a row or essential that is awake, else the Space's own page: nothing asleep or
-    never opened is woken (issue 121); (c) compact mode can hide the title bar too, shown on hover, in
-    0.6.0 (issue 120); (d) the player inside the window is option A, the audio card grows a 16:9 video
-    above its row (S-95's Mp1, discussion 104), built after 0.6.0.
-25. The owner, 2026-11-19: the next release moves to Chromium 158 now, due 2026-11-26 under the
-    14-day promise, rather than waiting for M159, whose rollout began that day; and it carries
-    S-547 and S-548 (GitHub issues 123 and 122) with the move, as 0.7.0 (`BACKLOG.md`, "The next
-    release").
-26. The owner, 2026-11-21: Stedding stays on Chromium 158 until the owner says to move. This
-    holds over decision 22 and over the 7- and 14-day rebase in ADR 0007 for M159 and later; a
-    point release of M158 is still M158. While M159 is ahead, `tooling/check-pin` reports the
-    pin behind and the `upstream` workflow keeps its issue open: both are expected. Ended on
-    2026-12-03 by decision 36: 0.7.6 moves to M159.
-27. The owner, 2026-11-21: the next release carries every fix that can be made and some small
+23. Superseded by decision 28. It had made a release that carries features a new minor
+    version (0.6.0, owner, 2026-11-15: pins in every window, ADR 0035; settings in sync,
+    ADR 0037; Live Folders, ADR 0036), which moved the version a minor every week or so.
+24. From pictured options (owner, 2026-11-16): (a) on Windows with the address in the
+    sidebar, the window's buttons show only from a thin strip along the window's top edge,
+    never over the page, and stay while the pointer is on them (GitHub issues 118, 119);
+    (b) closing the last tab of a Space shows only a row or essential that is awake, else
+    the Space's own page: nothing asleep or never opened is woken (issue 121); (c) compact
+    mode can hide the title bar too, shown on hover, in 0.6.0 (issue 120); (d) the player
+    inside the window is option A, the audio card grows a 16:9 video above its row (S-95's
+    Mp1, discussion 104), built after 0.6.0.
+25. Owner, 2026-11-19: the next release moves to Chromium 158 now, due 2026-11-26 under the
+    14-day promise, rather than waiting for M159, whose rollout began that day; it carries
+    S-547 and S-548 (GitHub issues 123 and 122) with the move, as 0.7.0 (`BACKLOG.md`, "The
+    next release").
+26. Owner, 2026-11-21: Stedding stays on Chromium 158 until the owner says to move. This
+    holds over decision 22 and over ADR 0007's 7- and 14-day rebase for M159 and later; a
+    point release of M158 is still M158. While M159 is ahead, `tooling/check-pin` reporting
+    the pin behind and the `upstream` workflow keeping its issue open are both expected.
+    Ended on 2026-12-03 by decision 36: 0.7.6 moves to M159.
+27. Owner, 2026-11-21: the next release carries every fix that can be made and some small
     backlog items, and it is 0.7.1 ("it is 7.1.0 at most"), not 0.8.0 (decision 28). Three
-    looks: the other Spaces' icons grey at 50%, not 35% (option
-    A of four rendered; S-555); a Space switch pushes the old list out as a page dragged across,
-    the two joined, not one fading out and the other fading in (S-554); each Space keeps its
-    list's scroll (S-553).
-28. Version numbers move slowly (the owner, 2026-11-21: "We were having like 20 betas into one
-    release, and then you start just bumping it one by one. It doesn't make any sense."). Every
-    release takes the next patch number after the latest release, whatever it carries: 0.7.1,
-    0.7.2, 0.7.3 and on, past 0.7.9 to 0.7.10. A new minor or major version comes only when the
-    owner names it in chat for that release; an agent never proposes one in notes, docs, the
-    backlog or a tag. `tooling/publish-release` refuses any other version unless
-    `STEDDING_OWNER_VERSION` names it.
-29. The owner, 2026-11-28, choosing 0.7.3's contents from a form of the open GitHub issues
-    and discussions: the release carries the mouse's back and forward buttons over the sidebar
-    switching Spaces (issue 139); the wheel over the Space chips switching Spaces (discussion
-    128), a narrow exception to decision 15 that holds only over the chips; Collapse and
-    Expand All Folders in a folder's own menu (discussion 128); Option-click (Alt-click) a link
-    to open it in split view, a setting off by default (discussion 125); Right arrow at the
-    end of the command bar's text to edit the selected row's address (issue 135; not Tab); hold
-    Esc to close a peek, a setting off by default (issue 132); a tab dropped on another tab to
-    make a split (issue 131); a drag to the hidden sidebar's edge revealing it, and drops on
-    its rows (issue 138); a setting to allow new extensions in private windows (issue 143);
-    the player inside the window, off by default (S-95's Mp1, discussion 104), which the
-    owner then moved to 0.7.4 (about 11 to 13 days; plan in S-95's row). A pin's drift
-    mark counts the query and the fragment too (issue 147). Translate, which has no key, keeps
-    no dead settings (issue 133); nothing translates a page in 0.7.3 (superseded for 0.7.4 by
-    decision 30: pages are translated on the computer). Reading List stays hidden (issue
-    142). A new window lists the same unpinned tabs as the others, as Arc's do (issue 111):
-    the owner chose option A, one list per Space in every window with each page live in one
-    window at a time, for 0.7.4 rather than holding 0.7.3 for it. Chromium stays on 158 (decision 26; issue 141). The Windows build
-    for ARM (issue 69) is not in it.
-30. The owner, 2026-11-29: pages are translated on the computer, planned for 0.7.4 (issue 133,
+    looks: the other Spaces' icons grey at 50%, not 35% (option A of four rendered; S-555);
+    a Space switch pushes the old list out as a page dragged across, the two joined, rather
+    than one fading out and the other in (S-554); each Space keeps its list's scroll
+    (S-553).
+28. Version numbers move slowly (owner, 2026-11-21: "We were having like 20 betas into one
+    release, and then you start just bumping it one by one. It doesn't make any sense.").
+    Every release takes the next patch number after the latest release, whatever it
+    carries: 0.7.1, 0.7.2, 0.7.3 and on, past 0.7.9 to 0.7.10. A new minor or major version
+    comes only when the owner names it in chat for that release; an agent never proposes
+    one in notes, docs, the backlog or a tag. `tooling/publish-release` refuses any other
+    version unless `STEDDING_OWNER_VERSION` names it.
+29. Owner, 2026-11-28, choosing 0.7.3's contents from a form of the open GitHub issues and
+    discussions. The release carries: the mouse's back and forward buttons over the sidebar
+    switching Spaces (issue 139); the wheel over the Space chips switching Spaces
+    (discussion 128), a narrow exception to decision 15 that holds only over the chips;
+    Collapse and Expand All Folders in a folder's own menu (discussion 128); Option-click
+    (Alt-click) a link to open it in split view, a setting off by default (discussion 125);
+    Right arrow at the end of the command bar's text to edit the selected row's address
+    (issue 135; not Tab); hold Esc to close a peek, a setting off by default (issue 132); a
+    tab dropped on another tab to make a split (issue 131); a drag to the hidden sidebar's
+    edge revealing it, and drops on its rows (issue 138); a setting to allow new extensions
+    in private windows (issue 143); the player inside the window, off by default (S-95's
+    Mp1, discussion 104), which the owner then moved to 0.7.4 (about 11 to 13 days; plan in
+    S-95's row). A pin's drift mark counts the query and the fragment too (issue 147).
+    Translate, which has no key, keeps no dead settings (issue 133); nothing translates a
+    page in 0.7.3 (superseded for 0.7.4 by decision 30: pages are translated on the
+    computer). Reading List stays hidden (issue 142). A new window lists the same unpinned
+    tabs as the others, as Arc's do (issue 111): the owner chose option A, one list per
+    Space in every window with each page live in one window at a time, for 0.7.4 rather
+    than holding 0.7.3 for it. Chromium stays on 158 (decision 26; issue 141). The Windows
+    build for ARM (issue 69) is not in it.
+30. Owner, 2026-11-29: pages are translated on the computer, planned for 0.7.4 (issue 133,
     ADR 0038, `docs/features/translate.md`, S-577). Chromium's Translate UI stays, over
     Chromium's on-device translator, with no key and no page text leaving the machine. It is
-    offered by an icon only and never by a bubble that opens by itself ("Icon only"). The first
-    translation into a language starts its download at once and says its size ("Say the size,
-    then go"). The icon, in the address field, the bubble, the page menu and the toast, is
-    Chromium's neutral translate glyph, not Google Translate's G (the owner, 2026-11-29,
-    option B of rendered options). A fact of the build, not a further decision: the page's
-    right-click Translate row and a Translate button pinned to the WebUI toolbar show the same
-    glyph (`docs/features/translate.md` Tr7).
-31. The owner, 2026-11-29, on "implement next version": 0.7.4 carries all four of its items,
+    offered by an icon only, never by a bubble that opens by itself ("Icon only"). The first
+    translation into a language starts its download at once and says its size ("Say the
+    size, then go"). The icon, in the address field, the bubble, the page menu and the
+    toast, is Chromium's neutral translate glyph, not Google Translate's G (owner,
+    2026-11-29, option B of rendered options). A fact of the build, not a further decision:
+    the page's right-click Translate row and a Translate button pinned to the WebUI toolbar
+    show the same glyph (`docs/features/translate.md` Tr7).
+31. Owner, 2026-11-29, on "implement next version": 0.7.4 carries all four of its items,
     S-573 (the first Option-click on a page did nothing), S-577 (translation), S-572 (issue
-    111, option A) and S-95's Mp1, with S-578 already on main, and waits for all of them rather
-    than shipping the smaller ones first. They are built one at a time in one checkout, in that
-    order; Arc's own behaviour with two windows, which S-572 needs, is checked early,
-    before Arc shuts down on 2026-12-22. Superseded on 2026-11-30 by decision 32.
-32. The owner, 2026-11-30, asked whether 0.7.4 could go out by the morning: 0.7.4 is released
+    111, option A) and S-95's Mp1, with S-578 already on main, and waits for all of them
+    rather than shipping the smaller ones first. They are built one at a time in one
+    checkout, in that order; Arc's own behaviour with two windows, which S-572 needs, is
+    checked early, before Arc shuts down on 2026-12-22. Superseded on 2026-11-30 by
+    decision 32.
+32. Owner, 2026-11-30, asked whether 0.7.4 could go out by the morning: 0.7.4 is released
     now, with S-573, S-578, the review fixes of 2026-11-30 and translation (S-577) as far as
     it is finished overnight; S-572 (issue 111) and S-95's Mp1 move to 0.7.5. The Mac's
-    real-input checks run once the owner has gone to bed (about 23:00 that night); until then
-    the Mac gets builds only, nothing on its screen. Quick fixes from the latest issues may
-    join. First, the work's own processes and tests are improved ("start with improving our
-    work processes and tests").
-33. The owner, 2026-12-01: every release is Windows, macOS and Linux from now on ("we aim to
+    real-input checks run once the owner has gone to bed (about 23:00 that night); until
+    then the Mac gets builds only, nothing on its screen. Quick fixes from the latest issues
+    may join. First, the work's own processes and tests are improved ("start with improving
+    our work processes and tests").
+33. Owner, 2026-12-01: every release is Windows, macOS and Linux from now on ("we aim to
     release all 3 versions: windows, macos and linux from now on"), tested well, with a plan
     of what builds where and when that rebuilds little and runs in parallel
     (`docs/PLATFORMS.md`, ADR 0039). Linux's updates come from a signed apt and dnf
     repository on GitHub; its key is backed up on the Mac ("make sure to backup it here
     properly"). The PC may run a Hyper-V VM for Linux's real screen, and reboot for it.
-34. The owner, 2026-12-02, asked to choose the next releases: "Linux first, soon". 0.7.5 ships
+34. Owner, 2026-12-02, asked to choose the next releases: "Linux first, soon". 0.7.5 ships
     within days, the first release on all three platforms, with S-582's fixes, translation's
-    remaining rows that need no pick (Tr11, Tr13-Tr15) and bug fixes. S-572 (issue 111) and S-95's
-    Mp1 move to 0.7.6 and after; the check of Arc's own two-window behaviour that S-572 needs still
-    happens before Arc shuts down on 2026-12-22.
-35. The owner, 2026-12-02: "we should kind of try to avoid releasing version until all versions
-    for all platforms are ready". A release is published on the three platforms together: no
-    platform's image goes out ahead of the others' (0.7.5 went out for Windows and Linux first,
-    the Mac's image after). The Mac's checks fit the owner's short windows away from it where
-    they can; the long suites run while they are away for hours.
-
-36. The owner, 2026-12-03, from a page of choices on every open issue and discussion:
-    - 0.7.6 moves to Chromium 159, the newest M159 stable at release time, which ends decision
-      26's hold (S-595, issue 141). It goes out by about 9 December if the port allows, small and
-      safe: M159, S-587, S-588, a Save dialog for the sidebar's exports (S-592, issue 151), a
-      double-click on an Essential that sends it back to its pinned page, on by default with a
-      setting in Settings › Stedding › Tabs (S-593, issue 154), separators between a folder's rows
-      (S-286, issue 149), and bug fixes. S-572 and S-95's Mp1 go to 0.7.7.
-    - A Windows ARM64 test build (S-404, issue 69) now, before 0.7.6's own builds: a zip that does
-      not update itself, marked untested. Linux ARM64 too, if it can be built.
-    - Linux (S-586): a signed tarball in 0.7.6, the AUR package once the owner has made the AUR
-      account, the AppImage next; no Flatpak, Flathub or Snap for now.
-    - S-572 (issue 111) is a setting. A page live in one window moves to another only on a click
-      or a keyboard choice there, never because a window was focused. Each Space keeps its own
-      pins.
-    - Keyboard shortcuts go into the sidebar's export file and sync (S-594, issue 150, with issue
-      130's shortcut part); issue 130's other half, Chromium's own settings, stays later.
+    remaining rows that need no pick (Tr11, Tr13-Tr15) and bug fixes. S-572 (issue 111) and
+    S-95's Mp1 move to 0.7.6 and after; the check of Arc's own two-window behaviour that
+    S-572 needs still happens before Arc shuts down on 2026-12-22.
+35. Owner, 2026-12-02: "we should kind of try to avoid releasing version until all versions
+    for all platforms are ready". A release is published on the three platforms together:
+    no platform's image goes out ahead of the others' (0.7.5 went out for Windows and Linux
+    first, the Mac's image after). The Mac's checks fit the owner's short windows away from
+    it where they can; the long suites run while they are away for hours.
+36. Owner, 2026-12-03, from a page of choices on every open issue and discussion:
+    - 0.7.6 moves to Chromium 159, the newest M159 stable at release time, which ends
+      decision 26's hold (S-595, issue 141). It goes out by about 9 December if the port
+      allows, small and safe: M159, S-587, S-588, a Save dialog for the sidebar's exports
+      (S-592, issue 151), a double-click on an Essential that sends it back to its pinned
+      page, on by default with a setting in Settings › Stedding › Tabs (S-593, issue 154),
+      separators between a folder's rows (S-286, issue 149), and bug fixes. S-572 and S-95's
+      Mp1 go to 0.7.7.
+    - A Windows ARM64 test build (S-404, issue 69) now, before 0.7.6's own builds: a zip
+      that does not update itself, marked untested. Linux ARM64 too, if it can be built.
+    - Linux (S-586): a signed tarball in 0.7.6, the AUR package once the owner has made the
+      AUR account, the AppImage next; no Flatpak, Flathub or Snap for now.
+    - S-572 (issue 111) is a setting. A page live in one window moves to another only on a
+      click or a keyboard choice there, never because a window was focused. Each Space keeps
+      its own pins.
+    - Keyboard shortcuts go into the sidebar's export file and sync (S-594, issue 150, with
+      issue 130's shortcut part); issue 130's other half, Chromium's own settings, stays
+      later.
     - GitHub: the agent posts only short notes that something shipped or was fixed, with the
-      closes that go with them (issues 148 and 153 and discussion 128, 2026-12-03). The owner
-      posts every other comment and moves issues to Discussions (146 and 152 are to move).
+      closes that go with them (issues 148 and 153 and discussion 128, 2026-12-03). The
+      owner posts every other comment and moves issues to Discussions (146 and 152 are to
+      move).
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done
 
-A green unit test does not close anything. An item is closed when all of these hold:
+A green unit test closes nothing. An item is closed when all of these hold:
 
 1. Its check passes on a real build: the shipping configuration of the current pin, launched
-   as the app and used through its interface. The date, the commit and the result go into the
-   item's row or `docs/PROJECT-LOG.md`.
+   as the app and used through its interface. The date, the commit and the result go into
+   the item's row or `docs/PROJECT-LOG.md`.
 2. A test that goes through the user's path, not a helper, was seen red before the fix and
-   green after, and a `tooling/dev test` filter runs it. Input, focus, drag and restore need a
-   browser test (`chrome/test/stedding/`, with `PRE_` steps for a restart). A unit test is fine
-   for pure logic, but it never proves a spec row on its own. A capture proves pixels only.
+   green after, and a `tooling/dev test` filter runs it. Input, focus, drag and restore need
+   a browser test (`chrome/test/stedding/`, with `PRE_` steps for a restart). A unit test is
+   fine for pure logic but never proves a spec row on its own. A capture proves pixels only.
 3. The spec row cites that test, and the spec and the code's comments say what the code now
    does.
 4. Suites that touch lifetimes ran clean with DCHECKs and the dangling-pointer detector on
@@ -230,9 +234,9 @@ A green unit test does not close anything. An item is closed when all of these h
 - **One root cause is one change.** Items that share a cause are fixed together. Finish one
   change's check before starting the next. A fix goes into the patch that owns the code
   (`tooling/fold-fix`, `patches/README.md`).
-- **Confirm before fixing.** A finding that was read in the code but not seen happening is
-  reproduced first: a failing test, or the failure on a real build. If an honest attempt does
-  not reproduce it, record the attempt and close it as not reproduced. Nothing is fixed blind.
+- **Confirm before fixing.** A finding read in the code but not seen happening is reproduced
+  first: a failing test, or the failure on a real build. If an honest attempt does not
+  reproduce it, record the attempt and close it as not reproduced. Nothing is fixed blind.
 - **Defects before features.** New features wait until the core-loop gate passes (`S-173`;
   its script and the record of each run are `docs/features/acceptance.md`), unless the
   operator asks for one in chat. A crash, data loss or a broken privacy promise is built at

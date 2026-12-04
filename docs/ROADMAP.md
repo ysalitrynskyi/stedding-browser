@@ -1,14 +1,14 @@
 # Roadmap
 
-Milestones from zero to 1.0. Each ends in something a person can install, and a milestone
-is done when every criterion below passes. This is a sequence, not a schedule. The order
-changes only by an ADR in `docs/decisions/`.
+Milestones from zero to 1.0. Each ends in something a person can install, and is done when
+every criterion below passes. This is a sequence, not a schedule; the order changes only by
+an ADR in `docs/decisions/`.
 
 What is released is on the [GitHub Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases),
-with the current release's notes in `docs/release-notes/`. What is open is `BACKLOG.md`.
-What a feature does is its spec under `docs/features/`.
+with the current release's notes in `docs/release-notes/`. What is open is `BACKLOG.md`;
+what a feature does is its spec under `docs/features/`.
 
-"Installable" means a fresh account installs the artifact and runs it, without developer
+"Installable" means a fresh account installs the artifact and runs it without developer
 tools, a terminal or the build docs. The quality bar at the end of this page applies to
 every release.
 
@@ -36,9 +36,9 @@ branding (N3–N4), Chromium's `mini_installer` (ADR 0018), the keyboard (N7), l
 - Signing and SmartScreen.
 - A builder that builds the product. GitHub-hosted runners cannot build Chromium, so CI
   checks the repository only (S-49, `docs/ARCHITECTURE.md`, "CI reality").
-- Performance budgets on Windows. `tooling/measure/harness.py` takes a macOS app bundle.
+- Performance budgets on Windows: `tooling/measure/harness.py` takes a macOS app bundle.
 - A Space swipe that follows the fingers, as the Mac's does (B35). On Windows a sideways
-  touchpad scroll steps one Space (B39); those tests pass, and a real touchpad has not been
+  touchpad scroll steps one Space (B39); those tests pass, but a real touchpad has not been
   tried.
 
 Acceptance criteria:
@@ -72,12 +72,12 @@ Acceptance criteria:
 ## M10 — Beyond parity
 
 **Goal:** behaviour Arc does not have, taken from what Nook and Aura showed people want
-(ADR 0021). Their code is not used. Each item stands on its own, behind its spec rows and
-the quality bar, and `BACKLOG.md` sets the order. M10 runs alongside M8 and M9. Built-in AI
-stays out (ADR 0020).
+(ADR 0021), without their code. Each item stands on its own, behind its spec rows and the
+quality bar; `BACKLOG.md` sets the order. M10 runs alongside M8 and M9. Built-in AI stays
+out (ADR 0020).
 
 What is released is marked in `docs/VISION.md` ("Competitors", the Nook and Aura tables)
-and as **[M10]** in `docs/PRODUCT.md`. What was read and left out is in ADR 0021. Still
+and as **[M10]** in `docs/PRODUCT.md`; what was read and left out is in ADR 0021. Still
 open:
 
 - Blocking's later slices: element hiding, the blocked-page card, optional lists, a count
@@ -121,16 +121,15 @@ Acceptance criteria:
 ## Out of scope for this ladder
 
 Mobile, a built-in model, a sync service of Stedding's own, and paid add-ons are not on
-the path to 1.0. Any of them entering the roadmap takes an ADR and a revision of this
-file. Sync through a folder the user's own tool keeps, or through WebDAV or S3 storage the
-user sets up, is not a service (ADR 0029, ADR 0032). ADR 0020 keeps models out, including
-the AI features Nook and Aura carry (ADR 0021).
+the path to 1.0; any of them entering the roadmap takes an ADR and a revision of this file.
+Sync through a folder the user's own tool keeps, or through WebDAV or S3 storage the user
+sets up, is not a service (ADR 0029, ADR 0032). ADR 0020 keeps models out, including the
+AI features Nook and Aura carry (ADR 0021).
 
 ## Deferred, with the intent to return
 
-Arc features that are specified in `docs/PRODUCT.md` and are not in the releases. They
-are listed here so they stay visible. Deferred is not cancelled
-(`docs/decisions/0012-defer-boosts-and-easels.md`).
+Arc features specified in `docs/PRODUCT.md` and not in the releases are listed here so they
+stay visible. Deferred is not cancelled (`docs/decisions/0012-defer-boosts-and-easels.md`).
 
 | Feature | Why deferred | What brings it back |
 |---|---|---|

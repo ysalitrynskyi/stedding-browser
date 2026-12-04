@@ -5,7 +5,7 @@ Date: 2026-11-15
 
 ## Context
 
-Sync carried the sidebar alone: Spaces, pins, pinned folders and essentials (Sf36). GitHub issue 109 reports what that leaves: a second computer gets the sidebar, and every setting is chosen again and every extension found and installed again by hand.
+Sync carried the sidebar alone: Spaces, pins, pinned folders and essentials (Sf36). GitHub issue 109 reports what that leaves: a second computer gets the sidebar, but every setting is chosen again and every extension found and installed again by hand.
 
 Sync has no account and no Stedding server (`PLAN.md` decision 18, ADR 0029): each computer writes its own file to a folder, WebDAV or S3 storage (ADR 0032), and each field keeps its later edit (Sf15). Chromium's own sync, which carries settings and extensions in Chrome, needs Google's servers and cannot work here.
 
@@ -43,12 +43,4 @@ The second: Stedding's own settings and the extension list, each a part of sync 
 
 ## Amendment, 2026-12-03: the keyboard shortcuts
 
-The owner, 2026-12-03 (`PLAN.md` decision 36; BACKLOG S-594, GitHub issues 150 and 130): the
-shortcuts, which stayed on each computer, travel with Settings and in the sidebar's export
-file. A chord is a key on one kind of keyboard: ⌘ on a Mac is Ctrl elsewhere, and a Mac set
-on a PC would bind the wrong keys. So each kind has its own set, `stedding.shortcuts.user.mac`
-and `stedding.shortcuts.user.other` (Windows and Linux share one key map). A computer applies
-its own kind's set and keeps the other kind's as it came, so a Mac and a PC syncing together
-each keep theirs. The export file carries the computer's set, and importing it fills only the
-rows left at their defaults (sidebar-file Sf71, Sf72; shortcuts Z27). Chromium's own settings
-still do not travel.
+The owner, 2026-12-03 (`PLAN.md` decision 36; BACKLOG S-594, GitHub issues 150 and 130): the shortcuts, which stayed on each computer, travel with Settings and in the sidebar's export file. A chord is a key on one kind of keyboard: ⌘ on a Mac is Ctrl elsewhere, and a Mac set on a PC would bind the wrong keys. So each kind has its own set, `stedding.shortcuts.user.mac` and `stedding.shortcuts.user.other` (Windows and Linux share one key map). A computer applies its own kind's set and keeps the other kind's as it came, so a Mac and a PC syncing together each keep theirs. The export file carries the computer's set, and importing it fills only the rows left at their defaults (sidebar-file Sf71, Sf72; shortcuts Z27). Chromium's own settings still do not travel.

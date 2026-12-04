@@ -9,7 +9,7 @@ Date: 2026-09-16
 
 ## Decision
 
-Stedding ships no bundled model. Not in the app, not as a default key, and not as an API Stedding operates. Chrome's Lens, Gemini and AI Mode rows stay hidden (patches 0024 and 0061).
+Stedding ships no bundled model: not in the app, not as a default key, and not as an API Stedding operates. Chrome's Lens, Gemini and AI Mode rows stay hidden (patches 0024 and 0061).
 
 Tidy downloads use no model. The hover preview is a picture of the tab, with no model (pins H19). Tidy titles, if they ship, are an optional local heuristic, with no model. Amended 2026-11-18: they shipped that way in 0.4.0 beta 8, local rules off by default (tabs R65, S-398).
 
@@ -21,7 +21,4 @@ An opt-in local model, or a feature that sends page content with a key the user 
 
 Reopening any of those never rows means superseding this ADR.
 
-Amended 2026-11-29: ADR 0038 is the first such ADR. Pages are translated by Chromium's on-device
-translator, only when the person clicks Translate, or for a language they chose to Always
-translate, or on a link followed from a page they translated; a link from Google Search that
-carries hrefTranslate translates nothing by itself. No page content leaves the computer.
+Amended 2026-11-29: ADR 0038 is the first such ADR. Chromium's on-device translator translates a page only when the person clicks Translate, for a language they chose to Always translate, or on a link followed from a page they translated; a link from Google Search that carries hrefTranslate translates nothing by itself. No page content leaves the computer.

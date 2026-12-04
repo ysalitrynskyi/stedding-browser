@@ -3,38 +3,36 @@
 Stedding Browser is an open-source, Chromium-based desktop browser: a sidebar of vertical
 tabs, Spaces, pinned tabs and folders, split view, and a command bar. It is for technical
 users who want privacy, control and a productive UI, without betting a daily workflow on a
-company's pivot, acquisition or monetization.
-
-This page says why the project exists, what it values, who it is for and what it will not
-be. It records the name and the brand, and the browsers Stedding is measured against.
+company's pivot, acquisition or monetization. This page records why it exists, what it
+values, who it is for and what it will not be, its name and brand, and the browsers it is
+measured against.
 
 ## Why this exists
 
-Arc showed that a sidebar, workspaces and a command bar are a better way to work than a row
-of horizontal tabs. People who adopted that model rarely wanted to go back. Arc was never
-open source, and when its maker moved on, nobody outside the company could pick it up.
+Arc showed that a sidebar, workspaces and a command bar beat a row of horizontal tabs, and
+people who adopted that model rarely wanted to go back. Arc was never open source, so when its
+maker moved on, nobody outside the company could pick it up.
 
-The open browsers nearby do not fill the same space. Zen is built on Firefox, so it does not
-run Chrome extensions. Nook is built on WebKit, for the Mac, under a copyleft licence. Brave
-is open Chromium with a conventional UI, and it bundles crypto and rewards ("Competitors",
-below). No permissively licensed Chromium browser carries that workflow forward, UI
-included. That is the gap Stedding fills.
+The open browsers nearby do not fill that space: Zen is built on Firefox, so it does not run
+Chrome extensions; Nook is built on WebKit, for the Mac, under a copyleft licence; Brave is
+open Chromium with a conventional UI, bundling crypto and rewards ("Competitors", below).
+No permissively licensed Chromium browser carries that workflow forward, UI included.
+Stedding fills that gap.
 
-The core is BSD-3-Clause. If the maintainers lose interest, pivot or sell, anyone can fork
+The core is BSD-3-Clause: if the maintainers lose interest, pivot or sell, anyone can fork
 the browser and keep going. The licence is the exit Arc never gave anyone.
 
 ## What we are building
 
-A minimal patch series on Chromium stable, the Brave/Helium model, not a hard fork. UI work
-stays as high in the stack as it can, so tracking upstream stays cheap. Full Chrome
+A minimal patch series on Chromium stable (the Brave/Helium model, not a hard fork), with UI
+work as high in the stack as it can go, so tracking upstream stays cheap. Full Chrome
 extension compatibility is a hard requirement.
 
 macOS (Apple silicon), Windows and Linux ship, all three in every release
-([ADR 0039](decisions/0039-linux-ships.md)). Every milestone ends in
-something installable. A feature ships with its shortcuts, settings, edge cases and polish,
-or it does not ship. The product, the engineering and the quality bar are
-[PRODUCT.md](PRODUCT.md), [ARCHITECTURE.md](ARCHITECTURE.md) and
-[ROADMAP.md](ROADMAP.md#the-quality-bar).
+([ADR 0039](decisions/0039-linux-ships.md)). Every milestone ends in something
+installable. A feature ships with its shortcuts, settings, edge cases and polish, or not at
+all. The product, the engineering and the quality bar are [PRODUCT.md](PRODUCT.md),
+[ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md#the-quality-bar).
 
 ## Values
 
@@ -43,12 +41,12 @@ everything meaningful is configurable. Nothing has to ask a server for permissio
 profile, the data and the machine stay the user's.
 
 **Privacy by default.** No telemetry by default, and none in the builds to turn on. Privacy
-protections are product features, held to the same bar as the rest, not checkbox settings
-buried three menus deep. The defaults are in [PRIVACY.md](PRIVACY.md).
+protections are product features held to the same bar as the rest, not checkboxes buried
+three menus deep. The defaults are in [PRIVACY.md](PRIVACY.md).
 
 **Openness.** The browser is developed in public under BSD-3-Clause. A decision that is hard
 to reverse is an ADR in [decisions/](decisions/), written before or with the change. Closed
-or paid add-ons may exist someday. The core — everything needed to build, run and fork the
+or paid add-ons may exist someday; the core — everything needed to build, run and fork the
 browser — stays permissively licensed.
 
 **Craft.** Shipping polished beats shipping first. A feature that is 90% done is 0% done.
@@ -56,34 +54,33 @@ Performance, keyboard support and detail work are part of every feature, not a l
 
 ## Who it is for
 
-Technical users: developers, researchers, power users. People who live in a browser all day,
-keep dozens of tabs across several projects, rely on extensions, and notice when software
-wastes their time. People who read a privacy policy, or would rather use software that makes
-reading one unnecessary. Former Arc users who want that workflow on a foundation nobody can
-take away.
+Technical users — developers, researchers, power users — who live in a browser all day, keep
+dozens of tabs across several projects, rely on extensions, notice when software wastes
+their time, and read a privacy policy or would rather use software that makes reading one
+unnecessary. Former Arc users who want that workflow on a foundation nobody can take away.
 
-It is not, at least at first, aimed at someone who wants a browser that manages itself.
-Stedding is opinionated and rewards investment. The defaults should be good. The payoff is
-in the Spaces, the command bar and the keyboard.
+It is not, at least at first, for someone who wants a browser that manages itself. Stedding
+is opinionated and rewards investment. The defaults should be good; the payoff is in the
+Spaces, the command bar and the keyboard.
 
 ## Non-goals
 
-These are commitments, not omissions. Absence from this list is not a promise. Presence on
+These are commitments, not omissions: absence from this list is not a promise, presence on
 it is.
 
-- **No crypto or web3 features.** No wallet, no tokens, no rewards program, no blockchain
+- **No crypto or web3 features.** No wallet, tokens, rewards program or blockchain
   integration of any kind. Anyone who wants these can install an extension.
-- **No ads or sponsored placements, ever.** No sponsored tiles, no paid default shortcuts,
-  no affiliate-injected results, no "partner" content. The new tab page belongs to the user.
+- **No ads or sponsored placements, ever.** No sponsored tiles, paid default shortcuts,
+  affiliate-injected results or "partner" content. The new tab page belongs to the user.
 - **No AI gimmicks bolted on.** Stedding ships no bundled model: no command-bar chat, no
   agent that holds a Space's cookies ([ADR 0020](decisions/0020-no-bundled-model.md)). Any
   later feature that sends page content or browsing data to a model needs an ADR of its
   own, and is opt-in, clearly labelled and off by default. Dia is for people who want an AI
-  browser. Stedding is not that.
+  browser; Stedding is not that.
 - **No mobile, for now.** Desktop — macOS, Windows, Linux — is the whole scope until 1.0 is
-  shipped and stable. A mobile browser is a different product. Doing it badly would violate
-  the quality bar.
-- **Not a Chrome re-skin.** Stedding is an opinionated workflow browser. The point is the
+  shipped and stable. A mobile browser is a different product, and doing it badly would
+  violate the quality bar.
+- **Not a Chrome re-skin.** Stedding is an opinionated workflow browser; the point is the
   sidebar, Spaces, split view and the command bar. A change that merely recolors Chrome is
   not worth a patch.
 
@@ -101,12 +98,12 @@ its users are not stranded.
 Decided 2026-08-30: the product is **Stedding Browser**, and the canonical domain is
 **stedding.dev** ([ADR 0001](decisions/0001-product-name-stedding.md),
 [ADR 0004](decisions/0004-domain-stedding-dev.md)). How to write the name, and what it
-means, is "Brand and voice", below.
+means: "Brand and voice", below.
 
 ### How it was chosen
 
 Candidates came from invented and real English words, across nautical, avian, wayfinding
-and shelter themes. Each was vetted with live web searches on the same day:
+and shelter themes, each vetted with live web searches on the same day:
 
 | Criterion | What we checked |
 |---|---|
@@ -117,7 +114,7 @@ and shelter themes. Each was vetted with live web searches on the same day:
 | SEO headroom | Realistic odds of ranking first for the exact phrase "{Name} Browser" |
 
 A name failed if it collided with any browser, with software our audience already knows, or
-with a rights-holder likely to contest it. It also had to be usable without implying
+with a rights-holder likely to contest it, or if it could not be used without implying
 affiliation with anyone.
 
 The early working name failed twice over. A well-funded software company sells to the same
@@ -127,9 +124,9 @@ cannot recommend out loud.
 
 **Stedding won.** Its meaning matches the product: a haven, a settled, kept place. The field
 was clean: no products, no live trademarks, and an effectively empty results page for
-"Stedding Browser" on the day of the search. **Vesper** was the runner-up: brandable, and an
-empty exact-phrase page for "Vesper Browser", but with some small bare-name software, so not
-the clean field Stedding offered.
+"Stedding Browser" on the day of the search. **Vesper** was the runner-up: brandable, with
+an empty exact-phrase page for "Vesper Browser", but some small bare-name software, so not
+as clean a field.
 
 | Eliminated | Why |
 |---|---|
@@ -149,10 +146,11 @@ the clean field Stedding offered.
 - **.dev fits the audience**, and the whole zone is HSTS-preloaded, so the site is
   HTTPS-only by construction. DNS is on Cloudflare.
 - **stedding.top was rejected**: the TLD's spam association hurts trust on a download page.
-- **stedding.com, .app and .co** were registered by unrelated parties. People search for the
-  browser by name. Buying one is revisited only if the project grows enough to justify it.
+- **stedding.com, .app and .co** were registered by unrelated parties. People search for
+  the browser by name; buying one is revisited only if the project grows enough to justify
+  it.
 
-The site is a website. Update checks do not go through it
+The site is a website; update checks do not go through it
 ([ADR 0014](decisions/0014-github-releases-as-update-channel.md)).
 
 ## Brand and voice
@@ -162,7 +160,7 @@ three safe.
 
 ### Using the name
 
-**Stedding Browser** on first mention, **Stedding** after that. The app is `Stedding`. The
+**Stedding Browser** on first mention, **Stedding** after that. The app is `Stedding`; the
 macOS bundle id is `dev.stedding.Stedding`
 ([ADR 0009](decisions/0009-macos-bundle-identifier.md)).
 
@@ -180,14 +178,14 @@ Calm, precise, no hype. Write the way a good engineer explains something to a co
 plainly, accurately, without selling.
 
 - **Say what the software does.** Not what it "revolutionizes", "supercharges" or
-  "reimagines". If a sentence would survive on a competitor's site unchanged, it says
-  nothing. Cut it.
+  "reimagines". A sentence that would survive unchanged on a competitor's site says
+  nothing; cut it.
 - **Be concrete.** "No telemetry by default" beats "privacy-first". A number only when it
-  was measured. Otherwise leave it out, or write TBD.
-- **Be quiet.** No exclamation marks in product copy. No emoji in docs or release notes. No
+  was measured; otherwise leave it out, or write TBD.
+- **Be quiet.** No exclamation marks in product copy, no emoji in docs or release notes, no
   countdowns, no "last chance".
-- **Respect the reader.** The audience is technical. Do not pad, do not over-explain, and do
-  not hide a limitation. State a trade-off plainly.
+- **Respect the reader.** The audience is technical. Do not pad, over-explain or hide a
+  limitation. State a trade-off plainly.
 - **Admit what is unfinished.** "Not implemented yet" is a complete sentence.
 
 The same register everywhere: the website, release notes, error messages, settings copy and
@@ -206,7 +204,7 @@ The mark is generated from one geometry file,
 [`branding/`](../branding/README.md): an arch over a hearth. Its colours are slate
 `#2F4858`, cream `#F2E9DE`, amber `#E8B04B` and ink `#1C2B33`.
 
-The browser's light chrome is Tailwind's slate-300 (`#CBD5E1`). The dark chrome is a
+The browser's light chrome is Tailwind's slate-300 (`#CBD5E1`); the dark chrome is a
 blue-to-plum gradient, `#21263A` to `#31243A`. A Space's colour tints the sidebar and
 nothing else. Chromium's own surfaces keep its baseline palette (patch 0105,
 [S-310](history/archive.md)). The mark's amber dot is the one amber left. Neither the mark
@@ -216,17 +214,17 @@ Rules for any new visual work:
 
 - **Mood: quiet and settled.** Calm, grounded, unhurried. Not neon gradients, glassy chrome
   or startup confetti.
-- **Motifs: shelter and ground.** A roof line, an arch, a threshold, a hearth, stone.
-  Abstract geometry from these, not a literal illustration, and nothing from anyone else's
+- **Motifs: shelter and ground.** A roof line, an arch, a threshold, a hearth, stone:
+  abstract geometry from these, not a literal illustration, and nothing from anyone else's
   work.
 - **Both themes.** Light and dark. The chrome is where the brand lives daily.
-- **Typography.** A clear sans-serif for the UI and the docs. Nothing decorative in the
+- **Typography.** A clear sans-serif for the UI and the docs, nothing decorative in the
   product. A display face is for the website only, and its licence must allow open-source
   redistribution.
 - **Iconography.** Simple, geometric, legible at 16 px. The app icon must read at dock size
   beside Chrome, Arc and Firefox.
 
-Test for a visual proposal: does it feel like a place you would go to concentrate? If it
+The test for a visual proposal: does it feel like a place you would go to concentrate? If it
 feels like a place someone is trying to sell you something, it fails.
 
 ### Trademark hygiene
@@ -240,22 +238,22 @@ feels like a place someone is trying to sell you something, it fails.
   engage in good faith.
 - **BSD clause 3 protects the name from forks.** It forbids using the names of the copyright
   holder or contributors to endorse or promote a derived product without written
-  permission. Anyone may fork the code. A fork may not market itself as endorsed by
+  permission. Anyone may fork the code; a fork may not market itself as endorsed by
   Stedding, or pass itself off as Stedding. Written guidance for naming a fork does not
   exist yet.
 - **Registration: TBD.** No trademark registration is recorded in this repository. Whether
-  and where to file is open, and the decision gets an ADR when it is made.
+  and where to file is open; the decision gets an ADR when it is made.
 
 When in doubt: the word, its meaning, our own artwork. Nothing else.
 
 ## Competitors
 
-Where Stedding sits among browsers that matter to technical users who want an Arc-style
-workflow, privacy and control.
+Where Stedding sits among the browsers that matter to technical users who want an
+Arc-style workflow, privacy and control.
 
 Nook and Aura were read on 2026-10-11
 ([ADR 0021](decisions/0021-ideas-from-nook-and-aura.md)). Arc's sunset notice and the four
-browsers named after the summary table were read on 2026-10-22. The other rows were last
+browsers named after the summary table were read on 2026-10-22; the other rows were last
 checked on 2026-08-30. Re-check a rival before quoting it, preferably on the vendor's own
 site.
 
@@ -338,7 +336,7 @@ has no licence.
 | Horse | Chromium | No (Trails) | No | — | Yes (recent) | Active, paid |
 | Nook | WebKit | Yes | Yes | GPL-3.0 | Partial (WebKit's support) | Active (2026-10), macOS on Apple silicon |
 | Aura | WebKit | Yes (iPad first) | Yes | MPL-2.0 | No | Archived (2025) |
-| **Stedding** | Chromium | Yes | Yes | BSD-3-Clause | Yes | Before 1.0 ([releases](https://github.com/ysalitrynskyi/stedding-browser/releases)). macOS (Apple silicon) signed and notarized; Windows x64 unsigned ([S-56](../BACKLOG.md)). Both update themselves. No Linux. |
+| **Stedding** | Chromium | Yes | Yes | BSD-3-Clause | Yes | Before 1.0 ([releases](https://github.com/ysalitrynskyi/stedding-browser/releases)). macOS (Apple silicon) signed and notarized, Windows x64 unsigned ([S-56](../BACKLOG.md)), both updating themselves; Linux x86_64 (`.deb` and `.rpm`), updated by its package system (ADR 0039). |
 
 Also read on 2026-10-22, and not re-checked since: Ora and Refrax (WebKit, Mac, GPL-3.0),
 Crest (WebKit and a second engine, Mac, iPhone and iPad, MPL-2.0), Nez (Chromium, Windows,
@@ -361,7 +359,7 @@ Users can already have:
 - An Arc-style UI, open source, on Gecko (Zen, Floorp): no Chrome extensions.
 - An Arc-style UI, open source, on WebKit (Nook; Aura is archived): partial or no Chrome
   extension support, and no Windows build from Nook.
-- Open-source Chromium with a partial workflow (Helium has vertical tabs and split view, and
+- Open-source Chromium with a partial workflow (Helium has vertical tabs and split view, but
   not Spaces or a command bar; Thorium keeps Chrome's UI), or with a crypto business
   attached (Brave).
 - The workflow on Chromium, closed source (Arc, now being shut down; Vivaldi's UI layer).
@@ -375,23 +373,23 @@ embedded without copyleft. No other project in the table offers all three.
 - **It is before 1.0.** Releases are on
   [GitHub](https://github.com/ysalitrynskyi/stedding-browser/releases), for macOS on Apple
   silicon (no Intel build), Windows x64 and Linux x86_64 (`.deb` and `.rpm`). The Mac image
-  is signed and notarized. The Windows installer is not code-signed, so SmartScreen asks once
-  (S-56). Netflix, Disney+, Prime Video and Spotify's web player do not play: Widevine is
-  not built (S-270).
-- **The fork has to keep up.** Security updates mean rebasing onto Chromium stable, on a
-  treadmill that has broken larger teams. The project started on 2026-08-30. Trusting it
+  is signed and notarized. The Windows installer is not code-signed, so SmartScreen asks
+  once (S-56). Netflix, Disney+, Prime Video and Spotify's web player do not play: Widevine
+  is not built (S-270).
+- **The fork has to keep up.** Security updates mean rebasing onto Chromium stable, a
+  treadmill that has broken larger teams. The project started on 2026-08-30; trusting it
   with daily browsing is still a bet on that work continuing.
 - **No sync service of our own.** Google Sync is not available to a Chromium fork
-  ([PRIVACY.md](PRIVACY.md)). The sidebar can sync through a folder the user picks
-  ([ADR 0029](decisions/0029-sidebar-sync-through-a-folder.md)), for which Stedding makes no
-  network request, or through WebDAV or S3 storage the user sets up
-  ([ADR 0032](decisions/0032-sidebar-sync-through-webdav-or-s3.md)), for which it talks only
-  to the address they typed. Both are off by default. They carry Spaces, pins, pinned
-  folders and essentials, and, each with its own box, Stedding's settings and the list of
-  extensions ([ADR 0037](decisions/0037-settings-and-extensions-in-sync.md)). Open tabs,
-  history and passwords stay on each machine.
+  ([PRIVACY.md](PRIVACY.md)). The sidebar can sync, off by default, through a folder the
+  user picks ([ADR 0029](decisions/0029-sidebar-sync-through-a-folder.md)), with no network
+  request from Stedding, or through WebDAV or S3 storage the user sets up
+  ([ADR 0032](decisions/0032-sidebar-sync-through-webdav-or-s3.md)), with requests only to the
+  address they typed. Either carries Spaces, pins, pinned folders and essentials, and, each
+  with its own box, Stedding's settings and the extension list
+  ([ADR 0037](decisions/0037-settings-and-extensions-in-sync.md)). Open tabs, history and
+  passwords stay on each machine.
 - **One maintainer.** Brave has a company. Zen has a large community. The BSD licence means
-  anyone can pick the work up. A licence is not a maintainer.
+  anyone can pick the work up, but a licence is not a maintainer.
 
 The bet is that the cell above is worth occupying, and that shipping complete milestones
 ([the quality bar](ROADMAP.md#the-quality-bar)) is how the trust is earned.

@@ -11,11 +11,11 @@ Keeping a browser current costs money. The license ([ADR 0002](0002-license-bsd-
 
 Stedding is **open core**.
 
-- The browser — everything needed to build, install, and use the product in [PRODUCT.md](../PRODUCT.md) — stays **BSD-3-Clause**. A feature that is in the core does not move behind a paywall or a closed license.
+- The browser — everything needed to build, install, and use the product in [PRODUCT.md](../PRODUCT.md) — stays **BSD-3-Clause**. A feature in the core never moves behind a paywall or a closed license.
 - A closed or paid feature is allowed only as a separate add-on or service, clearly labeled, and not bundled so that refusing it makes the core worse.
-- If a capability is table stakes for a browser, it belongs in the core.
+- A capability that is table stakes for a browser belongs in the core.
 
-This is the boundary. It is not a product plan.
+This is the boundary, not a product plan.
 
 ## Consequences
 

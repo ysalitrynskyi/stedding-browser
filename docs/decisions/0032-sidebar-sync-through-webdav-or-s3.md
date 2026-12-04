@@ -16,7 +16,7 @@ Options considered:
 
 **Two more places, beside the folder.** A profile can sync through a folder, a WebDAV folder or an S3 bucket. The folder stays as it is and comes first. All three are off by default.
 
-**Nothing ships with the browser.** No provider, preset, address, key or sign-in client. Every value is the user's.
+**Nothing ships with the browser:** no provider, preset, address, key or sign-in client. Every value is the user's.
 
 **One place at a time.** Changing it means **Stop syncing** and a new join; the service refuses a join while sync is on.
 
@@ -36,5 +36,5 @@ Left out: sign-in to Google Drive, Dropbox or OneDrive; sync while no window is 
 
 - Stedding makes network requests for sync when, and only when, the user has set up one of these places. "No network request" stays true of a folder and of sync that is off. `docs/PRIVACY.md`, `docs/PRODUCT.md`, `docs/VISION.md`, `docs/FAQ.md` and `README.md` change with it.
 - A bridge keeps a mirror of the place in the profile, which the service reads as its folder, so the merge, the file code and the ledger do not change and the one-place rule holds by construction.
-- No new dependency: S3's signature uses Chromium's crypto, requests its network stack, and a server's XML its sandboxed data decoder.
+- No new dependency: S3's signature uses Chromium's crypto, requests use its network stack, and a server's XML goes through its sandboxed data decoder.
 - Google Drive has no WebDAV, so the case issue 77 names first stays a folder its own app keeps. Steps for common services belong in `docs/FAQ.md`, not in the browser.

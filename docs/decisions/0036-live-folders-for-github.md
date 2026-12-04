@@ -23,7 +23,7 @@ Why B: it keeps working when GitHub changes its pages, it reaches nothing but `a
 
 ## Consequences
 
-- A live folder is made from the sidebar's menu (New Live Folder › GitHub Pull Requests) or from Settings; it is off until made, and no folder appears by itself.
+- A live folder is made from the sidebar's menu (New Live Folder › GitHub Pull Requests) or from Settings. It is off until made, and no folder appears by itself.
 - It refreshes when made, every 10 minutes while a window of the profile is open, and when a window comes to the front, never more than once a minute. A failed refresh keeps the last list and puts ⚠ after the folder's name, with the reason in its tooltip.
 - Each pull request is a row asleep until chosen. A merged or closed one leaves at the next refresh; one open by hand stays as a normal tab.
 - Deleting the folder turns it off and forgets the token.

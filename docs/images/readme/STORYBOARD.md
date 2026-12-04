@@ -1,8 +1,8 @@
 # The README's animation: storyboard
 
-Since 0.4.0 beta 7 the README's animation is the site's tour cut, `demo.webp` and `demo-dark.webp`, made by `tooling/readme/make-animation.sh`: every shot, the words beside the window, in the reader's light or dark look. `demo.gif` and `demo.mp4` are gone. What follows is the storyboard `record-demo.sh` takes its own animation from.
+Since 0.4.0 beta 7 the README's animation is the site's tour cut, `demo.webp` and `demo-dark.webp`, made by `tooling/readme/make-animation.sh`: every shot, with the words beside the window, in the reader's light or dark look. `demo.gif` and `demo.mp4` are gone. What follows is the storyboard `record-demo.sh` takes its own animation from.
 
-One animated GIF under the README's header, `docs/images/readme/demo.gif`, and `demo.mp4` of the same take. It shows what Stedding is in under 40 seconds, at a pace a person can follow, and loops without a seam. `tooling/readme/record-demo.sh` makes it from the steps in [tooling/readme/steps/](../../../tooling/readme/steps/). How to run it is [tooling/readme/README.md](../../../tooling/readme/README.md).
+That animation is one GIF, `docs/images/readme/demo.gif`, and `demo.mp4` of the same take. It shows what Stedding is in under 40 seconds, at a pace a person can follow, and loops without a seam. `tooling/readme/record-demo.sh` makes it from the steps in [tooling/readme/steps/](../../../tooling/readme/steps/); [tooling/readme/README.md](../../../tooling/readme/README.md) says how to run it.
 
 `timeline.txt` is a take's own length. `media.py` notes when that length is outside 25 to 40 seconds.
 
@@ -11,10 +11,10 @@ One animated GIF under the README's header, `docs/images/readme/demo.gif`, and `
 | | |
 |---|---|
 | Window | 1400 × 880 points, the size `tooling/drive` opens, at the top left of the main display |
-| Colours | Light by default. `--scheme dark` records the other one. Page colours read best against light pages, and a night gradient bands in a 256-colour GIF |
+| Colours | Light by default; `--scheme dark` records the other. Page colours read best against light pages, and a night gradient bands in a 256-colour GIF |
 | Frame | The window, with its own rounded corners, on the brand's slate (#2F4858): a 28 px margin, then 12 px, then the caption lane, at 1400 px wide |
 | Captions | A 64 px lane. The keys are #99F6E4, the words #F1F5F9, one caption per scene, with a short blank between two when the scene is long enough |
-| Pointer | Visible. It glides on one eased `move` (0.3 to 0.6 s in the steps; 0.5 s when a glide gives no time) and does not jump. Clicks draw no ring. `--show-clicks` adds one only for the `screencapture` recorder |
+| Pointer | Visible. It glides on one eased `move` (0.3 to 0.6 s in the steps; 0.5 s when a glide gives no time) and does not jump. Clicks draw no ring; `--show-clicks` adds one, for the `screencapture` recorder only |
 | GIF | 15 fps at 1200 px wide, then 12 fps at 1200, 1120 and 1040 px, until the file is within 8 MB |
 | MP4 | The same composed picture, 1400 px wide, 30 fps, H.264 (CRF 18, faststart) |
 
@@ -27,7 +27,7 @@ The pace the steps are written to:
 
 ## What is in the window
 
-The fixture is built before the recording, and none of that building is recorded. The pages are `common.sh`'s `DEMO_URLS`. `pin_tabs/4/folder_tabs/6` makes the essentials and the folder about a second after the window opens: the first four pages are pinned, and the next two are a folder whose last tab is nested. `steps/setup.steps` does the rest with keys: it files four tabs into the other Spaces, pins Django and PyPI, and names the folders with a double click on each name (folders F4).
+The fixture is built before the recording, and none of that building is recorded. The pages are `common.sh`'s `DEMO_URLS`. `pin_tabs/4/folder_tabs/6` makes the essentials and the folder about a second after the window opens: the first four pages are pinned, and the next two are a folder whose last tab is nested. `steps/setup.steps` does the rest with keys: it files four tabs into the other Spaces, pins Django and PyPI, and names the folders by double-clicking each name (folders F4).
 
 | Space | Colour, icon | Its tabs |
 |---|---|---|
@@ -40,7 +40,7 @@ The first frame and the last are Work on the Swift trending essential, the point
 
 ## Pages
 
-Real sites that stay still, need no sign-in and show no banner, plus a local page of this repository. A page that moves on its own can take the place of the command bar when the captions are synced. A page in a split is half the window wide, so its top edge has to keep its colour at that width too. If a header has changed colour, pick another page whose top edge is one strong colour, put it in `common.sh` and in the steps, and check it in a rehearsal.
+Real sites that stay still, need no sign-in and show no banner, plus a local page of this repository. A page that moves on its own can take the command bar's place when the captions are synced. A page in a split is half the window wide, so its top edge must keep its colour at that width too. If a header has changed colour, pick another page whose top edge is one strong colour, put it in `common.sh` and the steps, and check it in a rehearsal.
 
 | Page | Address | Where it is | Check at rehearsal |
 |---|---|---|---|
@@ -62,25 +62,25 @@ Coordinates are window points in the steps. Read them again from a layout run's 
 | | `setup`, `preroll` | Cut. The fixture is built, quit and reopened. Every page a scene shows is loaded once. Back to Work and the trending essential, the pointer at rest | | |
 | 1 | `hero` | Nothing. The window at rest | Work: essentials, pins, the folder, the tabs. The trending page on its card, the address row in the page's colour | Stedding: an open-source, Arc-style browser built on Chromium |
 | 2 | `colour` | Glide to Django's row, click. Glide to PyPI's row, click. Back to the rest point | The page changes, and the address row with it: green, then blue | The address row takes each page's own colour |
-| 3 | `bar` | ⌘T. Type "open", a beat, "street". ↓. Return | The bar lists the OpenStreetMap tab and its Space. Return slides the sidebar to Personal, its plum tint, the map, and the mark of its own session | **⌘T** Search, open a site, or jump to any tab in any Space |
-| 4 | `spaces` | A beat on Personal. Glide to the third chip, click | Reading slides in, clay, its Apollo 11 page | **⌃1–⌃9** Spaces, each in its own colour, with its own cookies if you like |
-| 5 | `split` | Glide to NASA's row, the one not on screen. Press, drag it level out of the sidebar onto the page's left half, hold, let go. Back to the rest point | Apollo 11 stays on screen through the drag (tabs R61, splits J10). Over the page its left half lights in clay with "Create split view". The drop puts NASA on the left and Apollo 11 on the right. The address row is dark over one and white over the other, with the window's ground over the gap (toolbar T41). The sidebar's row becomes the split's two halves | Drag a tab onto the page for split view, the address row in each page's colour |
+| 3 | `bar` | ⌘T. Type "open", a beat, "street". ↓. Return | The bar lists the OpenStreetMap tab and its Space. Return slides the sidebar to Personal: its plum tint, the map, and the mark of its own session | **⌘T** Search, open a site, or jump to any tab in any Space |
+| 4 | `spaces` | A beat on Personal. Glide to the third chip, click | Reading slides in, clay, on its Apollo 11 page | **⌃1–⌃9** Spaces, each in its own colour, with its own cookies if you like |
+| 5 | `split` | Glide to NASA's row, the one not on screen. Press, drag it level out of the sidebar onto the page's left half, hold, let go. Back to the rest point | Apollo 11 stays on screen through the drag (tabs R61, splits J10). Over the page, its left half lights in clay with "Create split view". The drop puts NASA on the left and Apollo 11 on the right. The address row is dark over one and white over the other, with the window's ground over the gap (toolbar T41). The sidebar's row becomes the split's two halves | Drag a tab onto the page for split view, the address row in each page's colour |
 | 6 | `dark` | ⌥⇧⌘D, two seconds, ⌥⇧⌘D | Both pages of the split go dark at once, the row with them, and come back | **⌥⇧⌘D** Every website dark at once, with no white flash |
 | 7 | `end` | Glide to the first chip, click. Glide to the first essential, click. Glide to the rest point. Hold | Work slides back on the PyPI page scene 2 left there, then the first frame again. The split stays in Reading, out of sight | stedding.dev · free and open source · macOS and Windows |
 
-The split is made in Reading, so the last frame is still the first. A split in Work would change Work's list, and the loop would show it. The dragged row is the one not on screen: a page dropped on itself makes no split (splits J13). Confirm NASA's row from `marks/split.png` before a take. The mark of a Space with its own session is on screen in scenes 3 and 4.
+The split is made in Reading, so the last frame is still the first; a split in Work would change Work's list, and the loop would show it. The dragged row is the one not on screen, because a page dropped on itself makes no split (splits J13). Confirm NASA's row from `marks/split.png` before a take. The mark of a Space with its own session is on screen in scenes 3 and 4.
 
-`rail` and `local` are written and left out of the default take, so the take stays under 40 seconds. `rail` folds the sidebar to icons and opens it again (⌘S). `local` clicks the sample app, whose row already shows its host and port in the other frames. `--scenes` puts either back. `local` belongs right after `colour`.
+`rail` and `local` are written but left out of the default take, so it stays under 40 seconds. `rail` folds the sidebar to icons and opens it again (⌘S). `local` clicks the sample app, whose row already shows its host and port in the other frames. `--scenes` puts either back; `local` belongs right after `colour`.
 
-The recorded scenes switch Spaces with the chips, and the fixture comes back with ⌥⌘←. macOS takes ⌃1–⌃9 once a second desktop exists. The caption still names those keys.
+The recorded scenes switch Spaces with the chips, and the fixture comes back with ⌥⌘←: macOS takes ⌃1–⌃9 once a second desktop exists. The caption still names those keys.
 
 ## Left out of the animation
 
-These are a still, a clip, or a line of the README. Folders and a wandered pin up close are too small at GIF size. The rail, the archive, little windows, apps made from pages, the Arc import, the welcome flow and private windows are the same: each would be a scene of its own past 40 seconds, and a still or a clip already shows it.
+These are a still, a clip, or a line of the README instead. Folders and a wandered pin up close are too small at GIF size. The rail, the archive, little windows, apps made from pages, the Arc import, the welcome flow and private windows would each be a scene of its own past 40 seconds, and a still or a clip already shows them.
 
 ## The clips
 
-Four short clips in the README, under Highlights. Each is one idea, made as one `tooling/drive` run on a fresh copy of the demo fixture (`steps/setup.steps`). A cut preroll loads the pages. The command bar opens and closes once to sync the recording's clock, as the demo's `bar` scene does. The clip runs from a still frame to a hold on the result.
+Four short clips, once in the README under Highlights; the README no longer carries them, and their steps files are not in `steps/`. Each is one idea, made as one `tooling/drive` run on a fresh copy of the demo fixture (`steps/setup.steps`). A cut preroll loads the pages. The command bar opens and closes once to sync the recording's clock, as the demo's `bar` scene does. The clip runs from a still frame to a hold on the result.
 
 The frame is the demo's, 1200 px wide, with no caption lane. The two sidebar clips show the window's top left 760 × 478 points at 1.5 times the size, so the rows can be read.
 
@@ -91,28 +91,28 @@ The frame is the demo's, 1200 px wide, with no caption lane. The two sidebar cli
 | `clip-little-window.gif` | Reading on Apollo 11. `open -a <app> https://docs.djangoproject.com/en/stable/` from outside opens the little window, its row Django's green. A click on Open in Stedding moves it into Reading |
 | `clip-pin-close.gif` | Work. Django's pin has wandered (the slash). ⌘W: the pin sleeps at home, in place, and PyPI shows. A click wakes Django on its home page |
 
-Two things a take needs. The pointer comes to a row over no tab row it would slow on: a glide that eases out over a tab row opens that row's hover card, and the card stays up through a drag that starts next. The little window is a launch without `--window-size` and `--window-position`. `tooling/drive` passes both, and the window sizer gives them to every window, the little one included ([docs/HANDOFF.md](../../HANDOFF.md) trap 26). The session brings the main window back to the fixture's place without them.
+A take needs two things. The pointer must reach a row without easing out over a tab row: a glide that eases out over a tab row opens that row's hover card, and the card stays up through a drag that starts next. And the little window must be a launch without `--window-size` and `--window-position`: `tooling/drive` passes both, and the window sizer gives them to every window, the little one included ([docs/HANDOFF.md](../../HANDOFF.md) trap 26). The session brings the main window back to the fixture's place without them.
 
 ## Real input only where nothing else shows it
 
-Every still is taken with no input (`tooling/readme/capture-stills.sh`, through `tooling/capture-state`). So is everything in the fixture that a seed or a param can make. Motion cannot be seeded: typing in the bar, a Space sliding in, a tab dragged onto the page. Those take one driven run with the real pointer and keys. It starts only after nobody has touched the Mac for a while, and it stops if anyone does.
+Every still is taken with no input (`tooling/readme/capture-stills.sh`, through `tooling/capture-state`), and so is everything in the fixture that a seed or a param can make. Motion cannot be seeded: typing in the bar, a Space sliding in, a tab dragged onto the page. Those take one driven run with the real pointer and keys, which starts only after nobody has touched the Mac for a while and stops if anyone does.
 
-When the Mac cannot be left alone, `record-demo.sh slideshow` makes the GIF and the MP4 from the stills, crossfaded, with the same captions. It has no pointer and no motion. It is the fallback.
+When the Mac cannot be left alone, the fallback is `record-demo.sh slideshow`: the GIF and the MP4 from the stills, crossfaded, with the same captions, and no pointer or motion.
 
 ## Recording and conversion
 
-- **Recorder.** `tooling/record-window` when `swiftc` is available: the browser's window alone, with the pointer (trap 133). `--recorder screencapture` records the window's rectangle of the screen. `--recorder ffmpeg` records the whole display, and convert cuts the window out. `record-demo.sh probe` says which of those two screen recorders produced frames. Both need the terminal's Screen Recording permission.
-- **Clock.** Each scene opens with a capture of the window (`shot`). The files' times are the scene boundaries. The command bar opening in scene 3 is the largest change on screen around its marker, which gives the recorder's delay. The bar opens about 0.15 s after the marker is written. `--offset` overrides the delay. A page that moves on its own under the bar can take that place.
-- **Composition.** The first marker is the window captured by its id, with transparent corners. Its alpha cuts the corners out of every frame. The window goes on the slate ground, the caption lane under it. A window recorded alone carries the system's capture badge where the traffic lights are. Convert paints the lights of an active window over it.
-- **GIF.** Two passes: `palettegen` (256 colours, from every frame), then `paletteuse` with ordered (Bayer) dithering at scale 4, and only the changed rectangle of each frame redrawn. Ordered dithering puts the same pattern on the same pixels in every frame, so flat interface colour does not shimmer. `mpdecimate` drops a frame that repeats the one before, so a held state costs one frame.
+- **Recorder.** `tooling/record-window` when `swiftc` is available: the browser's window alone, with the pointer (trap 133). `--recorder screencapture` records the window's rectangle of the screen; `--recorder ffmpeg` records the whole display, and convert cuts the window out. `record-demo.sh probe` says which of those two produced frames. Both need the terminal's Screen Recording permission.
+- **Clock.** Each scene opens with a capture of the window (`shot`), and the files' times are the scene boundaries. The command bar opening in scene 3 is the largest change on screen around its marker, which gives the recorder's delay; the bar opens about 0.15 s after the marker is written. `--offset` overrides the delay. A page that moves on its own under the bar can take that place.
+- **Composition.** The first marker is the window captured by its id, with transparent corners; its alpha cuts the corners out of every frame. The window goes on the slate ground, the caption lane under it. A window recorded alone carries the system's capture badge where the traffic lights are, and convert paints an active window's lights over it.
+- **GIF.** Two passes: `palettegen` (256 colours, from every frame), then `paletteuse` with ordered (Bayer) dithering at scale 4, redrawing only the changed rectangle of each frame. Ordered dithering puts the same pattern on the same pixels in every frame, so flat interface colour does not shimmer. `mpdecimate` drops a frame that repeats the one before, so a held state costs one frame.
 - **MP4.** From the same composed take: H.264, CRF 18, faststart.
 
 ## Before a take
 
 - The operator's yes for real input, then nobody at the Mac.
-- Their own Stedding quit. The scripts refuse to start beside it. Arc and any clipboard manager quit too: each takes a chord from every app while it runs.
+- Their own Stedding quit; the scripts refuse to start beside it. Arc and any clipboard manager quit too: each takes a chord from every app while it runs.
 - With a screen recorder, Do Not Disturb on, so no notification lands on the rectangle. The window recorder does not take other windows or the desktop.
-- One desktop in Mission Control is the safest. The steps avoid ⌃1–⌃9 anyway.
+- One desktop in Mission Control is safest. The steps avoid ⌃1–⌃9 anyway.
 - The display shows at least 1400 × 880 points under the menu bar.
 
 ## Checks on the result

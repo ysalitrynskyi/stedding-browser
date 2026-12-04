@@ -19,7 +19,7 @@ Sync through a folder is off by default and set per profile.
 
 **What each install keeps,** in the profile, never in the folder: a ledger, a journal of the last 10 applied batches within 30 days, and the last 5 backups, taken before the first join and before a held batch is applied.
 
-**The merge.** A local edit is stamped with the later of now and the highest time seen plus one; the install id breaks a tie. Each field is its own register and the later stamp wins. Each list is one register: the newer list wins, and an item the other side added meanwhile stays beside its neighbour. The result does not depend on the order files are read in. At the first join the folder wins a tie.
+**The merge.** A local edit is stamped with the later of now and the highest time seen plus one; the install id breaks a tie. Each field is its own register, and the later stamp wins. Each list is one register: the newer list wins, and an item the other side added meanwhile stays beside its neighbour. The result does not depend on the order files are read in. At the first join the folder wins a tie.
 
 **Pairing,** only after the user chooses Combine. Spaces pair by trimmed, case-folded name only when each side has exactly one of that name; inside a paired Space, pins, folders and essentials pair only when exactly one candidate matches. The smaller id becomes the shared one, written as an alias. Anything ambiguous stays as two items.
 
@@ -31,7 +31,7 @@ Sync through a folder is off by default and set per profile.
 
 **Files are not trusted.** Peer files are parsed off the UI thread, within the caps. A cycle, a duplicate id or a bad value refuses the file. A newer format is not applied. A copied profile takes a new install id.
 
-**Timing.** A change is written 2 seconds after the last edit, and at quit. Another computer’s change applies about 2 seconds after its file changes (FSEvents on the Mac, ReadDirectoryChangesW on Windows). The folder is also checked when a window becomes active, every 10 seconds while one is in front, and on Sync now. Never in the background.
+**Timing.** A change is written 2 seconds after the last edit, and at quit. Another computer’s change applies about 2 seconds after its file changes (FSEvents on the Mac, ReadDirectoryChangesW on Windows). The folder is also checked when a window becomes active, every 10 seconds while one is in front, and on Sync now; never in the background.
 
 **What never travels:** open tabs below the Clear line, a tab’s current address or title, nesting, splits, collapsed state, the active Space or tab, which window holds what, history, cookies, site data, passwords, payment data, extensions, bookmarks, downloads, routes, settings, permissions, a Space’s partition and the host name. (ADR 0037 later let settings, routes and the extension list travel, each behind a box.) A Blank Window, a private window, Guest, the little window and Peek do not take part.
 

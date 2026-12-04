@@ -1,7 +1,7 @@
 # Three platforms: what builds where, and when
 
 From 2026-12-01 every release is macOS, Windows and Linux (`PLAN.md` decision 33, ADR 0039).
-This is the plan for making all three with few rebuilds and in parallel. The commands are in
+This is the plan for making all three in parallel with few rebuilds. The commands are in
 `docs/HANDOFF.md` ("The Windows build", "The Linux build") and `docs/AGENT-LOOP.md`.
 
 ## The machines
@@ -13,46 +13,46 @@ This is the plan for making all three with few rebuilds and in parallel. The com
 | The Windows PC, WSL2 Ubuntu 24.04 | `linux-release`, the `.deb` and `.rpm` | the Linux suites under Xvfb, which never reach a screen | signs the Linux repositories (ADR 0039 key) |
 | The Windows PC, a Hyper-V VM: Ubuntu 24.04 GNOME | nothing | the real Linux desktop: launch, keys, the window's buttons, Wayland and X11, installing and upgrading the packages | none |
 
-The PC has 32 threads and 64 GB. WSL is given 48 GB and 32 GB of swap; the VM 8 GB to 16 GB.
+The PC has 32 threads and 64 GB. WSL gets 48 GB and 32 GB of swap; the VM 8 GB to 16 GB.
 Windows and Linux builds run at once: `tooling/win/build.ps1` sizes its jobs from free memory
 after asking WSL to give back its page cache, and `tooling/build-chromium` on Linux sizes its
 jobs from the memory WSL has available. Side by side for 21 minutes on 2026-12-01, neither ran
-out of memory; the link steps and an ASan build beside a Linux build were not measured.
+out of memory; the link steps, and an ASan build beside a Linux build, were not measured.
 
 ## One series, four checkouts
 
 `patches/` on `main` is the source. Each checkout (the Mac's, Windows', WSL's) holds it as
 commits on `stedding-work` at the pin. A fix goes into the patch that owns the code
-(`tooling/fold-fix`, `tooling/fold-all`); a change only Linux needs goes into the Linux patch at
-the series' end (0210), as Windows' went into 0039, so no older patch is rewritten for it.
+(`tooling/fold-fix`, `tooling/fold-all`); a change only Linux needs goes into the Linux patch
+at the series' end (0210), as Windows' went into 0039, so no older patch is rewritten for it.
 
 What keeps rebuilds few:
 
-- **Move files, not trees.** Send only the files whose content changed to another checkout
-  (`tooling/pc-round` from the Mac to Windows); a file that is the same keeps its time, and
-  siso rebuilds nothing for it (trap 44). Never `tooling/apply-patches` over a built tree
+- **Move files, not trees.** Send another checkout only the files whose content changed
+  (`tooling/pc-round` from the Mac to Windows); an unchanged file keeps its time, and siso
+  rebuilds nothing for it (trap 44). Never `tooling/apply-patches` over a built tree
   (trap 89).
 - **Fold with plumbing.** `fold-fix` and `fold-all` rewrite commits without checking files
   out, so the tree's times stay.
-- **Widen, don't move.** A Linux fix adds `|| BUILDFLAG(IS_LINUX)` to a guard or adds Linux-only
-  code, so only the touched files recompile on the Mac and Windows. Guard what that code alone
-  uses too, a member or a helper: a private field read only under `IS_LINUX` but declared for
-  every platform failed Windows' and the Mac's `-Werror` builds (`-Wunused-private-field`,
-  2026-12-01). Build Windows' touched files before pushing a Linux patch; a Linux build cannot
-  show it.
-- **Build only what is asked.** `chrome`, `unit_tests` and `stedding_browser_tests`. An
+- **Widen, don't move.** A Linux fix adds `|| BUILDFLAG(IS_LINUX)` to a guard or adds
+  Linux-only code, so only the touched files recompile on the Mac and Windows. Guard what
+  that code alone uses too, a member or a helper: a private field read only under `IS_LINUX`
+  but declared for every platform failed Windows' and the Mac's `-Werror` builds
+  (`-Wunused-private-field`, 2026-12-01). Build Windows' touched files before pushing a Linux
+  patch; a Linux build cannot show it.
+- **Build only what is asked:** `chrome`, `unit_tests` and `stedding_browser_tests`. An
   incremental Linux build of a few files took 30 to 60 seconds on 2026-12-01.
-- **Keep the output directories.** A full Linux build took 2 h 28 min; an incremental one is
-  minutes.
+- **Keep the output directories.** A full Linux build took 2 h 28 min; an incremental one
+  takes minutes.
 
 ## The loop for a change
 
-1. Edit in the checkout that will build first. On the PC that is WSL's: Linux builds there in
+1. Edit in the checkout that builds first. On the PC that is WSL's: Linux builds there in
    place, the bash tooling runs natively, and its file system is fast.
 2. Build `linux-release` and run the feature's tests (`tooling/dev test <feature> --no-build`
    and its browser tests). Under Xvfb they run beside anything else.
-3. Send the changed files to the Windows checkout and build `win-release`; run the same tests
-   there, in the signed-in session.
+3. Send the changed files to the Windows checkout, build `win-release`, and run the same
+   tests there, in the signed-in session.
 4. When the Mac is free, the same on the Mac.
 5. Fold, `tooling/update-patches`, `tooling/check-repo`, commit, push (`docs/AGENT-LOOP.md`).
 
@@ -70,11 +70,12 @@ The three builds run at once: the Mac's on the Mac, Windows' and Linux's on the 
 ## Publishing
 
 `tooling/publish-release` publishes the release; whichever platform is first creates it and
-the others add their files. The Mac adds the DMG; Windows the installer; Linux, from the Mac
-(`tooling/linux/publish.sh`, with WSL's `dist/linux` copied over), the `.deb`, the `.rpm`, the
-tarball and the AppImage (with its `.zsync`) with their checksums, after `tooling/linux/repo.sh` signed them in WSL. Then the feeds: the Mac's appcast, Windows' appcast,
-and for Linux the `linux-apt` release's assets and `updates/rpm` on `main`. `docs/HANDOFF.md`
-("After a release") lists every place a release must reach.
+the others add their files. The Mac adds the DMG and Windows the installer. Linux, from the
+Mac (`tooling/linux/publish.sh`, with WSL's `dist/linux` copied over), adds the `.deb`, the
+`.rpm`, the tarball and the AppImage (with its `.zsync`), with their checksums, after
+`tooling/linux/repo.sh` signed them in WSL. Then the feeds: the Mac's appcast, Windows'
+appcast, and for Linux the `linux-apt` release's assets and `updates/rpm` on `main`.
+`docs/HANDOFF.md` ("After a release") lists every place a release must reach.
 
 ## Development, by kind of work
 

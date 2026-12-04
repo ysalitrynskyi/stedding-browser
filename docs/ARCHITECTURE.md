@@ -1,23 +1,22 @@
 # Architecture
 
 Engineering strategy for Stedding Browser. What the product does is
-[PRODUCT.md](PRODUCT.md). Privacy defaults are [PRIVACY.md](PRIVACY.md). Milestones
-and the quality bar are [ROADMAP.md](ROADMAP.md). Anything hard to reverse is an ADR
-in [decisions/](decisions/).
+[PRODUCT.md](PRODUCT.md); privacy defaults are [PRIVACY.md](PRIVACY.md); milestones and
+the quality bar are [ROADMAP.md](ROADMAP.md). Anything hard to reverse is an ADR in
+[decisions/](decisions/).
 
 ## Fork strategy: minimal patch series on Chromium stable
 
-Stedding tracks Chromium's stable channel and carries an ordered, documented
-patch series on a pinned version: the Brave/Helium model
-([ADR 0003](decisions/0003-chromium-minimal-patch-fork.md)). A new stable
-should be a boring rebase. The pin moves, the series applies, and the build
-machines build.
+Stedding tracks Chromium's stable channel and carries an ordered, documented patch series
+on a pinned version: the Brave/Helium model
+([ADR 0003](decisions/0003-chromium-minimal-patch-fork.md)). A new stable should be a
+boring rebase: the pin moves, the series applies, and the build machines build.
 
 The pin lives only in [`tooling/chromium-version`](../tooling/chromium-version)
-([ADR 0007](decisions/0007-chromium-version-pin.md)). `tooling/dev status`
-prints it with the patch count. The pin on `main` can differ from the Chromium
-of the latest release (`gh release list`, and each release's notes). The product
-version a build stamps is the `VERSION` file in this repository.
+([ADR 0007](decisions/0007-chromium-version-pin.md)); `tooling/dev status` prints it with
+the patch count. The pin on `main` can differ from the Chromium of the latest release
+(`gh release list`, and each release's notes). The product version a build stamps is the
+`VERSION` file in this repository.
 
 ### Repository layout
 
@@ -29,89 +28,82 @@ branding/    Icons, names, strings and installer assets that replace Chromium's
 updates/     The update feeds the installed browsers read
 ```
 
-The Chromium tree is never committed here. `tooling/apply-patches` puts the
-series on the checkout. `tooling/apply-branding` copies `branding/` over it
-before `gn gen`. The working branch in the checkout is `stedding-work`
+The Chromium tree is never committed here. `tooling/apply-patches` puts the series on the
+checkout, and `tooling/apply-branding` copies `branding/` over it before `gn gen`. The
+working branch in the checkout is `stedding-work`
 ([patches/README.md](../patches/README.md)).
 
 ### Patch discipline
 
-- **One logical change per patch.** A round of feedback that touches many
-  features at once is one patch when folding each part back would conflict with
-  later patches. [patches/README.md](../patches/README.md) says so; the patch's
-  message says what it covers.
-- **Every patch carries a header.** `Subject:`, `Why:` and `Removable when:` are
-  required. `tooling/update-patches` will not export without the last two, and
-  `tooling/check-repo patches` checks the same. The diffstat under the message is
-  the list of files; it is not copied into the header, where it would drift.
-- **The scripts apply and export the series.** `tooling/apply-patches` applies it
-  onto a clean checkout at the pin, and refuses a branch that holds commits the
-  series does not account for. `tooling/update-patches` regenerates it from the
-  working branch. Applying a patch by hand is a bug in the tooling.
-- **Numbered from 0001, with no gaps.** Renumbering is allowed. Silent reordering
-  is not. The series must apply from 0001 upward on the pin.
+- **One logical change per patch.** A round of feedback that touches many features at once
+  is one patch when folding each part back would conflict with later patches.
+  [patches/README.md](../patches/README.md) says so; the patch's message says what it
+  covers.
+- **Every patch carries a header.** `Subject:`, `Why:` and `Removable when:` are required.
+  `tooling/update-patches` will not export without the last two, and `tooling/check-repo
+  patches` checks the same. The diffstat under the message is the list of files; it is not
+  copied into the header, where it would drift.
+- **The scripts apply and export the series.** `tooling/apply-patches` applies it onto a
+  clean checkout at the pin, and refuses a branch holding commits the series does not
+  account for. `tooling/update-patches` regenerates it from the working branch. Applying a
+  patch by hand is a bug in the tooling.
+- **Numbered from 0001, with no gaps.** Renumbering is allowed; silent reordering is not.
+  The series must apply from 0001 upward on the pin.
 
 ### Where patches are allowed to live
 
 Preferred layers, in order:
 
-1. **New files.** New code goes in new files wherever it can. New files do not
-   conflict on rebase.
-2. **`chrome/browser/ui` and top chrome** (Views, the browser frame, the tab
-   strip). The sidebar, split view and command bar live here.
+1. **New files.** New code goes in new files wherever it can; they do not conflict on
+   rebase.
+2. **`chrome/browser/ui` and top chrome** (Views, the browser frame, the tab strip). The
+   sidebar, split view and command bar live here.
 3. **WebUI** for settings and other internal pages.
-4. **Feature flags and gn args,** ahead of a patch to the code behind a switch
-   that already exists.
-5. **`chrome/browser` service wiring,** for disabling or rerouting a Google
-   service.
+4. **Feature flags and gn args,** ahead of a patch to the code behind an existing switch.
+5. **`chrome/browser` service wiring,** for disabling or rerouting a Google service.
 
-Avoid `content/`, `third_party/blink/`, `net/`, `v8/`, and the rest of the
-engine. Those trees are security-critical and they churn. A feature that seems
-to need a patch there is redesigned first. One that truly needs it is an ADR.
+Avoid `content/`, `third_party/blink/`, `net/`, `v8/`, and the rest of the engine: those
+trees are security-critical and they churn. A feature that seems to need a patch there is
+redesigned first; one that truly needs it is an ADR.
 
 The series does touch the engine in these places:
 
 - **The network stack** (`net/`, `services/`), recorded in
-  [ADR 0027](decisions/0027-changes-to-the-network-stack.md) with the rule for
-  the next change: a fault a user can see, or a promise in
-  [PRIVACY.md](PRIVACY.md), with a test that fails without it and a line in that
-  ADR.
-  1. **Patch 0073, S-72.** On Windows, `chrome/VERSION` carries Stedding's
-     product version so two releases on one Chromium pin install in order.
-     `version_info::GetChromiumVersionNumber()` still returns Chromium's version,
-     and that is what the user agent, client hints, Google's services and the
-     root store's version rules see. On the Mac the two versions are the same.
-  2. **Patch 0074, S-236, S-237.** Features Chrome has launched for every Stable
-     user by field trial, Google's static key pins, and Certificate
-     Transparency. The certificate audit reports Chrome sends stay off in code.
-     Stedding receives no trials, so `tooling/field-trials` compares Chrome
-     Stable's seed with the pin's defaults at every pin move (S-240).
+  [ADR 0027](decisions/0027-changes-to-the-network-stack.md) with the rule for the next
+  change: a fault a user can see, or a promise in [PRIVACY.md](PRIVACY.md), with a test
+  that fails without it and a line in that ADR.
+  1. **Patch 0073, S-72.** On Windows, `chrome/VERSION` carries Stedding's product version
+     so two releases on one Chromium pin install in order.
+     `version_info::GetChromiumVersionNumber()` still returns Chromium's version, and that
+     is what the user agent, client hints, Google's services and the root store's version
+     rules see. On the Mac the two versions are the same.
+  2. **Patch 0074, S-236, S-237.** Features Chrome has launched for every Stable user by
+     field trial, Google's static key pins, and Certificate Transparency. The certificate
+     audit reports Chrome sends stay off in code. Stedding receives no trials, so
+     `tooling/field-trials` compares Chrome Stable's seed with the pin's defaults at every
+     pin move (S-240).
   3. **Patches 0077 and 0148, S-251.** The certificate verifier
-     (`services/cert_verifier/`) no longer tells the network context of a setup
-     change that changes nothing it answers. Such changes arrive in the first
-     second of a launch, and they were dropping the connections opened ahead for
-     tabs given on the command line.
-- **`content/`.** Patch 0058 (import I26) sends a negative document sequence
-  number to the renderer as 0, so a tab the Arc import created unloaded does not
-  come back from a restart as a crashed page. Patch 0067 keeps `sessionStorage`
-  and notifications for a Space with its own cookies in that Space's partition
-  (sessions S28, S30).
-- **Blink.** Patch 0089 (clean-links Cl12) adds
-  `URLLoaderThrottle::WillRestartWithURLReset`, so a throttle that rewrote the
-  URL in `WillStartRequest` keeps that URL when the loader restarts.
+     (`services/cert_verifier/`) no longer tells the network context of a setup change
+     that changes nothing it answers. Such changes arrive in the first second of a launch,
+     and were dropping the connections opened ahead for tabs given on the command line.
+- **`content/`.** Patch 0058 (import I26) sends a negative document sequence number to the
+  renderer as 0, so a tab the Arc import created unloaded does not come back from a restart
+  as a crashed page. Patch 0067 keeps `sessionStorage` and notifications for a Space with
+  its own cookies in that Space's partition (sessions S28, S30).
+- **Blink.** Patch 0089 (clean-links Cl12) adds `URLLoaderThrottle::WillRestartWithURLReset`,
+  so a throttle that rewrote the URL in `WillStartRequest` keeps that URL when the loader
+  restarts.
 
 No patch in the series touches `v8/`.
 
 ## Build system
 
-Chromium builds with `depot_tools` (`gclient`, `gn`, `autoninja`, and a pinned
-Python). Google's remote execution is not available: every file in
-`tooling/args/` sets `use_remoteexec = false`, and every build is local.
-`autoninja` selects Chromium's build executor, siso at this pin, on both
-platforms ([HANDOFF.md](HANDOFF.md) traps 1 and 54).
+Chromium builds with `depot_tools` (`gclient`, `gn`, `autoninja`, and a pinned Python).
+Google's remote execution is not available: every file in `tooling/args/` sets
+`use_remoteexec = false`, and every build is local. `autoninja` selects Chromium's build
+executor, siso at this pin, on both platforms ([HANDOFF.md](HANDOFF.md) traps 1 and 54).
 
-Scripts in `tooling/` are the procedure. A second list of hand-run commands
-would go stale.
+Scripts in `tooling/` are the procedure. A second list of hand-run commands would go stale.
 
 ### Layout
 
@@ -125,68 +117,64 @@ The Chromium tree lives outside this repository.
 | Chromium source | `~/chromium/src` | `$CHROMIUM_SRC` |
 | depot_tools git cache | `~/chromium-git-cache` | `$GIT_CACHE_PATH` |
 
-Those defaults are what `tooling/lib.sh` uses. Set `CHROMIUM_ROOT` once, on the
-first sync, and `tooling/sync-chromium` records it in `.stedding-local`, which
-later commands read. That file is local state and is never committed.
+Those defaults are what `tooling/lib.sh` uses. Set `CHROMIUM_ROOT` once, on the first sync,
+and `tooling/sync-chromium` records it in `.stedding-local`, which later commands read. That
+file is local state and is never committed.
 
-On Windows the PowerShell build has no default path.
-`STEDDING_CHROMIUM_SRC` is the checkout's `src`, `STEDDING_DEPOT_TOOLS` names
-depot_tools if it is not on `PATH`, and `STEDDING_VPYTHON_ROOT` a short
-directory for vpython ([HANDOFF.md](HANDOFF.md#the-windows-build), trap 34).
-The bash scripts take `CHROMIUM_ROOT` as a POSIX path (`/c/...`). There is no
-git cache: `tooling/sync-chromium` unsets `GIT_CACHE_PATH`, fetches one commit
-of the pinned tag, and syncs dependencies with `--no-history`.
+On Windows the PowerShell build has no default path. `STEDDING_CHROMIUM_SRC` is the
+checkout's `src`, `STEDDING_DEPOT_TOOLS` names depot_tools if it is not on `PATH`, and
+`STEDDING_VPYTHON_ROOT` a short directory for vpython
+([HANDOFF.md](HANDOFF.md#the-windows-build), trap 34). The bash scripts take
+`CHROMIUM_ROOT` as a POSIX path (`/c/...`). There is no git cache: `tooling/sync-chromium`
+unsets `GIT_CACHE_PATH`, fetches one commit of the pinned tag, and syncs dependencies with
+`--no-history`.
 
 ### The pinned version
 
-`tooling/chromium-version` is the only pin, and every script reads it.
-`tooling/check-repo version` fails if a non-documentation file hard-codes a
-Chromium version. Policy for moving the pin is ADR 0007, and "Upstream
-tracking" below.
+`tooling/chromium-version` is the only pin, and every script reads it. `tooling/check-repo
+version` fails if a non-documentation file hard-codes a Chromium version. Moving the pin:
+ADR 0007, and "Upstream tracking" below.
 
 ### Prerequisites (macOS arm64)
 
-`tooling/bootstrap-depot-tools` checks the host, then clones or updates
-depot_tools from upstream `main`. That revision is observed, not pinned.
+`tooling/bootstrap-depot-tools` checks the host, then clones or updates depot_tools from
+upstream `main`. That revision is observed, not pinned.
 
-- **Full Xcode**, not only the Command Line Tools. `xcode-select -p` must be a
-  path inside an Xcode bundle, with the licence accepted:
+- **Full Xcode**, not only the Command Line Tools. `xcode-select -p` must be a path inside
+  an Xcode bundle, with the licence accepted:
 
   ```bash
   sudo xcodebuild -license accept
   sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
   ```
 
-- **Python 3 and git** on `PATH` for the bootstrap. The build itself uses the
-  copies depot_tools brings.
-- **RAM.** 16 GB is the practical floor. Nothing checks it. With less, cap
-  parallelism (`autoninja -j4`) rather than swapping through the build.
-- **No `node_modules` above the checkout.** Chromium's TypeScript build walks
-  parent directories the way node does, so a `node_modules` in a parent
-  contributes its `@types`. `tooling/lib.sh` fails the preflight when it finds
-  one.
+- **Python 3 and git** on `PATH` for the bootstrap. The build itself uses the copies
+  depot_tools brings.
+- **RAM.** 16 GB is the practical floor; nothing checks it. With less, cap parallelism
+  (`autoninja -j4`) rather than swap through the build.
+- **No `node_modules` above the checkout.** `tooling/lib.sh` fails the preflight when it
+  finds one ("Known failure modes").
 
 ### Disk
 
-`tooling/sync-chromium` refuses to start below 150 GB free on the volume that
-holds `$CHROMIUM_ROOT`. `STEDDING_SYNC_MIN_FREE_GB` can lower that, never under
-100. The working set the floor rests on was measured at `153.0.8010.12`: 65 GB
-for the checkout, 9.3 GB for a release build, and about 10 GB for `unit_tests`,
-about 85 GB together. It has not been re-measured since.
+`tooling/sync-chromium` refuses to start below 150 GB free on the volume that holds
+`$CHROMIUM_ROOT`. `STEDDING_SYNC_MIN_FREE_GB` can lower that, never under 100. The working
+set the floor rests on was measured at `153.0.8010.12` and not since: 65 GB for the
+checkout, 9.3 GB for a release build, and about 10 GB for `unit_tests`, about 85 GB
+together.
 
-A point release on the milestone the checkout already holds is
-`tooling/sync-chromium --point-release`, which `tooling/update-pin --apply`
-passes for a same-milestone bump. Its floor is 25 GB
-(`STEDDING_SYNC_POINT_RELEASE_MIN_FREE_GB`, never under 20; trap 45). A missing
-checkout, or one on another milestone, is a full sync and keeps the 150 GB
-floor (trap 44).
+A point release on the milestone the checkout already holds is `tooling/sync-chromium
+--point-release`, which `tooling/update-pin --apply` passes for a same-milestone bump. Its
+floor is 25 GB (`STEDDING_SYNC_POINT_RELEASE_MIN_FREE_GB`, never under 20; trap 45). A
+missing checkout, or one on another milestone, is a full sync and keeps the 150 GB floor
+(trap 44).
 
-`tooling/build-chromium` wants 60 GB free before it starts.
-`STEDDING_MIN_FREE_GB` lowers that, never under 20.
+`tooling/build-chromium` wants 60 GB free before it starts. `STEDDING_MIN_FREE_GB` lowers
+that, never under 20.
 
-On Windows the same 150 GB sync floor applies, for a shallow tree of about
-26 GB of source. What a milestone move costs that checkout, and what a full
-build costs in memory, is in [HANDOFF.md](HANDOFF.md) (traps 53 and 54).
+On Windows the same 150 GB sync floor applies, for a shallow tree of about 26 GB of source.
+What a milestone move costs that checkout, and what a full build costs in memory, is in
+[HANDOFF.md](HANDOFF.md) (traps 53 and 54).
 
 | Check | Where |
 |---|---|
@@ -220,40 +208,39 @@ tooling/verify-build --app ~/chromium/src/out/release/Stedding.app
 open ~/chromium/src/out/release/Stedding.app
 ```
 
-`tooling/build-chromium` copies `tooling/args/<config>.gn` into the output
-directory as `args.gn`. It builds a tree that is vanilla at the pin, or a
-descendant of the pin. A stray branch, a different pin, or upstream commits
-mixed in are refused.
+`tooling/build-chromium` copies `tooling/args/<config>.gn` into the output directory as
+`args.gn`. It builds a tree that is vanilla at the pin, or a descendant of it, and refuses a
+stray branch, a different pin, or upstream commits mixed in.
 
 On Windows the same series builds with Visual Studio's toolchain
-(`DEPOT_TOOLS_WIN_TOOLCHAIN=0`) and the Windows SDK, through
-`tooling\win\build.ps1` (one chunk) or `tooling\win\build-until-done.ps1` (the
-whole build). The steps are in [HANDOFF.md](HANDOFF.md#the-windows-build).
+(`DEPOT_TOOLS_WIN_TOOLCHAIN=0`) and the Windows SDK, through `tooling\win\build.ps1` (one
+chunk) or `tooling\win\build-until-done.ps1` (the whole build). The steps are in
+[HANDOFF.md](HANDOFF.md#the-windows-build).
 
-The Linux build (ADR 0039) is made in WSL2 on the Windows PC with the same bash
-tooling as the Mac's, ending in `tooling/build-chromium linux-release` and
-`tooling/linux/package.sh`. Its checkout is shallow, as Windows' is. The steps
-are in [HANDOFF.md](HANDOFF.md#the-linux-build); which machine builds what is
+The Linux build (ADR 0039) is made in WSL2 on the Windows PC with the Mac's bash tooling,
+ending in `tooling/build-chromium linux-release` and `tooling/linux/package.sh`. Its
+checkout is shallow, as Windows' is. The steps are in
+[HANDOFF.md](HANDOFF.md#the-linux-build); which machine builds what is
 [PLATFORMS.md](PLATFORMS.md).
 
 ### Why the Mac sync goes through the git cache
 
-On the Mac, `tooling/sync-chromium` does not clone `chromium/src` from the
-server. It fills depot_tools' git cache and clones from that. A direct clone
-stalls in the server-side ref advertisement, because the repository carries on
-the order of a hundred thousand tags. The cache bootstraps from a bundle on
-Google Storage over HTTP, and `gclient` uses the same cache for dependencies. It
-survives a pin move, so the next fetch is not a full download.
+On the Mac, `tooling/sync-chromium` does not clone `chromium/src` from the server. It fills
+depot_tools' git cache and clones from that: a direct clone stalls in the server-side ref
+advertisement ("Known failure modes"), because the repository carries on the order of a
+hundred thousand tags. The cache bootstraps from a bundle on Google Storage over HTTP, and
+`gclient` uses it for dependencies too. It survives a pin move, so the next fetch is not a
+full download.
 
-The sync fetches the one tag it builds (`--no-fetch-tags --ref refs/tags/<pin>`).
-`tooling/sync-chromium --all-tags` fetches every tag. On Windows `--all-tags`
-is refused, because that checkout has no cache.
+The sync fetches the one tag it builds (`--no-fetch-tags --ref refs/tags/<pin>`);
+`tooling/sync-chromium --all-tags` fetches every tag. On Windows `--all-tags` is refused,
+because that checkout has no cache.
 
 ### Build configurations
 
-Every file in `tooling/args/` sets `disable_fieldtrial_testing_config`, so
-Chromium's field-trial testing config is not applied (privacy Q10). The full
-args, and the reason for each, are in those files.
+Every file in `tooling/args/` sets `disable_fieldtrial_testing_config`, so Chromium's
+field-trial testing config is not applied (privacy Q10). The full args, with the reason for
+each, are in those files.
 
 | Config | Purpose | Notes |
 |---|---|---|
@@ -268,119 +255,112 @@ args, and the reason for each, are in those files.
 | `win-debug` | A Windows debug build | A component build, for debugging. Test targets only. The largest output this project asks a disk for. |
 | `linux-release` | The Linux build and its packages, in WSL2 on the PC | The Mac's `release` on Linux x64: non-component, no symbols, no PGO. The `.deb` and `.rpm` are made from it ([ADR 0039](decisions/0039-linux-ships.md)). |
 
-`win-asan`, `win-checks`, `mac-checks` and `win-debug` are throwaway: build the
-test targets, run them, and delete the output directory.
+`win-asan`, `win-checks`, `mac-checks` and `win-debug` are throwaway: build the test
+targets, run them, and delete the output directory.
 
-In every configuration without DCHECKs, including `release` and `win-release`,
-a soft check (`CHECK(..., base::NotFatalUntil::M<n>)`, `DUMP_WILL_BE_CHECK`,
-`DUMP_WILL_BE_NOTREACHED`) logs and writes a dump without crashing, as in an
-official build. The checks configurations still stop on one. A soft check whose
-milestone has passed is fatal everywhere, as upstream (patch 0069,
-[ADR 0024](decisions/0024-soft-checks-report-in-releases.md)).
+In every configuration without DCHECKs, including `release` and `win-release`, a soft check
+(`CHECK(..., base::NotFatalUntil::M<n>)`, `DUMP_WILL_BE_CHECK`, `DUMP_WILL_BE_NOTREACHED`)
+logs and writes a dump without crashing, as in an official build. The checks configurations
+still stop on one. A soft check whose milestone has passed is fatal everywhere, as upstream
+(patch 0069, [ADR 0024](decisions/0024-soft-checks-report-in-releases.md)).
 
 ### Codecs
 
 Every file in `tooling/args/` sets `proprietary_codecs = true` and
-`ffmpeg_branding = "Chrome"`
-([ADR 0008](decisions/0008-proprietary-codecs.md)). Upstream's default,
-`ffmpeg_branding = "Chromium"`, plays VP8, VP9, AV1 and Opus, and not H.264 or
-AAC. `tooling/verify-build` requires an H.264 and AAC frame.
+`ffmpeg_branding = "Chrome"` ([ADR 0008](decisions/0008-proprietary-codecs.md)).
+Upstream's default, `ffmpeg_branding = "Chromium"`, plays VP8, VP9, AV1 and Opus, but not
+H.264 or AAC. `tooling/verify-build` requires an H.264 and AAC frame.
 
-Distributing binaries that decode H.264 and AAC carries patent obligations,
-administered by Via LA. Terms and cost are TBD. ADR 0008 says they are recorded
-before 1.0 ([ROADMAP.md](ROADMAP.md#release-checklist)).
+Distributing binaries that decode H.264 and AAC carries patent obligations, administered by
+Via LA. Terms and cost are TBD. ADR 0008 says they are recorded before 1.0
+([ROADMAP.md](ROADMAP.md#release-checklist)).
 
 ## Known failure modes
 
-These are the failures the scripts still guard, or that a build will hit again.
-The longer record is [HANDOFF.md](HANDOFF.md).
+These are the failures the scripts still guard, or that a build will hit again. The longer record is
+[HANDOFF.md](HANDOFF.md).
 
-- **A `node_modules` above the checkout breaks the TypeScript build.** The
-  error names leaked packages (`undici-types`, `@types/node`) and not the
-  parent directory. `tooling/lib.sh` checks every ancestor and stops with the
-  remedy.
+- **A `node_modules` above the checkout breaks the TypeScript build.** Chromium's
+  TypeScript build walks parent directories the way node does, so a parent's
+  `node_modules` contributes its `@types`. The error names the leaked packages
+  (`undici-types`, `@types/node`), not the parent directory. `tooling/lib.sh` checks every
+  ancestor and stops with the remedy.
 
-- **A direct `git clone` of `chromium/src` stalls.** The connection comes up,
-  a few megabytes arrive, and the ref advertisement then sits there. Plain,
-  shallow and partial clones do this. The Mac sync uses the git cache, above.
+- **A direct `git clone` of `chromium/src` stalls.** The connection comes up, a few
+  megabytes arrive, and then the ref advertisement sits there. Plain, shallow and partial
+  clones all do this. The Mac sync uses the git cache, above.
 
-- **The first `gclient` run is quiet for minutes.** It is fetching `cipd` and
-  `vpython` before any Chromium code. It does finish.
+- **The first `gclient` run is quiet for minutes.** It is fetching `cipd` and `vpython`
+  before any Chromium code. It does finish.
 
-- **Moving a checkout breaks it quietly.** gclient records the git cache as an
-  absolute path in each dependency's `.git/objects/info/alternates` and
-  `.git/config`. After a move, git reports `unable to normalize alternate
-  object path` while the working trees still hold files, so version stamping
-  can go wrong without the build stopping. `tooling/repair-checkout` rewrites
-  the paths. `--check` reports and does not write.
+- **Moving a checkout breaks it quietly.** gclient records the git cache as an absolute
+  path in each dependency's `.git/objects/info/alternates` and `.git/config`. After a move,
+  git reports `unable to normalize alternate object path` while the working trees still
+  hold files, so version stamping can go wrong without the build stopping.
+  `tooling/repair-checkout` rewrites the paths; `--check` reports without writing.
 
 - **`mapfile: command not found`.** macOS ships bash 3.2, and `#!/usr/bin/env bash`
   resolves to it. `tooling/check-repo shell` rejects bash-4-only constructs.
 
-- **`gn gen` of an official build fails for a missing PGO profile.** `gclient
-  runhooks` downloads the profiles only if `.gclient` asks for
-  `checkout_pgo_profiles`. `tooling/sync-chromium` sets that for a new Mac
-  checkout and repairs an existing one. Windows checkouts do not request the
-  profiles: the Windows configurations are not official builds.
+- **`gn gen` of an official build fails for a missing PGO profile.** `gclient runhooks`
+  downloads the profiles only if `.gclient` asks for `checkout_pgo_profiles`.
+  `tooling/sync-chromium` sets that for a new Mac checkout and repairs an existing one.
+  Windows checkouts do not request the profiles: the Windows configurations are not
+  official builds.
 
-- **Editing a long-running script corrupts the running shell.** bash reads a
-  script by byte offset. `build-chromium` and `sync-chromium` wrap the body in
-  `main()` and call it on the last line, so the file is parsed before it runs.
-  A script that runs for hours should do the same.
+- **Editing a long-running script corrupts the running shell.** bash reads a script by byte
+  offset. `build-chromium` and `sync-chromium` wrap the body in `main()` and call it on the
+  last line, so the file is parsed before it runs. A script that runs for hours should do
+  the same.
 
-- **An unsigned Mac build can hang on its first Keychain access.** Cookie
-  encryption goes through OSCrypt. A new unsigned binary is a stranger to the
-  Keychain, macOS raises a prompt, and a headless run waits with no crash and
-  no pages loading. `--use-mock-keychain` is the flag for an unattended test. It
-  is not a setting for a build a person uses: cookies are then not encrypted at
-  rest. Released Mac builds are signed, which removes the prompt for them.
+- **An unsigned Mac build can hang on its first Keychain access.** Cookie encryption goes
+  through OSCrypt. A new unsigned binary is a stranger to the Keychain, macOS raises a
+  prompt, and a headless run waits with no crash and no pages loading.
+  `--use-mock-keychain` is the flag for an unattended test, not a setting for a build a
+  person uses: cookies are then not encrypted at rest. Released Mac builds are signed,
+  which removes the prompt for them.
 
-- **`gn` says a build argument "has no effect".** Upstream removed the
-  argument. Delete it. A gn arg that does nothing is not configuration.
+- **`gn` says a build argument "has no effect".** Upstream removed the argument. Delete it:
+  a gn arg that does nothing is not configuration.
 
 ## De-Googling stance
 
-The policy, and every request the browser makes, is [PRIVACY.md](PRIVACY.md).
-This section is the mechanics. Ungoogled-Chromium removes more and accepts the
-breakage. Stedding's bar is a polished browser whose network behaviour is the
-list in PRIVACY.md.
+The policy, and every request the browser makes, is [PRIVACY.md](PRIVACY.md); this section
+is the mechanics. Ungoogled-Chromium removes more and accepts the breakage. Stedding's bar
+is a polished browser whose network behaviour is the list in PRIVACY.md.
 
-- **Google API keys are not shipped.** Google account sign-in and Chrome Sync
-  are absent. Sidebar sync is Stedding's own, through a folder or storage the
-  user picks (patch 0101, [ADR 0029](decisions/0029-sidebar-sync-through-a-folder.md)).
-- **Telemetry, crash reports to Google, field trials (Finch), RLZ and promo
-  pings are off,** by the unbranded build, the build flags and Stedding's
-  defaults. A crash dump stays on the machine.
-- **Certificate Transparency and Google's static key pins are on,** as in
-  Google Chrome, and features Chrome launches by field trial have their code
-  defaults turned on where the launch needs no Google service (patch 0074; the
-  network stack, above).
-- **Safe Browsing does not update in these builds.** The lists need a Google API
-  key, so the update is refused and the lists stay empty
-  ([docs/history/plan-2026-09-26.md](history/plan-2026-09-26.md) WEB-5). Local
-  warnings for dangerous file types remain. The intent, once a working list
-  source exists, is hash-prefix Safe Browsing on by default (`BACKLOG.md` S-75).
-- **The component updater stays.** Every component Stedding registers still
-  comes from Google. Which ones to mirror, proxy or remove is `BACKLOG.md`
-  S-241, before 1.0.
-- **Widevine is not built.** No file in `tooling/args/` sets `enable_widevine`.
-  Nothing protected by Widevine plays, including Netflix, Disney+, Prime Video
-  and Spotify's web player (`BACKLOG.md` S-270). Shipping it needs a licence
-  from Google.
+- **Google API keys are not shipped.** Google account sign-in and Chrome Sync are absent.
+  Sidebar sync is Stedding's own, through a folder or storage the user picks (patch 0101,
+  [ADR 0029](decisions/0029-sidebar-sync-through-a-folder.md)).
+- **Telemetry, crash reports to Google, field trials (Finch), RLZ and promo pings are
+  off,** by the unbranded build, the build flags and Stedding's defaults. A crash dump
+  stays on the machine.
+- **Certificate Transparency and Google's static key pins are on,** as in Google Chrome,
+  and features Chrome launches by field trial have their code defaults turned on where the
+  launch needs no Google service (patch 0074; the network stack, above).
+- **Safe Browsing does not update in these builds.** The lists need a Google API key, so the
+  update is refused and the lists stay empty
+  ([docs/history/plan-2026-09-26.md](history/plan-2026-09-26.md) WEB-5). Local warnings for
+  dangerous file types remain. Once a working list source exists, the intent is
+  hash-prefix Safe Browsing on by default (`BACKLOG.md` S-75).
+- **The component updater stays.** Every component Stedding registers still comes from
+  Google. Which ones to mirror, proxy or remove is `BACKLOG.md` S-241, before 1.0.
+- **Widevine is not built.** No file in `tooling/args/` sets `enable_widevine`. Nothing
+  protected by Widevine plays, including Netflix, Disney+, Prime Video and Spotify's web
+  player (`BACKLOG.md` S-270). Shipping it needs a licence from Google.
 
 ## Branding
 
-The build is Chromium branding (`is_chrome_branded` off), then Stedding's
-assets on top. First `tooling/apply-branding` copies `branding/` over the
-checkout before `gn gen`. Then gn args, where upstream has a branding knob.
-A patch is last, for a name baked into code. Renaming every internal
-"Chromium" is not a goal. The user-visible surfaces are the bar: the app name,
-menus, About, the installer and settings.
+The build is Chromium branding (`is_chrome_branded` off) with Stedding's assets on top.
+First, `tooling/apply-branding` copies `branding/` over the checkout before `gn gen`; then gn
+args, where upstream has a branding knob; last, a patch, for a name baked into code.
+Renaming every internal "Chromium" is not a goal. The bar is the user-visible surfaces: the
+app name, menus, About, the installer and settings.
 
-The user agent stays a Chrome-compatible `Chrome/<version>` token. There is no
-gn arg for a different one, and a new product token would be a patch and a
-site-compatibility regression. On Windows that version is Chromium's, not
-Stedding's product version (patch 0073).
+The user agent stays a Chrome-compatible `Chrome/<version>` token. No gn arg sets a
+different one, and a new product token would be a patch and a site-compatibility
+regression. On Windows that version is Chromium's, not Stedding's product version
+(patch 0073).
 
 ### Surfaces
 
@@ -397,29 +377,26 @@ Paths are relative to the Chromium source root.
 | About | The About menu opens `chrome://settings/help` | grd and icon replacement |
 | User agent | — | Left as Chromium emits it |
 
-`BRANDING` is a short key/value file. `PRODUCT_FULLNAME` and
-`PRODUCT_SHORTNAME` are `Stedding`. `MAC_BUNDLE_ID` is `dev.stedding.Stedding`.
-`COMPANY_FULLNAME` is `The Stedding Authors`
-([ADR 0009](decisions/0009-macos-bundle-identifier.md)). Replacing that file
-drives most of the macOS bundle and costs no patch.
+`BRANDING` is a short key/value file. `PRODUCT_FULLNAME` and `PRODUCT_SHORTNAME` are
+`Stedding`, `MAC_BUNDLE_ID` is `dev.stedding.Stedding`, and `COMPANY_FULLNAME` is `The
+Stedding Authors` ([ADR 0009](decisions/0009-macos-bundle-identifier.md)). Replacing that
+file drives most of the macOS bundle and costs no patch.
 
-**There is no third brand directory.** Upstream's switch is
-`is_chrome_branded`, choosing `chrome/app/theme/chromium/` or
-`chrome/app/theme/google_chrome/`. Grit includes hard-code `chromium/`.
-Stedding's assets overwrite the `chromium/` tree in place, which is why
-`tooling/apply-branding` runs before `gn gen`.
+**There is no third brand directory.** Upstream's switch is `is_chrome_branded`, choosing
+`chrome/app/theme/chromium/` or `chrome/app/theme/google_chrome/`, and grit includes
+hard-code `chromium/`. Stedding's assets overwrite the `chromium/` tree in place, which is
+why `tooling/apply-branding` runs before `gn gen`.
 
-**Icons are copied, not compiled.** `tooling/apply-branding` overwrites the
-prebuilt `app.icns` and `Assets.car`, and the `.icon` sources. Overwriting a
-source the build compiles is still asset replacement, not a patch.
+**Icons are copied, not compiled.** `tooling/apply-branding` overwrites the prebuilt
+`app.icns` and `Assets.car`, and the `.icon` sources. Overwriting a source the build
+compiles is still asset replacement, not a patch.
 
 ### Three identifiers do not follow `MAC_BUNDLE_ID`
 
-Most ids derive from `MAC_BUNDLE_ID`: the app, the helpers, the framework, PWA
-and app-shim ids, Mach and Mojo rendezvous names, the keychain groups under
-`chrome/`, and the Crashpad filename. Three files still hard-code
-`org.chromium.Chromium`, and no patch in the series changes those comparisons
-(ADR 0009; `BACKLOG.md` S-175).
+Most ids derive from `MAC_BUNDLE_ID`: the app, the helpers, the framework, PWA and app-shim
+ids, Mach and Mojo rendezvous names, the keychain groups under `chrome/`, and the Crashpad
+filename. Three files still hard-code `org.chromium.Chromium`, and no patch in the series
+changes those comparisons (ADR 0009; `BACKLOG.md` S-175).
 
 | Where | What |
 |---|---|
@@ -427,131 +404,117 @@ and app-shim ids, Mach and Mojo rendezvous names, the keychain groups under
 | `net/device_bound_sessions/unexportable_key_service_factory.cc` | Hard-codes `.org.chromium.Chromium` for the keychain group. It cannot depend on `//chrome`, so it cannot read `MAC_BUNDLE_ID`. |
 | `content/browser/media/capture/desktop_capture_util_mac.mm` | Lists `org.chromium.Chromium` among known browser prefixes, so Stedding's helpers and apps made from pages are not recognised for system audio capture ([features/web-apps.md](features/web-apps.md)). |
 
-Some hard-coded `org.chromium.*` strings stay on purpose. The
-`org.chromium.extension` and `org.chromium.shortcut` UTIs, and the clipboard
-pasteboard types, are shared with other Chromium browsers (ADR 0009). Renaming
-them would break interchange.
+Some hard-coded `org.chromium.*` strings stay on purpose. The `org.chromium.extension` and
+`org.chromium.shortcut` UTIs, and the clipboard pasteboard types, are shared with other
+Chromium browsers (ADR 0009); renaming them would break interchange.
 
 ## Updates and distribution
 
 ### Signing
 
-Mac releases are signed with a Developer ID, notarized and stapled, the app
-since 0.2.0 beta 10 and the disk image since 0.3.0 beta 16.
-`tooling/sign-release` runs Chromium's signer (`chrome/installer/mac/signing`),
-and `tooling/package-dmg` signs the image. After stapling, `spctl` must answer
-`accepted, source=Notarized Developer ID`, or the script fails. The identity,
-the notary profile and the App ID's provisioning profile are
-`STEDDING_SIGN_IDENTITY`, `STEDDING_NOTARY_ARGS` and
-`STEDDING_PROVISION_PROFILE`, from the operator's environment, never from this
-repository. The profile is what lets Touch ID passkeys work
-([ADR 0033](decisions/0033-passkeys-and-the-signing-team.md)), and it names the
+Mac releases are signed with a Developer ID, notarized and stapled: the app since 0.2.0
+beta 10, the disk image since 0.3.0 beta 16. `tooling/sign-release` runs Chromium's signer
+(`chrome/installer/mac/signing`), and `tooling/package-dmg` signs the image. After
+stapling, `spctl` must answer `accepted, source=Notarized Developer ID`, or the script
+fails. The identity, the notary profile and the App ID's provisioning profile are
+`STEDDING_SIGN_IDENTITY`, `STEDDING_NOTARY_ARGS` and `STEDDING_PROVISION_PROFILE`, from the
+operator's environment, never from this repository. The profile is what lets Touch ID
+passkeys work ([ADR 0033](decisions/0033-passkeys-and-the-signing-team.md)); it names the
 certificate, so a new certificate needs a new profile.
 
-Patch 0051 makes that signer work with a Developer ID on current macOS.
-Upstream assessed the app with Gatekeeper before notarizing it, which rejects
-every unnotarized Developer ID app, and it dropped the notarization level from
-the per-distribution config ([HANDOFF.md](HANDOFF.md) trap 49). The signer
-waits two hours for Apple at most. A timed-out run loses its signed copy with
-the signer's work directory, so the rerun signs again.
+Patch 0051 makes that signer work with a Developer ID on current macOS. Upstream assessed
+the app with Gatekeeper before notarizing it, which rejects every unnotarized Developer ID
+app, and dropped the notarization level from the per-distribution config
+([HANDOFF.md](HANDOFF.md) trap 49). The signer waits for Apple two hours at most. A
+timed-out run loses its signed copy with the signer's work directory, so the rerun signs
+again.
 
 Windows code signing is still open (`BACKLOG.md` S-56).
 
 ### Update checks
 
 **Update checks go to GitHub.** There is no update server of ours
-([ADR 0014](decisions/0014-github-releases-as-update-channel.md), partly
-superseded by [ADR 0022](decisions/0022-sparkle-updates-the-mac.md) and
-[ADR 0023](decisions/0023-updates-on-windows-and-linux.md)). The feeds are
-files in this repository, served from `raw.githubusercontent.com`:
-`updates/appcast.xml` on the Mac and `updates/appcast-windows.xml` on Windows.
-What a check sends, when, and what GitHub can see is
-[PRIVACY.md](PRIVACY.md) ("The update check"). Only a commit to a feed offers a
-release; a feed carries main releases only, never a side or test build
+([ADR 0014](decisions/0014-github-releases-as-update-channel.md), partly superseded by
+[ADR 0022](decisions/0022-sparkle-updates-the-mac.md) and
+[ADR 0023](decisions/0023-updates-on-windows-and-linux.md)). The feeds are files in this
+repository, served from `raw.githubusercontent.com`: `updates/appcast.xml` on the Mac and
+`updates/appcast-windows.xml` on Windows. What a check sends, when, and what GitHub can see
+is [PRIVACY.md](PRIVACY.md) ("The update check"). Only a commit to a feed offers a release;
+a feed carries main releases only, never a side or test build
 ([ADR 0031](decisions/0031-main-and-side-releases.md)).
 
-- **The Mac** runs Sparkle 2. It checks the image's EdDSA signature and the
-  app's Developer ID, and installs a downloaded update at quit, or from the
-  sidebar's pill ([features/updates.md](features/updates.md)). An unsigned
-  local build does not start Sparkle, so a development copy does not replace
-  itself.
+- **The Mac** runs Sparkle 2. It checks the image's EdDSA signature and the app's Developer
+  ID, and installs a downloaded update at quit, or from the sidebar's pill
+  ([features/updates.md](features/updates.md)). An unsigned local build does not start
+  Sparkle, so a development copy does not replace itself.
 - **Windows** runs Stedding's own updater (patch 0073, ADR 0023,
-  [ADR 0026](decisions/0026-a-windows-update-key.md) for its key). It checks the
-  feed's Ed25519 signature against the key every Windows build carries, checks
-  the installer's length and signature, and runs the installer while the
-  browser is open. The sidebar's pill offers the restart.
-- **Linux** is updated by its package system (ADR 0023, ADR 0039). The `.deb` and
-  `.rpm` add Stedding's key and repository on install: apt's flat repository on the
-  `linux-apt` release, dnf's `updates/rpm` on `main`, signed with a key of Linux's own
+  [ADR 0026](decisions/0026-a-windows-update-key.md) for its key). It checks the feed's
+  Ed25519 signature against the key every Windows build carries, checks the installer's
+  length and signature, and runs the installer while the browser is open. The sidebar's
+  pill offers the restart.
+- **Linux** is updated by its package system (ADR 0023, ADR 0039). The `.deb` and `.rpm`
+  add Stedding's key and repository on install: apt's flat repository on the `linux-apt`
+  release, dnf's `updates/rpm` on `main`, signed with a key of Linux's own
   (`tooling/linux/signing-key.sh`). The browser downloads nothing there.
 
-Updates are full-size. A delta format waits on that path being correct, and on
-the signature check.
+Updates are full-size. A delta format waits on that path being correct, and on the
+signature check.
 
-**stedding.dev is a website.** Its repository is `ysalitrynskyi/stedding.dev`:
-Astro, static, Cloudflare Pages. It carries the download link, release notes,
-the security policy and the source link. It is not on the update path
-(ADR 0014). If the site is down, updates still work.
+**stedding.dev is a website.** Its repository is `ysalitrynskyi/stedding.dev`: Astro,
+static, Cloudflare Pages. It carries the download link, release notes, the security policy
+and the source link. It is not on the update path (ADR 0014): if the site is down, updates
+still work.
 
 ## Upstream tracking
 
-The pin follows the newest Chromium stable for these platforms, once that
-build is on more than 1% of a platform's stable users (ADR 0007). Extended
-stable is not the channel. A security point release is rebased, rebuilt and
-shipped on the timetable in [ROADMAP.md](ROADMAP.md#the-quality-bar): 7 days
-for an in-the-wild fix, 14 days otherwise. `tooling/check-pin` and the
-`upstream` workflow are the clock.
+The pin follows the newest Chromium stable for these platforms, once that build is on more
+than 1% of a platform's stable users (ADR 0007). Extended stable is not the channel. A
+security point release is rebased, rebuilt and shipped on the timetable in
+[ROADMAP.md](ROADMAP.md#the-quality-bar): 7 days for an in-the-wild fix, 14 days otherwise.
+`tooling/check-pin` and the `upstream` workflow are the clock.
 
-A point release on the same milestone should apply with no manual conflict. A
-conflict that shows up on a routine point release means the patch is in the
-wrong layer.
+A point release on the same milestone should apply with no manual conflict; a conflict on
+a routine point release means the patch is in the wrong layer.
 
-A new milestone is scheduled work, done on a branch and merged when the series
-applies and the browser passes the release checklist in ROADMAP.md. A stable
-cut may be merged before it reaches users; `tooling/check-pin` then reports the
-pin ahead (ADR 0007).
+A new milestone is scheduled work, done on a branch and merged when the series applies and
+the browser passes the release checklist in ROADMAP.md. A stable cut may be merged before
+it reaches users; `tooling/check-pin` then reports the pin ahead (ADR 0007).
 
 ## CI reality
 
-A GitHub-hosted runner cannot build Chromium. The checkout and a build need
-more disk, and more hours, than a default runner has. A self-hosted or cloud
-builder, macOS for the Mac image and Windows for the Windows image, is
-`BACKLOG.md` S-49. It costs money, so it is the owner's decision, and no ADR
-records one yet.
+A GitHub-hosted runner cannot build Chromium: the checkout and a build need more disk, and
+more hours, than a default runner has. A self-hosted or cloud builder, macOS for the Mac
+image and Windows for the Windows image, is `BACKLOG.md` S-49. It costs money, so it is the
+owner's decision, and no ADR records one yet.
 
-Until it lands, builds, test runs and releases are made on the two machines:
-the Windows build on a Windows PC, the Mac build on a Mac. No workflow builds or
-tests the browser. Hosted CI does what a small runner can
-(`.github/workflows/`):
+Until it lands, builds, test runs and releases are made on the two machines: the Windows
+build on a Windows PC, the Mac build on a Mac. No workflow builds or tests the browser.
+Hosted CI does what a small runner can (`.github/workflows/`):
 
-- **`checks`**, on push and pull request: `tooling/check-shell` (shellcheck at
-  the version in `tooling/shellcheck-version`, and bash syntax),
-  `tooling/check-repo` (links, ADR format, patch numbering and headers, no
-  machine paths, the traps, the tests the specs cite, line endings),
-  `tooling/check-pin --self-test`, and `tooling/check-disclosure --self-test`.
+- **`checks`**, on push and pull request: `tooling/check-shell` (shellcheck at the version
+  in `tooling/shellcheck-version`, and bash syntax), `tooling/check-repo` (links, ADR
+  format, patch numbering and headers, no machine paths, the traps, the tests the specs
+  cite, line endings), `tooling/check-pin --self-test`, and `tooling/check-disclosure
+  --self-test`.
 - **`disclosure`**, on a pull request: `tooling/check-disclosure`, the rule in
   [CONTRIBUTING.md](../CONTRIBUTING.md).
-- **`series`**: `tooling/apply-patches --check` against the pinned tree, fetched
-  at depth 1 and cached under the pin. No build
-  ([HANDOFF.md](HANDOFF.md#what-needs-which-machine)).
-- **`upstream`**: a daily `tooling/check-pin`. One tracking issue stays open
-  while the pin is not current, and is closed when it is.
+- **`series`**: `tooling/apply-patches --check` against the pinned tree, fetched at depth 1
+  and cached under the pin. No build ([HANDOFF.md](HANDOFF.md#what-needs-which-machine)).
+- **`upstream`**: a daily `tooling/check-pin`. One tracking issue stays open while the pin
+  is not current, and is closed when it is.
 
 ## Rejected alternatives
 
-**Electron or CEF.** A shell on either one cannot offer full Chrome extension
-compatibility. Those APIs live in Chrome's browser layer, not in the embedding
-APIs. The extra runtime also costs memory and process behaviour. Extension
-compatibility is a hard requirement of this project, which rules the wrapper
-out on its own.
+**Electron or CEF.** Neither can offer full Chrome extension compatibility, a hard
+requirement that rules them out on its own: those APIs live in Chrome's browser layer, not
+in the embedding APIs. The extra runtime also costs memory and process behaviour.
 
-**Firefox.** Gecko is a real engine. Chrome extension compatibility there means
-WebExtensions, with gaps, and the people this browser is for live in the Chrome
-extension ecosystem. Zen Browser already does an Arc-style interface on
-Firefox. The lane Stedding is in is Chromium compatibility without Chrome's
-services attached.
+**Firefox.** Gecko is a real engine, but Chrome extension compatibility there means
+WebExtensions, with gaps, and the people this browser is for live in the Chrome extension
+ecosystem. Zen Browser already does an Arc-style interface on Firefox. Stedding's lane is
+Chromium compatibility without Chrome's services attached.
 
-**A hard fork of Chromium.** An engine of our own, on our own release clock,
-means carrying Chromium's security response with a very small team. Chromium
-ships security fixes continuously. A hard fork falls behind. The patch series
-leaves the engine work with upstream and keeps the product work here.
+**A hard fork of Chromium.** An engine of our own, on our own release clock, means carrying
+Chromium's security response with a very small team, and falling behind the security fixes
+Chromium ships continuously. The patch series leaves the engine work with upstream and keeps the
+product work here.

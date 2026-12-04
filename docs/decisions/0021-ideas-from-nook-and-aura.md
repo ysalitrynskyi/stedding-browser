@@ -13,9 +13,9 @@ Their behaviours are rebuilt from written descriptions. Nothing of theirs is cop
 
 A third-party piece comes from its own project, under its own license, and gets an ADR first. Ad and tracker blocking is [ADR 0030](0030-ad-and-tracker-blocking.md): Chromium's subresource filter, lists fetched at run time, nothing from a list built in.
 
-AI stays out ([ADR 0020](0020-no-bundled-model.md)). Boosts stay deferred ([ADR 0012](0012-defer-boosts-and-easels.md)). If they return, the shape is a live preview while typing and a switch per site in the page menu, with the CSS applied as the page starts loading.
+AI stays out ([ADR 0020](0020-no-bundled-model.md)). Boosts stay deferred ([ADR 0012](0012-defer-boosts-and-easels.md)); if they return, the shape is a live preview while typing and a switch per site in the page menu, with the CSS applied as the page starts loading.
 
-The behaviours are on [ROADMAP.md](../ROADMAP.md) M10. Each one stands on its own spec rows. [PRODUCT.md](../PRODUCT.md) §12 counts shortcut customisation, the Site Control Center, Developer Mode, extensions and import toward 1.0.
+The behaviours are on [ROADMAP.md](../ROADMAP.md) M10, each on its own spec rows. [PRODUCT.md](../PRODUCT.md) §12 counts shortcut customisation, the Site Control Center, Developer Mode, extensions and import toward 1.0.
 
 Read, and left out:
 

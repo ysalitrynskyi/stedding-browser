@@ -5,9 +5,9 @@ Date: 2026-11-13
 
 ## Context
 
-A second window of a profile shares the Space list (`docs/features/windows.md` G1, ADR 0016), but not its pinned tabs and essentials: a pin was a real tab of the window that held it, and a new window started with none. GitHub issue 111 reports this as the first thing a person from Arc notices: "When opening a new window on macOS, all pins and tabs from the original window are missing."
+A second window of a profile shared the Space list (`docs/features/windows.md` G1, ADR 0016) but not its pinned tabs and essentials: a pin was a real tab of the window that held it, and a new window started with none. GitHub issue 111 reports this as the first thing a person from Arc notices: "When opening a new window on macOS, all pins and tabs from the original window are missing."
 
-Arc shows the same pinned tabs in every window; its release notes for macOS of 2023-05-31 say "Pinned tabs will still sync across Windows and devices" (resources.arc.net, "Arc for macOS - 2023 Release Notes"). Arc's later behaviour for unpinned tabs is not part of this decision.
+Arc shows the same pinned tabs in every window; its macOS release notes of 2023-05-31 say "Pinned tabs will still sync across Windows and devices" (resources.arc.net, "Arc for macOS - 2023 Release Notes"). Arc's later behaviour for unpinned tabs is not part of this decision.
 
 A pin's record (home address, own name, folder, place in the pinned run) lived in the window's session. Choosing a page open in another window already asks Show Here, Go to Window or Cancel (G12), so a page is never shown in two windows at once.
 
@@ -17,7 +17,7 @@ A pin's record (home address, own name, folder, place in the pinned run) lived i
 
 - **A. Ghost rows.** Every window lists every pin, but a pin stays one tab in one window; elsewhere its row asks, as G12 does, to bring it here or go there. Moving it takes the page from the window that had it, which is not what Arc does.
 - **B. One pin, a tab in each window.** The pinned run and the essentials become the profile's, kept beside the Space registry, one record per pin (Space, home address, own name, folder, place). Every window shows every pin, with its own tab for it, asleep until chosen there; a pin chosen in two windows is two pages, each with its own history, as in Arc. Pinning, unpinning, renaming, moving and sending a pin home change the record, and every window follows at once. Unpinned tabs stay each window's own.
-- **C. B, and unpinned tabs shared too,** as Arc's August 2023 change. Every window would show every tab, which is what a second window is usually opened to avoid; the reports ask for pins.
+- **C. B, and unpinned tabs shared too,** as in Arc's August 2023 change. Every window would show every tab, which is what a second window is usually opened to avoid; the reports ask for pins.
 
 Why B: it is what someone leaving Arc expects of a second window, and it keeps G12 for loose tabs. The pinned run already behaves as a record with a home (pins H3, H16, decision 11); B gives that record one home for the profile instead of one per window.
 

@@ -17,9 +17,9 @@ Options considered:
 
 An isolated Space is still one profile. Its web tabs are created with `SiteInstance::CreateForFixedStoragePartition` against `StoragePartitionConfig::Create(context, "spaces", profile_id, /*in_memory=*/false)` (patch 0046; the domain string is `kSpacePartitionDomain`).
 
-`RegistryEntry::profile_id` is that partition name. Empty means the Space has never been isolated. The first time isolation is turned on, a random `base::Token` is written and kept. The `isolated` flag beside it says whether the Space is isolated now, so turning it off and on again reattaches the same jar (patch 0049). A registry written before the flag existed reads a token as on.
+`RegistryEntry::profile_id` is that partition name; empty means the Space has never been isolated. The first time isolation is turned on, a random `base::Token` is written and kept. The `isolated` flag beside it says whether the Space is isolated now, so turning it off and on again reattaches the same jar (patch 0049). A registry written before the flag existed reads a token as on.
 
-Isolation is off until it is turned on for that Space. `stedding.spaces.own_session`, off by default, starts each new Space isolated (patch 0084). The browser's own pages stay on the profile's jar. A private window has no Spaces, and a Blank Window, having no Space registry, offers no session of its own (patch 0071).
+Isolation is off until it is turned on for that Space; `stedding.spaces.own_session`, off by default, starts each new Space isolated (patch 0084). The browser's own pages stay on the profile's jar. A private window has no Spaces, and a Blank Window, having no Space registry, offers no session of its own (patch 0071).
 
 Shared essentials stay on the default partition; an essential pinned in a Space with its own session is that Space's, in its partition (patch 0083, ADR 0028). An app made from a page keeps the jar of the Space it was made in (patch 0072, ADR 0025).
 

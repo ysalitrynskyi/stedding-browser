@@ -5,17 +5,18 @@
 **What is Stedding?**
 An open-source desktop browser with Arc’s way of working: a sidebar of vertical tabs,
 Spaces, pinned tabs and folders, and a command bar. It is Chromium plus a documented
-series of patches. See the [README](../README.md).
+series of patches ([README](../README.md)).
 
 **What does it have that Arc did not, and the other way round?**
 It is open source and needs no account. A Space can keep its own sign-ins inside one
 profile, so one site can be signed in as work in one Space and as you in another. One
 switch turns every website dark. A web page can become an app with a window of its own.
 **Clear Site Cookies and Reload** clears the cookies of the site in front of you, in
-that tab’s sign-in, and reloads it; other sites are left alone. Arc still has Boosts,
+that tab’s sign-in, and reloads it, leaving other sites alone. Arc still has Boosts,
 Easels, the sidebar’s mini player, the Library panel, shared Spaces, and AI. Live
-Folders came in 0.6.0, for GitHub pull requests. Both lists are in the README: [What Arc never had](../README.md#what-arc-never-had)
-and [what Arc has that Stedding does not](../README.md#what-arc-has-that-stedding-does-not).
+Folders came in 0.6.0, for GitHub pull requests. Both lists are in the README:
+[What Arc never had](../README.md#what-arc-never-had) and
+[what Arc has that Stedding does not](../README.md#what-arc-has-that-stedding-does-not).
 
 **Is it a fork of Arc?**
 No. Arc is closed source, so nothing of it can be reused. Stedding is written on
@@ -40,10 +41,9 @@ A haven. It is shaped on “steading”, a farmstead, from “stead”, an old w
 One maintainer, in the open. Bug reports go to GitHub.
 
 **Is there a warranty?**
-No. Stedding comes as is under its [BSD-3-Clause license](../LICENSE), which says its
-authors and contributors are not liable for what comes of using it. Bug reports are
-welcome and are fixed as time allows. Before 1.0, keep a copy of anything
-important.
+No. Stedding comes as is under its [BSD-3-Clause license](../LICENSE): its authors and
+contributors are not liable for what comes of using it. Bug reports are welcome and are
+fixed as time allows. Before 1.0, keep a copy of anything important.
 
 ## Installing and updating
 
@@ -52,29 +52,28 @@ Stedding is built in the open on Chromium stable, follows its security releases,
 is tested in daily use. The macOS image is signed with the project’s Developer ID and
 notarized by Apple. The Windows installer is not signed yet, so SmartScreen asks once
 ([INSTALL.md](INSTALL.md)). Every release is built from this repository’s patch series,
-and its SHA-256 checksum is published beside the file. There is no warranty (the
-question above).
+with its SHA-256 checksum published beside the file. There is no warranty (above).
 
 **Will it update itself?**
 Yes. A Mac copy from 0.2.0 beta 16 on, and a Windows copy from 0.2.0 beta 19 on, looks
-for a new version when you open it, unless it looked in the past hour, and every six
+for a new version when you open it (unless it looked in the past hour) and every six
 hours while it runs. It downloads in the background and shows **New Stedding Version
-Available** above the Spaces. A click restarts into it. A download that stops starts over
-by itself, three tries in all. If it still fails, the About page says so, and reloading
-that page tries again. The download is checked against the project’s key before it
-installs, and the check sends nothing that identifies you ([PRIVACY.md](PRIVACY.md)).
-Settings → Stedding → Updates → **Update Stedding
+Available** above the Spaces; a click restarts into it. A download that stops starts
+over by itself, three tries in all. If it still fails, the About page says so, and
+reloading that page tries again. The download is checked against the project’s key
+before it installs, and the check sends nothing that identifies you
+([PRIVACY.md](PRIVACY.md)). Settings → Stedding → Updates → **Update Stedding
 automatically** turns it off. A Windows copy older than 0.2.0 beta 19 needs one newer
 release installed by hand.
 
 **Intel Mac? Linux?**
-Linux, yes: from 0.7.5 every release has a `.deb` (Debian, Ubuntu and their relatives) and an
-`.rpm` (Fedora, openSUSE) for 64-bit Intel and AMD computers, and the system's updates bring
-new versions ([INSTALL.md](INSTALL.md#linux-x86_64)). From 0.7.6 a signed tarball and an AppImage come with
-them, for any other distribution; the tarball does not update itself, and AppImage's own
-updaters update the AppImage (not on Ubuntu 23.10 and later, where it cannot run sandboxed).
-An Arch package (AUR) is planned; a Flatpak and ARM64 Linux are not built. Intel Macs, no: the Mac download is for Apple
-silicon.
+Linux, yes: from 0.7.5 every release has a `.deb` (Debian, Ubuntu and their relatives)
+and an `.rpm` (Fedora, openSUSE) for 64-bit Intel and AMD computers, and the system's
+updates bring new versions ([INSTALL.md](INSTALL.md#linux-x86_64)). From 0.7.6 a signed
+tarball and an AppImage come with them, for any other distribution. The tarball does
+not update itself; AppImage's own updaters update the AppImage (not on Ubuntu 23.10 and
+later, where it cannot run sandboxed). An Arch package (AUR) is planned; a Flatpak and
+ARM64 Linux are not built. Intel Macs, no: the Mac download is for Apple silicon.
 
 **Can it be my default browser?**
 Yes. The welcome flow asks, and so does Settings → Default browser.
@@ -83,17 +82,16 @@ Yes. The welcome flow asks, and so does Settings → Default browser.
 
 **How do I move from Arc?**
 The welcome flow’s **Move everything from Arc** brings over Spaces, essentials, pinned
-tabs, folders, tabs, history and passwords from Arc’s files on your disk. On a Mac,
-passwords need one keychain prompt. On Windows, none. Run it again from Settings →
-Stedding → Sync and import → **Import from Arc**. A second run adds only what Arc
-gained.
+tabs, folders, tabs, history and passwords from Arc’s files on your disk. Passwords need
+one keychain prompt on a Mac and none on Windows. Run it again from Settings → Stedding
+→ Sync and import → **Import from Arc**; a second run adds only what Arc gained.
 
 **Can the sidebar get out of the way completely?**
 Yes. Settings → Stedding → Sidebar → **When the sidebar closes: Hide it completely**.
-⌘S (Ctrl+S) then gives the page the whole window. Rest the pointer on the window’s
-edge on the sidebar’s side and the sidebar slides back. The same section sets row
-height, text size, width and **Page flush against the window**. **Sidebar on the
-right** moves the sidebar, and that edge, to the right.
+⌘S (Ctrl+S) then gives the page the whole window. Rest the pointer on the window’s edge
+on the sidebar’s side and the sidebar slides back. The same section sets row height,
+text size, width and **Page flush against the window**. **Sidebar on the right** moves
+the sidebar, and that edge, to the right.
 
 **Can the address row hide with the sidebar too?**
 Yes. Settings → Stedding → Sidebar → **Show the address row only on hover**. With the
@@ -103,68 +101,69 @@ edge and the row slides in over the page; move off it and it goes. ⇧⌘D (Ctrl
 shows it in that window until the sidebar opens.
 
 **What does closing a pinned tab do?**
-⌘W (Ctrl+W), a middle click on its sidebar row, or **Close** on its menu unloads it
-and puts it back on the page you pinned, in its place, so it costs nothing until you
-open it again. A page that asks “Leave site?” asks first. On a Space pin’s row the
-button is a minus while the pin is awake (“Close, keep pinned”). Once the pin is
-asleep on its pinned page the button is an ✕: it asks *Remove this pinned tab?*,
-Cancel is the default, and **Remove** unpins and closes it. ⇧⌘T (Ctrl+Shift+T) brings
-it back. **Unpin from This Space** or **Remove from Essentials** removes one too. An
-essentials card has no close button; ⌘W and a middle click still follow the same rule.
-Turn off **⌘W on a pinned tab puts it to sleep** (**Ctrl+W on a pinned tab puts it to sleep** on Windows) in Settings → Stedding → Tabs, and
-⌘W, the close button and a middle click close the pin, with no question.
+⌘W (Ctrl+W), a middle click on its sidebar row, or **Close** on its menu unloads it and
+puts it back on the page you pinned, in its place, so it costs nothing until you open it
+again. A page that asks “Leave site?” asks first. On a Space pin’s row the button is a
+minus while the pin is awake (“Close, keep pinned”). Once the pin is asleep on its
+pinned page the button is an ✕: it asks *Remove this pinned tab?*, Cancel is the
+default, and **Remove** unpins and closes it. ⇧⌘T (Ctrl+Shift+T) brings it back.
+**Unpin from This Space** or **Remove from Essentials** removes one too. An essentials
+card has no close button; ⌘W and a middle click follow the same rule. Turn off **⌘W on
+a pinned tab puts it to sleep** (**Ctrl+W on a pinned tab puts it to sleep** on Windows)
+in Settings → Stedding → Tabs, and ⌘W, the close button and a middle click close the
+pin without asking.
 
 **Can I pin a tab by dragging it?**
-Yes, as in Arc. Drag a tab up over the line and it is pinned where you drop it. Drag
-a pinned tab down under the line and it is unpinned where you drop it.
+Yes, as in Arc. Drag a tab up over the line and it is pinned where you drop it. Drag a
+pinned tab down under the line and it is unpinned where you drop it.
 
 **Can I make a tab an essential by dragging it?**
-Yes, as in Arc. Drag a tab up over the essentials: it becomes a card under the
-pointer, the cards part to make a place, and dropping it there makes it an essential.
-Drag an essential down into the list and it stops being one: under the line it is a
-tab again, above it a pinned tab of the Space. **Add to Essentials** and **Remove
-from Essentials** on a tab’s menu do the same.
+Yes, as in Arc. Drag a tab up over the essentials: it becomes a card under the pointer,
+the cards part to make a place, and dropping it there makes it an essential. Drag an
+essential down into the list and it stops being one: under the line it is a tab again,
+above it a pinned tab of the Space. **Add to Essentials** and **Remove from
+Essentials** on a tab’s menu do the same.
 
 **Can a folder hold pinned tabs?**
-Yes. Drag a folder over the line into the pinned tabs, or choose **Pin Folder** on
-its menu. Every tab in it, including tabs in a folder inside it, becomes a pinned tab,
-and the folder stays a folder. **Unpin Folder**, or a drag back under the line,
-unpins it. Essentials take no folders.
+Yes. Drag a folder over the line into the pinned tabs, or choose **Pin Folder** on its
+menu. Every tab in it, including tabs in a folder inside it, becomes a pinned tab, and
+the folder stays a folder. **Unpin Folder**, or a drag back under the line, unpins it.
+Essentials take no folders.
 
 **Can essentials belong to one Space?**
-In a Space with a session of its own, yes. A tab you add to the essentials there
-is that Space’s own, stays signed in with the Space, and shows in that Space alone, or
-in every Space of its session when several share one.
-That Space shows its own essentials and not the shared ones, unless every Space has
-its own session, in which case the shared essentials show in each. In a Space that
-shares the session, essentials are shared, as in Arc. For a tab that belongs to one
-Space, you can also pin it there (⌘D, Ctrl+D): pinned tabs are each Space’s own.
-Choosing **Shared** as the Space’s session makes its essentials its pinned tabs.
+In a Space with a session of its own, yes. A tab you add to the essentials there is that
+Space’s own, stays signed in with the Space, and shows in that Space alone, or in every
+Space of its session when several share one. That Space shows its own essentials and not
+the shared ones, unless every Space has its own session, in which case the shared
+essentials show in each. In a Space that shares the session, essentials are shared, as
+in Arc. A tab can also belong to one Space by being pinned there (⌘D, Ctrl+D): pinned
+tabs are each Space’s own. Choosing **Shared** as the Space’s session makes its
+essentials its pinned tabs.
 
 **Where did the bookmark bar go?**
 Pinned tabs play its part. Imported bookmarks stay bookmarks, and ⇧⌘B (Ctrl+Shift+B)
 still shows the bar. The command bar’s **Turn Bookmarks into Pinned Tabs** makes them
-pins and folders, then hides the bar and the star, because the sidebar holds them.
-Above 50 bookmarks it asks first. Settings → Stedding → Tabs → **Show the bookmark
-bar and the star** brings both back.
+pins and folders, then hides the bar and the star, since the sidebar holds them. Above
+50 bookmarks it asks first. Settings → Stedding → Tabs → **Show the bookmark bar and the
+star** brings both back.
 
 **A link opened on a card over the page. What is that?**
 A peek. A link from a pinned tab or an essential to another site opens on a card over
-that tab's page, inside the window, so the pinned tab stays where it was; it waits,
+that tab's page, inside the window, so the pinned tab stays where it was. The tab waits,
 dimmed, until the peek closes, and the peek goes and comes back with its tab. Escape,
 ⌘W, or a click beside the card closes the peek. **Open as Tab** (⌘O) keeps the page as
 a tab. Settings → Stedding → Peek and little windows → **Show a peek** → In a small
 window opens peeks in a little window of their own instead. **Open a peek with** can
 require a press held for 0.3 or 0.5 seconds, so a plain click follows the link in the
-tab. **Open links from pinned tabs in a peek**, the switch above that, turns Peek off.
+tab. **Open links from pinned tabs in a peek**, the switch above it, turns Peek off.
 While a peek is open, ⇧⌘C (Ctrl+Shift+C) and the link button on its bar copy the
 peek's page, not the pinned tab's.
 
 **Can ⌘Q quit at once?**
 Yes. By default a tap of ⌘Q shows a reminder and holding the keys quits, as in Chrome.
 Turn off **Hold ⌘Q to quit** in Settings → Stedding → Pages and menus, or uncheck
-**Warn Before Quitting (⌘Q)** in the Stedding menu: it is the same switch, and ⌘Q then
-quits at once. This is on the Mac only; Windows has no such reminder.
+**Warn Before Quitting (⌘Q)** in the Stedding menu (the same switch), and ⌘Q quits at
+once. This is on the Mac only; Windows has no such reminder.
 
 **Can I divide the sidebar with lines?**
 Yes. Right-click a tab, a pinned tab or a folder in a Space’s list and choose **Add
@@ -175,43 +174,45 @@ the tabs and folders inside a folder have no separator.
 **What happens to tabs I do not close?**
 Nothing, until you choose a time in Settings → Stedding → Tabs → **Archive tabs
 nobody has looked at for** (6 hours, 12 hours, 1 day, 3 days or 7 days; Never until
-you choose). Idle tabs then leave the sidebar. **Archived**, on the line above the Spaces, opens them grouped by day. **Restore** on a row brings that tab back. Pinned tabs and tabs in a folder never
-archive.
+you choose). Idle tabs then leave the sidebar. **Archived**, on the line above the
+Spaces, opens them grouped by day, and **Restore** on a row brings that tab back.
+Pinned tabs and tabs in a folder never archive.
 
 **Why do most tabs look dimmed after a restart?**
-They are asleep. A launch loads only the tab you were on, both sides when it is a
-split, so a long sidebar costs nothing until you open a tab. Settings → Stedding →
-Tabs → **On startup, load** can also load the essentials, or the whole Space on
-screen. The choices are **The selected tab only**, **The selected tab and the
+They are asleep. A launch loads only the tab you were on (both sides of a split), so a
+long sidebar costs nothing until you open a tab. Settings → Stedding → Tabs → **On
+startup, load** chooses between **The selected tab only**, **The selected tab and the
 essentials**, and **The whole active Space**.
 
 **Do my tabs come back if Stedding opens on the New Tab page?**
 Your sidebar does. Whatever Settings → **On startup** says, a launch brings back the
 essentials, each Space's pinned tabs, and your folders with their tabs. The choice
-decides the other tabs only: **Continue where you left off** brings them back too,
+decides only the other tabs: **Continue where you left off** brings them back too,
 **Open the New Tab page** leaves them closed and adds a New Tab page, and **Open a
-specific page or set of pages** opens those pages. The tabs left closed are under
+specific page or set of pages** opens those pages. Tabs left closed are under
 **Archived**.
 
 **Can tabs I am not using free their memory?**
 Yes. Settings → Stedding → Tabs → **Put tabs to sleep after** offers Never (the
-default), 5 minutes, 30 minutes or 4 hours. A tab you have not looked at for that
-long sleeps: its row stays, and it reloads when you open it. Essentials stay awake,
-and so does a tab playing sound, on a call, showing picture in picture, or holding
-text you typed. The command bar’s **Sleep Other Tabs** does it at once in every Space, in every normal window, except each window’s tab on screen, the essentials, and a tab playing sound, on a call, showing picture in picture, holding text you typed, or otherwise in use. When memory runs
-short, the tab you saw longest ago sleeps first, unless those rules keep it awake.
+default), 5 minutes, 30 minutes or 4 hours. A tab you have not looked at for that long
+sleeps: its row stays, and it reloads when you open it. Essentials stay awake, and so
+does a tab playing sound, on a call, showing picture in picture, or holding text you
+typed. The command bar’s **Sleep Other Tabs** does it at once, in every Space and every
+normal window, sparing each window’s tab on screen, every tab those rules keep awake,
+and any tab otherwise in use. When memory runs short, the tab you saw longest ago sleeps
+first, unless those rules keep it awake.
 
 **I closed a tab by mistake.**
 ⇧⌘T (Ctrl+Shift+T) reopens closed tabs one at a time, each in its Space and folder.
 For a toast with **Undo** after a close, which puts that whole close back at once,
-turn on Settings → Stedding → Tabs → **Offer Undo after closing tabs**. It is off
-by default.
+turn on Settings → Stedding → Tabs → **Offer Undo after closing tabs** (off by
+default).
 
 **How do I leave full screen?**
-⌃⌘F, the green button, or hold Esc. On Windows, F11, or hold Esc. Stedding does not
-show Chromium’s note about it unless Settings → Stedding → Pages and menus → **Show
-how to leave full screen** is on. A page that fills the screen by itself, such as a
-video, always shows its own note.
+⌃⌘F, the green button, or hold Esc; on Windows, F11 or hold Esc. Stedding shows
+Chromium’s note about it only when Settings → Stedding → Pages and menus → **Show how
+to leave full screen** is on. A page that fills the screen by itself, such as a video,
+always shows its own note.
 
 **Can full screen use the row beside the camera?**
 On a Mac whose screen has a camera housing, yes: turn on Settings → Stedding → Pages and
@@ -223,19 +224,20 @@ tiling; the menu bar and the Dock come in when the pointer reaches the screen’
 video’s own full screen is still macOS’s.
 
 **Can a tab sit indented under the page it came from?**
-Yes, if you want it. A link you open in a new tab (a middle click, or ⌘-click (Ctrl+click on Windows)) opens just below its page. Settings → Stedding → Tabs → **Show tabs
-under the tab that opened them** draws it a level to the right, and a link opened
-from it a level further. Close the page and its tabs move up a level. Essentials and
-pinned tabs take no children, so their links stay at the left. The indent is off
-until you turn it on.
+Yes. A link you open in a new tab (a middle click, or ⌘-click (Ctrl+click on Windows))
+opens just below its page. Settings → Stedding → Tabs → **Show tabs under the tab that
+opened them** draws it a level to the right, and a link opened from it a level further.
+Close the page and its tabs move up a level. Essentials and pinned tabs take no
+children, so their links stay at the left. The indent is off until you turn it on.
 
 **Which tab do I see after I close one?**
-The tab you used before it in the same Space, the one a quick ⌃⇥ (Ctrl+Tab) would
-show, while its row is in view, so the list does not jump. If that row is scrolled
-out of view, or you have not used another tab there since the browser started, you get the tab below it, or the one above when nothing is below. Putting a tab to sleep, and ⌘W on a
+The tab you used before it in the same Space, the one a quick ⌃⇥ (Ctrl+Tab) would show,
+while its row is in view, so the list does not jump. If that row is scrolled out of
+view, or you have not used another tab there since the browser started, you get the tab
+below it, or the one above when nothing is below. Putting a tab to sleep, and ⌘W on a
 pinned tab, land on that same tab. When a Space’s last tab closes, it shows the
-essential you used there last, or the first essential if you have not used one. With
-no essential, it opens a new tab.
+essential you used there last, or the first essential if you have not used one; with no
+essential, it opens a new tab.
 
 **Where is Air Traffic Control?**
 Stedding calls it routes. Settings → Stedding → **Sites routed to Spaces** lists every
@@ -255,127 +257,126 @@ Yes. Right-click a Space chip and choose **Session** → **New Session…**. Tha
 keeps its own cookies and site data, so another Space can use a different account. The
 essentials you add there are its own and use its session. Extensions, history and
 passwords stay shared. **Clear Session Data…** on the same menu signs that Space out of
-everything. Settings → Stedding → Spaces → **Give every new Space its
-own session** does it for every Space you add, and asks whether to turn it on for
-the Spaces you already have.
+everything. Settings → Stedding → Spaces → **Give every new Space its own session** does
+it for every Space you add, and asks whether to turn it on for the Spaces you already
+have.
 
 **Can several Spaces share one sign-in?**
 Yes. Open a Space's **Edit Space…**, or its row in Settings → Stedding → Spaces, and
 choose its **Session**: Shared, a session you already have, or **New session…**, which
-asks for a name. The **Session** submenu on a Space's menu has the same choices. Three Work Spaces can share a session called Work and two Personal
-Spaces one called Personal. Spaces in one session share sign-ins, site data and their
-own essentials. Changing a Space's session moves its tabs and signs nothing out of the
-session it left: the sign-ins stay until you clear them. **Clear Session Data…**
-signs every Space in the session out, and says which they are. Deleting a Space erases
-its session only when no other Space uses it, and asks first.
+asks for a name. The **Session** submenu on a Space's menu has the same choices. Three
+Work Spaces can share a session called Work, and two Personal Spaces one called
+Personal. Spaces in one session share sign-ins, site data and their own essentials.
+Changing a Space's session moves its tabs and signs nothing out of the session it left;
+those sign-ins stay until you clear them. **Clear Session Data…** signs every Space in
+the session out, and says which they are. Deleting a Space erases its session only when
+no other Space uses it, and asks first.
 
 **Is there sync? Can I sync without an account?**
-There is no account. Settings → Stedding → Sync and import → **Sync through a
-folder** keeps your Spaces, pins, pinned folders and essentials the same on your
-computers, through a folder you choose: one your own sync app keeps (iCloud,
-Dropbox, Syncthing and the like) or a shared drive. A folder in your home that no
-known sync app keeps gets a note that nothing seems to sync it. The file still
-works there; your tool has to move it. Through a folder, Stedding sends nothing.
-There is no Stedding server. Open tabs, history, passwords and sign-ins are not in
-the file. You can also export a Space (**Export Space…**) and import that file on
-the other computer.
+There is no account. Settings → Stedding → Sync and import → **Sync through a folder**
+keeps your Spaces, pins, pinned folders and essentials the same on your computers,
+through a folder you choose: one your own sync app keeps (iCloud, Dropbox, Syncthing and
+the like) or a shared drive. A folder in your home that no known sync app keeps gets a
+note that nothing seems to sync it; the file still works there, but your tool has to
+move it. Through a folder, Stedding sends nothing, and there is no Stedding server. Open
+tabs, history, passwords and sign-ins are not in the file. You can also export a Space
+(**Export Space…**) and import that file on the other computer.
 
 **Can I sync with no sync app?**
-Yes, if you have WebDAV or S3 storage. **Sync through WebDAV** and **Sync through S3
-storage** sit under the folder row. You type where it is and your own sign-in, and
-Stedding tests the place before anything starts. A profile uses one place at a time,
-and **Stop syncing** comes first if you want another. The same files are stored as
-plain text, so use storage you trust. A place anyone can read with no sign-in is
-refused. Stedding reads it when a window comes to the front, at most every 30
-seconds, and every 60 seconds while one is in front, never in the background.
+Yes, with WebDAV or S3 storage. **Sync through WebDAV** and **Sync through S3 storage**
+sit under the folder row. You type where it is and your own sign-in, and Stedding tests
+the place before anything starts. A profile uses one place at a time; **Stop syncing**
+comes first if you want another. The same files are stored as plain text, so use
+storage you trust. A place anyone can read with no sign-in is refused. Stedding reads it
+when a window comes to the front, at most every 30 seconds, and every 60 seconds while
+one is in front, never in the background.
 
 For WebDAV, type the folder's address and your user name and password. Many services
 want an app password made for this. Nextcloud's address looks like
-`https://your.host/remote.php/dav/files/your-name/`. Stedding signs in with a user
-name and password (Basic) over `https`; a server that only offers Digest is refused.
-On your own network, `http` works for a private address, and Stedding says what then
-travels unencrypted.
+`https://your.host/remote.php/dav/files/your-name/`. Stedding signs in with a user name
+and password (Basic) over `https`; a server that only offers Digest is refused. On your
+own network, `http` works for a private address, and Stedding says what then travels
+unencrypted.
 
-For S3, type the endpoint, the region, the bucket, your access key ID and secret
-access key, and a path inside the bucket if you want one. Make the bucket first:
-Stedding never creates one. Give the key the right to list the bucket, and to read,
-write and delete under `Stedding Sidebar/`. Endpoints look like
-`https://s3.eu-west-1.amazonaws.com` on AWS, with its region, or
-`https://<account>.r2.cloudflarestorage.com` on Cloudflare R2, whose region is `auto`.
+For S3, type the endpoint, the region, the bucket, your access key ID and secret access
+key, and a path inside the bucket if you want one. Make the bucket first: Stedding never
+creates one. Give the key the right to list the bucket, and to read, write and delete
+under `Stedding Sidebar/`. Endpoints look like `https://s3.eu-west-1.amazonaws.com` on
+AWS, with its region, or `https://<account>.r2.cloudflarestorage.com` on Cloudflare R2,
+whose region is `auto`.
 
 Google Drive has no WebDAV, and Stedding has no sign-in to Google Drive, Dropbox or
 OneDrive. For those, use a folder their own app keeps.
 
 **Do my extensions work?**
-Yes. It is Chromium. Extensions install from the Chrome Web Store. ⌘E (Ctrl+Alt+E
-on Windows) runs one from the keyboard: hold the keys and press E again to choose,
-then let go to run it. The command bar’s actions mode lists them too, including when
-the address row is hidden.
+Yes. It is Chromium, and extensions install from the Chrome Web Store. ⌘E (Ctrl+Alt+E
+on Windows) runs one from the keyboard: hold the keys and press E again to choose, then
+let go to run it. The command bar’s actions mode lists them too, including when the
+address row is hidden.
 
 **Does uBlock Origin work?**
-uBlock Origin Lite does; it installs from the Chrome Web Store. The full uBlock
-Origin is a Manifest V2 extension, and Chromium turns those off. Stedding leaves
-that as Chromium has it: turning them back on would be one more patch that any
-Chromium update could break. Stedding also has a blocker of its own, off until you
-turn it on, on the first launch's Privacy step or in Settings › Stedding › Privacy. It blocks the requests EasyList and
-EasyPrivacy name.
+uBlock Origin Lite does; it installs from the Chrome Web Store. The full uBlock Origin is
+a Manifest V2 extension, and Chromium turns those off. Stedding leaves that as Chromium
+has it: turning them back on would be one more patch that any Chromium update could
+break. Stedding also has a blocker of its own, off until you turn it on in the first
+launch's Privacy step or in Settings › Stedding › Privacy. It blocks the requests
+EasyList and EasyPrivacy name.
 
 **Does Netflix play?**
-Not yet. Netflix, Disney+, Prime Video and Spotify’s web player need Widevine.
-Stedding does not have that licence yet (`S-270` in [BACKLOG.md](../BACKLOG.md)).
-On these sites a bar says so and offers the page in Safari on the Mac or Edge on
-Windows. "Don't show again" hides it for that site, and Settings › Stedding ›
-Pages and menus brings it back.
-Video that is not DRM-protected, such as YouTube, plays.
+Not yet. Netflix, Disney+, Prime Video and Spotify’s web player need Widevine, and
+Stedding does not have that licence yet (`S-270` in [BACKLOG.md](../BACKLOG.md)). On
+these sites a bar says so and offers the page in Safari on the Mac or Edge on Windows.
+"Don't show again" hides it for that site, and Settings › Stedding › Pages and menus
+brings it back. Video that is not DRM-protected, such as YouTube, plays.
 
 **Do passkeys work?**
-On the Mac, a site can save a passkey on that Mac, and Touch ID or your password
-guards it. It stays on that Mac and in that Stedding profile. A passkey in a password
-manager's extension works as it does anywhere. Passkeys in Apple Passwords need
-Apple's permission, which has been asked for.
+On the Mac, a site can save a passkey on that Mac, guarded by Touch ID or your password.
+It stays on that Mac and in that Stedding profile. A passkey in a password manager's
+extension works as it does anywhere. Passkeys in Apple Passwords need Apple's
+permission, which has been asked for.
 
 **Is there a Safari mode for those sites?**
 No. Stedding is Chromium changed directly, with no wrapper around another engine, so it
 cannot show a page through Safari. The notice hands the page to that browser instead.
 
 **Can I switch Spaces with the mouse?**
-Yes. Over the sidebar or its icons, scroll sideways: a two-finger swipe on a
-touchpad, a mouse’s tilting wheel, or Shift with the wheel. On Windows, Ctrl with
-the wheel over the sidebar does it too. Scrolling up and down still scrolls the
-tabs, except over the Space icons, where down is the next Space and up the one
-before. Over the sidebar, the mouse’s back and forward buttons switch Spaces as
-well, and over the page they still go back and forward; Settings → Stedding →
-Spaces turns that off ([SHORTCUTS.md](SHORTCUTS.md)).
+Yes. Over the sidebar or its icons, scroll sideways: a two-finger swipe on a touchpad, a
+mouse’s tilting wheel, or Shift with the wheel. On Windows, Ctrl with the wheel over the
+sidebar does it too. Scrolling up and down still scrolls the tabs, except over the Space
+icons, where down is the next Space and up the one before. Over the sidebar, the mouse’s
+back and forward buttons switch Spaces as well; over the page they still go back and
+forward. Settings → Stedding → Spaces turns that off ([SHORTCUTS.md](SHORTCUTS.md)).
 
 **Can I change a keyboard shortcut?**
-Yes. Settings → Stedding → Shortcuts. Press Add on a command’s row and press the
-keys. If another command has them, the row says which, and Replace moves them. A
-switch turns a command’s keys off, and Reset puts its own keys back. Your shortcuts
-apply to every profile and window on the computer, including private windows. A page
-you installed as an app on the Mac keeps the original keys. With Settings on in sync,
-they reach your other computers of the same kind (Macs, or Windows and Linux), and
-Export Space… and Export all Spaces… put them in the file too.
+Yes, in Settings → Stedding → Shortcuts. Press Add on a command’s row and press the
+keys. If another command has them, the row says which, and Replace moves them. A switch
+turns a command’s keys off, and Reset puts its own keys back. Your shortcuts apply to
+every profile and window on the computer, private windows included. A page you
+installed as an app on the Mac keeps the original keys. With Settings on in sync, they
+reach your other computers of the same kind (Macs, or Windows and Linux), and Export
+Space… and Export all Spaces… put them in the file too.
 
 **Why does ⌃1 switch desktops instead of Spaces?**
-With a second desktop, macOS Mission Control takes ⌃1–⌃9 before the browser sees
-them. Settings → Stedding → Shortcuts → **Number keys for the rows and the Spaces**
-can put the Spaces on ⌘1–⌘9 instead. The Spaces menu keeps every command reachable
+With a second desktop, macOS Mission Control takes ⌃1–⌃9 before the browser sees them.
+Settings → Stedding → Shortcuts → **Number keys for the rows and the Spaces** can put the
+Spaces on ⌘1–⌘9 instead. The Spaces menu keeps every command reachable
 ([SHORTCUTS.md](SHORTCUTS.md)).
 
 **How do I put two pages side by side?**
-Drag a tab, from the sidebar or the tab strip, onto the page you are looking at.
-The left or right half lights in the Space’s colour. Let go, and the two pages share
-the window, the one you dragged on that half. ⌃⌘N (Alt+Shift+N) splits the current
-tab with a new one. A tab’s right-click menu has **New Split View with Current Tab**.
+Drag a tab, from the sidebar or the tab strip, onto the page you are looking at. The
+left or right half lights in the Space’s colour; let go, and the two pages share the
+window, the one you dragged on that half. ⌃⌘N (Alt+Shift+N) splits the current tab with
+a new one. A tab’s right-click menu has **New Split View with Current Tab**.
 
 **A link from another app opened in a small window. How do I keep it?**
 When Stedding is your default browser, a link from another app opens in a little
-window, to read and close. It opens over your window, most of its size; resize one,
-and the next opens at your size. **Open in Stedding**, ⌘O (Ctrl+O on Windows), or the
-page’s right-click menu moves the page into a tab of your window, without reloading
-it. ⇧⌘O (Ctrl+Shift+O) puts it in a split with the tab on screen, or in a tab of its own when that tab is already split, pinned, or outside the active Space. Settings → Stedding → Peek and
-little windows turns little windows off. On Windows the little window keeps Windows’
-own title bar.
+window, to read and close. It opens over your window, most of its size; resize one, and
+the next opens at your size. **Open in Stedding**, ⌘O (Ctrl+O on Windows), or the
+page’s right-click menu moves the page into a tab of your window without reloading it.
+⇧⌘O (Ctrl+Shift+O) puts it in a split with the tab on screen, or in a tab of its own
+when that tab is already split, pinned, or outside the active Space. Settings → Stedding
+→ Peek and little windows turns little windows off. On Windows the little window keeps
+Windows’ own title bar.
 
 **Why does ⌥⌘N open Arc?**
 While Arc runs it takes ⌥⌘N from every app for Little Arc. ⌥⌘N still splits in
@@ -391,51 +392,49 @@ Settings → Stedding → Pages and menus → turn off **Short context menus**.
 No telemetry, crash reports, experiments or identifiers, and no Google sign-in.
 Chromium itself still contacts Google for component updates, Safe Browsing lists and
 network time. The Safe Browsing requests carry no API key and are refused, so Safe
-Browsing’s warning pages are not active yet (`S-75`). The Web Store is contacted
-only when you install or update an extension. Every connection is listed in
-[PRIVACY.md](PRIVACY.md). Anything else is a bug.
+Browsing’s warning pages are not active yet (`S-75`). The Web Store is contacted only
+when you install or update an extension. [PRIVACY.md](PRIVACY.md) lists every
+connection; anything else is a bug.
 
 **What is on by default?**
 Third-party cookies blocked, HTTPS-First, Global Privacy Control, quiet permission
 prompts, Chromium’s ad-measurement APIs off, search suggestions off, and DuckDuckGo
 until you choose an engine. Most are switches in Settings → Stedding → Privacy.
 Blocking ads and trackers and removing tracking from links are off until you choose
-them, on the first launch's Privacy step or in Settings: each can cost something on a
-site (a page that breaks, a referral that is not credited).
+them, on the first launch's Privacy step or in Settings, because each can cost something
+on a site (a page that breaks, a referral that is not credited).
 
 **Where is my data?**
-On your own computer: `~/Library/Application Support/Stedding` on macOS, and
-`%LOCALAPPDATA%\Stedding\User Data` on Windows. The project runs no server that
-keeps a copy, so back it up as you would any other files.
+On your own computer: `~/Library/Application Support/Stedding` on macOS,
+`%LOCALAPPDATA%\Stedding\User Data` on Windows and `~/.config/stedding` on Linux. The
+project runs no server that keeps a copy, so back it up as you would any other files.
 
 **Why doesn't Stedding translate pages?**
-In 0.7.3, Chromium's Translate works only with a Google API key, and Stedding's builds
-carry none, so no page is offered for translation and the page's menu has no
-"Translate" row. Settings → Languages shows no Translate settings for the same reason,
-and the browser does not ask Google for Translate's list of languages. A translation
-extension works as it does in Chrome. Started with your own Google API key in the
-`GOOGLE_API_KEY` environment variable, 0.7.3 offers Translate and shows its settings
-again.
-
-Translation on your own computer, with no key, is being built for 0.7.4
-([features/translate.md](features/translate.md)): Chromium's Translate over its
-on-device translator, offered by an icon in the address field on a secure (https) page.
-The page's text stays on the computer. The translator (21 MB) and each language (78 MB
-for English–German) come once from Google's component updater, the first time they are
-needed ([PRIVACY.md](PRIVACY.md)). Translate's list of languages is still not asked
-for, and translating a selection, which would send it to Google, is not offered.
+It does, from 0.7.4, on your own computer and with no Google key
+([features/translate.md](features/translate.md)). On a secure (https) page in another
+language, the icon in the address field, or Translate in the page's menu, translates
+the page with Chromium's on-device translator. The page's text stays on the computer.
+The translator (21 MB) and each language (78 MB for English–German) come once from
+Google's component updater, the first time they are needed ([PRIVACY.md](PRIVACY.md)).
+Translate offers only the languages that translator has, and works with no network once
+they are on the computer. Translate's list of languages is not asked for, translating a
+selection, which would send it to Google, is not offered, and Settings → Languages does
+not list Translate's settings yet (`S-577`). Started with your own Google API key in the
+`GOOGLE_API_KEY` environment variable, Stedding asks for that list, offers Translate
+selection and shows Translate's settings, as Chromium does. A translation extension
+works as it does in Chrome.
 
 **Does the hover card keep pictures of my tabs?**
-Only in memory. Hovering a tab that is not on screen shows a picture of its page as
-you last saw it. The picture is not written to disk or sent, and it goes when the
-tab closes or the browser quits. Settings → Appearance → **Show tab preview images**
-turns the pictures off.
+Only in memory. Hovering a tab that is not on screen shows a picture of its page as you
+last saw it. The picture is not written to disk or sent, and it goes when the tab closes
+or the browser quits. Settings → Appearance → **Show tab preview images** turns the
+pictures off.
 
 ## Contributing
 
 **How can I help?**
-Use the latest release for a day and open an issue for each thing that is worse than what you
-use now. See [CONTRIBUTING.md](../CONTRIBUTING.md).
+Use the latest release for a day and open an issue for each thing that is worse than
+what you use now. See [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 **I found a security problem.**
 Use private vulnerability reporting on the repository’s Security tab

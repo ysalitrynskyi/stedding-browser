@@ -34,13 +34,13 @@ Homebrew: `brew install --cask ysalitrynskyi/stedding/stedding` · [Install guid
 
 | Feature | What it does |
 |---|---|
-| **Open source, no account** | BSD-licensed. Download it and use it. Arc needs an account, and its code is closed |
-| **[Two sign-ins, one profile](docs/features/sessions.md)** | A Space can keep its own cookies, so one site can be signed in as work here and as you there. Extensions, history and passwords stay shared |
+| **Open source, no account** | BSD-licensed: download it and use it. Arc needs an account, and its code is closed |
+| **[Two sign-ins, one profile](docs/features/sessions.md)** | A Space can keep its own cookies, so a site can be signed in as work here and as you there. Extensions, history and passwords stay shared |
 | **[Dark pages](docs/features/dark-pages.md)** | One switch draws every website dark from its first frame: the moon by the address row, or ⌥⇧⌘D (Ctrl+Alt+Shift+D) |
 | **[Apps from any page](docs/features/web-apps.md)** | A page gets a window and an icon of its own, and stays signed in as its Space is |
 | **[Your sidebar on every computer](docs/features/sidebar-file.md)** | Through a folder you already sync, or WebDAV or S3 storage you have. There is no Stedding server |
 | **[Site cleanup](docs/features/commandbar.md)** | ⌥⇧⌘R (Ctrl+Alt+Shift+R) signs you out of the site in front of you and nothing else. Close Duplicate Tabs is one command away |
-| **[Clean links](docs/features/clean-links.md) and [blocking](docs/features/blocker.md)** | Built in, and offered on the first launch's Privacy step: `utm_` and similar come off the links you open, and ads and trackers are blocked. Both stay off until you choose them, since either can cost you something on a site |
+| **[Clean links](docs/features/clean-links.md) and [blocking](docs/features/blocker.md)** | Built in and offered on the first launch's Privacy step: `utm_` and the like come off the links you open, and ads and trackers are blocked. Both stay off until you choose them, since either can cost you something on a site |
 
 <p>
   <img src="docs/images/readme/dark-pages.png" width="49%" alt="A white website shown dark, the moon button by the address row lit">
@@ -51,8 +51,8 @@ Homebrew: `brew install --cask ysalitrynskyi/stedding/stedding` · [Install guid
 
 The Browser Company says Arc stops working on December 22, 2026. With Arc installed, the first
 start offers **Move everything from Arc**: Spaces, essentials, pinned tabs, folders, open tabs,
-history and passwords, on the Mac and on Windows. It reads Arc's files on your disk and sends
-nothing anywhere. Running it again duplicates nothing.
+history and passwords, on the Mac and on Windows. It reads Arc's files on your disk, sends
+nothing anywhere, and duplicates nothing when run again.
 
 Everything is where you expect it, sometimes under another name:
 
@@ -77,15 +77,15 @@ Everything is where you expect it, sometimes under another name:
 
 **Can several Spaces use the same profile?** Yes, that is how it starts: every Space shares one
 profile until you give it an Independent session. Several Spaces can also share one separate
-session: choose it under Edit Space, or in Settings' row for the Space.
+session, chosen under Edit Space or in Settings' row for the Space.
 
 **Can one Space hold tabs from different profiles?** No, and it is not planned. A Space has one
 session. Arc did not do this either.
 
 **Why does Netflix not play, and is there a Safari mode?** Netflix, Disney+, Prime Video and
-Spotify's web player need Widevine, and that takes a licence from Google (`S-270`). Until then
-these sites show a notice with a button that opens the page in Safari or Edge. There is no Safari
-mode: Stedding is Chromium changed directly, with no wrapper around another engine.
+Spotify's web player need Widevine, which takes a licence from Google (`S-270`). Until then these
+sites show a notice with a button that opens the page in Safari or Edge. There is no Safari mode:
+Stedding is Chromium changed directly, not a wrapper around another engine.
 
 More in [the FAQ](docs/FAQ.md).
 
@@ -102,14 +102,14 @@ More in [the FAQ](docs/FAQ.md).
 - **The address** on top, or in the sidebar with Back, Forward and Reload. With the sidebar
   closed, the address row can hide too and come in when the pointer rests at the window's top.
   The button at the field's start opens the site panel.
-- **Peek** on a click, or only on a held press, on a card or in a small window.
+- **Peek** on a click or only on a held press, on a card or in a small window.
 - **Sleeping tabs**, **shortcuts you can change**, and **updates** in the sidebar, checked
-  against a signature. A switch turns them off.
+  against a signature; a switch turns them off.
 - **Local development tabs** wear a yellow and black dashed outline.
-- **Copy the link** clean of trackers (⇧⌘C, Ctrl+Shift+C) or as Markdown, and **screenshots**,
+- **Copy the link** clean of trackers (⇧⌘C, Ctrl+Shift+C) or as Markdown; **screenshots**,
   mute and picture in picture by key.
 
-Each feature has a specification naming the test behind every behaviour:
+Each feature's specification names the test behind every behaviour:
 [docs/features/](docs/features/).
 
 </details>
@@ -121,9 +121,9 @@ The same welcome step brings bookmarks, history and passwords from Chrome, Edge,
 Opera and Dia (on a Mac, each browser's passwords need one keychain prompt; on Windows, passwords
 that Chrome seals with its own key cannot be read and are counted), and from the file Safari
 exports. Settings → Stedding → Sync and import → **Import from another browser** opens that step
-again any time. Passwords in that file are plain text, so they stay unticked until you ask for
-them. Chromium's own importer also lists Firefox when it finds it. On the Mac, Stedding never reads
-Safari's own files: Safari's export file is the way in.
+again any time. Passwords in Safari's file are plain text, so they stay unticked until you ask
+for them. Stedding never reads Safari's own files on the Mac; the export file is the way in.
+Chromium's own importer also lists Firefox when it finds it.
 
 </details>
 
@@ -132,7 +132,7 @@ Safari's own files: Safari's export file is the way in.
 | In Arc | Here |
 |---|---|
 | Boosts and Easels | Deferred ([ADR 0012](docs/decisions/0012-defer-boosts-and-easels.md)) |
-| The mini player in the sidebar | Planned (`S-95`). Until then a playing video can pop out into picture in picture, and the sidebar shows what's playing |
+| The mini player in the sidebar | Planned (`S-95`). Until then a playing video can pop out into picture in picture, and the sidebar shows what is playing |
 | The Library panel | Later (`S-61`) |
 | Shared Spaces and share links | No account or server, by design. Send a Space as a file |
 | AI (Arc Max) | Never, by choice ([ADR 0020](docs/decisions/0020-no-bundled-model.md)) |
@@ -156,17 +156,17 @@ On a Mac, Homebrew installs it too:
 brew install --cask ysalitrynskyi/stedding/stedding
 ```
 
-After that it updates itself (the Mac from 0.2.0 beta 16, Windows from 0.2.0 beta 19; an older
-Windows copy needs one install by hand). Checksums are in each release's notes;
+After that the Mac and Windows copies update themselves (the Mac from 0.2.0 beta 16, Windows
+from 0.2.0 beta 19; an older Windows copy needs one install by hand); on Linux the system's
+package updates bring each new version. Checksums are in each release's notes;
 [docs/INSTALL.md](docs/INSTALL.md) covers verifying, updating and uninstalling. Intel Macs are
-not supported. On Linux the system's package updates bring each new version.
+not supported.
 
 ## Keyboard shortcuts
 
-The ones you will use most. These are the keys it ships with. Settings → Stedding → Shortcuts
-can change them, and **Number keys for the rows and the Spaces** can put Spaces on ⌘1–⌘9
-(Ctrl+1–Ctrl+9) or on ⌃⌘1–⌃⌘9 (Alt+Shift+1–Alt+Shift+9). The full list is
-[docs/SHORTCUTS.md](docs/SHORTCUTS.md).
+The ones you will use most, as shipped. Settings → Stedding → Shortcuts changes them, and
+**Number keys for the rows and the Spaces** can put Spaces on ⌘1–⌘9 (Ctrl+1–Ctrl+9) or on
+⌃⌘1–⌃⌘9 (Alt+Shift+1–Alt+Shift+9). The full list: [docs/SHORTCUTS.md](docs/SHORTCUTS.md).
 
 | Action | macOS | Windows |
 |---|---|---|
@@ -192,13 +192,13 @@ can change them, and **Number keys for the rows and the Spaces** can put Spaces 
 - **Safe Browsing is not active yet.** Its lists need a Google API key the builds do not
   carry (`S-75`). The local warnings for dangerous file types still work.
 
-The connections the browser makes are listed in [docs/PRIVACY.md](docs/PRIVACY.md). Anything
-else is a bug.
+[docs/PRIVACY.md](docs/PRIVACY.md) lists the connections the browser makes. Any other connection
+is a bug.
 
 ## It is Chromium
 
-Chromium stable, with a documented series of patches, so sites, extensions and DevTools
-behave as they do in Chrome.
+Chromium stable with a documented patch series, so sites, extensions and DevTools behave as
+in Chrome.
 
 <details>
 <summary><b>What is in, and what is not yet</b></summary>
@@ -226,9 +226,9 @@ To hear when a release is out, use **Watch → Custom → Releases** at the top 
 
 ## Status
 
-Before 1.0. On a Mac with a second desktop, Mission Control takes ⌃1–⌃9 before Stedding does.
-The Spaces menu still has them, and Settings → Stedding → Shortcuts can move the Space keys
-to ⌘1–⌘9 or ⌃⌘1–⌃⌘9. While Arc runs it takes ⌥⌘N from every app; split with ⌃⌘N (`S-79`;
+Before 1.0. On a Mac with a second desktop, Mission Control takes ⌃1–⌃9 before Stedding does;
+the Spaces menu still has them, and Settings → Stedding → Shortcuts can move the Space keys to
+⌘1–⌘9 or ⌃⌘1–⌃⌘9. While Arc runs it takes ⌥⌘N from every app; split with ⌃⌘N (`S-79`;
 [the FAQ](docs/FAQ.md) has the way round). Open work is in [BACKLOG.md](BACKLOG.md), the
 milestones in [docs/ROADMAP.md](docs/ROADMAP.md), and every release's notes on the
 [Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases).
@@ -268,16 +268,16 @@ tooling\win\package-installer.ps1
 ## Contributing
 
 The most useful thing now is a report from real use: install the latest release, use it for a
-day, and open an issue for each thing that is worse than what you use today. See
-[CONTRIBUTING.md](CONTRIBUTING.md). Security issues go through private reporting
+day, and open an issue for each thing that is worse than what you use today
+([CONTRIBUTING.md](CONTRIBUTING.md)). Security issues go through private reporting
 ([SECURITY.md](SECURITY.md)). A pull request made with an AI tool's help says so, and each of
 its commits carries an `Assisted-by:` trailer
 ([CONTRIBUTING.md, "AI tools"](CONTRIBUTING.md#ai-tools)). New contributors start at
-[AGENTS.md](AGENTS.md). The index of every document is [docs/README.md](docs/README.md).
+[AGENTS.md](AGENTS.md); every document is indexed in [docs/README.md](docs/README.md).
 
 ## License
 
 [BSD-3-Clause](LICENSE). Chromium is © The Chromium Authors, BSD-3-Clause.
 
-Stedding is offered as is, without warranty. Its authors and contributors are not liable for
+Stedding is offered as is, without warranty; its authors and contributors are not liable for
 what comes of using it. The [licence](LICENSE) has the exact words.

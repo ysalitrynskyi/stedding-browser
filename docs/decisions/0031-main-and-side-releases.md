@@ -13,7 +13,7 @@ What read the releases on 2026-11-03:
 - **The site, Homebrew and the README** read `/releases/latest`. The site fills a platform that release lacks from older releases by file name, and its what's-new code throws on a tag that is not `v<x.y.z[-beta.n]>`.
 - **`tooling/publish-release`** joins an existing release of the same tag, and **`tooling/check-repo`** wants one notes file in `docs/release-notes/`.
 - **The Windows updater** takes items whose `sparkle:os` is `windows-x64` and refuses a feed whose newest version is older than one it has seen (its replay guard), so a test item put in the feed and taken out again would stop that copy's updates for good.
-- **Neither feed** said whether an update matters more than another.
+- **Neither feed** said whether one update matters more than another.
 
 ## Decision
 
@@ -33,15 +33,6 @@ What read the releases on 2026-11-03:
 
 ## Amendment, 2026-12-04: test builds on the site
 
-The owner, 2026-12-04: the site lets a visitor choose among the current builds for each
-platform, and offers the Windows build for ARM with a note that it is a test that is not
-updated. So the site now reads two kinds of side release as **test builds**:
-`side-win-arm64-<version>` (`Stedding-side-win-arm64-<version>.zip`) and
-`side-linux-arm64-<version>` (`Stedding-side-linux-arm64-<version>.tar.xz`). The newest
-published one of each kind is shown in a "Test builds" card of its own under the platforms,
-marked as a test build that has not been tried on an ARM computer and does not update itself,
-with its own version, checksum and a link to its notes. Point 4 still holds for everything
-else: a test build is never a platform's download, never in the hero or the site's structured
-data, and never lends a file to a main release; every other side release stays off the site.
-`tooling/publish-side` itself still writes nothing to the site: the site reads the release
-list at build time (that repository's `src/lib/release.mjs`, `TEST_BUILD_FILES`).
+The owner, 2026-12-04: the site lets a visitor choose among the current builds for each platform, and offers the Windows build for ARM with a note that it is a test that is not updated. So the site now reads two kinds of side release as **test builds**: `side-win-arm64-<version>` (`Stedding-side-win-arm64-<version>.zip`) and `side-linux-arm64-<version>` (`Stedding-side-linux-arm64-<version>.tar.xz`). The newest published one of each kind is shown in a "Test builds" card of its own under the platforms, with its own version, checksum and a link to its notes, marked as a test build that has not been tried on an ARM computer and does not update itself.
+
+Point 4 still holds for everything else: a test build is never a platform's download, never in the hero or the site's structured data, and never lends a file to a main release; every other side release stays off the site. `tooling/publish-side` still writes nothing to the site, which reads the release list at build time (that repository's `src/lib/release.mjs`, `TEST_BUILD_FILES`).

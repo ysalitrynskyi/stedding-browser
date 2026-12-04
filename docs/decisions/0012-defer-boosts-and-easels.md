@@ -10,7 +10,7 @@ Date: 2026-08-31
 - **Boosts** restyle a site: colour and type, custom CSS and JavaScript, and **Zap**, which hides a clicked element on that site.
 - **Easels** are whiteboards of drawings, text and captures, kept as pinned tabs.
 
-Boosts is a script host. User JavaScript per site needs a threat model before any code. Chrome extension compatibility is a hard requirement ([AGENTS.md](../../AGENTS.md)). Stylus covers per-site CSS, Violentmonkey covers per-site JavaScript, and uBlock Origin's element picker covers Zap.
+Boosts is a script host: user JavaScript per site needs a threat model before any code. Chrome extension compatibility is a hard requirement ([AGENTS.md](../../AGENTS.md)), and Stylus covers per-site CSS, Violentmonkey per-site JavaScript, and uBlock Origin's element picker Zap.
 
 ## Decision
 
@@ -27,4 +27,4 @@ For Boosts, the threat model comes before any implementation. When they return, 
 
 ## Consequences
 
-Until this is revisited, parity with Arc is parity minus Boosts and Easels. Per-site styling and scripting are extensions. Page capture is its own feature and is not part of this deferral ([ROADMAP.md](../ROADMAP.md#deferred-with-the-intent-to-return)).
+Until this is revisited, parity with Arc is parity minus Boosts and Easels; per-site styling and scripting are extensions. Page capture is its own feature, not part of this deferral ([ROADMAP.md](../ROADMAP.md#deferred-with-the-intent-to-return)).

@@ -16,11 +16,11 @@ The same rejections are in [Rejected alternatives](../ARCHITECTURE.md#rejected-a
 
 ## Decision
 
-Stedding is a **minimal patch-set fork of Chromium, stable channel**. UI work stays as high in the stack as possible (views, WebUI, top chrome) so patches stay small. The series is ordered and documented. Taking each new stable is scheduled work. Which build is pinned, and when it moves, is [ADR 0007](0007-chromium-version-pin.md). Layout and patch rules: [Architecture](../ARCHITECTURE.md).
+Stedding is a **minimal patch-set fork of Chromium, stable channel**. UI work stays as high in the stack as possible (views, WebUI, top chrome) so patches stay small. The series is ordered and documented, and taking each new stable is scheduled work. Which build is pinned, and when it moves: [ADR 0007](0007-chromium-version-pin.md). Layout and patch rules: [Architecture](../ARCHITECTURE.md).
 
 ## Consequences
 
 - Chrome extension compatibility is Chromium's.
-- Security fixes come by moving the pin (ADR 0007). The work is rebasing the series.
-- Every patch is carried on every rebase, so a change has to be worth that. An engine patch is an ADR. The network-stack ones are [ADR 0027](0027-changes-to-the-network-stack.md).
+- Security fixes come by moving the pin (ADR 0007); the work is rebasing the series.
+- Every patch is carried on every rebase, so a change has to be worth that. An engine patch is an ADR; the network-stack ones are [ADR 0027](0027-changes-to-the-network-stack.md).
 - The checkout and the build are the cost of this base.

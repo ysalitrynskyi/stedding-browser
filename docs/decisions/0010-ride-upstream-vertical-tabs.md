@@ -5,13 +5,13 @@ Date: 2026-08-30
 
 ## Context
 
-The sidebar is the product. Chromium already ships a vertical tab strip, `VerticalTabStripRegionView`, with collapse, width, pinning, drag-reorder, favicons and audio indicators. Upstream enables the feature and registers `prefs::kVerticalTabsEnabled` off, so a stock build hides the strip until Settings (patch 0001). Replacing `TabStrip` would mean owning that view on every rebase.
+The sidebar is the product. Chromium already ships a vertical tab strip, `VerticalTabStripRegionView`, with collapse, width, pinning, drag-reorder, favicons and audio indicators. Upstream enables the feature but registers `prefs::kVerticalTabsEnabled` off, so a stock build hides the strip until Settings (patch 0001). Replacing `TabStrip` would mean owning that view on every rebase.
 
 ## Decision
 
-The sidebar is Chromium's vertical tab strip. Patch 0001 registers `prefs::kVerticalTabsEnabled` as true. `TabStripModel` stays the data. Stedding does not replace `TabStrip`, does not add another tab renderer, and does not put the tab strip in Chromium's side panel.
+The sidebar is Chromium's vertical tab strip. Patch 0001 registers `prefs::kVerticalTabsEnabled` as true. `TabStripModel` stays the data. Stedding does not replace `TabStrip`, add another tab renderer, or put the tab strip in Chromium's side panel.
 
-Look and feel is patched into `VerticalTabStripRegionView`, which is `final`. A subclass in a new directory was the original plan. The series did not do that. Moving that logic into Stedding's own files is part of [BACKLOG.md](../../BACKLOG.md) S-175.
+Look and feel is patched into `VerticalTabStripRegionView`, which is `final`. The original plan, a subclass in a new directory, was not built. Moving that logic into Stedding's own files is part of [BACKLOG.md](../../BACKLOG.md) S-175.
 
 Chromium's switch to a horizontal strip stays ([PLAN.md](../../PLAN.md) decision 1, menus M9). Spaces, pins and folders work in that mode. Stedding builds no horizontal layout of its own.
 

@@ -9,10 +9,10 @@ An appcast server or Omaha would be a service this project had to run, on the pa
 
 ## Decision
 
-**GitHub hosts the release files and the update feeds. The project runs no update server.** stedding.dev, in its own repository, is the website. An update does not ask the site whether a newer version exists. `tooling/publish-release` tags `v<major>.<minor>.<patch>`, with an optional `-beta.<n>`.
+**GitHub hosts the release files and the update feeds. The project runs no update server.** stedding.dev, in its own repository, is the website; an update does not ask it whether a newer version exists. `tooling/publish-release` tags `v<major>.<minor>.<patch>`, with an optional `-beta.<n>`.
 
 The first cut also had the browser ask the GitHub Releases API, off until a settings row existed. That part was replaced: the Mac reads `updates/appcast.xml` with Sparkle (0022), Windows reads `updates/appcast-windows.xml` with Stedding's own updater (0023, 0026), and the check is on by default. What it sends is in [PRIVACY.md](../PRIVACY.md) ("The update check").
 
 ## Consequences
 
-There is no update server to run. The feeds are files in this repository, read from GitHub; the image is the release's own file. If the site is down, the update still installs. The feed URL is in the build, so pointing updates somewhere else is a release.
+There is no update server to run. The feeds are files in this repository, read from GitHub; the image is the release's own file. If the site is down, the update still installs. The feed URL is in the build, so pointing updates elsewhere takes a release.

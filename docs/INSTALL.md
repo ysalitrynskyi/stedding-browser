@@ -1,23 +1,22 @@
 # Installing Stedding
 
 Stedding has not reached 1.0 yet. Download it from the
-[Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases).
-Each release carries a file for each platform it was built for, and the release
-notes give a SHA-256 checksum for each file. Not every release has both: take
-the newest one with a file for your platform.
+[Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases). Each
+release carries a file for each platform it was built for, and its notes give a SHA-256
+checksum for each file. Not every release has every platform: take the newest one with
+a file for yours.
 
-The app in the Mac download is signed with the project's Developer ID and
-notarized by Apple, so it opens like any other app. The Windows installer is
-not code-signed yet, so SmartScreen warns (`S-56` in
-[BACKLOG.md](../BACKLOG.md)).
+The app in the Mac download is signed with the project's Developer ID and notarized by
+Apple, so it opens like any other app. The Windows installer is not code-signed yet, so
+SmartScreen warns (`S-56` in [BACKLOG.md](../BACKLOG.md)).
 
-Stedding is offered as is under its [BSD-3-Clause licence](../LICENSE). Keep a
-copy of anything important before it becomes your everyday browser.
+Stedding is offered as is under its [BSD-3-Clause licence](../LICENSE). Keep a copy of
+anything important before it becomes your everyday browser.
 
 ## macOS (Apple silicon)
 
-A Mac with an M-series chip (M1 or later) and macOS 13 or later. There is no
-Intel build.
+A Mac with an M-series chip (M1 or later) and macOS 13 or later. There is no Intel
+build.
 
 1. Download `Stedding-<version>-arm64.dmg` from the latest release and check
    its checksum ([below](#verifying-the-mac-download)).
@@ -32,8 +31,8 @@ follows each release:
 brew install --cask ysalitrynskyi/stedding/stedding
 ```
 
-Stedding then updates itself ([below](#updating)). `brew upgrade` is not
-required for a new version.
+Stedding then updates itself ([below](#updating)); a new version does not need
+`brew upgrade`.
 
 ### Verifying the Mac download
 
@@ -47,27 +46,27 @@ The number must match the one in the notes.
 
 ### Where your data is
 
-Your profile — tabs, Spaces, history, passwords, extensions — is in
-`~/Library/Application Support/Stedding`. Saved passwords are encrypted with a
-key in the macOS keychain, under the name "Stedding Safe Storage".
+Your profile (tabs, Spaces, history, passwords, extensions) is in
+`~/Library/Application Support/Stedding`. Saved passwords are encrypted with a key in
+the macOS keychain, under the name "Stedding Safe Storage".
 
-**Export Space…** writes the active Space to a file, and **Export all Spaces…**
-writes every Space. Both are in Settings › Stedding › Sync and import. The file
-can be kept or moved to another computer.
+**Export Space…** writes the active Space to a file, and **Export all Spaces…** writes
+every Space. Both are in Settings › Stedding › Sync and import. The file can be kept or
+moved to another computer.
 
-An early Mac build kept the profile in
-`~/Library/Application Support/Chromium` and the key in "Chromium Safe
-Storage". The first launch that finds no Stedding profile copies that profile
-across, when it is Stedding's, and leaves the old folder as it was. If another
-browser is using the old folder, Stedding asks you to **Quit** and close it, or
-to **Start a New Profile**. It copies the key once. macOS may ask for access to the Chromium item, and asks again on the next launch if you refuse. Keep the old folder until you have checked that
-your tabs and Spaces came across.
+An early Mac build kept the profile in `~/Library/Application Support/Chromium` and the
+key in "Chromium Safe Storage". The first launch that finds no Stedding profile copies
+that profile across, when it is Stedding's, and leaves the old folder as it was. If
+another browser is using the old folder, Stedding asks you to **Quit** and close it, or
+to **Start a New Profile**. It copies the key once; macOS may ask for access to the
+Chromium item, and asks again on the next launch if you refuse. Keep the old folder
+until you have checked that your tabs and Spaces came across.
 
 ### Uninstalling
 
-Move Stedding from Applications to the Trash. To remove your data as well,
-delete `~/Library/Application Support/Stedding` and the "Stedding Safe Storage"
-item in Keychain Access.
+Move Stedding from Applications to the Trash. To remove your data as well, delete
+`~/Library/Application Support/Stedding` and the "Stedding Safe Storage" item in
+Keychain Access.
 
 ## Windows (x64)
 
@@ -80,10 +79,9 @@ Windows 10 or 11, 64-bit.
 3. Stedding installs for the current user, into
    `%LOCALAPPDATA%\Stedding\Application`, with no administrator prompt.
 
-A sideways scroll on a touchpad moves one Space. The list does not follow your
-fingers, as it does on the Mac. Ctrl with the wheel over the sidebar moves one
-Space too (`TAB-31` in
-[history/plan-2026-09-26.md](history/plan-2026-09-26.md)).
+A sideways scroll on a touchpad moves one Space; the list does not follow your fingers
+as it does on the Mac. Ctrl with the wheel over the sidebar moves one Space too
+(`TAB-31` in [history/plan-2026-09-26.md](history/plan-2026-09-26.md)).
 
 ### Verifying the Windows download
 
@@ -95,74 +93,71 @@ The number must match the one in the release notes.
 
 ### Where your data is
 
-The profile is `%LOCALAPPDATA%\Stedding\User Data`. **Export Space…** and
-**Export all Spaces…** are in Settings › Stedding › Sync and import, as on the
-Mac.
+The profile is `%LOCALAPPDATA%\Stedding\User Data`. **Export Space…** and **Export all
+Spaces…** are in Settings › Stedding › Sync and import, as on the Mac.
 
 ### Uninstalling
 
-Uninstall from **Settings › Apps**. That removes the program and keeps the
-profile. To remove your data as well, delete
-`%LOCALAPPDATA%\Stedding\User Data`.
+Uninstall from **Settings › Apps**. That removes the program and keeps the profile. To
+remove your data as well, delete `%LOCALAPPDATA%\Stedding\User Data`.
 
 ## Updating
 
 On Linux the system's package updates bring each new version (see Linux, below).
 
-From 0.2.0 beta 16 on the Mac, and from 0.2.0 beta 19 on Windows, Stedding
-updates itself. It looks for a new version on GitHub when you open it, if the
-last check was more than an hour ago, and every six hours while it runs. A new
-version downloads in the background. **New Stedding Version Available** shows
-at the foot of the sidebar, above the Spaces. Click it to restart into the new
-version. If you quit instead, the Mac installs the new version as it quits. On
-Windows the next start is the new version. Before it runs that installer,
-Windows checks it against the signed update feed.
+From 0.2.0 beta 16 on the Mac, and from 0.2.0 beta 19 on Windows, Stedding updates
+itself. It looks for a new version on GitHub when you open it, if the last check was
+more than an hour ago, and every six hours while it runs. A new version downloads in
+the background, and **New Stedding Version Available** shows at the foot of the
+sidebar, above the Spaces. Click it to restart into the new version. If you quit
+instead, the Mac installs the new version as it quits, and on Windows the next start is
+the new version. On Windows, Stedding checks that installer against the signed update
+feed before running it.
 
-On the Mac, **Stedding › Check for Updates…** looks at once. On the Mac and Windows,
-**Check for Updates** in the command bar does the same. **Update Stedding
-automatically**, in Settings › Stedding › Updates, turns the scheduled checks
-off. Stedding then makes no update request until you ask. On the Mac, a version
-already downloaded still installs when you quit.
+On the Mac, **Stedding › Check for Updates…** looks at once; on the Mac and Windows,
+so does **Check for Updates** in the command bar. **Update Stedding automatically**, in
+Settings › Stedding › Updates, turns the scheduled checks off, and Stedding then makes
+no update request until you ask. On the Mac, a version already downloaded still
+installs when you quit.
 
 After you finish or skip the welcome flow, Stedding opens one thank-you page on
-stedding.dev. The first window of a later version opens another. **Show a
-thank-you page after an update**, in the same settings, turns that second page
-off ([features/updates.md](features/updates.md), [PRIVACY.md](PRIVACY.md)).
+stedding.dev, and the first window of a later version opens another. **Show a
+thank-you page after an update**, in the same settings, turns that second page off
+([features/updates.md](features/updates.md), [PRIVACY.md](PRIVACY.md)).
 
-A copy from before those versions has no updater. Install the latest by hand
-once.
+A copy from before those versions has no updater: install the latest by hand once.
 
-By hand on the Mac, download the new disk image and drag Stedding onto the copy
-in Applications. The profile stays. On Windows, run the new installer. A newer
-version can install while Stedding is open. The installer of the version
-already installed is a repair, and Stedding has to be closed first.
+By hand on the Mac, download the new disk image and drag Stedding onto the copy in
+Applications; the profile stays. On Windows, run the new installer. A newer version can
+install while Stedding is open. The installer of the version already installed is a
+repair, and Stedding has to be closed first.
 
 ## First start
 
-The first window opens a welcome screen, with **Get started** and **Skip
-setup**, then seven steps. Each step can be skipped. The names along the top are
-Search, Import, Appearance, Behaviour, Privacy, Default browser and Keys.
+The first window opens a welcome screen, with **Get started** and **Skip setup**, then
+seven steps, each of which can be skipped. The names along the top are Search, Import,
+Appearance, Behaviour, Privacy, Default browser and Keys.
 
 1. Choose a search engine. If you skip that step, or finish without picking
    one, a fresh profile keeps DuckDuckGo and records it as the choice.
 2. Import. From Arc, on the Mac or on Windows: its sidebar, history and
-   passwords. On the Mac, macOS asks once whether Stedding may read Arc's
+   passwords; on the Mac, macOS asks once whether Stedding may read Arc's
    keychain item. From Chrome, Edge, Brave, Vivaldi, Opera and Dia, each when
-   it is installed: bookmarks, history and passwords, with the profile to take them
-   from (on Windows, passwords Chrome seals with its own key are counted and
-   left out). From a file Safari exported, on either platform: bookmarks and
+   it is installed: bookmarks, history and passwords, with the profile to take
+   them from (on Windows, passwords Chrome seals with its own key are counted
+   and left out). From a file Safari exported, on either platform: bookmarks and
    history, and passwords only if you tick them, because the file holds them as
-   plain text. Through Chromium's importer: Firefox's bookmarks and history, on
-   the Mac; Firefox, with passwords, Internet
-   Explorer or the old Edge, on Windows, each with only what it can bring; and a
-   bookmarks HTML file on either platform. Settings →
-   Stedding → Sync and import → **Import from another browser** opens this step
-   again.
+   plain text. Through Chromium's importer: Firefox's bookmarks and history on
+   the Mac; Firefox with passwords, Internet Explorer or the old Edge on
+   Windows, each with only what it can bring; and a bookmarks HTML file on
+   either platform. Settings → Stedding → Sync and import → **Import from
+   another browser** opens this step again.
 3. The colour scheme (system, light or dark), a Space colour, and the sidebar
    text size. A fresh profile uses 14 until you pick another.
 4. How Stedding behaves. Idle tabs stay until you choose a time to archive
    them. The closed sidebar shrinks to icons, or hides. A Space stays awake
-   after you leave it until you choose a time. A link from a pinned tab to another site opens in a peek on a click until you choose otherwise.
+   after you leave it until you choose a time. A link from a pinned tab to
+   another site opens in a peek on a click until you choose otherwise.
 5. Privacy. What Stedding already does (third-party cookies blocked, Chromium's
    own advertising features off), and three switches: asking sites not to sell
    or share your data (on), blocking ads and trackers (off) and removing
@@ -174,9 +169,9 @@ Each choice can be changed later in Settings.
 
 ## Linux (x86_64)
 
-From 0.7.5, each release has Linux packages: a `.deb` for
-Debian, Ubuntu and their derivatives, and an `.rpm` for Fedora, openSUSE and RHEL-likes, each
-with its checksum in `stedding-linux-SHA256SUMS`. They need a 64-bit Intel or AMD computer.
+From 0.7.5, each release has Linux packages for a 64-bit Intel or AMD computer: a
+`.deb` for Debian, Ubuntu and their derivatives, and an `.rpm` for Fedora, openSUSE and
+RHEL-likes, each with its checksum in `stedding-linux-SHA256SUMS`.
 
 On Ubuntu or Debian, download the `.deb` and install it with its dependencies:
 
@@ -190,30 +185,32 @@ On Fedora, or openSUSE with `zypper`:
 sudo dnf install ./stedding-stable-*.x86_64.rpm
 ```
 
-Stedding then appears in the applications menu, and `stedding` starts it from a terminal. Its
-profile is `~/.config/stedding`, apart from any Chromium on the same computer.
+Stedding then appears in the applications menu, and `stedding` starts it from a
+terminal. Its profile is `~/.config/stedding`, apart from any Chromium on the same
+computer.
 
-Installing the package also adds Stedding's signing key and its repository, so the system's
-updates bring each new version, as they do for Chrome. The key's fingerprint is
-`9172 30E3 52DF 025D 0556 2A2E 8DBF 07FB 3183 4BCF`
-([updates/linux/stedding.asc](../updates/linux/stedding.asc)). Stedding itself downloads
-nothing on Linux and has no update switch. To stop the updates, remove
-`/etc/apt/sources.list.d/stedding.sources` (or `/etc/yum.repos.d/stedding.repo`); removing the
-package removes Stedding.
+Installing the package also adds Stedding's signing key and its repository, so the
+system's updates bring each new version, as they do for Chrome. The key's fingerprint
+is `9172 30E3 52DF 025D 0556 2A2E 8DBF 07FB 3183 4BCF`
+([updates/linux/stedding.asc](../updates/linux/stedding.asc)). Stedding itself
+downloads nothing on Linux and has no update switch. To stop the updates, remove
+`/etc/apt/sources.list.d/stedding.sources` (or `/etc/yum.repos.d/stedding.repo`);
+removing the package removes Stedding.
 
 On GNOME, the desktop keeps a few Ctrl+Alt shortcuts for itself
 ([SHORTCUTS.md](SHORTCUTS.md), Notes).
 
 Stedding keeps its saved passwords' key in the desktop's keyring, as Chrome does. On a
-computer that signs in without a password, the keyring is still locked, so the first start
-asks for a keyring password, and pages wait until that is answered. Chrome asks the same.
+computer that signs in without a password the keyring is still locked, so the first
+start asks for a keyring password, and pages wait until that is answered. Chrome asks
+the same.
 
 ### The tarball
 
-From 0.7.6, each release also has `stedding-<version>-linux-x86_64.tar.xz`, for a system with
-neither apt nor dnf, or a copy kept in your home folder. Its signature is
-`stedding-<version>-linux-x86_64.tar.xz.asc`, by the same key. Check it, unpack it anywhere and
-start it:
+From 0.7.6, each release also has `stedding-<version>-linux-x86_64.tar.xz`, for a
+system with neither apt nor dnf, or a copy kept in your home folder. Its signature is
+`stedding-<version>-linux-x86_64.tar.xz.asc`, by the same key. Check it, unpack it
+anywhere and start it:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/ysalitrynskyi/stedding-browser/main/updates/linux/stedding.asc
@@ -223,22 +220,25 @@ tar -xJf stedding-*-linux-x86_64.tar.xz
 ./stedding-*-linux-x86_64/stedding
 ```
 
-On Ubuntu 23.10 and later, AppArmor keeps the sandbox from starting a program no package
-installed, and Stedding stops at once with "The SUID sandbox helper binary was found, but is
-not configured correctly". Make the helper setuid root, once, in the unpacked folder:
+On Ubuntu 23.10 and later, AppArmor keeps the sandbox from starting a program no
+package installed, and Stedding stops at once with "The SUID sandbox helper binary was
+found, but is not configured correctly". Make the helper setuid root, once, in the
+unpacked folder:
 
 ```bash
 sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox
 ```
 
-The tarball adds no repository and does not update itself: for a new version, unpack the next
-release's tarball and start that one. Its profile is `~/.config/stedding`, the packages' own, so
-nothing is lost moving between the tarball and a package. It makes no menu entry.
+The tarball adds no repository, makes no menu entry and does not update itself: for a
+new version, unpack the next release's tarball and start that one. Its profile is
+`~/.config/stedding`, the packages' own, so nothing is lost moving between the tarball
+and a package.
 
 ### The AppImage
 
-From 0.7.6, each release also has `stedding-<version>-x86_64.AppImage`, one file that runs
-where it is, with its signature `stedding-<version>-x86_64.AppImage.asc` by the same key:
+From 0.7.6, each release also has `stedding-<version>-x86_64.AppImage`, one file that
+runs where it is, with its signature `stedding-<version>-x86_64.AppImage.asc` by the
+same key:
 
 ```bash
 gpg --verify stedding-*-x86_64.AppImage.asc
@@ -246,8 +246,10 @@ chmod +x stedding-*-x86_64.AppImage
 ./stedding-*-x86_64.AppImage
 ```
 
-It needs a system that lets an ordinary program use user namespaces, which Chromium's sandbox
-is built on inside an AppImage. Ubuntu 23.10 and later do not (their AppArmor allows them only to
-installed programs), and there it says so and does not start: use the `.deb` there. It never
-runs without the sandbox. AppImage's own updaters (AppImageUpdate, for one) find the next version
-on GitHub through the file's update information; Stedding does not update it itself. Its profile is `~/.config/stedding`, the packages' own.
+Inside an AppImage, Chromium's sandbox is built on user namespaces, so the system must
+let an ordinary program use them. Ubuntu 23.10 and later do not (their AppArmor allows
+them only to installed programs); there the AppImage says so and does not start, so use
+the `.deb`. It never runs without the sandbox. AppImage's own updaters (AppImageUpdate,
+for one) find the next version on GitHub through the file's update information;
+Stedding does not update it itself. Its profile is `~/.config/stedding`, the packages'
+own.

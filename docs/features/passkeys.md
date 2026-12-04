@@ -2,7 +2,7 @@
 
 Status: **Ps1–Ps4 built. Ps5 planned.** BACKLOG S-239, ADR 0033. Making a passkey for real, with a finger on Touch ID, is still owed.
 
-Chromium keeps passkeys on the Mac in its own store in the keychain. That store needs a keychain group of the signing team, and so a provisioning profile in the app. Released builds before 0.4.0 beta 13 had neither, so sites saw no authenticator on the Mac. Passkeys in a password manager's extension have never depended on this.
+Chromium keeps passkeys on the Mac in its own keychain store, which needs a keychain group of the signing team, and so a provisioning profile in the app. Released builds before 0.4.0 beta 13 had neither, so sites saw no authenticator on the Mac. Passkeys in a password manager's extension have never depended on this.
 
 ## Behaviours
 

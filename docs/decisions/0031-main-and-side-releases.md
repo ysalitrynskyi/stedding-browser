@@ -30,3 +30,18 @@ What read the releases on 2026-11-03:
 - The site, Homebrew and the README stay on the main line however many side releases there are.
 - `docs/HANDOFF.md` ("After a release") names both tools. The `updates.md` spec has rows for the important update.
 - The feeds' format grows one element; `tooling/appcast.py` keeps it when it rewrites a feed.
+
+## Amendment, 2026-12-04: test builds on the site
+
+The owner, 2026-12-04: the site lets a visitor choose among the current builds for each
+platform, and offers the Windows build for ARM with a note that it is a test that is not
+updated. So the site now reads two kinds of side release as **test builds**:
+`side-win-arm64-<version>` (`Stedding-side-win-arm64-<version>.zip`) and
+`side-linux-arm64-<version>` (`Stedding-side-linux-arm64-<version>.tar.xz`). The newest
+published one of each kind is shown in a "Test builds" card of its own under the platforms,
+marked as a test build that has not been tried on an ARM computer and does not update itself,
+with its own version, checksum and a link to its notes. Point 4 still holds for everything
+else: a test build is never a platform's download, never in the hero or the site's structured
+data, and never lends a file to a main release; every other side release stays off the site.
+`tooling/publish-side` itself still writes nothing to the site: the site reads the release
+list at build time (that repository's `src/lib/release.mjs`, `TEST_BUILD_FILES`).

@@ -2,7 +2,8 @@
 
 Status: **shipped in 0.7.4, more for 0.7.5**: Tr1-Tr3, Tr5, Tr6, Tr9, Tr11, Tr13-Tr16 built; Tr4,
 Tr7, Tr8, Tr12 partial (patch 0207); Tr10 built on the branch `s577-tr10` (patch 0216), with the
-layout the owner picked; Tr17 planned (the owner, 2026-11-29: "Yes, plan it"; `PLAN.md`
+layout the owner picked; Tr17 built on the same branch (patch 0217), its chords the owner's
+pick (the owner, 2026-11-29: "Yes, plan it"; `PLAN.md`
 decision 30, ADR 0038, BACKLOG S-577, GitHub issue 133).
 
 Chromium's Translate needs a Google API key that Stedding's builds cannot carry, so 0.7.3 hides
@@ -61,7 +62,7 @@ isolated world like Translate's own:
 | Tr14 | Private windows translate too, with the computer's languages, and keep nothing: Always translate, Never translate and Never translate this site, chosen there, are not saved to the profile (a private window's Translate settings are kept in memory, as in Chromium). A downloaded language is the computer's, shared with normal windows. | browser: `OnDeviceTranslateTest.APrivateWindowSavesNoChoice` | built · patch 0207 |
 | Tr15 | The page's language is detected on the computer by CLD3, which is built into Chromium, also for a page that does not say its language; nothing is downloaded for it. Chromium's TFLite model comes from Google's server through the optimization guide, with Google's API key (`PredictionModelDownloadManager::ShouldFetchModels`), so with no key it never arrived and only a page's declared language was known; Stedding does not use it (`translate::IsTFLiteLanguageDetectionEnabled`), and the web's LanguageDetector, which needs it, says it is unavailable instead of waiting for a download. Written in `PRIVACY.md`. | browser: `OnDeviceTranslateTest.APagesLanguageIsDetectedOnTheComputer`; unit: `TranslateUtilTest.SteddingDetectsWithTheBuiltInModel` | built · patch 0207 |
 | Tr16 | The main frame is translated; frames inside it are left as Chromium's Translate leaves them. Translating a selection ("Translate selection to…") sends the selected text to Google's server (`translate-pa.googleapis.com`), so with no Google API key it is never offered and never started, whatever asks for it, even with Google as the search engine; the right-click menu offers the page's own Translate instead. | browser: `OnDeviceTranslateTest.FramesAndSelectionsAreLeftAlone`, `OnDeviceTranslateTest.ASelectionIsNeverSentWithoutAKey`; unit: `TranslateManagerTest.SteddingNoSelectionTranslateWithoutAKey`, `TranslateBubbleControllerTest.SteddingNoPartialTranslateWithoutAKey` | built · patch 0207 |
-| Tr17 | A shortcut for Translate page and Show original: ⌃⌘T on the Mac, Ctrl+Shift+Y on Windows and Linux (the owner's pick, 2026-12-04); `docs/SHORTCUTS.md` lists it. | browser: `OnDeviceTranslateTest.TheShortcutTranslatesAndShowsTheOriginal` (not written yet) | planned · BACKLOG S-577 |
+| Tr17 | A shortcut for Translate page and Show original: ⌃⌘T on the Mac, Ctrl+Shift+Y on Windows and Linux (the owner's pick, 2026-12-04; shortcuts Z28). On a translated page it shows the original, as the bubble's Show original does; on any other it translates as the icon does (Tr7), into the person's language, or opens the bubble that asks when the page's language is not known. It works wherever translation runs on the computer (Tr1). On the Mac it is also the View menu's row, "Translate Page", which reads "Show Original" on a translated page. `docs/SHORTCUTS.md` lists it. | browser: `OnDeviceTranslateTest.TheShortcutTranslatesAndShowsTheOriginal` | built · patch 0217, on the branch `s577-tr10` |
 
 ## What it costs, and what it sends
 

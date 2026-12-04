@@ -84,6 +84,7 @@ Over the sidebar, or over its icons, scroll sideways. With a wheel, and with a s
 | Screenshot the whole document | ⇧⌘1 | Ctrl+Shift+1 |
 | Play the page's video in picture in picture, or bring it back, once the video has played with sound | ⌥⇧⌘P | Ctrl+Alt+Shift+P |
 | Turn dark pages on or off: websites drawn dark, in every window | ⌥⇧⌘D | Ctrl+Alt+Shift+D |
+| Translate the page into your language, on this computer, or show its original once it is translated (on the Mac also the View menu: Translate Page, or Show Original) | ⌃⌘T | Ctrl+Shift+Y |
 
 Screenshots go to Downloads as PNG and to the clipboard. Dark pages is also the moon at the right end of the address row, the **Dark Pages** row of the command bar, the View menu on the Mac (with its chord beside it), and a switch in Settings → Stedding → Pages and menus. ⇧⌘D stays the address row's. On the Mac, ⌥⌘D is the Dock's.
 

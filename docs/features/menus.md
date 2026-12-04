@@ -1,6 +1,6 @@
 # Feature: Menus
 
-Status: **M1–M14 built.**
+Status: **M1–M14 built. M15 planned** (BACKLOG S-598).
 Owner: `docs/PRODUCT.md`, `docs/PRIVACY.md`.
 
 The tab, page and app menus lead with what this browser does, every chord drawn: that set is "Short context menus" (`stedding.menus.short`, on by default). Off, Chromium's rows come back.
@@ -23,6 +23,7 @@ The tab, page and app menus lead with what this browser does, every chord drawn:
 | M12 | The Mac View menu has "Dark Pages" right after Zoom Out, with ⌥⇧⌘D, checked while dark pages is on for the profile. Choosing it turns dark pages on or off in every window (dark-pages Dk24). An app's own menu bar keeps the row (web apps Wa10). | Mac: `MainMenuBuilderTest.TheViewMenuHasDarkPagesWithItsChord`; browser: `DarkPagesMenuMacTest.TheViewMenuRowIsCheckedWhileOnAndRuns`, `DarkPagesMenuMacTest.TheChordIsTheViewMenuRows` | built |
 | M13 | The sidebar's own menu has "Move Sidebar to the Right", or "Move Sidebar to the Left" while it is on the right, under the collapse row, short menus included. The Mac View menu has the same row under the sidebar's collapse, named for the side it moves to and hidden with horizontal tabs. Choosing it moves the sidebar in every window of the profile (sidebar Y34). | browser: `SidebarRightTest.TheSidebarIsOnTheRightAndSwitchesSidesAtOnce`; Mac: `WindowButtonsTest.OnTheRightTheLightsSitOnTheRow` | built |
 | M14 | A link's page menu has "Open Link in Space" ("Open link in Space" off the Mac) after Open Link in Split View, in a window with more than one Space: a row for each other Space, in switcher order and named as the switcher names it, a Space on a session other than Shared marked as Move to Space marks it (sessions S32). A row opens the link in a new tab of the window, filed in that Space and made in its jar, so its first request carries that Space's cookies, and the window goes to that Space. The Space named wins over a route (routing D2). Not in a popup, an app, a private window or a peek over the page (GitHub issue 75; owner, 2026-11-04; BACKLOG S-411). | browser: `SpaceJarTest.OpenLinkInSpaceCarriesThatSpacesJar`, `SessionMenusMacTest.TheMacsOwnMenusDrawTheSessionsDisc` | built |
+| M15 | A tab group's header menu has Move to Space after Move Group to New Window, in a window with another Space: it opens a menu of the other Spaces, in switcher order and named as the switcher names them, a Space on a session other than Shared marked as Move to Space marks it (sessions S32). A row moves the group there whole and the window follows (spaces B52). With no other Space the row is not there (BACKLOG S-598). | browser: `GroupMenuTest.MoveToSpaceOnTheHeaderTakesTheGroup` | planned |
 
 ## Notes
 

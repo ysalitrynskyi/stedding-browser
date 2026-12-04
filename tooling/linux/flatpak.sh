@@ -112,7 +112,7 @@ publish() {
   # .flatpakref (stedding.dev's src/lib/release.mjs), so that upload comes last.
   local code
   for path in repo/summary repo/config stedding.flatpakref; do
-    code="$(curl -s -o /dev/null -w '%{http_code}' "$URL/$path")"
+    code="$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$URL/$path" || true)"
     [ "$code" = 200 ] || die "$URL/$path answers $code; the release does not get the .flatpakref yet"
   done
   local tag repo
@@ -121,6 +121,7 @@ publish() {
   gh release upload "$tag" --repo "$repo" --clobber "$dir/stedding.flatpakref" ||
     die "the repository is live but $tag did not get stedding.flatpakref; upload it again"
   log "published $URL and added stedding.flatpakref to $tag; check: flatpak install --user $URL/stedding.flatpakref"
+  rebuild_site "$repo"
 }
 
 main() {

@@ -26,6 +26,12 @@ if ($Kind -notmatch '^[a-z0-9]+(-[a-z0-9]+)*$') { throw "Kind '$Kind': lower-cas
 if ($Version -notmatch '^\d+\.\d+\.\d+(-beta\.\d+)?\.\d+$') { throw "Version '$Version': a main version and one more number, as 0.7.5.1" }
 $archive = Join-Path $Src "out\$Config\chrome.7z"
 if (-not (Test-Path $archive)) { throw "no chrome.7z in out\$Config; build mini_installer there first" }
+# chrome.7z is written by mini_installer alone: one older than chrome.exe is the build
+# before the last, which a rebuild of chrome alone leaves behind.
+$exe = Join-Path $Src "out\$Config\chrome.exe"
+if ((Test-Path $exe) -and ((Get-Item $archive).LastWriteTime -lt (Get-Item $exe).LastWriteTime)) {
+  throw "chrome.7z in out\$Config is older than chrome.exe: build mini_installer again"
+}
 $sevenZip = Join-Path $Src "third_party\lzma_sdk\bin\win64\7za.exe"
 if (-not (Test-Path $sevenZip)) { throw "no 7za.exe at $sevenZip" }
 
@@ -37,6 +43,8 @@ $milestone = $tagLine.Matches[0].Groups[1].Value.Trim().Split('.')[0]
 if ($product -notmatch '^(\d+)\.(\d+)\.(\d+)(-beta\.(\d+))?$') { throw "VERSION '$product' is not x.y.z or x.y.z-beta.n" }
 $beta = if ($Matches[5]) { $Matches[5] } else { "999" }
 $want = "$milestone.$(100 * [int]$Matches[1] + [int]$Matches[2]).$($Matches[3]).$beta"
+# A side version is this VERSION and one more number, so the site's label is the build's.
+if (-not $Version.StartsWith("$product.")) { throw "Version '$Version' does not start with VERSION ($product)." }
 
 $name = "Stedding-side-$Kind-$Version"
 $stage = Join-Path ([IO.Path]::GetTempPath()) "$name-stage"

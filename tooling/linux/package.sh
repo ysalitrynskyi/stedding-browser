@@ -53,6 +53,11 @@ main() {
       return 0 ;;
     --arm64)
       [ -n "${2:-}" ] || die "usage: tooling/linux/package.sh --arm64 <side version>, as tooling/publish-side takes it"
+      # This VERSION and one more number, so the site's label is the build's.
+      case "$2" in
+        "$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")".*) ;;
+        *) die "side version $2 does not start with VERSION ($(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION"))." ;;
+      esac
       package_arm64 "$2"
       return 0 ;;
     -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
@@ -80,9 +85,9 @@ main() {
   local version deb rpm
   version="$(sed -n 's/^MAJOR=//p; s/^MINOR=//p; s/^BUILD=//p; s/^PATCH=//p' chrome/VERSION | paste -sd. -)"
   # shellcheck disable=SC2012  # the names are the build's own
-  deb="$(ls -t "$out"/stedding-stable_"$version"-*_amd64.deb 2>/dev/null | head -1)"
+  deb="$(ls -t "$out"/stedding-stable_"$version"-*_amd64.deb 2>/dev/null | head -1 || true)"
   # shellcheck disable=SC2012
-  rpm="$(ls -t "$out"/stedding-stable-"$version"-*.x86_64.rpm 2>/dev/null | head -1)"
+  rpm="$(ls -t "$out"/stedding-stable-"$version"-*.x86_64.rpm 2>/dev/null | head -1 || true)"
   [ -n "$deb" ] && [ -n "$rpm" ] || die "no package for $version in $out"
   rm -f "$dist"/stedding-stable* "$dist"/stedding-*-linux-x86_64.tar.xz* "$dist"/stedding-*-x86_64.AppImage*
   cp "$deb" "$rpm" "$dist/"
@@ -133,7 +138,7 @@ package_arm64() {
   autoninja -C "$out" chrome/installer/linux:stable_deb
   version="$(sed -n 's/^MAJOR=//p; s/^MINOR=//p; s/^BUILD=//p; s/^PATCH=//p' chrome/VERSION | paste -sd. -)"
   # shellcheck disable=SC2012  # the names are the build's own
-  deb="$(ls -t "$out"/stedding-stable_"$version"-*_arm64.deb 2>/dev/null | head -1)"
+  deb="$(ls -t "$out"/stedding-stable_"$version"-*_arm64.deb 2>/dev/null | head -1 || true)"
   [ -n "$deb" ] || die "no arm64 package for $version in $out"
   mkdir -p "$dist"
   rm -f "$dist"/Stedding-side-linux-arm64-*

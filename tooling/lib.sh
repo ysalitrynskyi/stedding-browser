@@ -67,6 +67,19 @@ log()  { printf '\033[1;34m==>\033[0m %s\n' "$*" >&2; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 
+# The website reads the releases when it is built (stedding.dev's src/lib/release.mjs). A
+# step that adds files to a release starts the site's Rebuild workflow, as publish-release
+# does, so its download section offers them now, not at the next six-hourly build. The
+# files are out by then, so a failure only warns. $1: the release repository, owner/name.
+rebuild_site() {
+  local owner="${1%%/*}"
+  if gh workflow run rebuild.yml --repo "$owner/stedding.dev" >/dev/null 2>&1; then
+    log "website: rebuild started ($owner/stedding.dev)"
+  else
+    warn "website: could not start its rebuild; gh workflow run rebuild.yml -R $owner/stedding.dev"
+  fi
+}
+
 [ -n "${warn_pending_local:-}" ] && warn "$warn_pending_local"
 unset warn_pending_local
 

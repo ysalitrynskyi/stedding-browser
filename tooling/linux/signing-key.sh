@@ -64,6 +64,15 @@ fingerprint() {
     awk -F: '$1 == "fpr" { print $10; exit }'
 }
 
+# with-agent's temporary home: its agent stopped and the folder gone. Safe to run twice.
+AGENT_HOME=""
+drop_agent_home() {
+  [ -n "$AGENT_HOME" ] || return 0
+  gpgconf --homedir "$AGENT_HOME" --kill gpg-agent 2>/dev/null || true
+  rm -rf "$AGENT_HOME"
+  AGENT_HOME=""
+}
+
 main() {
   local cmd="${1:-}"
   shift || true
@@ -133,23 +142,32 @@ print("PGP_KEY_CHECKSUM=\"=" + base64.b64encode(crc.to_bytes(3, "big")).decode()
       (umask 077; passphrase > "$1") ;;
     with-agent)
       [ "$#" -gt 0 ] || die "with-agent <command>..."
-      local tmp fpr status=0 preset=/usr/lib/gnupg/gpg-preset-passphrase pass
+      local fpr status=0 preset=/usr/lib/gnupg/gpg-preset-passphrase pass
       [ -x "$preset" ] || preset="$(command -v gpg-preset-passphrase || true)"
       [ -n "$preset" ] || die "no gpg-preset-passphrase (the gnupg-agent package)"
       fpr="$(fingerprint)"
-      tmp="$(mktemp -d)"
-      chmod 700 "$tmp"
-      cp -a "$GNUPG/." "$tmp/"
-      printf 'allow-preset-passphrase\n' > "$tmp/gpg-agent.conf"
-      gpgconf --homedir "$tmp" --launch gpg-agent
-      pass="$(passphrase)" || { rm -rf "$tmp"; die "cannot read the passphrase"; }
-      gpg --homedir "$tmp" --batch --with-keygrip --with-colons --list-secret-keys "$fpr" |
+      # The copy of the key and the agent holding its passphrase go however the command
+      # ends: a Ctrl-C, a dropped session or an error left both behind, and any process
+      # of this user could sign as the key until the agent died. The agent forgets the
+      # passphrase after six hours in any case, and the revocation certificate is not
+      # copied.
+      AGENT_HOME="$(mktemp -d)"
+      trap 'drop_agent_home' EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+      trap 'exit 129' HUP
+      chmod 700 "$AGENT_HOME"
+      cp -a "$GNUPG/." "$AGENT_HOME/"
+      rm -rf "$AGENT_HOME/openpgp-revocs.d"
+      printf 'allow-preset-passphrase\ndefault-cache-ttl 21600\nmax-cache-ttl 21600\n' > "$AGENT_HOME/gpg-agent.conf"
+      gpgconf --homedir "$AGENT_HOME" --launch gpg-agent
+      pass="$(passphrase)" || die "cannot read the passphrase"
+      gpg --homedir "$AGENT_HOME" --batch --with-keygrip --with-colons --list-secret-keys "$fpr" |
         awk -F: '$1 == "grp" { print $10 }' | while read -r grip; do
-          printf '%s' "$pass" | GNUPGHOME="$tmp" "$preset" --preset "$grip"
+          printf '%s' "$pass" | GNUPGHOME="$AGENT_HOME" "$preset" --preset "$grip"
         done
-      GNUPGHOME="$tmp" STEDDING_LINUX_KEY="$fpr" "$@" || status=$?
-      gpgconf --homedir "$tmp" --kill gpg-agent
-      rm -rf "$tmp"
+      GNUPGHOME="$AGENT_HOME" STEDDING_LINUX_KEY="$fpr" "$@" || status=$?
+      drop_agent_home
       return "$status" ;;
     *) sed -n '2,22p' "$0"; exit 2 ;;
   esac

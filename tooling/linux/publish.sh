@@ -114,6 +114,18 @@ main() {
     return 0
   fi
 
+  # The website fails its build when a release's notes name a file with another SHA-256
+  # than GitHub's digest of it (stedding.dev's checksumOf): a line of the notes naming one
+  # of these files must carry this file's hash, or nothing is uploaded.
+  local body f h
+  body="$(gh release view "$tag" --repo "$repo" --json body --jq .body)"
+  for f in "$deb" "$rpm" "$tarball" "$appimage"; do
+    h="$(sha256sum "$f" | cut -d' ' -f1)"
+    if grep -F "$(basename "$f")" <<<"$body" | grep -Eo '\b[0-9a-f]{64}\b' | grep -vqx "$h"; then
+      die "the notes of $tag name $(basename "$f") with another SHA-256 than this file's ($h): correct the notes first"
+    fi
+  done
+
   local sums
   sums="$(mktemp -d)/stedding-linux-SHA256SUMS"
   cp "$dir/SHA256SUMS" "$sums"
@@ -145,6 +157,7 @@ main() {
     esac
   done
   log "published; now commit updates/rpm and updates/linux to main, then check an apt upgrade"
+  rebuild_site "$repo"
 }
 
 main "$@"

@@ -57,7 +57,8 @@ main() {
     die "the rpm's signature does not name ${fpr: -16}: nothing is published unsigned"
   "$key" gpg --yes --armor --detach-sign -o "$tarball.asc" "$tarball"
   "$key" gpg --yes --armor --detach-sign -o "$appimage.asc" "$appimage"
-  (cd "$dist" && sha256sum stedding-stable* "$(basename "$tarball")" "$(basename "$appimage")" > SHA256SUMS)
+  (cd "$dist" && sha256sum stedding-stable* "$(basename "$tarball")" "$(basename "$appimage")" \
+    "$(basename "$appimage").zsync" > SHA256SUMS)
 
   log "apt: $apt"
   rm -rf "$apt" && mkdir -p "$apt"

@@ -2,6 +2,35 @@
 
 What was built, newest first. Nothing here is needed to do a task: `AGENTS.md` carries what is true now, `BACKLOG.md` the order of work, `PLAN.md` the owner's decisions. This file was the "State of the project" section of `AGENTS.md` until 2026-09-30. The log starts at 2026-10-15; closed work from before that is the table in [docs/history/archive.md](history/archive.md). Entries before 2026-11-10 are short summaries; their full text is in the repository's history.
 
+## 2026-12-04, morning -- Chromium 159 on main; 0.7.6's Linux packages; the Windows gate
+
+- **Main on Chromium 159:** the branch `m159-port` merged into main (`ab433f0`), its checks and
+  series runs green. The series is the same 215 patches on the PC and in WSL (tree `355fc8ce`).
+- **Linux 0.7.6 (WSL, `VERSION` set to 0.7.6 there only):** built; unit 1,797 green; browser
+  1,310 (320 of them serial) with one failure, `PeekOverPageTest.TheCommandBarClosesThePeekAndShows`,
+  which passed alone twice (the PC's DCHECK build ran beside the sweep). Then
+  `tooling/linux/package.sh` (`.deb` and `.rpm` 159.7.6.999, the tarball, the AppImage with its
+  `.zsync`) and `repo.sh` (the signed apt repository, the dnf metadata, the tarball's and the
+  AppImage's signatures).
+- **On the VM (Ubuntu 24.04, GNOME):** the three signatures and the checksums verify against
+  the installed key. The released 0.7.5 (158.7.5.999) upgraded to 159.7.6.999 through the
+  signed repository as a `file:` source, and the package's GitHub source stayed as it was.
+  The ten states and the twelve button captures were looked at: as in 0.7.5, with the row kept
+  when the sidebar is in the rail (toolbar T22). The tarball stopped at start with Chromium's
+  setuid message, then, with `chrome-sandbox` setuid root, started with its renderers under
+  seccomp and loaded a page. The AppImage showed its dialog, printed the message and exited 1,
+  with nothing left mounted.
+- **stedding.dev:** the 0.7.6 entry of the page after an update, with three captures from the
+  VM's 0.7.6 build (six essentials on a row, a separator between a folder's rows, the
+  double-click switch in Settings › Stedding › Tabs); it shows once the release exists.
+- **Windows:** the release gate (`tooling/win/release-gate.sh 0.7.6 0.7.5`) on the same tree,
+  started 07:43: win-release took the new version in 5 minutes (281 steps); the DCHECK and ASan
+  builds follow, both whole rebuilds for 159, then the suites, the installer, the update from
+  0.7.5 and acceptance.
+- **Docs:** no button is called "Export sidebar…"; the FAQ and shortcuts Z27 now name Export
+  Space… and Export all Spaces…. The M159 port's browser count on Linux was the two legs added
+  (1,623); the suite was 1,304, 319 of them serial.
+
 ## 2026-12-04, night -- Chromium 159 on Windows; Translate's settings for 0.7.7
 
 On the PC and in WSL, with the Mac left to the owner:
@@ -65,7 +94,7 @@ On the PC, with the Mac left to the owner:
   moved page actions, tab dialogs and the hover-card update type, renamed the flyout
   durations and the layout manager's snap, added a context-menu switch and a toast id range
   that Stedding's ids now follow, and writes the clipboard managers' marker itself. Under
-  Xvfb the unit suite (1,793) failed two tests and the browser suite (1,623) one; all three
+  Xvfb the unit suite (1,793) failed two tests and the browser suite (1,304, 319 of them serial) one; all three
   were Stedding's code or tests meeting M159 (the commit names them), fixed in their patches
   and seen passing. The series is on the branch `m159-port`; main stays on M158 until
   Windows and the Mac are ported too.

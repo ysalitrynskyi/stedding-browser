@@ -354,7 +354,7 @@ switch turns a command’s keys off, and Reset puts its own keys back. Your shor
 apply to every profile and window on the computer, including private windows. A page
 you installed as an app on the Mac keeps the original keys. With Settings on in sync,
 they reach your other computers of the same kind (Macs, or Windows and Linux), and
-Export sidebar… puts them in the file too.
+Export Space… and Export all Spaces… put them in the file too.
 
 **Why does ⌃1 switch desktops instead of Spaces?**
 With a second desktop, macOS Mission Control takes ⌃1–⌃9 before the browser sees

@@ -1,0 +1,1583 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Fri, 4 Dec 2026 14:19:32 -0500
+Subject: feat: a tab group is in one Space, and moves to another whole (S-598)
+
+A tab group had no Space. An extension that drives the browser makes a
+group per task and opens each new tab in the background of the Space on
+screen, then adds it to the group by id, so the group spread over every
+Space it worked in, drawn in each; and nothing could move a group: its
+header had no Move to Space and a Space chip refused it.
+
+A tab that joins a group of another Space now joins that Space. Which
+Space is read in TabGroupedStateChanged, from the group as it is then;
+the tab is filed a turn later (SpaceModel::JoinItsGroupsSpace), only if
+it is still in the group, still where it was, and the group still has a
+tab in that Space. The window follows only for the tab on screen. A tab
+that would need another session's jar there stays where it opened, since
+a rebind would give it a tab id the extension does not know.
+
+SpaceModel::MoveGroupToSpace files a group's tabs in another Space and
+puts the group at the top of that Space's rows under the line with
+TabStripModel::MoveGroupTo, so the strip's own model is unchanged;
+SlotAtEndOfPinRun takes any top-level row. Move to Space on some of a
+group's tabs takes them out of the group; on all of them the group moves
+whole. A group's header dropped on a Space chip takes the group there (no
+switch on a rest), and the group's editor has Move to Space, a menu of
+the other Spaces marked with their sessions.
+
+Spec: docs/features/spaces.md B51, B52, B12; menus.md M15.
+Tests: GroupSpacesTest.AGroupMovesToAnotherSpaceWhole,
+GroupSpacesTest.AMovedGroupTakesTheTopOfTheRowsUnderTheLine,
+GroupSpacesTest.ATabJoiningAGroupJoinsItsSpace,
+GroupSpacesTest.MoveToSpaceTakesATabOutOfItsGroupOrMovesItWhole,
+SpaceDragTargetTest.AGroupHeaderTakesTheGroupWhole; browser:
+ExtensionGroupsTest.AnExtensionsGroupStaysInItsSpace,
+ExtensionGroupsTest.ATabOnAnotherSessionKeepsItsId,
+GroupMenuTest.MoveToSpaceOnTheHeaderTakesTheGroup,
+TabDropTest.AGroupHeaderTakesItsGroupToTheChip,
+TabDropTest.ChipDropsMoveLightAndSurviveARebuild,
+SpaceSwitchTest.AGroupDrawsOnlyThisSpacesRows,
+SpaceSwitchTest.AnotherSpacesSplitAndGroupLeaveNoGap.
+Why: the owner, 2026-12-04: an agent's tab groups showed in every Space
+and could not be moved (BACKLOG S-598).
+Removable when: never; Spaces' own model of tab groups.
+---
+ chrome/browser/ui/spaces/BUILD.gn             |   3 +
+ .../ui/spaces/group_spaces_unittest.cc        | 174 ++++++++++++
+ chrome/browser/ui/spaces/space_model.cc       | 248 ++++++++++++++++-
+ chrome/browser/ui/spaces/space_model.h        |  49 +++-
+ chrome/browser/ui/views/spaces/BUILD.gn       |   1 +
+ .../ui/views/spaces/space_drag_target.cc      |  14 +-
+ .../ui/views/spaces/space_drag_target.h       |   5 +-
+ .../spaces/space_drag_target_unittest.cc      |  43 ++-
+ chrome/browser/ui/views/tabs/groups/BUILD.gn  |   6 +
+ .../groups/tab_group_editor_bubble_view.cc    | 152 ++++++++++-
+ .../groups/tab_group_editor_bubble_view.h     |  38 +++
+ chrome/test/stedding/BUILD.gn                 |   3 +
+ .../test/stedding/group_spaces_browsertest.cc | 251 ++++++++++++++++++
+ .../test/stedding/space_switch_browsertest.cc |  35 +--
+ chrome/test/stedding/tab_drop_browsertest.cc  |  52 +++-
+ 15 files changed, 1023 insertions(+), 51 deletions(-)
+ create mode 100644 chrome/browser/ui/spaces/group_spaces_unittest.cc
+ create mode 100644 chrome/test/stedding/group_spaces_browsertest.cc
+
+diff --git a/chrome/browser/ui/spaces/BUILD.gn b/chrome/browser/ui/spaces/BUILD.gn
+index b2849d2fc6e1c..5c66081c838b0 100644
+--- a/chrome/browser/ui/spaces/BUILD.gn
++++ b/chrome/browser/ui/spaces/BUILD.gn
+@@ -366,6 +366,7 @@ source_set("unit_tests") {
+     "arc_sidebar_importer_unittest.cc",
+     "bookmarks_to_pins_unittest.cc",
+     "folder_commands_unittest.cc",
++    "group_spaces_unittest.cc",
+     "pin_home_import_unittest.cc",
+     "pin_store_unittest.cc",
+     "session_rebuild_unittest.cc",
+@@ -433,6 +434,8 @@ source_set("unit_tests") {
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/navigator",
+     "//chrome/test:test_support",
++    "//components/tab_groups",
++    "//components/tabs:public",
+     "//components/tabs:test_support",
+     "//content/public/browser",
+     "//crypto",
+diff --git a/chrome/browser/ui/spaces/group_spaces_unittest.cc b/chrome/browser/ui/spaces/group_spaces_unittest.cc
+new file mode 100644
+index 0000000000000..4fe7562293422
+--- /dev/null
++++ b/chrome/browser/ui/spaces/group_spaces_unittest.cc
+@@ -0,0 +1,174 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include <optional>
++
++#include "base/check.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/spaces/space.h"
++#include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/test/base/browser_with_test_window_test.h"
++#include "components/tab_groups/tab_group_id.h"
++#include "components/tabs/public/tab_collection.h"
++#include "components/tabs/public/tab_group.h"
++#include "components/tabs/public/tab_interface.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "url/gurl.h"
++
++namespace spaces {
++namespace {
++
++constexpr SkColor kBlue = SkColorSetRGB(0x00, 0x00, 0xFF);
++
++// spaces B51, B52 (BACKLOG S-598): a tab group is in one Space, and moves to
++// another whole.
++class GroupSpacesTest : public BrowserWithTestWindowTest {
++ protected:
++  TabStripModel& tabs() { return *browser()->tab_strip_model(); }
++  SpaceModel& model() {
++    SpaceModel* const model = SpaceModel::From(browser());
++    CHECK(model) << "a normal window must own a SpaceModel";
++    return *model;
++  }
++
++  // Opens a tab the way the fixture does, in the foreground at the front of
++  // the strip: the strip reads tabs in the reverse of the order they opened.
++  tabs::TabInterface* OpenTab(const GURL& url) {
++    AddTab(browser(), url);
++    return tabs().GetActiveTab();
++  }
++
++  int IndexOf(const tabs::TabInterface* tab) {
++    return tabs().GetIndexOfTab(tab);
++  }
++
++  const tabs::TabCollection* CollectionOf(const tab_groups::TabGroupId& group) {
++    return tabs()
++        .group_model()
++        ->GetTabGroup(group)
++        ->GetCollectionHandle()
++        .Get();
++  }
++};
++
++// spaces B52: Move to Space on a group's header files every tab of the group
++// in the other Space and keeps them grouped, in their order, a row of the
++// unpinned block. A second move to the same Space changes nothing.
++TEST_F(GroupSpacesTest, AGroupMovesToAnotherSpaceWhole) {
++  // The strip reads a, b, loose.
++  tabs::TabInterface* const loose = OpenTab(GURL("https://loose.test/"));
++  tabs::TabInterface* const b = OpenTab(GURL("https://b.test/"));
++  tabs::TabInterface* const a = OpenTab(GURL("https://a.test/"));
++  const tab_groups::TabGroupId group =
++      tabs().AddToNewGroup({IndexOf(a), IndexOf(b)});
++  const SpaceId home = model().active_id();
++  const SpaceId work = model().AddSpace("Work", kBlue)->id();
++
++  model().MoveGroupToSpace(group, work);
++
++  EXPECT_EQ(work, model().SpaceForTab(a));
++  EXPECT_EQ(work, model().SpaceForTab(b));
++  EXPECT_EQ(home, model().SpaceForTab(loose));
++  EXPECT_EQ(group, a->GetGroup()) << "a tab left the group";
++  EXPECT_EQ(group, b->GetGroup()) << "a tab left the group";
++  EXPECT_LT(IndexOf(a), IndexOf(b)) << "the group's tabs lost their order";
++  EXPECT_EQ(tabs::TabCollection::Type::UNPINNED,
++            CollectionOf(group)->GetParentCollection()->type());
++
++  const int at = IndexOf(a);
++  model().MoveGroupToSpace(group, work);
++  EXPECT_EQ(at, IndexOf(a)) << "already there, and it moved";
++}
++
++// spaces B52: the group lands at the top of that Space's rows under the line,
++// after its pinned run, where a moved folder goes (folders F47).
++TEST_F(GroupSpacesTest, AMovedGroupTakesTheTopOfTheRowsUnderTheLine) {
++  // The strip reads a, b, pin, rest.
++  tabs::TabInterface* const rest = OpenTab(GURL("https://rest.test/"));
++  tabs::TabInterface* const pin = OpenTab(GURL("https://pin.test/"));
++  tabs::TabInterface* const b = OpenTab(GURL("https://b.test/"));
++  tabs::TabInterface* const a = OpenTab(GURL("https://a.test/"));
++  const SpaceId work = model().AddSpace("Work", kBlue)->id();
++  model().SetSpaceForTab(pin, work);
++  model().SetSpaceForTab(rest, work);
++  model().SetSpacePinnedInPlace(pin, true);
++  const tab_groups::TabGroupId group =
++      tabs().AddToNewGroup({IndexOf(a), IndexOf(b)});
++
++  model().MoveGroupToSpace(group, work);
++
++  EXPECT_LT(IndexOf(pin), IndexOf(a)) << "the group went into the pinned run";
++  EXPECT_LT(IndexOf(b), IndexOf(rest)) << "not at the top under the line";
++  EXPECT_TRUE(model().IsSpacePinned(pin));
++  EXPECT_FALSE(model().IsSpacePinned(a)) << "the group's tab took a pin";
++}
++
++// spaces B51: a tab added to a group of another Space -- an extension's
++// chrome.tabs.group with a group it made while the user was elsewhere --
++// joins the group's Space. A tab in the background leaves the window on the
++// Space it shows; the tab on screen brings the group's Space with it.
++TEST_F(GroupSpacesTest, ATabJoiningAGroupJoinsItsSpace) {
++  tabs::TabInterface* const a = OpenTab(GURL("https://a.test/"));
++  const tab_groups::TabGroupId group = tabs().AddToNewGroup({IndexOf(a)});
++  const SpaceId home = model().active_id();
++  const SpaceId work = model().AddSpace("Work", kBlue)->id();
++  tabs::TabInterface* const away = OpenTab(GURL("https://away.test/"));
++  tabs::TabInterface* const shown = OpenTab(GURL("https://shown.test/"));
++  model().SetSpaceForTab(away, work);
++  model().SetSpaceForTab(shown, work);
++  ASSERT_TRUE(model().SetActiveSpace(work, shown));
++  ASSERT_EQ(shown, tabs().GetActiveTab());
++
++  tabs().AddToExistingGroup({IndexOf(away)}, group);
++  task_environment()->RunUntilIdle();
++
++  EXPECT_EQ(home, model().SpaceForTab(away)) << "the group shows in two Spaces";
++  EXPECT_EQ(group, away->GetGroup());
++  EXPECT_EQ(work, model().active_id()) << "a background tab switched Spaces";
++  EXPECT_EQ(shown, tabs().GetActiveTab());
++
++  tabs().AddToExistingGroup({IndexOf(shown)}, group);
++  task_environment()->RunUntilIdle();
++
++  EXPECT_EQ(home, model().SpaceForTab(shown));
++  EXPECT_EQ(home, model().active_id())
++      << "the tab on screen is in a Space not on screen";
++  EXPECT_EQ(shown, tabs().GetActiveTab());
++}
++
++// spaces B51: Move to Space on some of a group's tabs takes them out of the
++// group, which stays in its Space with its other tabs; on every tab of it,
++// the group moves whole and stays a group.
++TEST_F(GroupSpacesTest, MoveToSpaceTakesATabOutOfItsGroupOrMovesItWhole) {
++  // The strip reads a, b, c.
++  tabs::TabInterface* const c = OpenTab(GURL("https://c.test/"));
++  tabs::TabInterface* const b = OpenTab(GURL("https://b.test/"));
++  tabs::TabInterface* const a = OpenTab(GURL("https://a.test/"));
++  const tab_groups::TabGroupId group =
++      tabs().AddToNewGroup({IndexOf(a), IndexOf(b), IndexOf(c)});
++  const SpaceId home = model().active_id();
++  const SpaceId work = model().AddSpace("Work", kBlue)->id();
++
++  model().MoveTabsToSpace({b}, work);
++
++  EXPECT_EQ(std::nullopt, b->GetGroup()) << "the group spans two Spaces";
++  EXPECT_EQ(work, model().SpaceForTab(b));
++  EXPECT_EQ(group, a->GetGroup());
++  EXPECT_EQ(group, c->GetGroup());
++  EXPECT_EQ(home, model().SpaceForTab(a));
++  EXPECT_EQ(home, model().SpaceForTab(c));
++
++  model().MoveTabsToSpace({a, c}, work);
++
++  EXPECT_EQ(group, a->GetGroup()) << "a group moved whole came apart";
++  EXPECT_EQ(group, c->GetGroup()) << "a group moved whole came apart";
++  EXPECT_EQ(work, model().SpaceForTab(a));
++  EXPECT_EQ(work, model().SpaceForTab(c));
++}
++
++}  // namespace
++}  // namespace spaces
+diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
+index 49500cf63b11b..d95edc1246c6b 100644
+--- a/chrome/browser/ui/spaces/space_model.cc
++++ b/chrome/browser/ui/spaces/space_model.cc
+@@ -61,6 +61,7 @@
+ #include "chrome/browser/ui/stedding_ui_metrics.h"
+ #include "chrome/browser/ui/tabs/stedding_folder_session.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+ #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+@@ -74,6 +75,7 @@
+ #include "components/tabs/public/split_tab_data.h"
+ #include "components/tabs/public/tab_collection.h"
+ #include "components/tabs/public/tab_collection_types.h"
++#include "components/tabs/public/tab_group.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/back_forward_cache.h"
+ #include "content/public/browser/browser_context.h"
+@@ -3205,6 +3207,44 @@ void SpaceModel::MoveTabsToSpace(const std::vector<tabs::TabInterface*>& tabs,
+       moving.push_back(tab);
+     }
+   }
++  // spaces B51 (BACKLOG S-598): a tab group is in one Space. A group whose
++  // every tab is moving, or already in `id`, moves whole, as Move to Space on
++  // its header moves it; a tab of any other group leaves it, to the group's
++  // edge, as a tab leaves its folder below.
++  std::vector<tab_groups::TabGroupId> whole_groups;
++  if (tab_strip_model_ && tab_strip_model_->group_model()) {
++    std::vector<int> leaving;
++    for (tabs::TabInterface* const tab : moving) {
++      const std::optional<tab_groups::TabGroupId> group = tab->GetGroup();
++      if (!group || std::ranges::contains(whole_groups, *group)) {
++        continue;
++      }
++      const tabs::TabCollection* const collection =
++          tab_strip_model_->group_model()
++              ->GetTabGroup(*group)
++              ->GetCollectionHandle()
++              .Get();
++      if (collection &&
++          std::ranges::all_of(collection->GetTabsRecursive(),
++                              [&](tabs::TabInterface* each) {
++                                return std::ranges::contains(moving, each) ||
++                                       FindSpaceForTab(each) == id;
++                              })) {
++        whole_groups.push_back(*group);
++        continue;
++      }
++      leaving.push_back(tab_strip_model_->GetIndexOfTab(tab));
++    }
++    std::erase_if(moving, [&](tabs::TabInterface* tab) {
++      const std::optional<tab_groups::TabGroupId> group = tab->GetGroup();
++      return group && std::ranges::contains(whole_groups, *group);
++    });
++    std::erase(leaving, TabStripModel::kNoTab);
++    if (!leaving.empty()) {
++      std::ranges::sort(leaving);
++      tab_strip_model_->RemoveFromGroup(leaving);
++    }
++  }
+   if (tab_strip_model_) {
+     // Each lands just after its outermost folder, so the last goes first and
+     // the ones before it land ahead of it: the moved rows keep their order.
+@@ -3222,6 +3262,199 @@ void SpaceModel::MoveTabsToSpace(const std::vector<tabs::TabInterface*>& tabs,
+   for (tabs::TabInterface* const tab : moving) {
+     SetSpaceForTab(tab, id);
+   }
++  for (const tab_groups::TabGroupId& group : whole_groups) {
++    MoveGroupToSpace(group, id);
++  }
++}
++
++std::optional<SpaceId> SpaceModel::SpaceForGroup(
++    const tab_groups::TabGroupId& group,
++    tabs::TabInterface* aside) const {
++  if (!tab_strip_model_ || !tab_strip_model_->group_model() ||
++      !tab_strip_model_->group_model()->ContainsTabGroup(group)) {
++    return std::nullopt;
++  }
++  // By the group's collection, not its range of indices: a group is not
++  // contiguous at every point a strip observer can ask.
++  const tabs::TabCollection* const collection = tab_strip_model_->group_model()
++                                                    ->GetTabGroup(group)
++                                                    ->GetCollectionHandle()
++                                                    .Get();
++  if (!collection) {
++    return std::nullopt;
++  }
++  const std::vector<tabs::TabInterface*> own =
++      aside ? SplitPeers(aside) : std::vector<tabs::TabInterface*>();
++  for (const tabs::TabInterface* const tab : collection->GetTabsRecursive()) {
++    if (std::ranges::contains(own, tab)) {
++      continue;
++    }
++    if (const std::optional<SpaceId> space = FindSpaceForTab(tab)) {
++      return space;
++    }
++  }
++  return std::nullopt;
++}
++
++std::optional<SpaceId> SpaceModel::OtherSpaceOfGroup(
++    const tab_groups::TabGroupId& group,
++    tabs::TabInterface* tab,
++    const std::optional<SpaceId>& mine) const {
++  if (!tab || tab->IsPinned() || !tab_strip_model_ ||
++      !tab_strip_model_->group_model() ||
++      !tab_strip_model_->group_model()->ContainsTabGroup(group)) {
++    return std::nullopt;
++  }
++  const tabs::TabCollection* const collection = tab_strip_model_->group_model()
++                                                    ->GetTabGroup(group)
++                                                    ->GetCollectionHandle()
++                                                    .Get();
++  if (!collection) {
++    return std::nullopt;
++  }
++  const std::vector<tabs::TabInterface*> own = SplitPeers(tab);
++  for (const tabs::TabInterface* const each : collection->GetTabsRecursive()) {
++    if (std::ranges::contains(own, each)) {
++      continue;
++    }
++    const std::optional<SpaceId> space = FindSpaceForTab(each);
++    if (space && space != mine) {
++      return space;
++    }
++  }
++  return std::nullopt;
++}
++
++void SpaceModel::JoinItsGroupsSpace(tabs::TabHandle handle,
++                                    tab_groups::TabGroupId group,
++                                    SpaceId space,
++                                    std::optional<SpaceId> filed) {
++  tabs::TabInterface* const tab = handle.Get();
++  if (!tab || !tab_strip_model_ ||
++      tab_strip_model_->GetIndexOfTab(tab) == TabStripModel::kNoTab ||
++      tab->GetGroup() != group || !GetSpace(space)) {
++    return;
++  }
++  const std::optional<SpaceId> now = FindSpaceForTab(tab);
++  if (now == space || (filed && now != filed)) {
++    return;
++  }
++  // Read again: a task posted for another tab of the group may have moved the
++  // group's tabs since, as a group made of two Spaces' tabs at once does.
++  if (OtherSpaceOfGroup(group, tab, now) != space) {
++    return;
++  }
++  // A tab made in the jar of the Space it opened in stays there when the
++  // group's Space is on another session: filing it there would load it again
++  // in new contents, under a tab id the extension that grouped it no longer
++  // knows (sessions S9). The group then shows in both Spaces, as before.
++  content::WebContents* const contents = tab->GetContents();
++  if (contents && NeedsOtherJar(contents, contents->GetVisibleURL(), registry_,
++                                space, IsSharedEssential(tab))) {
++    return;
++  }
++  tabs::TabInterface* const active = tab_strip_model_->GetActiveTab();
++  const bool shown = active && std::ranges::contains(SplitPeers(active), tab);
++  SetSpaceForTab(tab, space);
++  // The tab on screen took its group's Space, so the window shows that Space
++  // with it, as when an extension activates another Space's tab (Fc2).
++  if (shown && space != active_id_) {
++    SetActiveSpace(space, tab);
++  }
++}
++
++void SpaceModel::TabGroupedStateChanged(
++    TabStripModel* tab_strip_model,
++    std::optional<tab_groups::TabGroupId> old_group,
++    std::optional<tab_groups::TabGroupId> new_group,
++    tabs::TabInterface* tab,
++    int index) {
++  // spaces B51 (BACKLOG S-598): a group is in one Space. An extension's
++  // chrome.tabs.group put a tab of the Space on screen into a group of another
++  // Space -- an agent's group, its next tab opened wherever the user had gone
++  // -- and the group then showed in both Spaces with no way to move it whole.
++  // Which Space the tab joins is read now, from the group as it is; the tab
++  // is filed a turn later, outside this notification, since filing it may
++  // give it another jar and a tab just inserted into a group is not filed yet.
++  if (!new_group || !tab) {
++    return;
++  }
++  const std::optional<SpaceId> mine = FindSpaceForTab(tab);
++  const std::optional<SpaceId> theirs =
++      OtherSpaceOfGroup(*new_group, tab, mine);
++  if (!theirs) {
++    return;
++  }
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&SpaceModel::JoinItsGroupsSpace,
++                                weak_factory_.GetWeakPtr(), tab->GetHandle(),
++                                *new_group, *theirs, mine));
++}
++
++void SpaceModel::MoveGroupToSpace(const tab_groups::TabGroupId& group,
++                                  const SpaceId& id) {
++  if (!tab_strip_model_ || !GetSpace(id) || !tab_strip_model_->group_model() ||
++      !tab_strip_model_->group_model()->ContainsTabGroup(group)) {
++    return;
++  }
++  tabs::TabCollection* const collection = tab_strip_model_->group_model()
++                                              ->GetTabGroup(group)
++                                              ->GetCollectionHandle()
++                                              .Get();
++  if (!collection || collection->TabCountRecursive() == 0) {
++    return;
++  }
++  // A group is a row of the unpinned block (a folder holds none, ADR 0013).
++  const tabs::TabCollection* const block = collection->GetParentCollection();
++  if (!block || block->type() != tabs::TabCollection::Type::UNPINNED) {
++    return;
++  }
++  std::vector<tabs::TabInterface*> moving = collection->GetTabsRecursive();
++  if (std::ranges::all_of(moving, [&](const tabs::TabInterface* tab) {
++        return FindSpaceForTab(tab) == id;
++      })) {
++    return;
++  }
++  // The row on screen last, as MoveFolderToSpace files a folder's: filed
++  // first, it left the window to show the group's next tab, then the next,
++  // each waking as it went.
++  if (tabs::TabInterface* const active = tab_strip_model_->GetActiveTab()) {
++    const std::vector<tabs::TabInterface*> shown = SplitPeers(active);
++    std::ranges::stable_partition(moving, [&](const tabs::TabInterface* tab) {
++      return !std::ranges::contains(shown, tab);
++    });
++  }
++  for (tabs::TabInterface* const tab : moving) {
++    SetSpaceForTab(tab, id);
++  }
++  // Read among that Space's rows now that it is one of them: the top of its
++  // rows under the line, where a moved folder goes (folders F47).
++  const size_t slot =
++      std::min(SlotAtEndOfPinRun(collection), block->ChildCount() - 1);
++  if (block->GetIndexOfCollection(collection) != slot) {
++    // MoveGroupTo takes where the group's first tab lands: after the
++    // essentials and the tabs of the rows before `slot`, the group aside. That
++    // is the start of a row of the block, so the group stays a row of it and
++    // never lands inside a folder.
++    int destination = tab_strip_model_->IndexOfFirstNonPinnedTab();
++    size_t rows_before = 0;
++    for (const tabs::Child& child : block->GetChildren()) {
++      if (rows_before == slot) {
++        break;
++      }
++      const auto* row =
++          std::get_if<std::unique_ptr<tabs::TabCollection>>(&child);
++      if (row && row->get() == collection) {
++        continue;
++      }
++      destination += row ? static_cast<int>((*row)->TabCountRecursive()) : 1;
++      ++rows_before;
++    }
++    tab_strip_model_->MoveGroupTo(group, destination);
++  }
++  for (tabs::TabInterface* const tab : moving) {
++    observers_.Notify(&Observer::OnTabSpaceChanged, tab);
++  }
+ }
+ 
+ void SpaceModel::MoveFolderToSpace(tabs::FolderTabCollection* folder,
+@@ -4293,14 +4526,15 @@ void SpaceModel::SetFolderSpacePinned(tabs::FolderTabCollection* folder,
+ }
+ 
+ size_t SpaceModel::SlotAtEndOfPinRun(
+-    const tabs::FolderTabCollection* folder) const {
+-  // The end of the run, the folder aside: the first top-level row of the
+-  // folder's Space that is no pin -- a loose tab, a split with a loose pane,
++    const tabs::TabCollection* moving_row) const {
++  // The end of the run, `moving_row` aside: the first top-level row of
++  // its Space that is no pin -- a loose tab, a split with a loose pane,
+   // a group, a folder with a loose tab -- is where a pinned folder goes
+-  // before, and an unpinned one too, at the top of the rows under the line.
++  // before, and an unpinned one or a group too, at the top of the rows under
++  // the line.
+   // Another Space's row is no row here (pins H14, BACKLOG S-314): the run may
+   // go on after it.
+-  const tabs::TabCollection* const top = folder->GetParentCollection();
++  const tabs::TabCollection* const top = moving_row->GetParentCollection();
+   const auto is_pin_row = [this](const tabs::Child& child) {
+     if (const auto* tab = std::get_if<tabs::ScopedTab>(&child)) {
+       return IsSpacePinned(tab->get());
+@@ -4328,13 +4562,13 @@ size_t SpaceModel::SlotAtEndOfPinRun(
+     return tabs.empty() ? std::nullopt : FindSpaceForTab(tabs.front());
+   };
+   const std::optional<SpaceId> space =
+-      FindSpaceForTab(folder->GetTabsRecursive().front());
++      FindSpaceForTab(moving_row->GetTabsRecursive().front());
+   size_t slot = 0;
+   size_t row = 0;
+   for (const tabs::Child& child : top->GetChildren()) {
+     if (const auto* collection =
+             std::get_if<std::unique_ptr<tabs::TabCollection>>(&child);
+-        collection && collection->get() == folder) {
++        collection && collection->get() == moving_row) {
+       continue;
+     }
+     ++row;
+diff --git a/chrome/browser/ui/spaces/space_model.h b/chrome/browser/ui/spaces/space_model.h
+index 54803bae12cb9..c62214c192e07 100644
+--- a/chrome/browser/ui/spaces/space_model.h
++++ b/chrome/browser/ui/spaces/space_model.h
+@@ -546,10 +546,25 @@ class SpaceModel : public TabStripModelObserver,
+   // command bar, a drop on a chip): moves `tabs` to `id`, each one out of any
+   // folder it is in first, to just after the outermost one, so a folder never
+   // spans two Spaces (folders F37, BACKLOG S-139). Tabs of one folder keep
+-  // their order. Essentials and tabs already in `id` stay where they are.
++  // their order. A tab of a tab group leaves the group too, unless every tab
++  // of the group is moving, which moves the group whole (spaces B51).
++  // Essentials and tabs already in `id` stay where they are.
+   void MoveTabsToSpace(const std::vector<tabs::TabInterface*>& tabs,
+                        const SpaceId& id);
+ 
++  // spaces B52 (BACKLOG S-598): what Move to Space on a tab group's header
++  // does, and a drop of the header on a Space's chip. Every tab of `group`
++  // goes to `id` and the group goes with them, whole, to the top of that
++  // Space's rows under the line. Its tabs keep their order; the tab on screen
++  // goes last, so the window does not wake the others one by one.
++  void MoveGroupToSpace(const tab_groups::TabGroupId& group, const SpaceId& id);
++
++  // spaces B51: the Space `group` is in -- the Space of its first tab, `aside`
++  // and its split's panes not counted. Nullopt when no other tab is filed.
++  std::optional<SpaceId> SpaceForGroup(
++      const tab_groups::TabGroupId& group,
++      tabs::TabInterface* aside = nullptr) const;
++
+   // folders F47, F48 (the owner, 2026-11-05): what Move to Space on a folder's
+   // header does, and a drop of the header on a Space's chip. Every tab of
+   // `folder`, its nested folders' included, goes to `id` and the folder goes
+@@ -757,6 +772,12 @@ class SpaceModel : public TabStripModelObserver,
+       const TabStripModelChange& change,
+       const TabStripSelectionChange& selection) override;
+   void OnTabStripModelDestroyed(TabStripModel* tab_strip_model) override;
++  // spaces B51: a tab that joins a group of another Space joins that Space.
++  void TabGroupedStateChanged(TabStripModel* tab_strip_model,
++                              std::optional<tab_groups::TabGroupId> old_group,
++                              std::optional<tab_groups::TabGroupId> new_group,
++                              tabs::TabInterface* tab,
++                              int index) override;
+ 
+   // tabs::TabCollectionObserver, on the strip's root: folders F3 (GitHub
+   // issue 76) -- a folder that opens forgets the pins it kept listed while
+@@ -794,10 +815,11 @@ class SpaceModel : public TabStripModelObserver,
+   std::vector<std::pair<tabs::TabInterface*, SpaceId>> TabsRoutesWouldMove();
+   void SetSpaceForOneTab(tabs::TabInterface* tab, const SpaceId& id);
+   void SetSpacePinnedOnOneTab(tabs::TabInterface* tab, bool pinned, bool move);
+-  // The end of the pinned run of `folder`'s Space, among the unpinned block's
+-  // own rows with the folder aside: where a pinned folder goes, and an
+-  // unpinned one too, at the top of the rows under the line.
+-  size_t SlotAtEndOfPinRun(const tabs::FolderTabCollection* folder) const;
++  // The end of the pinned run of `moving_row`'s Space, among the unpinned
++  // block's own rows with `moving_row` aside: where a pinned folder goes, and
++  // an unpinned folder or a group too, at the top of the rows under the line.
++  // `moving_row` is a folder or a group of the unpinned block's own level.
++  size_t SlotAtEndOfPinRun(const tabs::TabCollection* moving_row) const;
+   // pins H14 (BACKLOG S-314): the strip index just past the pins `tab`'s Space
+   // shows at the top of the unpinned block, `tab` aside. Other Spaces' loose
+   // tabs among them do not end the run, and the end is never inside a split or
+@@ -818,6 +840,23 @@ class SpaceModel : public TabStripModelObserver,
+   bool IsInAnotherSpacesFolder(tabs::TabInterface* tab) const;
+   // Takes the tab out of that folder, to just after it, if it is still there.
+   void LeaveAnotherSpacesFolder(tabs::TabHandle handle);
++  // spaces B51 (BACKLOG S-598): the Space `tab` should join as a member of
++  // `group` -- an extension's chrome.tabs.group, or a tab opened inside a
++  // group while another Space was on screen: that of another of the group's
++  // tabs, the tab's own split aside, in a Space other than `mine`. Nothing
++  // when the group's other tabs are all in `mine`.
++  std::optional<SpaceId> OtherSpaceOfGroup(
++      const tab_groups::TabGroupId& group,
++      tabs::TabInterface* tab,
++      const std::optional<SpaceId>& mine) const;
++  // Files the tab that joined `group` in `space`, its group's Space when it
++  // joined, unless it has left the group, was filed elsewhere since (`filed`
++  // was its Space then), or no other tab of the group is in `space` any more.
++  // The window follows when it is the tab on screen.
++  void JoinItsGroupsSpace(tabs::TabHandle handle,
++                          tab_groups::TabGroupId group,
++                          SpaceId space,
++                          std::optional<SpaceId> filed);
+ 
+   // sessions S8, S9: after a move or a pin, put the tab on the jar its Space
+   // (or the essentials default) requires. Posted so it does not re-enter the
+diff --git a/chrome/browser/ui/views/spaces/BUILD.gn b/chrome/browser/ui/views/spaces/BUILD.gn
+index 5a1d309ebee54..a34a1138df5dc 100644
+--- a/chrome/browser/ui/views/spaces/BUILD.gn
++++ b/chrome/browser/ui/views/spaces/BUILD.gn
+@@ -98,6 +98,7 @@ source_set("unit_tests") {
+     "//chrome/browser/ui/spaces",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/test:test_support",
++    "//components/tab_groups",
+     "//testing/gtest",
+     "//url",
+   ]
+diff --git a/chrome/browser/ui/views/spaces/space_drag_target.cc b/chrome/browser/ui/views/spaces/space_drag_target.cc
+index 510e00675327f..1150f37ff1779 100644
+--- a/chrome/browser/ui/views/spaces/space_drag_target.cc
++++ b/chrome/browser/ui/views/spaces/space_drag_target.cc
+@@ -46,7 +46,7 @@ base::AutoReset<base::TimeDelta> SpaceDragTarget::SetHoverSwitchDelayForTesting(
+ void SpaceDragTarget::SetHoveredSpace(std::optional<SpaceId> id) {
+   hovered_ = id;
+   // PLAN.md SPC-4: the chip that would take the drop is lit, and only one
+-  // that would: not for an essential or a group's header.
++  // that would: not for an essential.
+   if (switcher_) {
+     switcher_->SetDropTarget(CanDropTab() ? hovered_ : std::nullopt);
+   }
+@@ -139,12 +139,13 @@ void SpaceDragTarget::OnTabDragEnded() {
+ 
+ bool SpaceDragTarget::CanDropTab() {
+   // Essentials are the row above every Space; there is nowhere to move one.
+-  // A tab group's header is refused as a whole. A tab of another window is
++  // A tab group's header carries every tab of the group, and the drop moves
++  // the group whole (spaces B52, BACKLOG S-598). A tab of another window is
+   // that window's: taken here, the drop filed it in this window's Space --
+   // in the session too, so a later drag of it here showed it in that Space,
+   // in its old jar -- and the tab stayed where it was (BACKLOG S-338).
+   return hovered_ && model_->GetSpace(*hovered_) && !dragged_pinned_ &&
+-         !dragged_group_header_ && !DraggingAnotherWindowsTab();
++         !DraggingAnotherWindowsTab();
+ }
+ 
+ bool SpaceDragTarget::DraggingAnotherWindowsTab() const {
+@@ -230,8 +231,7 @@ void SpaceDragTarget::DropContents(
+   const std::optional<SpaceId> target = hovered_;
+   SetHoveredSpace(std::nullopt);
+   TabStripModel* const strip = browser_->GetTabStripModel();
+-  if (!target || !model_->GetSpace(*target) || dragged_pinned_ ||
+-      dragged_group_header_ || !strip) {
++  if (!target || !model_->GetSpace(*target) || dragged_pinned_ || !strip) {
+     return;
+   }
+   std::vector<tabs::TabInterface*> moving;
+@@ -249,7 +249,9 @@ void SpaceDragTarget::DropContents(
+   }
+   // Not a detach: the tabs stay in this strip, where the drag left them, and
+   // change which Space shows them (a split's panes go together); a tab in a
+-  // folder leaves it (folders F37).
++  // folder leaves it (folders F37), and a tab of a group too, unless the drag
++  // carries the whole group, as its header's does: then the group goes whole,
++  // to the top of that Space's rows under the line (spaces B51, B52).
+   const bool moved = !moving.empty();
+   model_->MoveTabsToSpace(moving, *target);
+   // The Space the tabs went to is shown, so they stay in sight.
+diff --git a/chrome/browser/ui/views/spaces/space_drag_target.h b/chrome/browser/ui/views/spaces/space_drag_target.h
+index 5792c6eb2809b..ea1ff6b2fc7bc 100644
+--- a/chrome/browser/ui/views/spaces/space_drag_target.h
++++ b/chrome/browser/ui/views/spaces/space_drag_target.h
+@@ -112,8 +112,9 @@ class SpaceDragTarget : public TabDragTarget {
+   bool dragged_pinned_ = false;
+   // Whether a tab other than an essential is among them.
+   bool dragged_unpinned_ = false;
+-  // Whether the drag started on a tab group's header: the group is a unit of
+-  // the strip, and a chip does not take it (PLAN.md SPC-4).
++  // Whether the drag started on a tab group's header: a chip takes the group
++  // whole (spaces B52), and a rest on a chip switches nothing, since the drag
++  // would go on moving the group in a Space no longer on screen.
+   bool dragged_group_header_ = false;
+   // The dragged tabs, as the last update gave them: the switch on a rest
+   // comes from a timer, with no drag controller to ask.
+diff --git a/chrome/browser/ui/views/spaces/space_drag_target_unittest.cc b/chrome/browser/ui/views/spaces/space_drag_target_unittest.cc
+index 2cfd371b9cb30..8e6d104c7b1a5 100644
+--- a/chrome/browser/ui/views/spaces/space_drag_target_unittest.cc
++++ b/chrome/browser/ui/views/spaces/space_drag_target_unittest.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ #include <optional>
+ #include <utility>
++#include <vector>
+ 
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/tabs/tab_model.h"
+@@ -14,6 +15,7 @@
+ #include "chrome/browser/ui/views/spaces/space_switcher_view.h"
+ #include "chrome/browser/ui/views/tabs/dragging/drag_session_data.h"
+ #include "chrome/test/base/browser_with_test_window_test.h"
++#include "components/tab_groups/tab_group_id.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+@@ -46,22 +48,43 @@ TEST_F(SpaceDragTargetTest, AnEssentialIsRefused) {
+   EXPECT_NE(other->id(), model.active_id()) << "nothing moved, nothing shown";
+ }
+ 
+-// A tab group's header is refused: the group's tabs stay where they are
+-// (PLAN.md SPC-4).
+-TEST_F(SpaceDragTargetTest, AGroupHeaderIsRefused) {
+-  AddTab(browser(), GURL("https://example.com/"));
++// spaces B52 (BACKLOG S-598): a tab group's header dropped on a chip takes the
++// group to that Space whole, still a group, and shows that Space. A rest on
++// the chip switches nothing: the drag would go on moving the group in a Space
++// no longer on screen. The header was refused, and a group made in one Space
++// could not be moved to another at all.
++TEST_F(SpaceDragTargetTest, AGroupHeaderTakesTheGroupWhole) {
++  AddTab(browser(), GURL("https://loose.test/"));
++  AddTab(browser(), GURL("https://b.test/"));
++  AddTab(browser(), GURL("https://a.test/"));
+   TabStripModel* const tabs = browser()->tab_strip_model();
++  // The strip reads a, b, loose.
++  tabs::TabInterface* const a = tabs->GetTabAtIndex(0);
++  tabs::TabInterface* const b = tabs->GetTabAtIndex(1);
++  tabs::TabInterface* const loose = tabs->GetTabAtIndex(2);
++  const tab_groups::TabGroupId group = tabs->AddToNewGroup({0, 1});
+ 
+-  SpaceModel model;
++  SpaceModel& model = *SpaceModel::From(browser());
+   const SpaceId home = model.active_id();
+   Space* const other = model.AddSpace("Other", SK_ColorRED);
+   SpaceDragTarget target(model, *browser(), /*switcher=*/nullptr);
+-  target.SetHoveredSpace(other->id());
++  const std::vector<content::WebContents*> dragged = {a->GetContents(),
++                                                      b->GetContents()};
+   target.SetDraggedGroupHeaderForTesting(true);
+-  EXPECT_FALSE(target.CanDropTab());
+-  target.DropContents({tabs->GetWebContentsAt(0)});
+-  EXPECT_EQ(home, model.SpaceForTab(tabs->GetTabAtIndex(0)));
+-  EXPECT_NE(other->id(), model.active_id()) << "nothing moved, nothing shown";
++  target.SetDraggedTabsForTesting(dragged);
++  target.SetHoveredSpace(other->id());
++  EXPECT_TRUE(target.CanDropTab());
++  EXPECT_FALSE(target.hover_switch_pending_for_testing())
++      << "a rest on the chip would switch with the group in hand";
++
++  target.DropContents(dragged);
++
++  for (tabs::TabInterface* const tab : {a, b}) {
++    EXPECT_EQ(other->id(), model.SpaceForTab(tab));
++    EXPECT_EQ(group, tab->GetGroup()) << "the group came apart";
++  }
++  EXPECT_EQ(home, model.SpaceForTab(loose));
++  EXPECT_EQ(other->id(), model.active_id()) << "the group went out of sight";
+ }
+ 
+ // PLAN.md SPC-4, spaces B12: the chip that would take the drop is lit while
+diff --git a/chrome/browser/ui/views/tabs/groups/BUILD.gn b/chrome/browser/ui/views/tabs/groups/BUILD.gn
+index 9ed888395c469..4842373b54608 100644
+--- a/chrome/browser/ui/views/tabs/groups/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/groups/BUILD.gn
+@@ -19,6 +19,9 @@ source_set("groups") {
+   ]
+ 
+   public_deps = [
++    # Stedding (spaces B52): the Space ids of Move to Space's menu.
++    "//chrome/browser/ui/spaces",
++    "//ui/menus",
+     "//base",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/ui/browser_window",
+@@ -53,6 +56,9 @@ source_set("impl") {
+   ]
+ 
+   deps = [
++    # Stedding (spaces B52, BACKLOG S-598): Move to Space on a group's header.
++    "//chrome/browser/ui/spaces",
++    "//chrome/browser/ui/tabs:tab_menu",
+     ":groups",
+     "//base",
+     "//chrome/app/vector_icons",
+diff --git a/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc b/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc
+index b24396612f146..2bc5922b049b2 100644
+--- a/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc
++++ b/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.h"
+ 
++#include <algorithm>
++#include <iterator>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -20,6 +22,7 @@
+ #include "base/metrics/user_metrics.h"
+ #include "base/metrics/user_metrics_action.h"
+ #include "base/strings/string_util.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/collaboration/collaboration_service_factory.h"
+@@ -39,6 +42,9 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/chrome_pages.h"
++#include "chrome/browser/ui/spaces/space.h"
++#include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/spaces/space_storage_partition.h"
+ #include "chrome/browser/ui/tabs/features.h"
+ #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_metrics.h"
+ #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_pref_names.h"
+@@ -46,6 +52,7 @@
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_menu_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+ #include "chrome/browser/ui/ui_features.h"
+@@ -77,6 +84,7 @@
+ #include "components/tab_groups/tab_group_id.h"
+ #include "components/tab_groups/tab_group_visual_data.h"
+ #include "components/tabs/public/tab_group.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "components/vector_icons/vector_icons.h"
+ #include "tab_group_editor_bubble_view.h"
+ #include "third_party/skia/include/core/SkColor.h"
+@@ -86,7 +94,7 @@
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/models/image_model.h"
+ #include "ui/base/mojom/dialog_button.mojom.h"
+-#include "ui/base/mojom/menu_source_type.mojom-forward.h"
++#include "ui/base/mojom/menu_source_type.mojom.h"
+ #include "ui/base/mojom/ui_base_types.mojom-shared.h"
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/pointer/touch_ui_controller.h"
+@@ -108,6 +116,7 @@
+ #include "ui/views/controls/button/md_text_button.h"
+ #include "ui/views/controls/image_view.h"
+ #include "ui/views/controls/label.h"
++#include "ui/views/controls/menu/menu_runner.h"
+ #include "ui/views/controls/separator.h"
+ #include "ui/views/controls/styled_label.h"
+ #include "ui/views/interaction/element_tracker_views.h"
+@@ -608,6 +617,11 @@ void TabGroupEditorBubbleView::RebuildMenuContents() {
+     }
+     simple_menu_items_.push_back(
+         AddChildView(BuildMoveGroupToNewWindowButton()));
++    // Stedding (spaces B52, BACKLOG S-598).
++    if (std::unique_ptr<views::LabelButton> move_to_space =
++            BuildMoveToSpaceButton()) {
++      simple_menu_items_.push_back(AddChildView(std::move(move_to_space)));
++    }
+     if (base::FeatureList::IsEnabled(features::kTabGroupsFocusing)) {
+       if (browser_->GetTabStripModel()->GetFocusedGroup() == group_) {
+         simple_menu_items_.push_back(AddChildView(BuildUnfocusGroupButton()));
+@@ -629,6 +643,11 @@ void TabGroupEditorBubbleView::RebuildMenuContents() {
+     }
+     simple_menu_items_.push_back(
+         AddChildView(BuildMoveGroupToNewWindowButton()));
++    // Stedding (spaces B52, BACKLOG S-598).
++    if (std::unique_ptr<views::LabelButton> move_to_space =
++            BuildMoveToSpaceButton()) {
++      simple_menu_items_.push_back(AddChildView(std::move(move_to_space)));
++    }
+ 
+     if (base::FeatureList::IsEnabled(features::kTabGroupsFocusing)) {
+       if (browser_->GetTabStripModel()->GetFocusedGroup() == group_) {
+@@ -1177,6 +1196,137 @@ void TabGroupEditorBubbleView::MoveGroupToNewWindowPressed() {
+   }
+ }
+ 
++std::unique_ptr<views::LabelButton>
++TabGroupEditorBubbleView::BuildMoveToSpaceButton() {
++  // spaces B52 (BACKLOG S-598): as on a folder's header (folders F47), only
++  // with another Space to go to.
++  const spaces::SpaceModel* const model = spaces::SpaceModel::From(browser_);
++  if (!model) {
++    return nullptr;
++  }
++  const std::optional<spaces::SpaceId> own = model->SpaceForGroup(group_);
++  if (std::ranges::none_of(model->spaces(),
++                           [&](const std::unique_ptr<spaces::Space>& space) {
++                             return space->id() != own;
++                           })) {
++    return nullptr;
++  }
++  return CreateMenuItem(
++      TAB_GROUP_HEADER_CXMENU_STEDDING_MOVE_TO_SPACE, u"Move to Space",
++      base::BindRepeating(&TabGroupEditorBubbleView::MoveToSpacePressed,
++                          base::Unretained(this)),
++      ui::ImageModel::FromVectorIcon(kTabMoveIcon, ui::kColorMenuIcon,
++                                     kDefaultIconSize));
++}
++
++bool TabGroupEditorBubbleView::BuildMoveToSpaceMenu() {
++  const spaces::SpaceModel* const model = spaces::SpaceModel::From(browser_);
++  if (!model) {
++    return false;
++  }
++  // One row per other Space, in switcher order, each marked with its session
++  // as on a tab's and a folder's menu (menus M1, folders F47).
++  constexpr int kFirst = 1;
++  constexpr int kLast = 99;
++  const std::optional<spaces::SpaceId> own = model->SpaceForGroup(group_);
++  move_to_spaces_.clear();
++  move_to_space_delegate_ = std::make_unique<MoveToSpaceMenuDelegate>(*this);
++  move_to_space_menu_ =
++      std::make_unique<ui::SimpleMenuModel>(move_to_space_delegate_.get());
++  for (const std::unique_ptr<spaces::Space>& space : model->spaces()) {
++    const int command = kFirst + static_cast<int>(move_to_spaces_.size());
++    if (space->id() == own || command > kLast) {
++      continue;
++    }
++    const std::u16string name = model->DisplayName(space->id());
++    move_to_space_menu_->AddItem(command, name);
++    TabMenuModel::MarkSpaceRow(
++        *move_to_space_menu_, move_to_spaces_.size(), name,
++        spaces::IsolationMarkForSpace(model->registry(), space->id()),
++        spaces::IsolationMarkNameForSpace(model->registry(), space->id()),
++        spaces::SessionSlotForSpace(model->registry(), space->id())
++            .value_or(0));
++    move_to_spaces_.push_back(space->id());
++  }
++  return !move_to_spaces_.empty();
++}
++
++void TabGroupEditorBubbleView::MoveToSpacePressed() {
++  views::View* const row = [&]() -> views::View* {
++    for (views::LabelButton* const button : simple_menu_items_) {
++      if (button->GetID() == TAB_GROUP_HEADER_CXMENU_STEDDING_MOVE_TO_SPACE) {
++        return button;
++      }
++    }
++    return nullptr;
++  }();
++  if (!row || !GetWidget() || !BuildMoveToSpaceMenu()) {
++    return;
++  }
++  // The menu takes focus from the bubble, which would close under it.
++  move_to_space_pin_ = PreventCloseOnDeactivate();
++  move_to_space_runner_ = std::make_unique<views::MenuRunner>(
++      move_to_space_menu_.get(), views::MenuRunner::HAS_MNEMONICS,
++      base::BindRepeating(
++          [](base::WeakPtr<views::Widget> widget,
++             TabGroupEditorBubbleView* bubble) {
++            if (widget) {
++              bubble->move_to_space_pin_.reset();
++            }
++          },
++          GetWidget()->GetWeakPtr(), base::Unretained(this)));
++  move_to_space_runner_->RunMenuAt(
++      GetWidget(), nullptr, row->GetBoundsInScreen(),
++      views::MenuAnchorPosition::kTopRight, ui::mojom::MenuSourceType::kNone);
++}
++
++void TabGroupEditorBubbleView::MoveToSpacePicked(int command_id) {
++  const size_t row = static_cast<size_t>(command_id - 1);
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser_);
++  TabStripModel* const strip = browser_->GetTabStripModel();
++  if (!model || !strip || row >= move_to_spaces_.size()) {
++    return;
++  }
++  // The window follows, as for a folder (folders F47), and a tab of the group
++  // on screen stays there. After the menu's own dispatch, as a folder's is:
++  // the move lays the rows out again, and this bubble closes.
++  tabs::TabInterface* const active = strip->GetActiveTab();
++  const tabs::TabHandle show = active && active->GetGroup() == group_
++                                   ? active->GetHandle()
++                                   : tabs::TabHandle();
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(
++                     [](base::WeakPtr<spaces::SpaceModel> model,
++                        tab_groups::TabGroupId group, spaces::SpaceId space,
++                        tabs::TabHandle show) {
++                       if (!model) {
++                         return;
++                       }
++                       model->MoveGroupToSpace(group, space);
++                       model->SetActiveSpace(space, show.Get());
++                     },
++                     model->GetWeakPtr(), group_, move_to_spaces_[row], show));
++  GetWidget()->Close();
++}
++
++void TabGroupEditorBubbleView::PickSpaceForTesting(
++    const spaces::SpaceId& space) {
++  if (!BuildMoveToSpaceMenu()) {
++    return;
++  }
++  const auto row = std::ranges::find(move_to_spaces_, space);
++  if (row != move_to_spaces_.end()) {
++    MoveToSpacePicked(
++        static_cast<int>(std::distance(move_to_spaces_.begin(), row)) + 1);
++  }
++}
++
++void TabGroupEditorBubbleView::MoveToSpaceMenuDelegate::ExecuteCommand(
++    int command_id,
++    int event_flags) {
++  parent_->MoveToSpacePicked(command_id);
++}
++
+ void TabGroupEditorBubbleView::FocusGroupPressed() {
+   base::RecordAction(
+       base::UserMetricsAction("TabGroups_TabGroupBubble_FocusGroup"));
+diff --git a/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.h b/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.h
+index 5b1952a599ba9..86f805af9211d 100644
+--- a/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.h
++++ b/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.h
+@@ -11,12 +11,14 @@
+ 
+ #include "base/callback_list.h"
+ #include "base/memory/raw_ptr.h"
++#include "chrome/browser/ui/spaces/space_id.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "components/tab_groups/tab_group_color.h"
+ #include "ui/base/interaction/element_identifier.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/base/mojom/menu_source_type.mojom-forward.h"
+ #include "ui/display/display_observer.h"
++#include "ui/menus/simple_menu_model.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ #include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/textfield/textfield.h"
+@@ -34,6 +36,7 @@ class TabGroupId;
+ }  // namespace tab_groups
+ 
+ namespace views {
++class MenuRunner;
+ class Separator;
+ }  // namespace views
+ 
+@@ -66,6 +69,8 @@ class TabGroupEditorBubbleView : public views::BubbleDialogDelegateView,
+   static constexpr int TAB_GROUP_HEADER_CXMENU_FOCUS_GROUP = 12;
+   static constexpr int TAB_GROUP_HEADER_CXMENU_HOME = 13;
+   static constexpr int TAB_GROUP_HEADER_CXMENU_ASK_GEMINI = 14;
++  // Stedding (spaces B52, BACKLOG S-598).
++  static constexpr int TAB_GROUP_HEADER_CXMENU_STEDDING_MOVE_TO_SPACE = 15;
+ 
+   // The default size of icons displayed in the tab group editor bubble menu.
+   static constexpr int kDefaultIconSize = 16;
+@@ -82,6 +87,10 @@ class TabGroupEditorBubbleView : public views::BubbleDialogDelegateView,
+       std::optional<gfx::Rect> anchor_rect,
+       bool stop_context_menu_propagation);
+ 
++  // Stedding (spaces B52): Move to Space's row picked for `space`, as its
++  // menu does, without running the menu.
++  void PickSpaceForTesting(const spaces::SpaceId& space);
++
+   // views::BubbleDialogDelegateView:
+   views::View* GetInitiallyFocusedView() override;
+   gfx::Rect GetAnchorRect() const override;
+@@ -143,6 +152,9 @@ class TabGroupEditorBubbleView : public views::BubbleDialogDelegateView,
+   std::unique_ptr<views::LabelButton> BuildDeleteGroupButton();
+   std::unique_ptr<views::LabelButton> BuildLeaveGroupButton();
+   std::unique_ptr<views::LabelButton> BuildMoveGroupToNewWindowButton();
++  // Stedding (spaces B52, BACKLOG S-598): Move to Space, which opens a menu of
++  // the window's other Spaces. Null when the window has no other Space.
++  std::unique_ptr<views::LabelButton> BuildMoveToSpaceButton();
+   std::unique_ptr<views::LabelButton> BuildFocusGroupButton();
+   std::unique_ptr<views::LabelButton> BuildUnfocusGroupButton();
+   std::unique_ptr<ManageSharingRow> BuildManageSharingButton();
+@@ -158,6 +170,11 @@ class TabGroupEditorBubbleView : public views::BubbleDialogDelegateView,
+   void DeleteGroupPressed();
+   void LeaveGroupPressed();
+   void MoveGroupToNewWindowPressed();
++  // Fills Move to Space's menu; false when there is no other Space.
++  bool BuildMoveToSpaceMenu();
++  void MoveToSpacePressed();
++  // A row of Move to Space's menu was picked.
++  void MoveToSpacePicked(int command_id);
+   void FocusGroupPressed();
+   void UnfocusGroupPressed();
+   void RecentActivityPressed();
+@@ -271,6 +288,27 @@ class TabGroupEditorBubbleView : public views::BubbleDialogDelegateView,
+   base::CallbackListSubscription browser_close_subscription_;
+   void OnBrowserDidClose(BrowserWindowInterface* browser);
+ 
++  // Stedding (spaces B52): Move to Space's menu, its rows' Spaces in switcher
++  // order, and a pin that keeps the bubble open while the menu takes focus.
++  class MoveToSpaceMenuDelegate : public ui::SimpleMenuModel::Delegate {
++   public:
++    explicit MoveToSpaceMenuDelegate(TabGroupEditorBubbleView& parent)
++        : parent_(parent) {}
++    ~MoveToSpaceMenuDelegate() override = default;
++
++    // ui::SimpleMenuModel::Delegate:
++    void ExecuteCommand(int command_id, int event_flags) override;
++
++   private:
++    const raw_ref<TabGroupEditorBubbleView> parent_;
++  };
++  std::vector<spaces::SpaceId> move_to_spaces_;
++  std::unique_ptr<MoveToSpaceMenuDelegate> move_to_space_delegate_;
++  std::unique_ptr<ui::SimpleMenuModel> move_to_space_menu_;
++  std::unique_ptr<views::MenuRunner> move_to_space_runner_;
++  std::unique_ptr<views::BubbleDialogDelegate::CloseOnDeactivatePin>
++      move_to_space_pin_;
++
+   // Scoped to the bubble rather than TabGroupEditorBubbleTracker because there
+   // is one tracker per group header but at most one open bubble, so scoping it
+   // to the bubble registers exactly one observer and only while one is open.
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 8191502974144..a29155f84c02c 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -92,6 +92,7 @@ test("stedding_browser_tests") {
+     # BACKLOG S-421: the bar on a site Stedding cannot play.
+     "drm_notice_browsertest.cc",
+     "edit_space_browsertest.cc",
++    "group_spaces_browsertest.cc",
+     "extension_pages_browsertest.cc",
+     "external_extensions_browsertest.cc",
+     "folder_tabs_browsertest.cc",
+@@ -390,6 +391,8 @@ test("stedding_browser_tests") {
+     "//chrome/browser/ui/views/tabs:tab_strip",
+     "//chrome/browser/ui/views/tabs/common",
+     "//chrome/browser/ui/views/tabs/common:impl",
++    # spaces B52: Move to Space on a tab group's editor.
++    "//chrome/browser/ui/views/tabs/groups",
+     "//chrome/browser/ui/views/tabs/hovercard",
+     # sidebar Y46: the address in the sidebar.
+     "//chrome/browser/ui/views/tabs/vertical",
+diff --git a/chrome/test/stedding/group_spaces_browsertest.cc b/chrome/test/stedding/group_spaces_browsertest.cc
+new file mode 100644
+index 0000000000000..91265af74fb80
+--- /dev/null
++++ b/chrome/test/stedding/group_spaces_browsertest.cc
+@@ -0,0 +1,251 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// docs/features/spaces.md B51, B52 (BACKLOG S-598): a tab group is in one
++// Space, and moves to another whole. A group an extension makes -- an agent
++// that drives the browser makes one per task -- stays in one Space: the agent
++// opens each next tab in the window, where it lands in the Space on screen,
++// and adds it to its group by id; the tab joins the group's Space.
++
++#include <memory>
++#include <string>
++
++#include "base/run_loop.h"
++#include "base/test/run_until.h"
++#include "base/values.h"
++#include "chrome/browser/extensions/chrome_test_extension_loader.h"
++#include "chrome/browser/extensions/extension_tab_util.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/spaces/space.h"
++#include "chrome/browser/ui/spaces/space_id.h"
++#include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/tab_groups/tab_group_id.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/test/browser_test.h"
++#include "extensions/browser/background_script_executor.h"
++#include "extensions/common/extension.h"
++#include "extensions/test/test_extension_dir.h"
++#include "net/dns/mock_host_resolver.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/page_transition_types.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/gfx/geometry/vector2d.h"
++#include "ui/views/test/widget_test.h"
++#include "ui/views/view.h"
++#include "ui/views/widget/widget.h"
++#include "ui/views/widget/widget_delegate.h"
++#include "url/gurl.h"
++
++namespace {
++
++// An agent's way with tabs: it opens each in the background of the last
++// window the user used and puts it in its group, made with the first.
++constexpr char kOpenInGroup[] = R"(
++      let group = null;
++      async function openInGroup(url) {
++        const window = await chrome.windows.getLastFocused();
++        const tab = await chrome.tabs.create(
++            {windowId: window.id, url, active: false});
++        group = group === null
++            ? await chrome.tabs.group(
++                  {tabIds: [tab.id], createProperties: {windowId: window.id}})
++            : await chrome.tabs.group({groupId: group, tabIds: [tab.id]});
++        return tab.id;
++      }
++)";
++
++class ExtensionGroupsTest : public InProcessBrowserTest {
++ protected:
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    host_resolver()->AddRule("*", "127.0.0.1");
++    ASSERT_TRUE(embedded_test_server()->Start());
++  }
++
++  spaces::SpaceModel* model() { return spaces::SpaceModel::From(browser()); }
++  TabStripModel* tabs() { return browser()->tab_strip_model(); }
++
++  // Runs `script`, a promise, in the extension's service worker and returns
++  // what it resolves to, as a string.
++  std::string Run(const extensions::Extension& extension,
++                  const std::string& script) {
++    const base::Value said =
++        extensions::BackgroundScriptExecutor::ExecuteScript(
++            browser()->GetProfile(), extension.id(),
++            "(" + script + ").then(said => chrome.test.sendScriptResult(" +
++                "String(said)));",
++            extensions::BackgroundScriptExecutor::ResultCapture::
++                kSendScriptResult);
++    return said.is_string() ? said.GetString() : std::string("not a string");
++  }
++
++  // The tab the extension knows by `id`.
++  tabs::TabInterface* TabById(const std::string& id) {
++    for (int i = 0; i < tabs()->count(); ++i) {
++      tabs::TabInterface* const tab = tabs()->GetTabAtIndex(i);
++      if (std::to_string(extensions::ExtensionTabUtil::GetTabId(
++              tab->GetContents())) == id) {
++        return tab;
++      }
++    }
++    return nullptr;
++  }
++};
++
++// spaces B51: the agent made its group in One, then the user went to Work.
++// The agent's next tab opens in Work, in the background, and joins the group
++// in One: the group is not drawn in Work, and the window stays on Work.
++IN_PROC_BROWSER_TEST_F(ExtensionGroupsTest, AnExtensionsGroupStaysInItsSpace) {
++  extensions::TestExtensionDir dir;
++  dir.WriteManifest(R"({
++      "name": "Drives tabs in a group",
++      "version": "1",
++      "manifest_version": 3,
++      "background": {"service_worker": "background.js"},
++      "permissions": ["tabs", "tabGroups"]
++  })");
++  dir.WriteFile(FILE_PATH_LITERAL("background.js"), kOpenInGroup);
++  extensions::ChromeTestExtensionLoader loader(browser()->GetProfile());
++  const scoped_refptr<const extensions::Extension> extension =
++      loader.LoadExtension(dir.UnpackedPath());
++  ASSERT_TRUE(extension);
++
++  const spaces::SpaceId one = model()->active_id();
++  const spaces::SpaceId work = model()->AddSpace("Work", SK_ColorBLUE)->id();
++  tabs::TabInterface* const first =
++      TabById(Run(*extension, "openInGroup('about:blank')"));
++  ASSERT_TRUE(first);
++  ASSERT_TRUE(first->GetGroup());
++  ASSERT_EQ(one, model()->SpaceForTab(first));
++
++  ASSERT_TRUE(AddTabAtIndex(0, GURL("about:blank"), ui::PAGE_TRANSITION_TYPED));
++  tabs::TabInterface* const shown = tabs()->GetActiveTab();
++  model()->SetSpaceForTab(shown, work);
++  ASSERT_TRUE(model()->SetActiveSpace(work, shown));
++  ASSERT_EQ(shown, tabs()->GetActiveTab());
++
++  tabs::TabInterface* const next =
++      TabById(Run(*extension, "openInGroup('about:blank')"));
++  ASSERT_TRUE(next);
++  EXPECT_EQ(first->GetGroup(), next->GetGroup());
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return model()->FindSpaceForTab(next) == one;
++  })) << "the agent's group shows in One and in Work";
++  EXPECT_EQ(work, model()->active_id()) << "a background tab switched Spaces";
++  EXPECT_EQ(shown, tabs()->GetActiveTab());
++}
++
++// spaces B51, sessions S9: when the group's Space is on another session, the
++// agent's next tab stays in the Space it opened in, in its group, under the id
++// the agent was given. Filing it with its group would load it again in new
++// contents, and the agent would lose it.
++IN_PROC_BROWSER_TEST_F(ExtensionGroupsTest, ATabOnAnotherSessionKeepsItsId) {
++  extensions::TestExtensionDir dir;
++  dir.WriteManifest(R"({
++      "name": "Drives tabs in a group",
++      "version": "1",
++      "manifest_version": 3,
++      "background": {"service_worker": "background.js"},
++      "permissions": ["tabs", "tabGroups"]
++  })");
++  dir.WriteFile(FILE_PATH_LITERAL("background.js"), kOpenInGroup);
++  extensions::ChromeTestExtensionLoader loader(browser()->GetProfile());
++  const scoped_refptr<const extensions::Extension> extension =
++      loader.LoadExtension(dir.UnpackedPath());
++  ASSERT_TRUE(extension);
++
++  const spaces::SpaceId work = model()->AddSpace("Work", SK_ColorBLUE)->id();
++  model()->SetSpaceIsolated(work, true);
++  tabs::TabInterface* const first =
++      TabById(Run(*extension, "openInGroup('about:blank')"));
++  ASSERT_TRUE(first);
++
++  ASSERT_TRUE(AddTabAtIndex(0, GURL("about:blank"), ui::PAGE_TRANSITION_TYPED));
++  tabs::TabInterface* const shown = tabs()->GetActiveTab();
++  model()->SetSpaceForTab(shown, work);
++  ASSERT_TRUE(model()->SetActiveSpace(work, shown));
++
++  // A site's page: the browser's own pages and a blank one stay in any jar.
++  const GURL page = embedded_test_server()->GetURL("a.test", "/title1.html");
++  const std::string id = Run(*extension, "openInGroup('" + page.spec() + "')");
++  tabs::TabInterface* const next = TabById(id);
++  ASSERT_TRUE(next) << "the agent's new tab lost its id at once";
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(next, TabById(id)) << "the agent's tab was made again";
++  EXPECT_EQ(first->GetGroup(), next->GetGroup());
++  EXPECT_EQ(work, model()->SpaceForTab(next));
++  EXPECT_EQ(work, model()->active_id());
++}
++
++using GroupMenuTest = InProcessBrowserTest;
++
++// spaces B52: the editor a group's header opens has Move to Space when the
++// window has another Space. A pick files every tab of the group there, still
++// grouped, and the window goes there; a tab outside the group stays.
++IN_PROC_BROWSER_TEST_F(GroupMenuTest, MoveToSpaceOnTheHeaderTakesTheGroup) {
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  ASSERT_TRUE(model);
++  TabStripModel* const strip = browser()->tab_strip_model();
++  tabs::TabInterface* const stay = strip->GetActiveTab();
++  ASSERT_TRUE(AddTabAtIndex(1, GURL("about:blank"), ui::PAGE_TRANSITION_TYPED));
++  ASSERT_TRUE(AddTabAtIndex(2, GURL("about:blank"), ui::PAGE_TRANSITION_TYPED));
++  tabs::TabInterface* const g1 = strip->GetTabAtIndex(1);
++  tabs::TabInterface* const g2 = strip->GetTabAtIndex(2);
++  const tab_groups::TabGroupId group = strip->AddToNewGroup({1, 2});
++  strip->ActivateTabAt(strip->GetIndexOfTab(stay));
++  const spaces::SpaceId home = model->active_id();
++  BrowserView* const browser_view =
++      BrowserView::GetBrowserViewForBrowser(browser());
++  const gfx::Rect at(
++      browser_view->GetWidget()->GetWindowBoundsInScreen().origin() +
++          gfx::Vector2d(50, 50),
++      gfx::Size(50, 30));
++  const auto open = [&]() {
++    std::unique_ptr<views::Widget> widget = TabGroupEditorBubbleView::Show(
++        browser(), group, browser_view, at, false);
++    views::test::WidgetVisibleWaiter(widget.get()).Wait();
++    return widget;
++  };
++  const auto editor = [](views::Widget& widget) {
++    return static_cast<TabGroupEditorBubbleView*>(
++        widget.widget_delegate()->AsBubbleDialogDelegate());
++  };
++
++  {
++    std::unique_ptr<views::Widget> alone = open();
++    EXPECT_FALSE(editor(*alone)->GetViewByID(
++        TabGroupEditorBubbleView::
++            TAB_GROUP_HEADER_CXMENU_STEDDING_MOVE_TO_SPACE))
++        << "Move to Space with no other Space";
++    alone->CloseNow();
++  }
++
++  const spaces::SpaceId work = model->AddSpace("Work", SK_ColorBLUE)->id();
++  std::unique_ptr<views::Widget> widget = open();
++  ASSERT_TRUE(editor(*widget)->GetViewByID(
++      TabGroupEditorBubbleView::TAB_GROUP_HEADER_CXMENU_STEDDING_MOVE_TO_SPACE))
++      << "no Move to Space on the group's editor";
++  editor(*widget)->PickSpaceForTesting(work);
++
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return model->FindSpaceForTab(g1) == work &&
++           model->FindSpaceForTab(g2) == work && model->active_id() == work;
++  })) << "the group did not move to Work, or the window did not follow";
++  EXPECT_EQ(group, g1->GetGroup()) << "the group came apart";
++  EXPECT_EQ(group, g2->GetGroup()) << "the group came apart";
++  EXPECT_EQ(home, model->SpaceForTab(stay));
++  EXPECT_TRUE(base::test::RunUntil([&]() { return widget->IsClosed(); }))
++      << "the editor stayed open";
++}
++
++}  // namespace
+diff --git a/chrome/test/stedding/space_switch_browsertest.cc b/chrome/test/stedding/space_switch_browsertest.cc
+index eda8ce79b418b..17d0b94299802 100644
+--- a/chrome/test/stedding/space_switch_browsertest.cc
++++ b/chrome/test/stedding/space_switch_browsertest.cc
+@@ -1952,8 +1952,9 @@ IN_PROC_BROWSER_TEST_F(SpaceSwitchTest,
+ // spaces B33 (BACKLOG S-129): another Space's split and tab group leave no
+ // view, no header and no row-high gap in the sidebar, and are drawn again as
+ // soon as their Space is. One pane moved to another Space takes its split
+-// along (splits J4); one tab of a group moved leaves the group's header in
+-// both Spaces, each Space with its own rows under it.
++// along (splits J4); a group with one tab in another Space -- a session from
++// before a group kept to one Space (B51) -- shows its header in both Spaces,
++// each Space with its own rows under it.
+ IN_PROC_BROWSER_TEST_F(SpaceSwitchTest, AnotherSpacesSplitAndGroupLeaveNoGap) {
+   while (tab_strip_model()->count() < 8) {
+     AppendTab();
+@@ -2076,10 +2077,11 @@ IN_PROC_BROWSER_TEST_F(SpaceSwitchTest, AnotherSpacesSplitAndGroupLeaveNoGap) {
+   }
+ 
+   {
+-    SCOPED_TRACE("one tab of the group moved to Work");
+-    model()->MoveTabsToSpace({g2}, work);
+-    ASSERT_EQ(group, g2->GetGroup())
+-        << "the move took the tab out of its group";
++    SCOPED_TRACE("one tab of the group filed in Work");
++    // Filed alone, as a restore files it: Move to Space would take it out of
++    // the group (B51).
++    model()->SetSpaceForTab(g2, work);
++    ASSERT_EQ(group, g2->GetGroup());
+     views::test::RunScheduledLayout(window);
+     EXPECT_TRUE(stedding::test::FindDrawnGroup(root, group))
+         << "g1 keeps the group's header in One";
+@@ -2098,13 +2100,14 @@ IN_PROC_BROWSER_TEST_F(SpaceSwitchTest, AnotherSpacesSplitAndGroupLeaveNoGap) {
+   }
+ }
+ 
+-// spaces B33 (BACKLOG S-129): a tab group with tabs in two Spaces draws only
+-// the active Space's rows whatever its view is told: a page of the group
+-// loads, the group is collapsed and expanded from its header, the window goes
+-// inactive and back. Chromium's group view shows every row of an expanded
+-// group each time the group's data, its theme or the window's activation
+-// changes, and so drew the other Space's tab among this Space's rows until
+-// the next Space switch.
++// spaces B33 (BACKLOG S-129): a tab group with tabs in two Spaces -- a
++// session from before a group kept to one Space (B51), with nothing since
++// joining it -- draws only the active Space's rows whatever its view is told:
++// a page of the group loads, the group is collapsed and expanded from its
++// header, the window goes inactive and back. Chromium's group view shows
++// every row of an expanded group each time the group's data, its theme or
++// the window's activation changes, and so drew the other Space's tab among
++// this Space's rows until the next Space switch.
+ IN_PROC_BROWSER_TEST_F(SpaceSwitchTest, AGroupDrawsOnlyThisSpacesRows) {
+   ASSERT_TRUE(embedded_test_server()->Start());
+   while (tab_strip_model()->count() < 3) {
+@@ -2118,8 +2121,10 @@ IN_PROC_BROWSER_TEST_F(SpaceSwitchTest, AGroupDrawsOnlyThisSpacesRows) {
+   const spaces::SpaceId work = model()->AddSpace("Work", SK_ColorBLUE)->id();
+   const tab_groups::TabGroupId group = tab_strip_model()->AddToNewGroup({1, 2});
+   tab_strip_model()->ActivateTabAt(tab_strip_model()->GetIndexOfTab(a0));
+-  model()->MoveTabsToSpace({g2}, work);
+-  ASSERT_EQ(group, g2->GetGroup()) << "the move took the tab out of its group";
++  // Filed alone, as a restore files it: Move to Space would take it out of the
++  // group (B51).
++  model()->SetSpaceForTab(g2, work);
++  ASSERT_EQ(group, g2->GetGroup());
+ 
+   views::Widget* const window = browser_view()->GetWidget();
+   views::View* const root = window->GetRootView();
+diff --git a/chrome/test/stedding/tab_drop_browsertest.cc b/chrome/test/stedding/tab_drop_browsertest.cc
+index 03f67180161c8..1604a0942555c 100644
+--- a/chrome/test/stedding/tab_drop_browsertest.cc
++++ b/chrome/test/stedding/tab_drop_browsertest.cc
+@@ -617,8 +617,8 @@ class TabDropTest : public VerticalTabsBrowserTestMixin<InProcessBrowserTest> {
+     ASSERT_TRUE(m->SetActiveSpace(m->spaces().front()->id()));
+   }
+ 
+-  // A plain tab, a Space pin and a selection move to Work; an essential and
+-  // a group's header are refused. Home is on screen at the start.
++  // A plain tab, a Space pin, a selection and a group by its header move to
++  // Work; an essential is refused. Home is on screen at the start.
+   void TabsDroppedOnAChipMove() {
+     spaces::SpaceModel* const m = model();
+     ASSERT_TRUE(m);
+@@ -635,7 +635,8 @@ class TabDropTest : public VerticalTabsBrowserTestMixin<InProcessBrowserTest> {
+     tabs::TabInterface* const b = Open("b-move.test");
+     tabs::TabInterface* const c = Open("c-move.test");
+     tabs::TabInterface* const grouped = Open("grouped-move.test");
+-    tab_strip_model()->AddToNewGroup({Index(grouped)});
++    const tab_groups::TabGroupId group =
++        tab_strip_model()->AddToNewGroup({Index(grouped)});
+     Open("stay-move.test");
+     ASSERT_TRUE(ChipCentre(work));
+ 
+@@ -686,12 +687,16 @@ class TabDropTest : public VerticalTabsBrowserTestMixin<InProcessBrowserTest> {
+     }
+ 
+     {
+-      SCOPED_TRACE("group header is refused");
++      SCOPED_TRACE("group header takes its group");
+       views::test::RunScheduledLayout(widget());
+       if (TabGroupHeaderView* const header = FindDrawnGroupHeader(root())) {
+         Drag(header->GetBoundsInScreen().CenterPoint(), *ChipCentre(work));
+-        EXPECT_EQ(home, m->SpaceForTab(grouped)) << "a group header was taken";
++        EXPECT_TRUE(base::test::RunUntil([&]() {
++          return m->SpaceForTab(grouped) == work;
++        })) << "the group did not move to Work";
++        EXPECT_EQ(group, grouped->GetGroup()) << "the group came apart";
+         EXPECT_EQ(1u, WindowCount());
++        ASSERT_TRUE(m->SetActiveSpace(home));
+       } else {
+         ADD_FAILURE() << "no drawn header for the tab group";
+       }
+@@ -1506,6 +1511,43 @@ IN_PROC_BROWSER_TEST_F(TabDropTest,
+   }
+ }
+ 
++// spaces B52 (BACKLOG S-598): a tab group's header dragged onto another
++// Space's chip takes the group there whole, still a group, with its pages,
++// and the window follows. The chip is lit while the header is over it. The
++// header was refused, and a group could not leave the Space it was made in.
++IN_PROC_BROWSER_TEST_F(TabDropTest, AGroupHeaderTakesItsGroupToTheChip) {
++  spaces::SpaceModel* const m = model();
++  ASSERT_TRUE(m);
++  const spaces::SpaceId home = m->active_id();
++  const spaces::SpaceId work = m->AddSpace("Work", SK_ColorBLUE)->id();
++  tabs::TabInterface* const g1 = Open("g1-header.test");
++  tabs::TabInterface* const g2 = Open("g2-header.test");
++  const tab_groups::TabGroupId group =
++      tab_strip_model()->AddToNewGroup({Index(g1), Index(g2)});
++  tabs::TabInterface* const stay = Open("stay-header.test");
++  ASSERT_TRUE(ChipCentre(work));
++  // The new group's header slides in: pressed before it lands, the press
++  // takes a tab instead.
++  ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++  TabGroupHeaderView* const header = FindDrawnGroupHeader(root());
++  ASSERT_TRUE(header) << "no drawn header for the tab group";
++  const Kept kept1 = KeptOf(g1);
++  const Kept kept2 = KeptOf(g2);
++
++  Drag(header->GetBoundsInScreen().CenterPoint(), *ChipCentre(work));
++
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return m->SpaceForTab(g1) == work && m->SpaceForTab(g2) == work;
++  })) << "the group did not move to Work";
++  EXPECT_EQ(group, g1->GetGroup()) << "the group came apart";
++  EXPECT_EQ(group, g2->GetGroup()) << "the group came apart";
++  ExpectKept(g1, kept1);
++  ExpectKept(g2, kept2);
++  EXPECT_EQ(home, m->SpaceForTab(stay));
++  EXPECT_EQ(work, m->active_id()) << "the window did not follow the group";
++  EXPECT_EQ(1u, WindowCount()) << "a window tore off";
++}
++
+ // PLAN.md TST-7 (folders F7, F37; spaces B12; routing D4): the same drops
+ // in the rail, where a folder's header is its glyph alone and the Space
+ // chips stack down a column. Real rows are pressed, dragged and released

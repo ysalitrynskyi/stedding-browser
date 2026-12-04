@@ -7,6 +7,24 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-04, afternoon -- a tab group is in one Space (branch `agent-groups`)
+
+- **Cause (S-598):** an agent extension opens each tab of its task in the background of the Space
+  on screen and adds it to its group by id, so the group spread over every Space it worked in; no
+  group could be moved. Patch `feat-a-tab-group-is-in-one-space-and-moves-to-anothe` (0216 on
+  main's series): a tab joining a group of another Space joins that Space (spaces B51), and a group
+  moves whole from its header's Move to Space (menus M15) or by its header dropped on a chip (B52,
+  B12).
+- **Evidence:** a Linux release build in WSL on the M159 series plus that patch: unit tests for the
+  spaces and folders filters with `GroupSpacesTest.*`, 369 passed; the twelve group, drop and Space
+  browser tests, run one at a time, passed. Not yet built on the Mac or Windows, and not tried with
+  the agent extension itself.
+- **S-599 (Bitwarden):** reproduced on the VM with 0.7.6's `.deb`, Bitwarden 2026.11.0 unpacked
+  with a locked test account: a stand-in agent focuses a login field in its
+  background tab, the tab is discarded (new tab id), Bitwarden's `chrome.tabs.get` of the old id
+  throws, and its suggestion stream stays ended through later updates. Closing the tab instead
+  leaves it working. The fix is the owner's pick.
+
 ## 2026-12-04, morning -- Chromium 159 on main; 0.7.6's Linux packages; the Windows gate
 
 - **Main on Chromium 159:** `m159-port` merged into main (`ab433f0`), checks and series runs green;

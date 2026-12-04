@@ -1,0 +1,1112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Fri, 4 Dec 2026 00:04:15 -0500
+Subject: feat: on-device translation's settings and the languages on the
+ computer (S-577 Tr10)
+
+Settings > Languages showed Translate's rows only with a Google API key
+(privacy Q19), because they named Google Translate. With Chromium's
+on-device translator, in every desktop build, pages are translated on the
+computer, so the rows show again, worded for that: the card is
+"Translate", its switch "Offer to translate pages", and nothing on it
+names Google.
+
+Below them, "Downloaded for translation" lists each language whose
+TranslateKit pack is registered, by name, with the size its pack takes on
+disk (or "Downloading..."), and Remove, which unregisters the pack as
+chrome://on-device-translation-internals does; the component updater
+deletes its files. A line gives the engine's size. The engine goes with
+the last language: at the next start with no pack registered, before
+anything has loaded it, its registration is dropped and its files are
+deleted; a translation or a site's Translator API downloads it again.
+
+Two layouts are built until the owner picks one from rendered options:
+the list in the card, or a row that opens it in a dialog
+(--stedding-translation-downloads-layout=dialog).
+
+Why: translate Tr10 (docs/features/translate.md, BACKLOG S-577): each
+language downloaded for translation takes about 78 MB, and nothing in the
+browser listed or removed them.
+Removable when: Chromium's own settings list and remove the on-device
+translator's languages.
+---
+ .../translate_kit_component_installer.cc      |  46 +++++
+ ...nslate_kit_component_installer_unittest.cc |  42 ++++
+ .../settings/languages_page/languages_page.ts |   7 +-
+ .../languages_page_index.html.ts              |   5 +-
+ .../languages_page/translate_page.html.ts     |  92 +++++++++
+ .../settings/languages_page/translate_page.ts |  86 ++++++++
+ chrome/browser/ui/webui/settings/BUILD.gn     |  16 ++
+ .../settings_localized_strings_provider.cc    |  48 ++++-
+ .../browser/ui/webui/settings/settings_ui.cc  |   9 +
+ .../stedding_translation_languages_handler.cc | 192 ++++++++++++++++++
+ .../stedding_translation_languages_handler.h  |  68 +++++++
+ .../stedding/settings_security_browsertest.cc | 173 ++++++++++++++--
+ 12 files changed, 756 insertions(+), 28 deletions(-)
+ create mode 100644 chrome/browser/ui/webui/settings/stedding_translation_languages_handler.cc
+ create mode 100644 chrome/browser/ui/webui/settings/stedding_translation_languages_handler.h
+
+diff --git a/chrome/browser/component_updater/translate_kit_component_installer.cc b/chrome/browser/component_updater/translate_kit_component_installer.cc
+index e45f1504f2a74..13ac4bb75eeec 100644
+--- a/chrome/browser/component_updater/translate_kit_component_installer.cc
++++ b/chrome/browser/component_updater/translate_kit_component_installer.cc
+@@ -20,13 +20,17 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/path_service.h"
++#include "base/task/thread_pool.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
++#include "components/component_updater/component_updater_paths.h"
+ #include "components/component_updater/component_updater_service.h"
+ #include "components/crx_file/id_util.h"
+ #include "components/on_device_translation/constants.h"
+ #include "components/on_device_translation/features.h"
++#include "components/on_device_translation/public/language_pack.h"
+ #include "components/on_device_translation/public/paths.h"
+ #include "components/on_device_translation/public/pref_names.h"
+ #include "components/update_client/update_client_errors.h"
+@@ -204,6 +208,24 @@ const std::string TranslateKitComponentInstallerPolicy::GetExtensionId() {
+   return crx_file::id_util::GenerateIdFromHash(kTranslateKitPublicKeySHA256);
+ }
+ 
++#if !BUILDFLAG(IS_CHROMEOS)
++namespace {
++
++// Whether any language pack is registered: downloaded, or on its way.
++bool AnyLanguagePackRegistered(PrefService* pref_service) {
++  for (const auto& [key, config] :
++       on_device_translation::kLanguagePackComponentConfigMap) {
++    if (pref_service->GetBoolean(
++            on_device_translation::GetRegisteredFlagPrefName(*config))) {
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
++#endif  // !BUILDFLAG(IS_CHROMEOS)
++
+ void RegisterTranslateKitComponent(ComponentUpdateService* cus,
+                                    PrefService* pref_service,
+                                    bool force_install,
+@@ -215,6 +237,30 @@ void RegisterTranslateKitComponent(ComponentUpdateService* cus,
+     return;
+   }
+ 
++#if !BUILDFLAG(IS_CHROMEOS)
++  // Stedding (translate Tr10, BACKLOG S-577): the engine goes with the last
++  // language. Settings > Languages removes a language by unregistering its
++  // pack; at the next start with no pack left, before anything has loaded the
++  // engine, it is forgotten and its files are deleted. A translation, or a
++  // site's Translator API, registers it again (force_install).
++  if (!force_install && !AnyLanguagePackRegistered(pref_service)) {
++    pref_service->SetBoolean(prefs::kTranslateKitPreviouslyRegistered, false);
++    SetBinaryPathInPrefs(pref_service, base::FilePath());
++    base::FilePath components;
++    if (base::PathService::Get(DIR_COMPONENT_USER, &components)) {
++      base::ThreadPool::PostTask(
++          FROM_HERE,
++          {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
++           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
++          base::BindOnce(
++              base::IgnoreResult(&base::DeletePathRecursively),
++              components.Append(
++                  on_device_translation::GetBinaryRelativeInstallDir())));
++    }
++    return;
++  }
++#endif  // !BUILDFLAG(IS_CHROMEOS)
++
+   // If the component is already installed, do nothing.
+   const std::vector<std::string> component_ids = cus->GetComponentIDs();
+   if (std::find(component_ids.begin(), component_ids.end(),
+diff --git a/chrome/browser/component_updater/translate_kit_component_installer_unittest.cc b/chrome/browser/component_updater/translate_kit_component_installer_unittest.cc
+index 37adc37fdda31..9ac556f7cc3dd 100644
+--- a/chrome/browser/component_updater/translate_kit_component_installer_unittest.cc
++++ b/chrome/browser/component_updater/translate_kit_component_installer_unittest.cc
+@@ -29,6 +29,7 @@
+ #include "components/component_updater/component_updater_service.h"
+ #include "components/component_updater/mock_component_updater_service.h"
+ #include "components/crx_file/id_util.h"
++#include "components/on_device_translation/public/language_pack.h"
+ #include "components/on_device_translation/public/paths.h"
+ #include "components/on_device_translation/public/pref_names.h"
+ #include "components/prefs/pref_service.h"
+@@ -183,6 +184,12 @@ TEST_F(RegisterTranslateKitComponentTest,
+       std::make_unique<TranslateKitComponentMockComponentUpdateService>();
+ 
+   pref_service()->SetBoolean(prefs::kTranslateKitPreviouslyRegistered, true);
++  // Stedding (translate Tr10): the engine is kept for its languages.
++  pref_service()->SetBoolean(
++      on_device_translation::GetRegisteredFlagPrefName(
++          on_device_translation::GetLanguagePackComponentConfig(
++              on_device_translation::LanguagePackKey::kDe_En)),
++      true);
+   pref_service()->SetFilePath(
+       prefs::kTranslateKitBinaryPath,
+       install_dir().AppendASCII("stale_installation_dir"));
+@@ -200,6 +207,41 @@ TEST_F(RegisterTranslateKitComponentTest,
+       pref_service()->GetBoolean(prefs::kTranslateKitPreviouslyRegistered));
+ }
+ 
++#if !BUILDFLAG(IS_CHROMEOS)
++// translate Tr10 (BACKLOG S-577): with no language left, the next start
++// forgets the engine and deletes its files instead of registering it.
++TEST_F(RegisterTranslateKitComponentTest,
++       SteddingTheEngineGoesWithTheLastLanguage) {
++  auto service =
++      std::make_unique<TranslateKitComponentMockComponentUpdateService>();
++  base::ScopedTempDir components;
++  ASSERT_TRUE(components.CreateUniqueTempDir());
++  base::ScopedPathOverride user_components(
++      component_updater::DIR_COMPONENT_USER, components.GetPath());
++  const base::FilePath engine = components.GetPath().Append(
++      on_device_translation::GetBinaryRelativeInstallDir());
++  ASSERT_TRUE(base::CreateDirectory(engine.AppendASCII("0.0.1")));
++  ASSERT_TRUE(base::WriteFile(engine.AppendASCII("0.0.1/library"), "engine"));
++  pref_service()->SetBoolean(prefs::kTranslateKitPreviouslyRegistered, true);
++  pref_service()->SetFilePath(prefs::kTranslateKitBinaryPath,
++                              engine.AppendASCII("0.0.1/library"));
++
++  EXPECT_CALL(*service, RegisterComponent(_)).Times(0);
++  RegisterTranslateKitComponent(
++      service.get(), pref_service(),
++      /*force_install=*/false,
++      /*registered_callback=*/base::BindOnce([]() { NOTREACHED(); }),
++      base::DoNothing());
++  env().RunUntilIdle();
++
++  EXPECT_FALSE(
++      pref_service()->GetBoolean(prefs::kTranslateKitPreviouslyRegistered));
++  EXPECT_TRUE(
++      pref_service()->GetFilePath(prefs::kTranslateKitBinaryPath).empty());
++  EXPECT_FALSE(base::PathExists(engine)) << "the engine's files are kept";
++}
++#endif  // !BUILDFLAG(IS_CHROMEOS)
++
+ TEST_F(RegisterTranslateKitComponentTest, ComponentRegistrationForceInstall) {
+   auto service =
+       std::make_unique<TranslateKitComponentMockComponentUpdateService>();
+diff --git a/chrome/browser/resources/settings/languages_page/languages_page.ts b/chrome/browser/resources/settings/languages_page/languages_page.ts
+index b597084f0ae20..9a5273df288ba 100644
+--- a/chrome/browser/resources/settings/languages_page/languages_page.ts
++++ b/chrome/browser/resources/settings/languages_page/languages_page.ts
+@@ -112,10 +112,9 @@ export class SettingsLanguagesPageElement extends
+       chrome.languageSettingsPrivate.Language[] = [];
+   protected accessor showManagedLanguageDialog_: boolean = false;
+   protected accessor restartTypeEnum = RestartType;
+-  // Stedding (privacy Q19, GitHub issue 133): the "This language is used when
+-  // translating pages" line shows only with a Google API key, as Translate's
+-  // settings do, until translate Tr10 words them for translation on this
+-  // computer.
++  // Stedding (privacy Q19, translate Tr10): the "This language is used when
++  // translating pages" line shows where translation can run, as Translate's
++  // settings do: with the on-device translator, or else with a Google API key.
+   protected accessor translateAvailable_: boolean =
+       !loadTimeData.valueExists('steddingTranslateAvailable') ||
+       loadTimeData.getBoolean('steddingTranslateAvailable');
+diff --git a/chrome/browser/resources/settings/languages_page/languages_page_index.html.ts b/chrome/browser/resources/settings/languages_page/languages_page_index.html.ts
+index 4a1bc6c107fe3..ff5256f8ea61a 100644
+--- a/chrome/browser/resources/settings/languages_page/languages_page_index.html.ts
++++ b/chrome/browser/resources/settings/languages_page/languages_page_index.html.ts
+@@ -17,8 +17,9 @@ export function getHtml(this: SettingsLanguagesPageIndexElement) {
+   <settings-spell-check-page slot="view" id="spellCheck">
+   </settings-spell-check-page>
+ 
+-  <!-- Stedding (privacy Q19, GitHub issue 133): no Translate settings
+-       without a Google API key; hidden, the view stays for switchViews. -->
++  <!-- Stedding (privacy Q19, translate Tr10): no Translate settings where
++       translation cannot run (no on-device translator and no Google API
++       key); hidden, the view stays for switchViews. -->
+   <settings-translate-page slot="view" id="translate"
+       ?hidden="${!this.translateAvailable_}">
+   </settings-translate-page>
+diff --git a/chrome/browser/resources/settings/languages_page/translate_page.html.ts b/chrome/browser/resources/settings/languages_page/translate_page.html.ts
+index 91468ce447b13..f8895073274c4 100644
+--- a/chrome/browser/resources/settings/languages_page/translate_page.html.ts
++++ b/chrome/browser/resources/settings/languages_page/translate_page.html.ts
+@@ -92,6 +92,98 @@ export function getHtml(this: SettingsTranslatePageElement) {
+       </div>
+     </div>
+   </cr-collapse>
++  ${this.downloadsLayout_ === 'list' ? html`
++    <div class="cr-row" id="translationDownloads">
++      <h2 class="flex">$i18n{steddingTranslationDownloadsTitle}</h2>
++    </div>
++    <div class="list-frame">
++      <div id="translationDownloadsList" class="vertical-list" role="list">
++        ${this.translationLanguages_.map(item => html`
++          <div class="list-item" role="listitem">
++            <div class="start cr-padded-text">
++              <div>${item.name}</div>
++              <div class="secondary">
++                ${item.downloading ?
++                    this.i18n('steddingTranslationDownloading') :
++                    item.size}
++              </div>
++            </div>
++            <cr-icon-button class="icon-delete-gray"
++                aria-label="${this.i18n(
++                    'steddingTranslationRemoveAriaLabel', item.name)}"
++                title="$i18n{steddingTranslationRemove}"
++                data-code="${item.code}"
++                @click="${this.onRemoveTranslationLanguageClick_}">
++            </cr-icon-button>
++          </div>
++        `)}
++      </div>
++      <div id="noTranslationDownloads" class="list-item secondary"
++          role="listitem"
++          ?hidden="${this.translationLanguages_.length > 0}">
++        $i18n{steddingTranslationDownloadsEmpty}
++      </div>
++      <div id="translationEngineSize" class="list-item secondary"
++          ?hidden="${!this.engineSize_}">
++        ${this.engineSize_ ?
++            this.i18n('steddingTranslationEngine', this.engineSize_) : ''}
++      </div>
++    </div>
++  ` : ''}
++  ${this.downloadsLayout_ === 'dialog' ? html`
++    <cr-link-row id="translationDownloads" class="hr"
++        label="$i18n{steddingTranslationDownloadsTitle}"
++        sub-label="${this.getDownloadsSummary_()}"
++        @click="${this.onDownloadsRowClick_}">
++    </cr-link-row>
++    ${this.showDownloadsDialog_ ? html`
++      <cr-dialog id="translationDownloadsDialog" show-on-attach
++          @close="${this.onDownloadsDialogClose_}">
++        <div slot="title">$i18n{steddingTranslationDownloadsTitle}</div>
++        <div slot="body">
++          <div>
++            <div id="translationDownloadsList" class="vertical-list" role="list">
++              ${this.translationLanguages_.map(item => html`
++                <div class="list-item" role="listitem">
++                  <div class="start cr-padded-text">
++                    <div>${item.name}</div>
++                    <div class="secondary">
++                      ${item.downloading ?
++                          this.i18n('steddingTranslationDownloading') :
++                          item.size}
++                    </div>
++                  </div>
++                  <cr-icon-button class="icon-delete-gray"
++                      aria-label="${this.i18n(
++                          'steddingTranslationRemoveAriaLabel', item.name)}"
++                      title="$i18n{steddingTranslationRemove}"
++                      data-code="${item.code}"
++                      @click="${this.onRemoveTranslationLanguageClick_}">
++                  </cr-icon-button>
++                </div>
++              `)}
++            </div>
++            <div id="noTranslationDownloads" class="list-item secondary"
++                role="listitem"
++                ?hidden="${this.translationLanguages_.length > 0}">
++              $i18n{steddingTranslationDownloadsEmpty}
++            </div>
++            <div id="translationEngineSize" class="list-item secondary"
++                ?hidden="${!this.engineSize_}">
++              ${this.engineSize_ ?
++                  this.i18n('steddingTranslationEngine', this.engineSize_) : ''}
++            </div>
++          </div>
++        </div>
++        <div slot="button-container">
++          <cr-button class="action-button"
++              @click="${this.onDownloadsDoneClick_}">
++            $i18n{steddingTranslationDownloadsDone}
++          </cr-button>
++        </div>
++      </cr-dialog>
++    ` : ''}
++  ` : ''}
+   ${this.showAddAlwaysTranslateDialog_ ? html`
+     <settings-add-languages-dialog id="alwaysTranslateDialog"
+         .languages="${this.addLanguagesDialogLanguages_}"
+diff --git a/chrome/browser/resources/settings/languages_page/translate_page.ts b/chrome/browser/resources/settings/languages_page/translate_page.ts
+index 47acef82187b1..120ee1d31bc3d 100644
+--- a/chrome/browser/resources/settings/languages_page/translate_page.ts
++++ b/chrome/browser/resources/settings/languages_page/translate_page.ts
+@@ -9,7 +9,9 @@
+ 
+ import 'chrome://resources/cr_elements/cr_button/cr_button.js';
+ import 'chrome://resources/cr_elements/cr_collapse/cr_collapse.js';
++import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
+ import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
++import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
+ import 'chrome://resources/cr_elements/icons.html.js';
+ import './add_languages_dialog.js';
+ import './languages.js';
+@@ -22,10 +24,13 @@ import {getCss as getMdSelectLitCss} from '//resources/cr_elements/md_select_lit
+ import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_observer_mixin_lit.js';
+ import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
+ import {assert} from 'chrome://resources/js/assert.js';
++import type {WebUiListener} from 'chrome://resources/js/cr.js';
++import {addWebUiListener, removeWebUiListener, sendWithPromise} from 'chrome://resources/js/cr.js';
+ import {focusWithoutInk} from 'chrome://resources/js/focus_without_ink.js';
+ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ 
+ import type {SettingsToggleButtonElement} from '../controls/settings_toggle_button.js';
++import {loadTimeData} from '../i18n_setup.js';
+ import {getCss as getSettingsSharedCss} from '../settings_shared_lit.css.js';
+ 
+ import {getLanguageHelperInstance} from './languages.js';
+@@ -35,6 +40,22 @@ import type {LanguageHelper, LanguagesModel} from './languages_types.js';
+ import {convertLanguageCodeForChrome, getFullName, isTranslateBaseLanguage} from './languages_util.js';
+ import {getHtml} from './translate_page.html.js';
+ 
++/**
++ * translate Tr10 (BACKLOG S-577): a language on this computer for Chromium's
++ * on-device translator (SteddingTranslationLanguagesHandler).
++ */
++export interface TranslationLanguage {
++  code: string;
++  name: string;
++  size: string;
++  downloading: boolean;
++}
++
++interface TranslationLanguagesState {
++  languages: TranslationLanguage[];
++  engineSize: string;
++}
++
+ const SettingsTranslatePageElementBase =
+     PrefServiceObserverMixinLit(I18nMixinLit(CrLitElement));
+ 
+@@ -67,6 +88,10 @@ export class SettingsTranslatePageElement extends
+       showAddNeverTranslateDialog_: {type: Boolean},
+       addLanguagesDialogLanguages_: {type: Array},
+       translateEnabledPref_: {type: Object},
++      downloadsLayout_: {type: String},
++      translationLanguages_: {type: Array},
++      engineSize_: {type: String},
++      showDownloadsDialog_: {type: Boolean},
+     };
+   }
+ 
+@@ -83,6 +108,16 @@ export class SettingsTranslatePageElement extends
+   protected accessor showAddNeverTranslateDialog_: boolean = false;
+   protected accessor addLanguagesDialogLanguages_:
+       chrome.languageSettingsPrivate.Language[] = [];
++  // translate Tr10: "Downloaded for translation", where translation runs on
++  // this computer; "" elsewhere, and the list is not drawn.
++  protected accessor downloadsLayout_: string =
++      loadTimeData.valueExists('steddingTranslationDownloadsLayout') ?
++      loadTimeData.getString('steddingTranslationDownloadsLayout') :
++      '';
++  protected accessor translationLanguages_: TranslationLanguage[] = [];
++  protected accessor engineSize_: string = '';
++  protected accessor showDownloadsDialog_: boolean = false;
++  private translationLanguagesListener_: WebUiListener|null = null;
+   private languageHelper_: LanguageHelper;
+   private boundOnLanguagesChanged_: ((e: Event) => void)|null = null;
+   private languageSettingsMetricsProxy_: LanguageSettingsMetricsProxy =
+@@ -104,11 +139,25 @@ export class SettingsTranslatePageElement extends
+     if (this.languageHelper_.languages) {
+       this.onLanguagesChanged_(this.languageHelper_.languages);
+     }
++
++    if (this.downloadsLayout_) {
++      this.translationLanguagesListener_ = addWebUiListener(
++          'stedding-translation-languages-changed',
++          (state: TranslationLanguagesState) =>
++              this.onTranslationLanguages_(state));
++      sendWithPromise<TranslationLanguagesState>(
++          'steddingGetTranslationLanguages')
++          .then(state => this.onTranslationLanguages_(state));
++    }
+   }
+ 
+   override disconnectedCallback() {
+     super.disconnectedCallback();
+ 
++    if (this.translationLanguagesListener_) {
++      removeWebUiListener(this.translationLanguagesListener_);
++      this.translationLanguagesListener_ = null;
++    }
+     if (this.boundOnLanguagesChanged_) {
+       this.languageHelper_.removeEventListener(
+           'languages-changed', this.boundOnLanguagesChanged_);
+@@ -116,6 +165,43 @@ export class SettingsTranslatePageElement extends
+     }
+   }
+ 
++  private onTranslationLanguages_(state: TranslationLanguagesState) {
++    this.translationLanguages_ = state.languages;
++    this.engineSize_ = state.engineSize;
++  }
++
++  protected onRemoveTranslationLanguageClick_(e: Event) {
++    const code = (e.currentTarget as HTMLElement).dataset['code'];
++    assert(code);
++    chrome.send('steddingRemoveTranslationLanguage', [code]);
++  }
++
++  // The "dialog" layout's row: the languages' names, or that there is none.
++  protected getDownloadsSummary_(): string {
++    if (this.translationLanguages_.length === 0) {
++      return this.i18n('steddingTranslationDownloadsEmpty');
++    }
++    return new Intl.ListFormat(document.documentElement.lang || undefined, {
++             style: 'long',
++             type: 'conjunction',
++           })
++        .format(this.translationLanguages_.map(item => item.name));
++  }
++
++  protected onDownloadsRowClick_() {
++    this.showDownloadsDialog_ = true;
++  }
++
++  protected onDownloadsDialogClose_() {
++    this.showDownloadsDialog_ = false;
++  }
++
++  protected onDownloadsDoneClick_() {
++    const dialog = this.shadowRoot.querySelector<HTMLElement&{close(): void}>(
++        '#translationDownloadsDialog');
++    dialog?.close();
++  }
++
+   private onLanguagesChanged_(languages: LanguagesModel) {
+     this.supportedLanguages_ = languages.supported;
+     this.translateTarget_ = languages.translateTarget;
+diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
+index 443f295cbd96a..5325980b37dd0 100644
+--- a/chrome/browser/ui/webui/settings/BUILD.gn
++++ b/chrome/browser/ui/webui/settings/BUILD.gn
+@@ -4,6 +4,7 @@
+ 
+ import("//build/config/ozone.gni")
+ import("//build/config/ui.gni")
++import("//components/on_device_translation/buildflags/features.gni")
+ import("//components/signin/features.gni")
+ import("//third_party/blink/public/public_features.gni")
+ 
+@@ -220,6 +221,8 @@ source_set("impl") {
+     "//chrome/app:command_ids",
+     "//chrome/app:generated_resources",
+     "//chrome/browser/ui/stedding:app_updater",
++    "//components/on_device_translation/buildflags",
++    "//components/translate/core/browser",
+     "//chrome/browser/ui/stedding:find_words",
+     "//chrome/browser/ui/stedding:clean_link",
+     "//chrome/browser/ui/stedding:clean_links",
+@@ -424,6 +427,19 @@ source_set("impl") {
+     sources += [ "on_device_ai_settings_handler.cc" ]
+   }
+ 
++  # translate Tr10 (BACKLOG S-577): Languages' "Downloaded for translation".
++  if (enable_on_device_translation) {
++    sources += [
++      "stedding_translation_languages_handler.cc",
++      "stedding_translation_languages_handler.h",
++    ]
++    deps += [
++      "//components/component_updater",
++      "//components/on_device_translation",
++      "//components/on_device_translation:public",
++    ]
++  }
++
+   if (is_mac) {
+     sources += [
+       "mac_system_settings_handler.cc",
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index 05864411a4132..573fb3b63626a 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -120,6 +120,7 @@
+ #include "components/sync/service/sync_service.h"
+ #include "components/sync/service/sync_service_utils.h"
+ #include "components/sync/service/sync_user_settings.h"
++#include "components/translate/core/browser/stedding_translate.h"
+ #include "components/translate/core/common/translate_features.h"
+ #include "components/wallet/core/browser/walletable_permission_utils.h"
+ #include "components/wallet/core/common/wallet_features.h"
+@@ -1576,12 +1577,49 @@ void AddLanguagesStrings(content::WebUIDataSource* html_source,
+       base::FeatureList::IsEnabled(translate::kEnableTranslatePdf)
+           ? IDS_SETTINGS_LANGUAGES_OFFER_TO_ENABLE_TRANSLATE_SUBLABEL_WITH_PDF
+           : IDS_SETTINGS_LANGUAGES_OFFER_TO_ENABLE_TRANSLATE_SUBLABEL);
+-  // Stedding (privacy Q19, GitHub issue 133): Translate's settings name
+-  // Google Translate, so they show only with a Google API key, built in or
+-  // from GOOGLE_API_KEY, until translate Tr10 words them for translation on
+-  // this computer.
++  // Stedding (translate Tr10, BACKLOG S-577; privacy Q19): Translate's
++  // settings show where translation can run: with Chromium's on-device
++  // translator, in every desktop build, or else with a Google API key. Pages
++  // are then translated on this computer, so the rows that named Google
++  // Translate say so instead, and "Downloaded for translation" lists the
++  // languages on the computer (SteddingTranslationLanguagesHandler).
+   html_source->AddBoolean("steddingTranslateAvailable",
+-                          google_apis::HasAPIKeyConfigured());
++                          translate::stedding::TranslateRunsHere());
++  if (translate::stedding::UsesOnDeviceScript()) {
++    html_source->AddString("translatePageTitle", "Translate");
++    html_source->AddString("offerToEnableTranslate",
++                           "Offer to translate pages");
++    html_source->AddString(
++        "offerToEnableTranslateSublabel",
++        "Pages in other languages are translated on this computer: nothing "
++        "on them is sent anywhere. The languages you choose below are "
++        "translated as their pages open.");
++    // How the list is laid out until the owner picks one from rendered
++    // options (translate.md, "Before it ships"): "list", in the card, or
++    // "dialog", a row that opens it.
++    html_source->AddString(
++        "steddingTranslationDownloadsLayout",
++        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++            "stedding-translation-downloads-layout") == "dialog"
++            ? "dialog"
++            : "list");
++    html_source->AddString("steddingTranslationDownloadsTitle",
++                           "Downloaded for translation");
++    html_source->AddString(
++        "steddingTranslationDownloadsEmpty",
++        "None yet. A language is downloaded the first time a page is "
++        "translated from it or into it.");
++    html_source->AddString("steddingTranslationDownloading",
++                           "Downloading\u2026");
++    html_source->AddString("steddingTranslationRemove", "Remove");
++    html_source->AddString("steddingTranslationRemoveAriaLabel",
++                           "Remove $1 from this computer");
++    html_source->AddString(
++        "steddingTranslationEngine",
++        "The translation engine takes $1 more. It is removed with the last "
++        "language, the next time the browser starts.");
++    html_source->AddString("steddingTranslationDownloadsDone", "Done");
++  }
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
+ #if BUILDFLAG(IS_CHROMEOS)
+   html_source->AddString("osSettingsLanguagesPageUrl",
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+index f5f9301e498ea..d922c1be33937 100644
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -74,6 +74,10 @@
+ #include "chrome/browser/ui/webui/settings/stedding_live_folders_handler.h"
+ #include "chrome/browser/ui/webui/settings/stedding_shortcuts_handler.h"
+ #include "chrome/browser/ui/webui/settings/stedding_spaces_handler.h"
++#include "components/on_device_translation/buildflags/buildflags.h"
++#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
++#include "chrome/browser/ui/webui/settings/stedding_translation_languages_handler.h"
++#endif
+ #include "chrome/browser/ui/webui/settings/downloads_handler.h"
+ #include "chrome/browser/ui/webui/settings/font_handler.h"
+ #include "chrome/browser/ui/webui/settings/glic_handler.h"
+@@ -279,6 +283,11 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+   // Stedding dark pages (docs/features/dark-pages.md Dk20): the mode and the
+   // lists, a content setting the page's preference bindings cannot reach.
+   AddSettingsPageUIHandler(std::make_unique<SteddingDarkPagesHandler>(profile));
++#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
++  // translate Tr10 (BACKLOG S-577): Languages' "Downloaded for translation".
++  AddSettingsPageUIHandler(
++      std::make_unique<SteddingTranslationLanguagesHandler>());
++#endif
+   // Stedding clean links (docs/features/clean-links.md Cl9): the kept sites,
+   // cut to a host by the rule the throttle matches.
+   AddSettingsPageUIHandler(
+diff --git a/chrome/browser/ui/webui/settings/stedding_translation_languages_handler.cc b/chrome/browser/ui/webui/settings/stedding_translation_languages_handler.cc
+new file mode 100644
+index 0000000000000..39d66bcb7c19a
+--- /dev/null
++++ b/chrome/browser/ui/webui/settings/stedding_translation_languages_handler.cc
+@@ -0,0 +1,192 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/settings/stedding_translation_languages_handler.h"
++
++#include <stdint.h>
++
++#include <algorithm>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++#include "base/byte_size.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/path_service.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/thread_pool.h"
++#include "chrome/browser/browser_process.h"
++#include "components/component_updater/component_updater_paths.h"
++#include "components/on_device_translation/component_manager.h"
++#include "components/on_device_translation/public/language_pack.h"
++#include "components/on_device_translation/public/paths.h"
++#include "components/prefs/pref_service.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/text/bytes_formatting.h"
++
++namespace settings {
++
++namespace {
++
++using on_device_translation::GetComponentPathPrefName;
++using on_device_translation::GetRegisteredFlagPrefName;
++using on_device_translation::GetSourceLanguageCode;
++using on_device_translation::GetTargetLanguageCode;
++using on_device_translation::kLanguagePackComponentConfigMap;
++using on_device_translation::LanguagePackKey;
++
++// The language a pack translates to and from English: "de" for both en_de
++// and de_en. Every pack pairs a language with English.
++std::string PackLanguage(LanguagePackKey key) {
++  const std::string_view source = GetSourceLanguageCode(key);
++  return std::string(source == "en" ? GetTargetLanguageCode(key) : source);
++}
++
++struct Pack {
++  std::string code;
++  std::u16string name;
++  // Where the pack is installed; empty while it downloads.
++  base::FilePath path;
++};
++
++std::string Formatted(int64_t bytes) {
++  if (bytes <= 0) {
++    return std::string();
++  }
++  return base::UTF16ToUTF8(
++      ui::FormatBytes(base::ByteSize(static_cast<uint64_t>(bytes))));
++}
++
++// Off the main sequence: the size each installed pack and the engine take.
++base::DictValue Measure(std::vector<Pack> packs, base::FilePath engine) {
++  base::ListValue languages;
++  bool any_installed = false;
++  for (const Pack& pack : packs) {
++    const bool downloading = pack.path.empty();
++    any_installed |= !downloading;
++    languages.Append(
++        base::DictValue()
++            .Set("code", pack.code)
++            .Set("name", pack.name)
++            .Set("size", downloading
++                             ? std::string()
++                             : Formatted(base::ComputeDirectorySize(pack.path)))
++            .Set("downloading", downloading));
++  }
++  return base::DictValue()
++      .Set("languages", std::move(languages))
++      .Set("engineSize", any_installed && !engine.empty()
++                             ? Formatted(base::ComputeDirectorySize(engine))
++                             : std::string());
++}
++
++}  // namespace
++
++SteddingTranslationLanguagesHandler::SteddingTranslationLanguagesHandler() =
++    default;
++SteddingTranslationLanguagesHandler::~SteddingTranslationLanguagesHandler() =
++    default;
++
++void SteddingTranslationLanguagesHandler::RegisterMessages() {
++  web_ui()->RegisterMessageCallback(
++      "steddingGetTranslationLanguages",
++      base::BindRepeating(&SteddingTranslationLanguagesHandler::HandleGet,
++                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "steddingRemoveTranslationLanguage",
++      base::BindRepeating(&SteddingTranslationLanguagesHandler::HandleRemove,
++                          base::Unretained(this)));
++}
++
++void SteddingTranslationLanguagesHandler::OnJavascriptAllowed() {
++  local_state_.Init(g_browser_process->local_state());
++  const auto changed =
++      base::BindRepeating(&SteddingTranslationLanguagesHandler::OnPrefChanged,
++                          base::Unretained(this));
++  for (const auto& [key, config] : kLanguagePackComponentConfigMap) {
++    local_state_.Add(GetRegisteredFlagPrefName(*config), changed);
++    local_state_.Add(GetComponentPathPrefName(*config), changed);
++  }
++}
++
++void SteddingTranslationLanguagesHandler::OnJavascriptDisallowed() {
++  local_state_.Reset();
++  weak_factory_.InvalidateWeakPtrs();
++}
++
++void SteddingTranslationLanguagesHandler::HandleGet(
++    const base::ListValue& args) {
++  CHECK_EQ(1u, args.size());
++  AllowJavascript();
++  SendState(args[0].GetString());
++}
++
++void SteddingTranslationLanguagesHandler::HandleRemove(
++    const base::ListValue& args) {
++  CHECK_EQ(1u, args.size());
++  const std::string& code = args[0].GetString();
++  PrefService* const local_state = g_browser_process->local_state();
++  for (const auto& [key, config] : kLanguagePackComponentConfigMap) {
++    if (PackLanguage(key) == code &&
++        local_state->GetBoolean(GetRegisteredFlagPrefName(*config))) {
++      on_device_translation::ComponentManager::GetInstance()
++          .UninstallTranslateKitLanguagePackComponent(key);
++    }
++  }
++}
++
++void SteddingTranslationLanguagesHandler::OnPrefChanged(
++    const std::string& pref_name) {
++  // Removing a pack changes two prefs; each sends a state, the last one wins.
++  SendState(std::nullopt);
++}
++
++void SteddingTranslationLanguagesHandler::SendState(
++    std::optional<std::string> callback_id) {
++  PrefService* const local_state = g_browser_process->local_state();
++  const std::string& locale = g_browser_process->GetApplicationLocale();
++  std::vector<Pack> packs;
++  for (const auto& [key, config] : kLanguagePackComponentConfigMap) {
++    if (!local_state->GetBoolean(GetRegisteredFlagPrefName(*config))) {
++      continue;
++    }
++    std::string code = PackLanguage(key);
++    // TranslateKit says "iw" for Hebrew.
++    std::u16string name = l10n_util::GetDisplayNameForLocale(
++        code == "iw" ? "he" : code, locale, /*is_for_ui=*/true);
++    packs.push_back(
++        {std::move(code), std::move(name),
++         local_state->GetFilePath(GetComponentPathPrefName(*config))});
++  }
++  std::ranges::sort(packs, {}, &Pack::name);
++
++  base::FilePath engine;
++  if (base::PathService::Get(component_updater::DIR_COMPONENT_USER, &engine)) {
++    engine = engine.Append(on_device_translation::GetBinaryRelativeInstallDir());
++  } else {
++    engine.clear();
++  }
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++      base::BindOnce(&Measure, std::move(packs), std::move(engine)),
++      base::BindOnce(&SteddingTranslationLanguagesHandler::OnMeasured,
++                     weak_factory_.GetWeakPtr(), std::move(callback_id)));
++}
++
++void SteddingTranslationLanguagesHandler::OnMeasured(
++    std::optional<std::string> callback_id,
++    base::DictValue state) {
++  if (!IsJavascriptAllowed()) {
++    return;
++  }
++  if (callback_id) {
++    ResolveJavascriptCallback(base::Value(*callback_id), state);
++  } else {
++    FireWebUIListener("stedding-translation-languages-changed", state);
++  }
++}
++
++}  // namespace settings
+diff --git a/chrome/browser/ui/webui/settings/stedding_translation_languages_handler.h b/chrome/browser/ui/webui/settings/stedding_translation_languages_handler.h
+new file mode 100644
+index 0000000000000..6f7a67dd2174b
+--- /dev/null
++++ b/chrome/browser/ui/webui/settings/stedding_translation_languages_handler.h
+@@ -0,0 +1,68 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_WEBUI_SETTINGS_STEDDING_TRANSLATION_LANGUAGES_HANDLER_H_
++#define CHROME_BROWSER_UI_WEBUI_SETTINGS_STEDDING_TRANSLATION_LANGUAGES_HANDLER_H_
++
++#include <optional>
++#include <string>
++
++#include "base/memory/weak_ptr.h"
++#include "base/values.h"
++#include "chrome/browser/ui/webui/settings/settings_page_ui_handler.h"
++#include "components/prefs/pref_change_registrar.h"
++
++namespace settings {
++
++// translate Tr10 (BACKLOG S-577): "Downloaded for translation" in
++// Settings > Languages. The languages Chromium's on-device translator has on
++// this computer, each with the size its language pack takes there, and a way
++// to remove one. A language pack is a component of the component updater,
++// shared by every profile; removing one unregisters it, which deletes its
++// files, as chrome://on-device-translation-internals does. The engine
++// (TranslateKit) goes with the last language, at the next start
++// (RegisterTranslateKitComponent), before anything has loaded it.
++//
++// Messages:
++//   steddingGetTranslationLanguages(callback) -> state
++//   steddingRemoveTranslationLanguage(code)
++// Event: "stedding-translation-languages-changed" with the state, whenever a
++// language pack is registered, installed or removed, here or by a translation.
++//
++// The state: {languages: [{code, name, size, downloading}], engineSize}, the
++// languages by name; `size` and `engineSize` are formatted ("78.2 MB"), empty
++// while unknown.
++class SteddingTranslationLanguagesHandler : public SettingsPageUIHandler {
++ public:
++  SteddingTranslationLanguagesHandler();
++  SteddingTranslationLanguagesHandler(
++      const SteddingTranslationLanguagesHandler&) = delete;
++  SteddingTranslationLanguagesHandler& operator=(
++      const SteddingTranslationLanguagesHandler&) = delete;
++  ~SteddingTranslationLanguagesHandler() override;
++
++  // SettingsPageUIHandler:
++  void RegisterMessages() override;
++  void OnJavascriptAllowed() override;
++  void OnJavascriptDisallowed() override;
++
++ private:
++  void HandleGet(const base::ListValue& args);
++  void HandleRemove(const base::ListValue& args);
++  void OnPrefChanged(const std::string& pref_name);
++
++  // Reads the language packs from local state, measures them off the main
++  // sequence, and resolves `callback_id` with the state, or fires the event
++  // when there is none.
++  void SendState(std::optional<std::string> callback_id);
++  void OnMeasured(std::optional<std::string> callback_id,
++                  base::DictValue state);
++
++  PrefChangeRegistrar local_state_;
++  base::WeakPtrFactory<SteddingTranslationLanguagesHandler> weak_factory_{this};
++};
++
++}  // namespace settings
++
++#endif  // CHROME_BROWSER_UI_WEBUI_SETTINGS_STEDDING_TRANSLATION_LANGUAGES_HANDLER_H_
+diff --git a/chrome/test/stedding/settings_security_browsertest.cc b/chrome/test/stedding/settings_security_browsertest.cc
+index 77d4b5da92ceb..edf9864321cfa 100644
+--- a/chrome/test/stedding/settings_security_browsertest.cc
++++ b/chrome/test/stedding/settings_security_browsertest.cc
+@@ -14,31 +14,43 @@
+ // The rows beside it -- the toolbar, the colour scheme, the font size and the
+ // page zoom -- stay.
+ //
+-// Settings -> Languages offers no Translate settings without a Google API key
+-// (docs/features/privacy.md Q19, GitHub issue 133): they name Google
+-// Translate, and their wording for translation on this computer comes with
+-// translate Tr10, so Translate's card, the "This language is used when
+-// translating pages" line under the target language and their search words
+-// are gone. A key, built in or from GOOGLE_API_KEY, brings them back.
++// Settings -> Languages offers Translate's settings where translation can run
++// (docs/features/translate.md Tr10, privacy.md Q19, GitHub issue 133): with
++// Chromium's on-device translator, in every desktop build, worded for
++// translation on this computer, with nothing naming Google Translate, and with
++// "Downloaded for translation", the languages on the computer, each with its
++// size and Remove. A build with neither the translator nor a Google API key
++// offers none of them.
+ 
+ #include <string>
+ 
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
+ #include "base/strings/escape.h"
+ #include "base/strings/strcat.h"
+ #include "base/test/run_until.h"
+ #include "base/test/scoped_feature_list.h"
++#include "base/threading/thread_restrictions.h"
+ #include "chrome/browser/accessibility/live_caption/live_translate_controller_factory.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/test/browser_test.h"
+ #include "components/live_caption/live_translate_controller.h"
++#include "components/on_device_translation/buildflags/buildflags.h"
++#include "components/prefs/pref_service.h"
++#include "components/translate/core/browser/stedding_translate.h"
+ #include "content/public/test/browser_test_utils.h"
+ #include "google_apis/api_key_cache.h"
+ #include "google_apis/google_api_keys.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "url/gurl.h"
+ 
++#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
++#include "components/on_device_translation/public/language_pack.h"
++#endif
++
+ namespace {
+ 
+ using SettingsSecurityTest = InProcessBrowserTest;
+@@ -240,6 +252,75 @@ constexpr char kHits[] = R"(
+   })()
+ )";
+ 
++// The text of Translate's card (settings-translate-page), its title with it,
++// through every shadow root, with its white space folded.
++constexpr char kTranslateCardText[] = R"(
++  (() => {
++    const find = root => {
++      for (const element of root.querySelectorAll('*')) {
++        if (element.localName === 'settings-translate-page') {
++          return element;
++        }
++        if (element.shadowRoot) {
++          const found = find(element.shadowRoot);
++          if (found) {
++            return found;
++          }
++        }
++      }
++      return null;
++    };
++    const text = root => {
++      let all = '';
++      for (const node of root.childNodes) {
++        if (node.nodeType === Node.TEXT_NODE) {
++          all += ' ' + node.textContent;
++        } else if (node.nodeType === Node.ELEMENT_NODE) {
++          if (node.offsetParent === null && node.localName !== 'slot') {
++            continue;
++          }
++          if (node.shadowRoot) {
++            all += ' ' + text(node.shadowRoot);
++          }
++          all += ' ' + text(node);
++          for (const name of ['label', 'sub-label', 'page-title']) {
++            if (node.hasAttribute(name)) {
++              all += ' ' + node.getAttribute(name);
++            }
++          }
++        }
++      }
++      return all;
++    };
++    const card = find(document);
++    return card ? text(card.shadowRoot).replace(/\s+/g, ' ').trim() : '';
++  })()
++)";
++
++// Clicks Remove on German's row of "Downloaded for translation".
++constexpr char kRemoveGerman[] = R"(
++  (() => {
++    const find = root => {
++      const hit = root.querySelector
++          ? root.querySelector('#translationDownloadsList [data-code="de"]')
++          : null;
++      if (hit) {
++        return hit;
++      }
++      for (const element of root.querySelectorAll('*')) {
++        if (element.shadowRoot) {
++          const found = find(element.shadowRoot);
++          if (found) {
++            return found;
++          }
++        }
++      }
++      return null;
++    };
++    find(document).click();
++  })()
++)";
++
+ // The ids of the Translate card's rows (translate_page.html.ts).
+ constexpr const char* kTranslateRows[] = {
+     "offerTranslateOtherLanguages", "targetLanguage", "alwaysTranslateList",
+@@ -266,26 +347,84 @@ class SettingsLanguagesTest : public InProcessBrowserTest {
+   }
+ };
+ 
+-// privacy Q19 (GitHub issue 133): without a key the page draws no Translate
+-// card and no line naming Translate's language under a language; spell check,
+-// beside it, stays.
++// translate Tr10 (BACKLOG S-577; privacy Q19): with the on-device
++// translator, in every desktop build and with no key, the page draws
++// Translate's card, the line naming Translate's language under a language and
++// "Downloaded for translation", worded for translation on this computer:
++// nothing on the card names Google. Spell check, beside it, stays.
+ IN_PROC_BROWSER_TEST_F(SettingsLanguagesTest,
+-                       ThePageOffersNoTranslateWithoutAKey) {
+-  if (google_apis::HasAPIKeyConfigured()) {
+-    GTEST_SKIP() << "an API key: Translate's settings are offered";
++                       TranslateRowsShowWithOnDeviceTranslation) {
++  if (!translate::stedding::UsesOnDeviceScript()) {
++    GTEST_SKIP() << "no on-device translator: Translate needs a key";
+   }
+   content::WebContents* const page = OpenLanguages();
+   for (const char* const id : kTranslateRows) {
+-    EXPECT_NE("drawn", State(page, id)) << id << " is offered";
++    EXPECT_TRUE(
++        base::test::RunUntil([&]() { return State(page, id) == "drawn"; }))
++        << id << " is not offered";
+   }
+-  EXPECT_EQ(0, content::EvalJs(page, content::JsReplace(kCount, ".target-info"))
++  EXPECT_LT(0, content::EvalJs(page, content::JsReplace(kCount, ".target-info"))
+                    .ExtractInt())
+-      << "a language says Translate uses it";
++      << "no language says Translate uses it";
++  EXPECT_TRUE(base::test::RunUntil(
++      [&]() { return State(page, "translationDownloads") == "drawn"; }))
++      << "no \"Downloaded for translation\"";
++  const std::string card = content::EvalJs(page, kTranslateCardText)
++                               .ExtractString();
++  EXPECT_NE(std::string::npos, card.find("Translate")) << card;
++  EXPECT_NE(std::string::npos, card.find("Offer to translate pages")) << card;
++  EXPECT_EQ(std::string::npos, card.find("Google")) << card;
+   EXPECT_EQ("drawn", State(page, "enableSpellcheckingToggle"))
+-      << "spell check is gone too";
++      << "spell check is gone";
++}
++
++#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
++// translate Tr10: a language pack on this computer is listed by its language
++// with the size it takes there; Remove unregisters the pack, as
++// chrome://on-device-translation-internals does, and the list says none is
++// left.
++IN_PROC_BROWSER_TEST_F(SettingsLanguagesTest, ADownloadedLanguageCanBeRemoved) {
++  base::ScopedAllowBlockingForTesting allow_blocking;
++  base::ScopedTempDir pack;
++  ASSERT_TRUE(pack.CreateUniqueTempDir());
++  ASSERT_TRUE(base::WriteFile(pack.GetPath().AppendASCII("model"),
++                              std::string(3 * 1024 * 1024, 'x')));
++  PrefService* const local_state = g_browser_process->local_state();
++  const on_device_translation::LanguagePackComponentConfig& german =
++      on_device_translation::GetLanguagePackComponentConfig(
++          on_device_translation::LanguagePackKey::kDe_En);
++  const std::string registered =
++      on_device_translation::GetRegisteredFlagPrefName(german);
++  const std::string path =
++      on_device_translation::GetComponentPathPrefName(german);
++  local_state->SetBoolean(registered, true);
++  local_state->SetFilePath(path, pack.GetPath());
++
++  content::WebContents* const page = OpenLanguages();
++  const auto list = [&]() {
++    return content::EvalJs(page, content::JsReplace(
++                                     kDrawnText, "translationDownloadsList"))
++        .ExtractString();
++  };
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return list().find("German") != std::string::npos; }))
++      << "the list: " << list();
++  EXPECT_NE(std::string::npos, list().find("3.0 MB")) << list();
++  EXPECT_NE("drawn", State(page, "noTranslationDownloads"));
++
++  ASSERT_TRUE(content::ExecJs(page, kRemoveGerman));
++  EXPECT_TRUE(base::test::RunUntil(
++      [&]() { return !local_state->GetBoolean(registered); }))
++      << "Remove left the pack registered";
++  EXPECT_TRUE(local_state->GetFilePath(path).empty());
++  EXPECT_TRUE(base::test::RunUntil(
++      [&]() { return State(page, "noTranslationDownloads") == "drawn"; }))
++      << "the list still shows: " << list();
+ }
++#endif  // BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
+ 
+-// privacy Q19: Settings' search finds no Translate row without a key.
++// privacy Q19, translate Tr10: Settings' search finds nothing naming Google
++// Translate without a key.
+ IN_PROC_BROWSER_TEST_F(SettingsLanguagesTest, SearchFindsNoTranslateRow) {
+   if (google_apis::HasAPIKeyConfigured()) {
+     GTEST_SKIP() << "an API key: Translate's settings are offered";

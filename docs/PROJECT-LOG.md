@@ -7,6 +7,32 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-04, afternoon -- every branch merged for 0.7.6; the Flatpak; the site's downloads
+
+- **Merged (owner: "merge, rebuild, and merge all other pending branches", "make sure no
+  leftovers"):** `agent-groups` (S-598, patch 0216) and `s577-tr10` (Tr10 and Tr17, now patches
+  0217 and 0218), so 0.7.6's tree is `36995a65`, the three patches applied cleanly in order on
+  the PC, in WSL and on the Mac. An October docs branch's rows were folded in as they stand
+  now (S-328 and S-331 open; S-329 and S-330 closed by what shipped). Superseded branches
+  (`pr49-s324`, `s272-wip`, `chromium-158`, `m157`) and merged ones were deleted with their
+  worktrees, and the Chromium checkouts' scratch branches with them (141 on the PC).
+- **The Windows gate** was stopped in its DCHECK build and started again on the new tree
+  (`--tree 36995a65`); the Linux build, suites and packages run again; the Mac's paused build
+  takes the new files.
+- **The Flatpak (S-597, ADR 0040's amendment):** `tooling/linux/flatpak.sh` builds
+  `dev.stedding.Stedding` from the tarball on Flathub's Platform and Chromium BaseApp 25.08 with
+  zypak built in (the BaseApp no longer carries it; its cobalt starts the app), signed with the
+  packages' key into an OSTree repository for the R2 bucket `stedding-flatpak` at
+  flatpak.stedding.dev. On the VM it installed through its `.flatpakref`, updated from an
+  earlier build, ran with its renderers under seccomp and loaded a page. Flathub's Sdk static
+  delta answered 503 for over an hour; `--no-static-deltas` fetched it.
+- **stedding.dev:** the download section offers every build of the current release (the
+  tarball, the AppImage and, once its `.flatpakref` is on the release, the Flatpak) and the ARM
+  test builds in a "Test builds" card (ADR 0031's amendment); live with the Windows ARM64 zip.
+- **Linux ARM64:** `tooling/args/linux-arm64-release.gn` and `package.sh --arm64` made a test
+  tarball from the 0.7.6 tree (every binary ARM64, not run on an ARM computer), to publish after
+  0.7.6 as `side-linux-arm64-0.7.6.1`.
+
 ## 2026-12-04, afternoon -- a tab group is in one Space (branch `agent-groups`)
 
 - **Cause (S-598):** an agent extension opens each tab of its task in the background of the Space

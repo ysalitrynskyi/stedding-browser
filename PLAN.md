@@ -209,6 +209,13 @@ still open is a BACKLOG row naming its id.
       closes that go with them (issues 148 and 153 and discussion 128, 2026-12-03). The
       owner posts every other comment and moves issues to Discussions (146 and 152 are to
       move).
+    - Amended by the owner, 2026-12-04: Linux also ships a Flatpak from Stedding's own
+      repository at flatpak.stedding.dev, not Flathub, with 0.7.6 (S-597, ADR 0040); the
+      AppImage ships in 0.7.6 too. The tab-group fix ships in 0.7.6 ("Ship in 0.7.6"; S-598),
+      and so do Translate's settings and shortcut (S-577's Tr10 and Tr17), once planned for
+      0.7.7, since the owner asked for every pending branch to be merged. The site offers
+      every build of the current release and the ARM test builds in a card of their own
+      (ADR 0031's amendment).
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

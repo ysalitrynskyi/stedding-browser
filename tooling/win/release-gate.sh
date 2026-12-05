@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# The Windows release gate on the PC, in one detached job: every build, the whole suites on the
-# shipping build, the installer, the update from the previous release, the installer's cycle,
-# the acceptance parts, then the DCHECK and ASan builds' suites. One log, one finish line.
+# The Windows release gate on the PC, in one detached job: the shipping build and its whole
+# suites, the installer, the update from the previous release, the installer's cycle, the
+# acceptance parts, then the DCHECK build and its suites, then the ASan build and its suites.
+# The shipping evidence comes first: a sanitizer build after a wide change can take hours
+# (a cold win-asan build is a few of them), and no build runs beside a suite. One log, one
+# finish line.
 #
 #   tooling/win/release-gate.sh <version> <previous version> [--tree <hash>] [--no-drive] [--no-sanitizers]
 #
@@ -102,11 +105,7 @@ ok_release=0 ok_checks=0 ok_asan=0
 # Jobs 0: build.ps1 sizes each chunk from the free memory (trap 54), so a Linux build in WSL
 # can run at the same time; each build's memory line lands in supervisor.log.
 build win-release 0 chrome,unit_tests,stedding_browser_tests,mini_installer && ok_release=1
-if [ "$sanitizers" -eq 1 ]; then
-  build win-checks 0 unit_tests,stedding_browser_tests && ok_checks=1
-  build win-asan 0 unit_tests,stedding_browser_tests && ok_asan=1
-fi
-mark "BUILDS_DONE release=$ok_release checks=$ok_checks asan=$ok_asan"
+mark "BUILDS_DONE release=$ok_release"
 if [ "$ok_release" -ne 1 ]; then
   mark GATE_DONE
   exit 1
@@ -141,15 +140,21 @@ if [ "$drive" -eq 1 ]; then
 fi
 mark ACCEPTANCE_DONE
 
+if [ "$sanitizers" -eq 1 ]; then
+  build win-checks 0 unit_tests,stedding_browser_tests && ok_checks=1
+fi
 if [ "$ok_checks" -eq 1 ]; then
   clean
   legs win-checks unit browser
 fi
-mark CHECKS_DONE
+mark "CHECKS_DONE built=$ok_checks"
+if [ "$sanitizers" -eq 1 ]; then
+  build win-asan 0 unit_tests,stedding_browser_tests && ok_asan=1
+fi
 if [ "$ok_asan" -eq 1 ]; then
   clean
   legs win-asan unit browser
 fi
-mark ASAN_DONE
+mark "ASAN_DONE built=$ok_asan"
 clean
 mark GATE_DONE

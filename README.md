@@ -142,7 +142,7 @@ Chromium's own importer also lists Firefox when it finds it.
 
 From [stedding.dev](https://stedding.dev/#download) or the
 [Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases). The newest release
-is **0.7.5**, for macOS, Windows and Linux, on Chromium 158.0.8127.89.
+is **0.7.6**, for macOS, Windows and Linux, on Chromium 159.0.8154.59.
 
 | Platform | File | |
 |---|---|---|
@@ -218,7 +218,7 @@ in Chrome.
 | Netflix, Disney+, Prime Video, Spotify | Need Widevine, which needs a licence from Google first (`S-270`) | Not yet |
 | Windows code signing | SmartScreen asks once (`S-56`) | Not yet |
 | Intel Macs | Apple silicon only | Not supported |
-| Linux | x86_64, `.deb` and `.rpm`, from 0.7.5 | ✓ |
+| Linux | x86_64: `.deb` and `.rpm` from 0.7.5; a tarball, an AppImage and a Flatpak from 0.7.6 | ✓ |
 
 </details>
 

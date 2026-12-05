@@ -7,6 +7,37 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-05 -- 0.7.6 released on macOS, Windows and Linux
+
+- **The last review's findings** (patch 0220's model and view faults, S-602 for what is left)
+  and four test faults the gates found: a provider test's set of pointers outlived the
+  providers (dangling at exit, `win-checks`); the sidebar file tests' Save dialog held the
+  settings page; the agents' place test ended while a jar's wipe still held its files, which
+  Windows cannot delete; and a right-to-left full-screen test converted a rect between two
+  widgets, which Chromium 159 checks. Each fix is in the patch that owns the test.
+- **Windows** (the PC's own screen, 4K at 200%, no remote desktop): the shipping suites green;
+  the installer over 0.7.5, pins kept; TST-7 5/5, TST-9 20/20, TST-6 14/14. The DCHECK and ASan
+  builds found no dangling pointer and no AddressSanitizer report. Nine browser tests fail
+  there at 200% alone, on the shipping build too, and pass at 100% and 150%: this was the
+  first Windows run at that scale. The installed 0.7.6 at 200% does what they check, with the
+  real pointer and posted clicks: a pinned extension shows and goes at once, the window's
+  buttons come from the corner's strip, and the hidden row comes in from the top edge (S-603).
+- **Mac:** unit and browser suites green; the signed, notarized image passed `verify-build`
+  and `syspolicy_check`; `run-mac.sh all` on a test copy of the release image under a Latin
+  layout, every part exit 0 and all 87 captures read as each step means.
+- **Linux:** unit 1851 and the browser suite green but for two known flakes under Xvfb. The
+  packages were signed again from a live session: a detached WSL job loses Windows interop, so
+  the signing key's passphrase (DPAPI) could not be read and nothing was signed. On the VM:
+  every signature good, the `.deb` from the signed local repository opens a page, the Flatpak
+  updates and opens a page, and after the release an apt upgrade from 0.7.5 through GitHub
+  reached 0.7.6. On that VM every format waits for ever on the keyring when it is used: an
+  automatic login leaves no login keyring, so GNOME asks to make one; with
+  `--password-store=basic` the pages load.
+- **Published:** v0.7.6 with the DMG, the installer, the `.deb`, `.rpm`, tarball and AppImage
+  with their signatures, and `stedding.flatpakref`; the `linux-apt` repository, `updates/rpm`,
+  flatpak.stedding.dev, both feeds, the Homebrew cask and the site. The ARM test builds
+  (`side-win-arm64-0.7.6.1`, `side-linux-arm64-0.7.6.1`) follow when their builds finish.
+
 ## 2026-12-04, afternoon -- every branch merged for 0.7.6; the Flatpak; the site's downloads
 
 - **Merged (owner: "merge, rebuild, and merge all other pending branches", "make sure no

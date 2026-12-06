@@ -216,6 +216,12 @@ still open is a BACKLOG row naming its id.
       0.7.7, since the owner asked for every pending branch to be merged. The site offers
       every build of the current release and the ARM test builds in a card of their own
       (ADR 0031's amendment).
+37. Owner, 2026-12-06: "for the next version you should add autoupdate to them", then yes to
+    the ARM builds joining every main release. From 0.7.7 the Windows and Linux builds for
+    ARM64 are built, tested and published with each release and update themselves: an ARM64
+    installer on Windows with its own items in the feed, arm64 packages in the apt and dnf
+    repositories, an aarch64 AppImage and Flatpak on Linux (S-604, ADR 0041). The ARM side
+    releases end at 0.7.6.1.
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

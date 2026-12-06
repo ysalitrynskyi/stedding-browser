@@ -1,6 +1,6 @@
 # 0040 — A Linux tarball, then the AUR and an AppImage
 
-Status: Accepted (the owner, 2026-12-03, `PLAN.md` decision 36). Amends ADR 0039 ("No tarball, AppImage or Flatpak yet") and settles ADR 0023's sentence on a self-contained Linux build.
+Status: Accepted (the owner, 2026-12-03, `PLAN.md` decision 36). Amends ADR 0039 ("No tarball, AppImage or Flatpak yet") and settles ADR 0023's sentence on a self-contained Linux build. Amended by [ADR 0041](0041-arm64-joins-the-main-line.md) (2026-12-06): ARM64 builds join every main release and update themselves.
 Date: 2026-12-03
 
 ## Context

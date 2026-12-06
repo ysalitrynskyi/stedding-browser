@@ -1,6 +1,6 @@
 # 0031 — Main and side releases, and an important update shown as one
 
-Status: Accepted (the owner, 2026-11-03). Amends ADR 0014 on tags and ADR 0022 and 0023 on what the feeds may carry. Built in 0.4.0 beta 8 (S-405, S-406).
+Status: Accepted (the owner, 2026-11-03). Amends ADR 0014 on tags and ADR 0022 and 0023 on what the feeds may carry. Built in 0.4.0 beta 8 (S-405, S-406). Amended by [ADR 0041](0041-arm64-joins-the-main-line.md) (2026-12-06): ARM64 builds join every main release and update themselves.
 Date: 2026-11-03
 
 ## Context

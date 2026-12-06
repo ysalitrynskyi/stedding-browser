@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Stop offering a release to installed copies, or offer it again (ADR 0042, BACKLOG S-613).
+#
+# Usage, on the Mac:
+#   tooling/pause-release 0.7.8 --check     # what it would do; changes nothing
+#   tooling/pause-release 0.7.8 [--push]    # pause
+#   tooling/pause-release 0.7.8 --resume [--push]
+#
+# What a pause does on each platform:
+#   Mac      here: the release's item leaves updates/appcast.xml for updates/paused/ and the
+#            feed is signed again (tooling/publish-appcast --pause). Sparkle has no replay
+#            guard, so a copy already on it keeps it and the others stay where they are.
+#   Windows  on the PC, where its key is: the item is marked stedding:paused and the feed
+#            signed again (tooling\win\publish-appcast.ps1 -Pause). Copies from 0.7.8 skip
+#            it; copies before 0.7.8 do not read the mark, and only a newer release stops
+#            them. This prints the command.
+#   Linux    in WSL, where its key is: the apt and dnf indexes are made again from the
+#            release before (tooling/linux/repo.sh --index-from), then the apt repository is
+#            put up (tooling/linux/publish.sh --index-only) and updates/rpm committed. A copy
+#            already on the paused release keeps it. This prints the commands.
+#   Flatpak  refused: a commit cannot be paused, since moving the branch back moves every
+#            copy back. A newer release replaces it.
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=./lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib.sh"
+
+main() {
+  local version="" resume=0 push=0 check=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --resume) resume=1 ;;
+      --push)   push=1 ;;
+      --check)  check=1 ;;
+      -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+      *) [ -z "$version" ] || die "one version"; version="$arg" ;;
+    esac
+  done
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] ||
+    die "usage: tooling/pause-release <version> [--resume] [--push] [--check]"
+  [ "$(uname -s)" = Darwin ] || die "run it on the Mac; it prints the PC's and WSL's steps"
+
+  local repo word previous
+  repo="$(git -C "$STEDDING_ROOT" remote get-url origin 2>/dev/null |
+    sed -E 's#^git@github\.com:#https://github.com/#; s#\.git$##; s#^https://github\.com/##')"
+  word=pause; [ "$resume" -eq 1 ] && word=resume
+  gh release view "v$version" --repo "$repo" >/dev/null 2>&1 || die "v$version is not a release of $repo"
+
+  # The release before it with Linux packages: what a paused Linux index offers instead.
+  previous="$(gh release list --repo "$repo" --exclude-pre-releases --limit 30 --json tagName \
+    --jq '.[].tagName' | sed 's/^v//' | while read -r v; do
+      [ "$v" = "$version" ] && { seen=1; continue; }
+      [ "${seen:-0}" = 1 ] || continue
+      gh release view "v$v" --repo "$repo" --json assets --jq '.assets[].name' 2>/dev/null |
+        grep -q '_amd64\.deb$' && { echo "$v"; break; }
+    done)"
+
+  log "$word v$version"
+  # Mac: only when the Mac's feed lists it (or, to resume, keeps it in updates/paused/).
+  if grep -q "<sparkle:shortVersionString>$version<" "$STEDDING_ROOT/updates/appcast.xml" ||
+     [ -f "$STEDDING_ROOT/updates/paused/appcast-$version.json" ]; then
+    local flags=("--$word" "$version")
+    [ "$check" -eq 1 ] && flags+=(--check)
+    [ "$push" -eq 1 ] && flags+=(--push)
+    "$STEDDING_ROOT/tooling/publish-appcast" "${flags[@]}" || die "the Mac's part failed"
+  else
+    log "Mac: the feed does not offer $version; nothing to do"
+  fi
+  if grep -q "<sparkle:shortVersionString>$version<" "$STEDDING_ROOT/updates/appcast-windows.xml"; then
+    log "Windows, on the PC (its key is there):"
+    local ps_word=Pause; [ "$resume" -eq 1 ] && ps_word=Resume
+    printf '    tooling\\win\\publish-appcast.ps1 -%s %s -Push\n' "$ps_word" "$version" >&2
+    [ "$resume" -eq 1 ] || warn "copies before 0.7.8 do not read a pause; a newer release stops them"
+  else
+    log "Windows: the feed does not offer $version; nothing to do"
+  fi
+  if gh release view "v$version" --repo "$repo" --json assets --jq '.assets[].name' | grep -q '_amd64\.deb$'; then
+    local from="$previous"
+    [ "$resume" -eq 1 ] && from="$version"
+    if [ -n "$from" ]; then
+      log "Linux, in WSL (its key is there), from a live session:"
+      printf '    tooling/linux/repo.sh --index-from %s\n' "$from" >&2
+      printf '    then, on the Mac with dist/linux/apt copied over: tooling/linux/publish.sh --index-only <dir>\n' >&2
+      printf '    and commit updates/rpm from WSL to main\n' >&2
+    else
+      warn "Linux: no earlier release with packages to offer instead"
+    fi
+    warn "Flatpak: not paused (moving its branch back would move every copy back); a newer release replaces it"
+  fi
+}
+
+main "$@"

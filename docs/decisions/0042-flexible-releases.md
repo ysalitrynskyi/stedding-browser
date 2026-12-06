@@ -14,13 +14,13 @@ A release has been one version for all three platforms, published together, offe
 3. **A beta channel.** A beta is a main-line pre-release, tagged `v<x.y.z>-beta.<n>`, published with `tooling/publish-release --beta`, never GitHub's latest, so the site, Homebrew and the README do not show it. Its feed items carry `sparkle:channel` `beta`. Settings › Stedding › Updates gains "Get beta versions", off by default: a copy with it on takes beta items and every stable one, and the newest of them wins; a copy with it off ignores beta items. Mac and Windows first; Linux betas, which need repositories of their own, later.
 4. **A pause.** `tooling/pause-release <version>` stops offering a release, and `--resume` offers it again:
    - **Mac:** the item leaves the feed. Sparkle has no replay guard, so a copy already on it keeps it and the others stay where they are.
-   - **Windows:** the item stays in the feed, marked `stedding:paused`. An updater from 0.7.8 on skips a paused item, and its replay guard counts only the items it may take. Copies before 0.7.8 do not read the mark; the tool says so, and the way to stop them is a newer release.
+   - **Windows:** the item stays in the feed, marked `stedding:paused`. An updater from 0.7.8 on skips a paused item. Its replay guard still counts every item, paused or not: a feed that listed a release and then paused it is no older than before, so a copy that saw the release never reads the paused feed as one served again. Copies before 0.7.8 do not read the mark; the tool says so, and the way to stop them is a newer release.
    - **Linux:** the apt and dnf indexes are made again without that version, so a copy not yet on it is offered the one before; a copy already on it keeps it.
    - **Flatpak:** a commit cannot be paused, since moving the branch back moves every copy back. The tool refuses and says so.
 
 ## Consequences
 
 - `PLAN.md` decision 35 reads: the three platforms together by default; one platform alone when a fix cannot wait.
-- The feeds gain three elements (`sparkle:channel`, `sparkle:phasedRolloutInterval`, `stedding:paused`); `tooling/appcast.py` keeps them when it rewrites a feed, and the Windows updater's parser learns them (S-611).
+- The feeds gain three elements (`sparkle:channel`, `sparkle:phasedRolloutInterval`, `stedding:paused`); `tooling/appcast.py` keeps them when it rewrites a feed, and the Windows updater's parser learns them (S-611). A beta's notes live in `docs/release-notes/beta/`, so the stable release's notes, README and site stay the stable one's. A pause is `tooling/pause-release`, which does the Mac's part and prints the PC's and WSL's, where their keys are; the Mac's feed is signed again by Sparkle's key.
 - The Windows updater keeps one more value in local state (its rollout group) and reads a new preference (`stedding.updates.beta`).
 - A release's notes and the site's what's-new page name the platforms it is for.

@@ -60,17 +60,50 @@ check_file_signed() {
   log "$(basename "$tarball").asc signed with $fpr"
 }
 
+publish_index() {
+  local apt="$1" repo="$2" check="$3" deb f old
+  # shellcheck disable=SC2012  # the names are the build's own
+  deb="$(cd "$apt" && ls stedding-stable_*_amd64.deb 2>/dev/null | head -1)"
+  [ -n "$deb" ] || die "no .deb in $apt; run tooling/linux/repo.sh --index-from <version>"
+  for f in InRelease Release Release.gpg Packages Packages.gz; do
+    [ -f "$apt/$f" ] || die "the apt repository in $apt has no $f"
+  done
+  grep -q "^Filename: ./$deb$" "$apt/Packages" || die "Packages does not list $deb"
+  check_apt_signed "$apt"
+  log "linux-apt: $deb with its index"
+  [ "$check" -eq 0 ] || { log "--check: nothing published"; return 0; }
+  gh release upload linux-apt --repo "$repo" --clobber "$apt/$deb" ||
+    die "upload of $deb to linux-apt failed; the repository is as it was"
+  gh release upload linux-apt --repo "$repo" --clobber \
+    "$apt/Packages" "$apt/Packages.gz" "$apt/Release" "$apt/Release.gpg" "$apt/InRelease" ||
+    die "upload of the index failed part way; run it again"
+  for old in $(gh release view linux-apt --repo "$repo" --json assets --jq '.assets[].name'); do
+    case "$old" in
+      InRelease|Release|Release.gpg|Packages|Packages.gz|"$deb") ;;
+      *) gh release delete-asset linux-apt "$old" --repo "$repo" --yes ;;
+    esac
+  done
+  log "the apt repository offers $deb; commit updates/rpm to main for dnf"
+}
+
 main() {
-  local dir="" check=0 arg repo="ysalitrynskyi/stedding-browser"
+  local dir="" check=0 index_only=0 arg repo="ysalitrynskyi/stedding-browser"
   for arg in "$@"; do
     case "$arg" in
       --check) check=1 ;;
+      --index-only) index_only=1 ;;
       -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
       *) [ -z "$dir" ] || die "one <dir>"; dir="$arg" ;;
     esac
   done
   [ -n "$dir" ] && [ -d "$dir" ] || die "usage: tooling/linux/publish.sh <dist/linux dir> [--check]"
   command -v gh >/dev/null || die "gh is not installed here"
+  # ADR 0042: a pause or a resume puts up the apt repository alone, as tooling/linux/repo.sh
+  # --index-from made it; no release changes.
+  if [ "$index_only" -eq 1 ]; then
+    publish_index "$dir/apt" "$repo" "$check"
+    return
+  fi
 
   local version tag deb rpm tarball appimage want_ver
   version="$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")"

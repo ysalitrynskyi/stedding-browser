@@ -18,6 +18,13 @@ Usage:
       --length 176000000 --signature <base64> --date "..."   # the Windows installer's item
       [--important "<reason>"]   # an important update (updates Up23, ADR 0031): Sparkle's
                                 # criticalUpdate and the reason, one line of plain text
+      [--phased 3d]              # a phased rollout (ADR 0042): seven groups, one more every
+                                # seventh of the time (Sparkle's phasedRolloutInterval)
+  A beta version (0.7.8-beta.1) is written into the beta channel (ADR 0042), which only
+  copies with "Get beta versions" on take.
+  appcast.py pause --feed f --version 0.7.8 [--resume]
+      # ADR 0042: the Windows item is marked stedding:paused (or no longer); a Mac item,
+      # which Sparkle cannot skip, moves to updates/paused/ and back
   appcast.py attach-signature --feed f --signature <base64>
       # appends the feed's own signature, over every byte written before it, as Sparkle's
       # sign_update does; the Windows browser checks it (updates Up15)
@@ -67,6 +74,10 @@ def read_items(text):
             'signature': enclosure.get('{%s}edSignature' % SPARKLE, ''),
             # updates Up23: kept when the feed is written again.
             'important': _text(item, '{%s}important' % STEDDING),
+            # ADR 0042: the beta channel, a phased rollout's interval in seconds, a pause.
+            'channel': _text(item, '{%s}channel' % SPARKLE),
+            'phased': _text(item, '{%s}phasedRolloutInterval' % SPARKLE),
+            'paused': '1' if item.find('{%s}paused' % STEDDING) is not None else '',
         })
     return items
 
@@ -85,6 +96,31 @@ def important_xml(item):
     ]
 
 
+def flexible_xml(item):
+    """ADR 0042: the beta channel, a phased rollout and a pause, when the item has them."""
+    lines = []
+    if item.get('channel'):
+        lines.append('      <sparkle:channel>%s</sparkle:channel>' % escape(item['channel']))
+    if item.get('phased'):
+        lines.append('      <sparkle:phasedRolloutInterval>%s</sparkle:phasedRolloutInterval>'
+                     % escape(item['phased']))
+    if item.get('paused'):
+        lines.append('      <stedding:paused></stedding:paused>')
+    return lines
+
+
+def phased_seconds(text):
+    """ADR 0042: a rollout's whole duration (90m, 36h, 3d) as Sparkle's interval: the
+    seconds between one group's turn and the next, of seven."""
+    match = re.match(r'^(\d+)([mhd])$', text or '')
+    if not match:
+        raise SystemExit('a phased rollout takes a duration such as 36h or 3d: %r' % text)
+    seconds = int(match.group(1)) * {'m': 60, 'h': 3600, 'd': 86400}[match.group(2)]
+    if seconds < 7 * 60:
+        raise SystemExit('a phased rollout shorter than seven minutes is no rollout')
+    return str(seconds // 7)
+
+
 def item_xml(item):
     if item.get('os') == WINDOWS_OS:
         return '\n'.join([
@@ -98,7 +134,7 @@ def item_xml(item):
             % escape(item['version']),
             '      <sparkle:minimumSystemVersion>%s</sparkle:minimumSystemVersion>'
             % escape(item['minimum_system']),
-        ] + important_xml(item) + [
+        ] + important_xml(item) + flexible_xml(item) + [
             '      <enclosure url=%s length=%s type="application/octet-stream" '
             'sparkle:os=%s sparkle:edSignature=%s/>' % (
                 quoteattr(item['url']), quoteattr(item['length']),
@@ -116,7 +152,7 @@ def item_xml(item):
         '      <sparkle:minimumSystemVersion>%s</sparkle:minimumSystemVersion>'
         % escape(item['minimum_system']),
         '      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>',
-    ] + important_xml(item) + [
+    ] + important_xml(item) + flexible_xml(item) + [
         '      <enclosure url=%s length=%s type="application/octet-stream" '
         'sparkle:edSignature=%s/>' % (quoteattr(item['url']),
                                       quoteattr(item['length']),
@@ -157,6 +193,9 @@ def new_item(args):
     if not re.match(r'^[A-Za-z0-9+/]+={0,2}$', args.signature):
         raise SystemExit('not an EdDSA signature: %s' % args.signature)
     tag = 'v' + args.version
+    # ADR 0042: a beta is in the beta channel; a phased rollout is chosen per release.
+    channel = 'beta' if '-beta.' in args.version else ''
+    phased = phased_seconds(args.phased) if getattr(args, 'phased', None) else ''
     important = (getattr(args, 'important', None) or '').strip()
     if important and (len(important) > 200 or '\n' in important or '<' in important):
         raise SystemExit('an important update\'s reason is one line of plain text, '
@@ -176,6 +215,9 @@ def new_item(args):
             'length': args.length,
             'signature': args.signature,
             'important': important,
+            'channel': channel,
+            'phased': phased,
+            'paused': '',
         }
     return {
         'title': title_of(args.version),
@@ -191,6 +233,9 @@ def new_item(args):
         'signature': args.signature,
         'os': '',
         'important': important,
+        'channel': channel,
+        'phased': phased,
+        'paused': '',
     }
 
 
@@ -211,6 +256,51 @@ def write(args):
     platform = getattr(args, 'platform', 'mac')
     with open(args.feed, 'w', encoding='utf-8', newline='\n') as f:
         f.write(feed_xml(args.repo, [item] + kept[:KEEP - 1], platform))
+
+
+def _version_key(version):
+    base, _, beta = version.partition('-beta.')
+    return tuple(int(x) for x in base.split('.')) + ((int(beta),) if beta else (10 ** 6,))
+
+
+def pause(args):
+    """ADR 0042: stop offering a release, or offer it again. Windows' updater skips an
+    item marked stedding:paused (from 0.7.8); Sparkle cannot skip one, so the Mac's item
+    leaves the feed for updates/paused/ and comes back from there."""
+    import json
+    import os
+    with open(args.feed, encoding='utf-8') as f:
+        items = read_items(unsigned(f.read()))
+    windows = any(i.get('os') == WINDOWS_OS for i in items)
+    stash_dir = os.path.join(os.path.dirname(os.path.abspath(args.feed)), 'paused')
+    stash = os.path.join(stash_dir, '%s-%s.json' % (
+        os.path.splitext(os.path.basename(args.feed))[0], args.version))
+    repo = args.repo
+    if windows:
+        found = [i for i in items if i['version'] == args.version]
+        if not found:
+            raise SystemExit('%s has no item for %s' % (args.feed, args.version))
+        for i in found:
+            i['paused'] = '' if args.resume else '1'
+    elif args.resume:
+        if not os.path.exists(stash):
+            raise SystemExit('%s was not paused here (no %s)' % (args.version, stash))
+        with open(stash, encoding='utf-8') as f:
+            item = json.load(f)
+        items = sorted([i for i in items if i['version'] != args.version] + [item],
+                       key=lambda i: _version_key(i['version']), reverse=True)
+        os.remove(stash)
+    else:
+        found = [i for i in items if i['version'] == args.version]
+        if not found:
+            raise SystemExit('%s has no item for %s' % (args.feed, args.version))
+        os.makedirs(stash_dir, exist_ok=True)
+        with open(stash, 'w', encoding='utf-8', newline='\n') as f:
+            json.dump(found[0], f, indent=1, sort_keys=True)
+            f.write('\n')
+        items = [i for i in items if i['version'] != args.version]
+    with open(args.feed, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(feed_xml(repo, items, 'windows' if windows else 'mac'))
 
 
 def attach_signature(args):
@@ -296,6 +386,60 @@ def selftest():
         raise AssertionError('a reason of two lines passed')
     except SystemExit:
         pass
+    # ADR 0042: a beta's item is in the beta channel, a phased rollout writes Sparkle's
+    # interval, and both survive the next release's rewrite.
+    a.important = None
+    a.version, a.bundle_version, a.phased = '0.4.1-beta.1', '10041.1', '7d'
+    beta = new_item(a)
+    assert beta['channel'] == 'beta' and beta['phased'] == '86400', beta
+    text = feed_xml('o/r', [beta])
+    assert '<sparkle:channel>beta</sparkle:channel>' in text, text
+    assert '<sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>' in text
+    a.version, a.bundle_version, a.phased = '0.4.1', '10041.999', None
+    stable = new_item(a)
+    items = read_items(feed_xml('o/r', [stable] + read_items(text)))
+    assert items[0]['channel'] == '' and items[0]['phased'] == ''
+    assert items[1]['channel'] == 'beta' and items[1]['phased'] == '86400'
+    for bad in ('3', '3w', '5m', ''):
+        try:
+            phased_seconds(bad)
+            raise AssertionError('accepted the duration %r' % bad)
+        except SystemExit:
+            pass
+    # ADR 0042: a pause marks the Windows item and moves the Mac's out, and both undo.
+    import os
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        a.platform, a.version, a.bundle_version = 'windows', '0.4.1', '156.41.1.999'
+        win_new = new_item(a)
+        a.version, a.bundle_version = '0.4.0', '156.40.0.999'
+        win_old = new_item(a)
+        wfeed = os.path.join(d, 'appcast-windows.xml')
+        with open(wfeed, 'w', encoding='utf-8') as f:
+            f.write(feed_xml('o/r', [win_new, win_old], 'windows'))
+        p = A()
+        p.feed, p.version, p.resume, p.repo = wfeed, '0.4.1', False, 'o/r'
+        pause(p)
+        with open(wfeed, encoding='utf-8') as f:
+            got = read_items(f.read())
+        assert [i['paused'] for i in got] == ['1', ''], got
+        p.resume = True
+        pause(p)
+        with open(wfeed, encoding='utf-8') as f:
+            assert [i['paused'] for i in read_items(f.read())] == ['', '']
+        mfeed = os.path.join(d, 'appcast.xml')
+        with open(mfeed, 'w', encoding='utf-8') as f:
+            f.write(feed_xml('o/r', [stable, urgent]))
+        p.feed, p.version, p.resume = mfeed, '0.4.1', False
+        pause(p)
+        with open(mfeed, encoding='utf-8') as f:
+            assert [i['version'] for i in read_items(f.read())] == ['0.4.0-beta.9']
+        assert os.path.exists(os.path.join(d, 'paused', 'appcast-0.4.1.json'))
+        p.resume = True
+        pause(p)
+        with open(mfeed, encoding='utf-8') as f:
+            assert [i['version'] for i in read_items(f.read())] == ['0.4.1', '0.4.0-beta.9']
+        assert not os.path.exists(os.path.join(d, 'paused', 'appcast-0.4.1.json'))
     print('appcast.py: ok')
     return 0
 
@@ -313,6 +457,13 @@ def main(argv):
     w.add_argument('--platform', choices=('mac', 'windows'), default='mac')
     # updates Up23 (ADR 0031): an important update, with its reason.
     w.add_argument('--important')
+    # ADR 0042: a phased rollout over this duration (36h, 3d).
+    w.add_argument('--phased')
+    pz = sub.add_parser('pause')
+    pz.add_argument('--feed', required=True)
+    pz.add_argument('--version', required=True)
+    pz.add_argument('--repo', required=True)
+    pz.add_argument('--resume', action='store_true')
     s = sub.add_parser('attach-signature')
     s.add_argument('--feed', required=True)
     s.add_argument('--signature', required=True)
@@ -327,6 +478,9 @@ def main(argv):
         return check(args)
     if args.command == 'attach-signature':
         attach_signature(args)
+        return 0
+    if args.command == 'pause':
+        pause(args)
         return 0
     return selftest()
 

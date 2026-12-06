@@ -11,6 +11,13 @@ gets it, trap 47):
   tooling\win\publish-appcast.ps1 -Important "<reason>"
                                                 an important update (updates Up23, ADR 0031):
                                                 shown strongly with its reason, never forced
+  tooling\win\publish-appcast.ps1 -Phased 3d  a phased rollout (ADR 0042): seven groups of
+                                                copies, one more every seventh of the time
+  tooling\win\publish-appcast.ps1 -Pause 0.7.8 [-Push]
+  tooling\win\publish-appcast.ps1 -Resume 0.7.8 [-Push]
+                                                ADR 0042: mark the release paused in the feed
+                                                (skipped by copies from 0.7.8 on) or no longer,
+                                                and sign the feed again
   tooling\win\publish-appcast.ps1 -Feed <file> -Url <installer url>
                                                 the update test's local feed (docs/HANDOFF.md,
                                                 "The updater"): writes <file> only
@@ -35,9 +42,41 @@ param(
   [string]$Url = '',
   [string]$Installer = '',
   [string]$Important = '',
+  [string]$Phased = '',
+  [string]$Pause = '',
+  [string]$Resume = '',
   [string]$Repo = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 )
 $ErrorActionPreference = 'Stop'
+if ($Pause -or $Resume) {
+  # ADR 0042: a pause or a resume changes the feed alone: the item stays, marked, and the feed
+  # is signed again. Copies before 0.7.8 do not read the mark; a newer release stops them.
+  $which = if ($Pause) { $Pause } else { $Resume }
+  if ($Pause -and $Resume) { throw 'either -Pause or -Resume' }
+  $feedFile = Join-Path $Repo 'updates\appcast-windows.xml'
+  if (git -C $Repo status --porcelain -- updates/appcast-windows.xml) { throw 'updates\appcast-windows.xml has uncommitted changes' }
+  $github = ([string](git -C $Repo remote get-url origin)).Trim() -replace '^git@github\.com:', 'https://github.com/'
+  $github = $github -replace '\.git$', '' -replace '^https://github\.com/', ''
+  $python = (Get-Command python -ErrorAction Stop).Source
+  if ($Check) { & $python -I (Join-Path $Repo 'tooling\appcast.py') check --feed $feedFile; 'ready'; exit 0 }
+  $resumeArgs = @(); if ($Resume) { $resumeArgs = @('--resume') }
+  & $python -I (Join-Path $Repo 'tooling\appcast.py') pause --feed $feedFile --repo $github --version $which @resumeArgs
+  if ($LASTEXITCODE -ne 0) { throw 'appcast.py pause failed' }
+  $keyScript = Join-Path $PSScriptRoot 'update-key.ps1'
+  $feedSignature = (& powershell -NoProfile -ExecutionPolicy Bypass -File $keyScript -Sign $feedFile).Trim()
+  & $python -I (Join-Path $Repo 'tooling\appcast.py') attach-signature --feed $feedFile --signature $feedSignature
+  if ($LASTEXITCODE -ne 0) { throw 'appcast.py attach-signature failed' }
+  $word = if ($Pause) { 'paused' } else { 'resumed' }
+  Push-Location $Repo
+  try {
+    git commit -q -m "release: $word $which on Windows" -- updates/appcast-windows.xml
+    if ($LASTEXITCODE -ne 0) { throw 'git commit failed' }
+    "  {0,-16} {1}" -f 'commit', (git log -1 --format=%h)
+    if ($Pause) { '  note             copies before 0.7.8 do not read the pause; a newer release stops them' }
+    if ($Push) { git push origin HEAD:main; if ($LASTEXITCODE -ne 0) { throw 'git push failed' } }
+  } finally { Pop-Location }
+  exit 0
+}
 $version = (Get-Content (Join-Path $Repo 'VERSION') -Raw).Trim()
 if ($version -notmatch '^(\d+)\.(\d+)\.(\d+)(-beta\.(\d+))?$') { throw "VERSION '$version' is not a Stedding version" }
 $beta = if ($Matches[5]) { [int]$Matches[5] } else { 999 }
@@ -117,6 +156,7 @@ $date = [DateTime]::UtcNow.ToString('ddd, dd MMM yyyy HH:mm:ss +0000', [Globaliz
 $length = (Get-Item $Installer).Length
 $importantArgs = @()
 if ($Important) { $importantArgs = @('--important', $Important) }
+if ($Phased) { $importantArgs += @('--phased', $Phased) }
 & $python -I (Join-Path $Repo 'tooling\appcast.py') write --platform windows --feed $Feed --repo $github `
   --version $version --bundle-version $windowsVersion --minimum-system 10.0 --length $length `
   --signature $signature --date $date --url $Url @importantArgs

@@ -7,6 +7,22 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-06 -- the Spaces with the tabs along the top (S-609)
+
+With the tabs along the top the sidebar, and its row of Spaces, is not shown, and on 0.7.6 the
+Spaces were reachable there only by their shortcuts and the menus. Three forms were rendered from
+a real Windows build (the sidebar's chips before the tabs, the chips at the strip's end, the Space
+on screen by glyph and name) and the third was chosen. Patch 0222 starts the horizontal tab strip
+with a pill of the Space's colour: its glyph, its name and a caret; a click, Enter or a
+right-click lists the window's Spaces, the one on screen checked, and New Space (spaces B53).
+`StripSpacesTest` checks the pill's place before the tabs, that it follows a switch and a rename
+and is gone with vertical tabs, and the list's switch and New Space. With `SpaceSwitchTest` and
+the horizontal strip's tests they pass on the Mac (52) and on Linux under Xvfb (44), and on
+Windows (44) before the last change: on Linux the pill's 130 DIP cut the titles of
+`HorizontalStripTest.ASplitHalfIsAsWideAsATab`'s six tabs in a 1600 DIP window, and the test now
+opens five. Captures of the Mac and Windows builds, light and dark, show the pill, its list, and a
+switch that tints the pill with the frame.
+
 ## 2026-12-06 -- the Mac's full screen with the bookmarks bar (S-607)
 
 In full screen with the bookmarks bar shown, the title bar's row held the row and the bar

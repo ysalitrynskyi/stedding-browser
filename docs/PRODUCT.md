@@ -41,7 +41,8 @@ The sidebar's layout is in "UI spec" below (`features/sidebar.md` Y44).
 - **Sidebar** **[1.0]** — vertical tabs on Chromium's own (ADR 0010). `⌘S` closes it to a
   rail or, as a setting, hides it (`features/sidebar.md` Y19, Y59–Y61;
   `features/settings.md` T37, T38; GitHub issue 138). Chromium's horizontal tabs stay, with
-  Spaces, pins and folders (`PLAN.md` decision 1).
+  Spaces, pins and folders (`PLAN.md` decision 1); the strip starts with the Space on screen,
+  which lists the Spaces (`features/spaces.md` B53).
 - **Row height, text size and appearance** **[1.0]**, Stedding's own (`features/sidebar.md`
   Y1, Y2; `features/settings.md` T41–T43).
 - **The address in the sidebar** **[1.0]** — as in Arc; a setting, off by default

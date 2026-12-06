@@ -175,6 +175,17 @@ AppImage and a Flatpak (from 0.7.6). The files' checksums are in
 `stedding-linux-SHA256SUMS`. For 64-bit ARM there is a test tarball of its own, which
 does not update itself ([below](#arm64)).
 
+**0.7.5 and 0.7.6 do not start on GNOME, XFCE, COSMIC and the other desktops that use
+GTK's theme** ([issue 156](https://github.com/ysalitrynskyi/stedding-browser/issues/156)):
+it closes at once, before its window shows. The fix comes with 0.7.7. Until then, start
+it from a terminal with the desktop's name hidden from it, each time:
+
+```bash
+XDG_CURRENT_DESKTOP=X-Generic stedding
+```
+
+For the Flatpak, `flatpak run --env=XDG_CURRENT_DESKTOP=X-Generic dev.stedding.Stedding`.
+
 ### Which one for your distribution
 
 Download the file from [stedding.dev](https://stedding.dev/#download) or the

@@ -7,6 +7,21 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-06 -- the row beside the camera under a title bar (S-591)
+
+With "Use the row beside the camera in full screen" on, the first ⌃⌘F on macOS 27 left the
+window over the whole screen but titled: AppKit's title bar and traffic lights in the row
+beside the camera and the address row 32 points below it. The browser window's class gave every
+style mask the titled frame view, and a PyObjC window with the same override showed AppKit
+keeping the title bar and its buttons when the style turns borderless. Patch 0120 now gives a
+window that is not titled the borderless frame. With no close button, File > Close Window
+(⇧⌘W) had gone grey and `performClose:` only beeped; the window now validates and closes
+itself for it. `CameraRowTest` checks the missing close button, a content area over the whole
+window and the menu item; its 11 tests pass on the Mac in a real full screen. A test copy showed
+the row in the top line from the chord and the green button, the traffic lights back after
+leaving, and ⇧⌘W closing the window. `WindowButtonsTest.OnTheRightTheLightsSitOnTheRow` still
+fails on S-605's padding, as before.
+
 ## 2026-12-06 -- 0.7.7 released for Linux alone
 
 The first release for one platform (ADR 0042, `tooling/publish-release --linux-only`): the fix

@@ -7,6 +7,19 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-06 -- 0.7.7 released for Linux alone
+
+The first release for one platform (ADR 0042, `tooling/publish-release --linux-only`): the fix
+for 0.7.5 and 0.7.6 stopping at start on GTK desktops (GitHub issue 156, patch 0210), with
+S-605's sidebar spacing, S-606's pinned-tab title and S-609's Space pill. The Linux suites
+passed under Xvfb apart from S-216's known flakes. In containers, the packages installed and
+`stedding --version` ran on twelve distributions with no desktop set and with GNOME's, XFCE's
+and KDE's set, where 0.7.6 crashed under GNOME's and XFCE's. On the GNOME VM the signatures
+checked, the `.deb` went from 159.7.6.999 to 159.7.7.999 through apt and showed a window, and
+the Flatpak updated to 0.7.7 and showed one; that window is the site's what's-new capture. The
+release, linux-apt, the dnf repository (`updates/rpm`, base v0.7.7) and flatpak.stedding.dev
+serve 0.7.7. The Mac and Windows stay on 0.7.6 until 0.7.8.
+
 ## 2026-12-06 -- the Spaces with the tabs along the top (S-609)
 
 With the tabs along the top the sidebar, and its row of Spaces, is not shown, and on 0.7.6 the

@@ -7,6 +7,18 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-06 -- the Mac's full screen with the bookmarks bar (S-607)
+
+In full screen with the bookmarks bar shown, the title bar's row held the row and the bar
+together (S-454) and AppKit cut the top off the two rows: the toggle sat half off the screen
+above the traffic lights, and the bar did not show. Patch 0120 now puts the overlay in the title
+bar's row only while it is the row alone; with the bar it sits under the title bar as before
+S-454, and hiding the bar puts the row back beside the lights (sidebar Y17, toolbar T61).
+`WindowButtonsTest.InFullScreenTheLightsShareTheRow` failed before the fix and passes on the Mac
+in a real full screen; captures of the test window in full screen and in a window show the row,
+the toggle and the bar where a window has them. The same run found
+`WindowButtonsTest.OnTheRightTheLightsSitOnTheRow` failing on S-605's padding, in a window.
+
 ## 2026-12-05 -- 0.7.6 released on macOS, Windows and Linux
 
 - **The last review's findings** (patch 0220's model and view faults, S-602 for what is left)

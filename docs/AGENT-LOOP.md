@@ -18,11 +18,11 @@ Before the first long job, send the operator one message with every decision the
   (trap 54).
 - Is there a setting only you can flip (Windows clipboard history, for Win+V)? System
   settings are not yours to change.
-- Will you close your own Stedding for the installer test? `tooling\win\test-installer.ps1`
-  refuses while one runs; only an installer of the installed version repairs (trap 62). The
-  installed build is the operator's daily browser: never yours to close.
-- Will you quit Arc and any clipboard manager before the keyboard checks? Arc takes ⌥⌘N
-  (trap 64); a clipboard manager such as Maccy takes ⇧⌘C from every app (trap 94).
+- Can the installed Stedding be closed for the installer test?
+  `tooling\win\test-installer.ps1` refuses while one runs; only an installer of the installed
+  version repairs (trap 62). The installed build may be in use: never yours to close.
+- Can apps that take global shortcuts be quit before the keyboard checks? Arc takes ⌥⌘N
+  while it runs (trap 64); a clipboard manager can take ⇧⌘C from every app (trap 94).
 
 ## Order of evidence
 
@@ -83,9 +83,9 @@ run, fix them together, rerun once.
 
 On Windows, `tooling\win\drive.ps1` with the operator's yes; `capture.ps1`, `cdp.ps1` and
 `hit-test.ps1` without. On the Mac, `tooling/drive` with a yes and nobody at the machine
-(trap 27: it does not watch the operator's input as `drive.ps1` does); `tooling/capture-state`
-without. `drive.ps1` sends input only while its window is in front and the operator's last
-input is six seconds old; captures are of the window only (trap 133).
+(trap 27: it does not watch for other input as `drive.ps1` does); `tooling/capture-state`
+without. `drive.ps1` sends input only while its window is in front and the last input not
+its own is six seconds old; captures are of the window only (trap 133).
 
 Before a release, and for the core-loop gate (`S-173`), run the scripts in
 `docs/features/acceptance.md` and record each run there.
@@ -190,9 +190,10 @@ patch numbers. The critical path stays in the session that has the context.
 - **One build at a time,** and no checkout edits during it (the rules above).
 - **One user of the screen at a time.** Browser tests open windows and the drive scripts move
   the pointer; take turns.
-- **Drive a copy beside the owner's Stedding:** `tooling/test-copy make` after each build,
-  `tooling/test-copy launch` (its pid; the flags that keep the owner's keychain and firewall
-  quiet), `tooling/test-copy quit`. `python3 tooling/drive-window.py <pid> <steps>` drives it.
+- **Drive a test copy, never an installed Stedding:** `tooling/test-copy make` after each
+  build, `tooling/test-copy launch` (its pid; the flags that keep the login keychain and a
+  per-program firewall quiet), `tooling/test-copy quit`.
+  `python3 tooling/drive-window.py <pid> <steps>` drives it.
 - **See the new test fail:** put the fixed files back to `HEAD`, build, run the new tests,
   then restore and rebuild before any run that counts (trap 52).
 

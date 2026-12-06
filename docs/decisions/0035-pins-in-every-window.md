@@ -1,6 +1,6 @@
 # 0035 — Pins and essentials in every window
 
-Status: Accepted, option B (the owner, 2026-11-15: "Yes, option B"). Proposed 2026-11-13 (BACKLOG S-94, GitHub issue 111). Built 2026-11-16 (`docs/features/windows.md` G2, G13-G22) and released in 0.6.0 (2026-11-18).
+Status: Accepted, option B (2026-11-15). Proposed 2026-11-13 (BACKLOG S-94, GitHub issue 111). Built 2026-11-16 (`docs/features/windows.md` G2, G13-G22) and released in 0.6.0 (2026-11-18).
 Date: 2026-11-13
 
 ## Context
@@ -13,7 +13,7 @@ A pin's record (home address, own name, folder, place in the pinned run) lived i
 
 ## Decision
 
-**B**, the owner's choice on 2026-11-15. Options considered:
+**B**, chosen on 2026-11-15. Options considered:
 
 - **A. Ghost rows.** Every window lists every pin, but a pin stays one tab in one window; elsewhere its row asks, as G12 does, to bring it here or go there. Moving it takes the page from the window that had it, which is not what Arc does.
 - **B. One pin, a tab in each window.** The pinned run and the essentials become the profile's, kept beside the Space registry, one record per pin (Space, home address, own name, folder, place). Every window shows every pin, with its own tab for it, asleep until chosen there; a pin chosen in two windows is two pages, each with its own history, as in Arc. Pinning, unpinning, renaming, moving and sending a pin home change the record, and every window follows at once. Unpinned tabs stay each window's own.

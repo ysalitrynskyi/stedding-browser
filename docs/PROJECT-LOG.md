@@ -40,13 +40,12 @@ in the repository's history.
 
 ## 2026-12-04, afternoon -- every branch merged for 0.7.6; the Flatpak; the site's downloads
 
-- **Merged (owner: "merge, rebuild, and merge all other pending branches", "make sure no
-  leftovers"):** `agent-groups` (S-598, patch 0216) and `s577-tr10` (Tr10 and Tr17, now patches
-  0217 and 0218), so 0.7.6's tree is `36995a65`, the three patches applied cleanly in order on
-  the PC, in WSL and on the Mac. An October docs branch's rows were folded in as they stand
-  now (S-328 and S-331 open; S-329 and S-330 closed by what shipped). Superseded branches
-  (`pr49-s324`, `s272-wip`, `chromium-158`, `m157`) and merged ones were deleted with their
-  worktrees, and the Chromium checkouts' scratch branches with them (141 on the PC).
+- **Every pending branch merged, with nothing left over:** `agent-groups` (S-598, patch 0216) and
+  `s577-tr10` (Tr10 and Tr17, now patches 0217 and 0218), so 0.7.6's tree is `36995a65`, the three
+  patches applied cleanly in order on the PC, in WSL and on the Mac. An October docs branch's rows
+  were folded in as they stand now (S-328 and S-331 open; S-329 and S-330 closed by what shipped).
+  Superseded branches (`pr49-s324`, `s272-wip`, `chromium-158`, `m157`) and merged ones were deleted
+  with their worktrees, and the Chromium checkouts' scratch branches with them (141 on the PC).
 - **The Windows gate** was stopped in its DCHECK build and started again on the new tree
   (`--tree 36995a65`); the Linux build, suites and packages run again; the Mac's paused build
   takes the new files.
@@ -79,7 +78,7 @@ in the repository's history.
   with a locked test account: a stand-in agent focuses a login field in its background tab, the
   tab is discarded (new tab id), Bitwarden's `chrome.tabs.get` of the old id throws, and its
   suggestion stream stays ended through later updates. Closing the tab instead
-  leaves it working. The owner asked for Stedding's fix and a pull request to Bitwarden, both for
+  leaves it working. Decided the same day: Stedding's fix and a pull request to Bitwarden, both for
   0.7.6 (BACKLOG S-599 has the plan).
 
 ## 2026-12-04, morning -- Chromium 159 on main; 0.7.6's Linux packages; the Windows gate
@@ -111,7 +110,7 @@ in the repository's history.
 
 ## 2026-12-04, night -- Chromium 159 on Windows; Translate's settings for 0.7.7
 
-On the PC and in WSL, with the Mac left to the owner:
+On the PC and in WSL, the Mac not used for this round:
 
 - **Windows on Chromium 159 (S-595):** the PC's checkout took the 215 patches on 159.0.8154.59;
   win-release built chrome, mini_installer and the test binaries in one pass with no error (202
@@ -126,13 +125,13 @@ On the PC and in WSL, with the Mac left to the owner:
   on-device translator runs, Settings › Languages shows Translate's rows again, worded for
   translation on this computer, with "Downloaded for translation": each language, its pack's size
   and Remove, which unregisters the pack. The engine is deleted at the next start after its last
-  language goes, before anything loads it. Two layouts, rendered on Linux in light and dark, await
-  the owner's pick. The two new browser tests and the engine's unit test are green on Linux, the
-  translate suites run alone.
+  language goes, before anything loads it. Two layouts, rendered on Linux in light and dark, await a
+  choice. The two new browser tests and the engine's unit test are green on Linux, the translate
+  suites run alone.
 
 ## 2026-12-03, evening and night -- 0.7.6's features on Chromium 159; the ARM64 test zip
 
-On the PC and in WSL, with the Mac left to the owner:
+On the PC and in WSL, the Mac not used for this round:
 
 - **S-592, S-593 and S-286 (issues 151, 154, 149):** three new patches at the end of the M159 series
   (`m159-port`): a Save dialog for the sidebar's exports, a double-click that sends an essential
@@ -148,7 +147,7 @@ On the PC and in WSL, with the Mac left to the owner:
   Planned for 0.7.7, built on the 0.7.6 branch, so it ships with 0.7.6 (ADR 0037's amendment;
   shortcuts Z27, sidebar-file Sf71 and Sf72).
 - **Issue 155** (a pinned tab dropped on another makes no split) is the split spec's own refusal;
-  changing it is a feature, waiting on the owner (a row on the branch's backlog).
+  changing it is a feature, waiting on a decision (a row on the branch's backlog).
 - **The ARM64 test build (S-404)** is the side release `side-win-arm64-0.7.5.1`: 0.7.5's tree as
   `win-arm64-release` (chrome in 443 minutes, partly shared with WSL's builds), the installer
   archive repacked by `tooling/win/package-side-zip.ps1` (184 MB). All 12 programs and libraries are
@@ -160,7 +159,7 @@ On the PC and in WSL, with the Mac left to the owner:
 
 ## 2026-12-03, afternoon -- Chromium 159 builds on Linux; the Linux tarball; tooling for the ARM64 test build
 
-On the PC, with the Mac left to the owner:
+On the PC, the Mac not used for this round:
 
 - **Chromium 159 on Linux (S-595).** The 211 patches were picked onto 159.0.8154.59 in WSL,
   conflicts resolved by hand, then built with every error listed in one pass, each fixed in its
@@ -177,12 +176,12 @@ On the PC, with the Mac left to the owner:
   `/opt/stedding`, `repo.sh` signs it, `publish.sh` checks the signature and uploads it. On the VM
   (Ubuntu 24.04) it stopped at start until `chrome-sandbox` was setuid root, then ran its renderers
   under seccomp and loaded a page. It ships with 0.7.6.
-- **The ARM64 test build (S-404).** The Windows SDK's debuggers were installed on the owner's word
-  (Chromium copies `dbghelp.dll` for the target processor); `win-arm64-release` is building.
-  `tooling/win/package-side-zip.ps1` makes the zip. On the x64 build the unpacked copy's sandboxed
-  network service could not read its folder (an installer grants that), so it crashed and ran
-  unsandboxed; the zip's `setup.cmd` makes the installer's grant, after which the copy ran as the
-  installed one does.
+- **The ARM64 test build (S-404).** The Windows SDK's debuggers were installed with the owner's
+  approval (Chromium copies `dbghelp.dll` for the target processor); `win-arm64-release` is
+  building. `tooling/win/package-side-zip.ps1` makes the zip. On the x64 build the unpacked copy's
+  sandboxed network service could not read its folder (an installer grants that), so it crashed and
+  ran unsandboxed; the zip's `setup.cmd` makes the installer's grant, after which the copy ran as
+  the installed one does.
 - **Tooling.** `tooling/fold-fix` rewrites only the trees along the fixed paths (36 s for 126
   commits, where reading Chromium's whole tree into an index took 10 to 20 minutes), checks that
   each rewritten commit differs in the fixed files alone, and places a change whose neighbouring
@@ -231,7 +230,7 @@ S-589 closed:
 
 ## 2026-12-02 -- 0.7.5's acceptance on the Mac; S-587 and S-588 on the Mac and Linux; S-589 not reproduced
 
-In the evening, with the owner away for six hours and their own Stedding closed:
+In the evening, on a quiet Mac with no other Stedding running:
 
 - **0.7.5's acceptance on the Mac** (`run-mac.sh all`, a test copy from the released image, under a
   Latin layout): TST-7 and TST-9 passed. TST-6's first run exited 0, but its setup's first capture
@@ -255,11 +254,11 @@ In the evening, with the owner away for six hours and their own Stedding closed:
 
 ## 2026-12-02 -- the site: Linux everywhere, a changelog, the tour with music
 
-stedding.dev, from the owner's looks at it through the day:
+stedding.dev, revised through the day after reviews of the live site:
 
 - **The look.** Slate, lit from the top, with hills drawn inline at the hero's foot (the site's
   Content-Security-Policy blocks `data:` images, so the first hills never drew; a test now fails a
-  stylesheet with one). The dark hero takes dusk, the owner's pick from rendered options. Linux is
+  stylesheet with one). The dark hero takes dusk, picked from rendered options. Linux is
   named wherever the platforms are, its download carries a larger New tag inside the button, and the
   share image and web manifest follow.
 - **A changelog.** `/changelog/` lists every release newest first, each with the after-update page's
@@ -267,19 +266,19 @@ stedding.dev, from the owner's looks at it through the day:
   data. The home page's "What's new" pill opens the current release there; every page's footer links
   it.
 - **The tour.** The end card names Linux. The Spaces shot is cut around its stalled swipe until
-  retaken (S-589). A quiet music track, no speech, the owner's pick of five. Every player is built
+  retaken (S-589). A quiet music track, no speech, picked from five. Every player is built
   muted and without autoplay, and no script turns the sound on, so sound starts only from the
-  player's controls (the owner: never start sound in a visitor's browser). The captions say it has
-  music and plays muted. The site's tests fail a build with a video that is not muted, a script that
-  unmutes one, or a tour file without its sound track. The README's animation comes from the same
-  cut.
+  player's controls (a rule of the site: nothing starts sound in a visitor's browser). The captions
+  say it has music and plays muted. The site's tests fail a build with a video that is not muted, a
+  script that unmutes one, or a tour file without its sound track. The README's animation comes from
+  the same cut.
 - Checked: the site's checks and the Cloudflare Pages build green on each push, the live files'
   checksums equal to the commit's, every earlier tour name answering 301 to the current one, the
   changelog live with 23 dated releases. Not checked: the tour's music on a phone's speaker.
 
 ## 2026-12-02 -- 0.7.5's Mac image
 
-In the owner's 15 minutes away from the Mac (06:30-06:45), from the release's series: S-582's three
+In a 15-minute window on the Mac (06:30-06:45), from the release's series: S-582's three
 tests three times each, the Sparkle update from the installed 0.7.4, signing and notarizing in a
 worktree; then the image added to `v0.7.5`, the appcast and the Homebrew cask.
 
@@ -294,14 +293,14 @@ worktree; then the image added to `v0.7.5`, the appcast and the Homebrew cask.
   downloaded from the release matched its checksum `2442809d...`; Gatekeeper accepted the app as
   notarized, the ticket stapled. The feed on GitHub equals the repository's and its signature
   verifies; the cask names 0.7.5 and the checksum; the site links the image.
-- Not checked: the Mac's full release and DCHECK suites (after midnight); acceptance on the Mac (the
-  owner's own Stedding has to be quit first).
+- Not checked: the Mac's full release and DCHECK suites (after midnight); acceptance on the Mac (any
+  other running Stedding has to be quit first).
 
 ## 2026-12-02 -- 0.7.5 released for Windows and Linux, Linux's first
 
 `v0.7.5` (`PLAN.md` decision 34), from the series of main `f039c6a` (stedding-work `d0847ed5d9`):
 Linux's first release, translation's Tr11 and Tr13-Tr15, issue 153, S-582's three fixes. The Mac's
-image follows once its checks have run on the Mac, which first needs the owner away from it.
+image follows once its checks have run on the Mac, when the Mac is free.
 
 - Windows: the release gate (`tooling/win/release-gate.sh 0.7.5 0.7.4`) on the series before the
   translate bubble's last fix. win-release: unit 1,766, browser 1,650 (`SiteControlsInstallTest`
@@ -381,7 +380,7 @@ The Linux build's visual review found them; the code showed the Mac and Windows 
 - Toolbar T18, patch 0037: an empty field not being edited measured its box by its text alone, 5
   DIP, so the placeholder showed a sliver of its first letter (the welcome flow). It is now measured
   by the placeholder, 182 DIP on Windows.
-- Toolbar T48, patch 0120, the owner's choice: a centred field gathered the address on its own
+- Toolbar T48, patch 0120, by decision: a centred field gathered the address on its own
   middle less its page actions, 37 to 50 DIP left of the page's middle, and 105 in a row too tight
   for the cap. It now gathers on the page's middle, as full width does, as far as the field allows;
   `LocationBarView` lays the cluster out again when the toolbar moves a field without resizing it.
@@ -396,14 +395,14 @@ The Linux build's visual review found them; the code showed the Mac and Windows 
   and the `.deb` on the GNOME VM (the rail with 3 and 30 tabs, the welcome flow); in each the
   address's cluster sits within 3 DIP of the page's middle.
 - The Mac built the series (release, `chrome` and `stedding_browser_tests`); its browser tests and a
-  look at its rail wait for the owner to be away from it.
+  look at its rail wait for the Mac to be free.
 - Patch 0210 failed Windows' and the Mac's builds: `leading_buttons_reach_`, read only on Linux, was
   declared for every platform (`-Wunused-private-field`). It is guarded now, and `docs/PLATFORMS.md`
   says to build Windows' touched files before pushing a Linux patch.
 
 ## 2026-12-01 -- Linux's gaps closed, a review, and its window's buttons on GNOME
 
-The owner: three equal versions, tested and reviewed, updates and sync working.
+The aim: three equal versions, tested and reviewed, updates and sync working.
 
 - Closed in patch 0210 (`docs/features/linux.md` X6, X10–X14): the window's buttons at the corner
   and on the sidebar's top line with the address in the sidebar or the row hidden, as on Windows
@@ -436,7 +435,7 @@ The owner: three equal versions, tested and reviewed, updates and sync working.
 
 ## 2026-12-01 -- Three platforms: Linux's patch, packages, repositories and test VM
 
-The owner: every release is Windows, macOS and Linux from now on (`PLAN.md` decision 33, ADR 0039),
+Decided: every release is Windows, macOS and Linux from now on (`PLAN.md` decision 33, ADR 0039),
 with a plan of what builds where (`docs/PLATFORMS.md`).
 
 - Patch 0210, Linux's own (`docs/features/linux.md` X1–X9): Windows' key map on Linux (Alt+1–9 for
@@ -467,11 +466,10 @@ with a plan of what builds where (`docs/PLATFORMS.md`).
 
 ## 2026-12-01 -- A trial Linux build in WSL2 on the PC (S-216)
 
-On the owner's word ("you can install linux on that windows and start working on linux version"):
-WSL 3.0.5 and Ubuntu 24.04 on the PC, no reboot; the checkout on the distro's own disk, shallow as
-on Windows; 0.7.4's series (209 patches on 158.0.8127.89) applied with the branding over it, and
-`tooling/update-patches` from that checkout gives `patches/` byte for byte. The steps are
-`docs/HANDOFF.md`, "The Linux build".
+Decided the same day: the Linux work starts in WSL on the Windows PC. WSL 3.0.5 and Ubuntu 24.04 on
+the PC, no reboot; the checkout on the distro's own disk, shallow as on Windows; 0.7.4's series (209
+patches on 158.0.8127.89) applied with the branding over it, and `tooling/update-patches` from that
+checkout gives `patches/` byte for byte. The steps are `docs/HANDOFF.md`, "The Linux build".
 
 - Built: `linux-release` (new `tooling/args/linux-release.gn`), `chrome`, `stedding_browser_tests`
   and `unit_tests`, 67,151 steps in 2 h 28 min. The series compiled on Linux unchanged, so no fix
@@ -511,7 +509,7 @@ its size and progress), 0208 (issue 148, a search engine's keyword and Space mak
 - Live: the release as latest, the installer downloads, the Windows feed byte-equal to the
   repository, the site's download and after-update page with two captures; Homebrew on 0.7.3 until
   the Mac image.
-- The Mac's image followed the same day, in the hour the owner left the Mac free: signed, notarized
+- The Mac's image followed the same day, in an hour the Mac was free: signed, notarized
   and stapled (DMG sha256 3351550d...), `syspolicy_check` passed; the Sparkle update from the
   released 0.7.3, and from a lowered copy of this build, each found, installed and relaunched into
   0.7.4 with its tabs; the Mac feed 68d8e34 live and byte-equal; Homebrew's cask 0.7.4; the site
@@ -520,8 +518,8 @@ its size and progress), 0208 (issue 148, a search engine's keyword and Space mak
   `SpaceSwitchTest` with the swipe tests, the side buttons, the drop at the edge, the peeks).
 - Not run on the Mac, so the gate's first two lines are short there and no exception is recorded:
   the whole browser suite and the serial list on the release build, the DCHECK build's suites
-  (built, not run), and acceptance (TST-6/7/9 needs the owner's Stedding quit). Not taken: dark
-  captures, the folder separator's capture.
+  (built, not run), and acceptance (TST-6/7/9 needs any other running Stedding quit). Not taken:
+  dark captures, the folder separator's capture.
 - Tooling: `tooling/pc-round` (a PC test round from the Mac's uncommitted changes, moving the PC's
   series itself) and `tooling/fold-all` (many fixes into many patches in one pass).
 
@@ -560,8 +558,8 @@ fix.
   new test and the translate, drop, sidebar-form and Space-switch suites passed. The v0.7.3 and
   v0.7.1 notes on GitHub were corrected.
 - Not checked: the Mac-only tests (the swipe, the Mac side click) on a run, which needs the Mac
-  without its owner at it; the DCHECK and ASan builds; the real engine on a real page.
-- Left: Translate's download line (Tr9), the owner's pick from rendered options; S-579, the part of
+  free; the DCHECK and ASan builds; the real engine on a real page.
+- Left: Translate's download line (Tr9), to be picked from rendered options; S-579, the part of
   the 2026-11-22 review nobody read; S-580, patches that do not build one by one.
 
 ## 2026-11-29 -- 0.7.4: translation on the computer, the core (S-577)
@@ -581,7 +579,7 @@ plain-http pages are not offered. Settings' Translate rows stay hidden until the
 
 ## 2026-11-29 -- 0.7.4: the first Option-click on a page (S-573)
 
-The owner's word on 0.7.4: all four items, in the order S-573, S-577, S-572, Mp1 (`PLAN.md` decision
+Decided for 0.7.4: all four items, in the order S-573, S-577, S-572, Mp1 (`PLAN.md` decision
 31). S-573 first. A test with the window's own events reached the page and passed on Windows, so it
 never reproduced the bug; a real-input run with a page that logs its events did: press and release
 with Alt, and no `click`, on any fresh page. Blink logging on the PC then showed the release
@@ -595,7 +593,7 @@ does between a real press and its release. Fixed in patch 0203.
 
 ## 2026-11-29 -- after 0.7.3: the Space swipe's scrollbar and essentials (S-578)
 
-The owner's capture of a two-finger swipe on 0.7.3: the list's scrollbar showed over the Space being
+A reported capture of a two-finger swipe on 0.7.3: the list's scrollbar showed over the Space being
 swiped, and a Space with a session of its own was drawn with its name over the essentials of the
 Space on screen. Fixed in patch 0197 (spaces B32, B35): the essentials row goes with its Space
 between two Spaces that show different essentials, on a swipe and on a key's switch, and a hidden
@@ -612,7 +610,7 @@ scrollbar thumb stays hidden through the drawing and the switch.
 
 ## 2026-11-29 -- 0.7.3: what people asked for on GitHub
 
-The owner's picks of 2026-11-28 from the open issues and discussions (`PLAN.md` decision 29), still
+Chosen on 2026-11-28 from the open issues and discussions (`PLAN.md` decision 29), still
 on Chromium 158.0.8127.89.
 
 - Eight new patches, 0199 to 0206: new extensions in private windows as a setting (issue 143,
@@ -663,8 +661,7 @@ on Chromium 158.0.8127.89.
 
 ## 2026-11-24 -- 0.7.2: Chromium 158.0.8127.89, and the next Space under a swipe
 
-A security update the owner asked for on 2026-11-24 ("Yes, take it"), with the swipe they reported
-that day.
+A security update, decided on 2026-11-24, with the swipe change reported that day.
 
 - The pin moved from 158.0.8127.37 to 158.0.8127.89 (Chrome's stable update of 23 November;
   CVE-2026-134401, critical, in Variations). The series applied unchanged; `tooling/apply-patches`
@@ -703,8 +700,8 @@ together on 158.0.8127.37 (`PLAN.md` decisions 26 to 28).
   refuted, 1 a duplicate. Fixed in two rounds (high and medium, then low), each with a test that
   failed on the old code and passed three times on Windows' release build. Security-sensitive ones
   are described only by what the browser does now.
-- S-554: the Space's name and icon slide with its rows (the owner, 2026-11-22: "Slide the name
-  too"), and a switch under a panel shows the new Space at once.
+- S-554: the Space's name and icon slide with its rows (asked for on 2026-11-22), and a switch under
+  a panel shows the new Space at once.
 - Folded in one rewrite of the series, applying each file's change three ways from its patch to the
   tip, not 58 fold-fix runs; 16 files whose change would conflict went into the newest patch
   touching them. New patches: 0195 (S-556's Translate change) and 0196 (the review's tests).
@@ -715,10 +712,10 @@ together on 158.0.8127.37 (`PLAN.md` decisions 26 to 28).
   the test skips there). The upstream `GlobalKeyboardShortcuts.BasicFunctionality`, outside our
   filters, fails on the old code too.
 - The Mac: release 1,735 unit, 64 components, 1 content and 1,309 browser tests (235 one at a time)
-  pass. DCHECK: unit, components and content pass; the browser sweep, four at a time beside a game,
-  had 179 failures and time-outs in bursts from its 581st test, all passing alone; no DCHECK from
-  Stedding's code, no dangling pointer. Acceptance: every part passes; the 87 captures differ from
-  0.7.0's only in the chips and TST-9's step 18, where ⌃M now mutes. Sparkle: 0.7.0 (bundle
+  pass. DCHECK: unit, components and content pass; the browser sweep, four at a time under other
+  load, had 179 failures and time-outs in bursts from its 581st test, all passing alone; no DCHECK
+  from Stedding's code, no dangling pointer. Acceptance: every part passes; the 87 captures differ
+  from 0.7.0's only in the chips and TST-9's step 18, where ⌃M now mutes. Sparkle: 0.7.0 (bundle
   10070.999) updated to 0.7.1 (100701.999, the new scheme of updates Up11) with its tabs, and
   0.7.1's own Sparkle installed an update.
 - Windows (`tooling/win/release-gate.sh 0.7.1 0.7.0`): 1,725 unit and 1,252 browser tests (252 one
@@ -733,8 +730,8 @@ together on 158.0.8127.37 (`PLAN.md` decisions 26 to 28).
 ## 2026-11-21 -- 0.7.1 begun: fixes and small features on Chromium 158
 
 After 0.7.0 the issues and discussions were reviewed (no new issues; issue 111's reporter answered,
-issue 126's described the ⌃⇥ fault). The owner kept the pin on 158 (`PLAN.md` decision 26), asked
-for "all fixes you can" and small backlog items in the next minor release, and picked three looks
+issue 126's described the ⌃⇥ fault). The pin stayed on 158 (`PLAN.md` decision 26); the next release
+was to carry every fix that could be made and small backlog items, and three looks were picked
 (decision 27). All shipped in 0.7.1; each outcome is its row in `docs/history/archive.md` (S-551 to
 S-557).
 
@@ -744,11 +741,11 @@ S-557).
   (exports and backups leave the live folder out); S-556 (no Translate language-list request without
   an API key); S-557 (discussion 128: Collapse All Folders and Expand All Folders). Each test red
   without its fix, green with it on Windows.
-- S-555: of four softer looks rendered on the Mac, the owner picked grey at 50% for other Spaces'
-  icons. S-553: each Space keeps its list's scroll. S-554: a Space switch is one full-width push,
-  not two fades. S-551: the Mac's ⌃ chords under a non-Latin layout fall back to the key's place.
-- The Mac was the owner's from mid-morning ("You cannot use my Mac right now"): the capture job
-  stopped at once and building moved to the PC, which another project's session had first.
+- S-555: of four softer looks rendered on the Mac, grey at 50% was picked for other Spaces' icons.
+  S-553: each Space keeps its list's scroll. S-554: a Space switch is one full-width push, not two
+  fades. S-551: the Mac's ⌃ chords under a non-Latin layout fall back to the key's place.
+- From mid-morning the Mac was not available: the capture job stopped at once and building moved to
+  the PC, which another session had first.
 
 ## 2026-11-20 -- 0.7.0: Chromium 158, ⌃⇥ on release, only the Space on screen in colour
 
@@ -757,12 +754,12 @@ Released the same day.
 
 - The Mac synced to M158 and rebuilt from empty. Xcode 27.2 left out the Metal toolchain ANGLE
   needs: `tooling/build-chromium` now stops without it (trap 149); the release used the toolchain
-  downloaded on the owner's word (27B47). A Mac-only compile error went into patch 0120.
+  downloaded with the owner's approval (27B47). A Mac-only compile error went into patch 0120.
 - Y26 (`SidebarFormsTest.AShortWindowCutsNoRowOff`) failed half the time on the Mac, the list
   growing by its Y30 room as it scrolled; the test waits for a compositor commit first (patch 0071,
   trap 150): 20 of 20 on both Mac builds, 10 of 10 on Windows.
-- S-548 (GitHub issue 122, patch 0194; spaces B11, B38): the owner picked the third of four rendered
-  looks: other Spaces' icons grey at 35% in the sidebar and rail, the session badge in colour above
+- S-548 (GitHub issue 122, patch 0194; spaces B11, B38): the third of four rendered looks was
+  picked: other Spaces' icons grey at 35% in the sidebar and rail, the session badge in colour above
   the grey, a Space under a dragged tab in colour. Two new browser tests.
 - Windows (`tooling/win/release-gate.sh 0.7.0 0.6.1`): 1,650 unit and 1,080 + 240 browser tests
   pass; the installer; the update from 0.6.1 with pins in two windows; the installer's cycle; TST-7
@@ -775,7 +772,7 @@ Released the same day.
   (before S-548): no DCHECK or dangling pointer; S-548's and the chip tests pass on it.
 - Signed, notarized and stapled; `syspolicy_check distribution` and `tooling/verify-build` pass.
   Acceptance: every part exit 0, the 87 captures changed only in the chips and a memory figure, but
-  TST-9 step 18's ⌃M did not mute under the Mac's Cyrillic layout, on 0.6.1 too; with a Latin "m" it
+  TST-9 step 18's ⌃M did not mute under a Cyrillic layout, on 0.6.1 too; with a Latin "m" it
   passes (S-551).
 - Sparkle 2.10.1 (S-358): the installed 0.6.1 (Sparkle 2.10.0) updated to 0.7.0 from a local signed
   feed, and 0.7.0 installed an update, both relaunching with their tabs. XSLT is off, as in Chrome
@@ -802,9 +799,8 @@ PC only: a milestone sync needs 100 GB free and the Mac had 56 GB.
 
 ## 2026-11-18 -- 0.6.1: a quick new window, asleep pins' icons, centred chips, a download that stays
 
-Three faults the owner met on 0.6.0 and one from its captures, each fixed the day it was found. The
-PC worked while the owner had the Mac; the Mac's checks ran that night, and the release went out on
-2026-11-19.
+Three faults reported on 0.6.0 and one from its captures, each fixed the day it was found. The PC
+worked by day; the Mac's checks ran that night, and the release went out on 2026-11-19.
 
 - S-546 (patch 0190; windows G16): with 443 pins in nine Spaces a new window took about 10 s on the
   PC. Pins now come in filed, a bulk filing defers the visibility pass, folder paths and layout to
@@ -818,7 +814,7 @@ PC worked while the owner had the Mac; the Mac's checks ran that night, and the 
   change flew and rang on the new Space (`platform_util::IsVisible` is true for a window on another
   Space). The flight, ring and toast now start only while the window is on screen, and a window that
   leaves takes the chip. Seen only with a second browser window on the desktop Space, as in the
-  owner's case.
+  report.
 - Process: `tooling/dev` reruns each browser-leg failure alone at the end and says which fail alone,
   sometimes, or only among the others; all stay failures. `tooling/win/release-gate.sh` runs the
   whole Windows gate as one detached job in one log; `run-in-session.ps1` starts it in the
@@ -835,13 +831,13 @@ DCHECK or dangling pointer; the notarized image; acceptance TST-6, TST-7, TST-9;
 browser, 240 one at a time); the update from 0.6.0 with pins in two windows; the installer's cycle;
 TST-6 (steps 11 and 12 included), TST-7, TST-9; the DCHECK and ASan suites, failing only S-458's
 twelve at 150% (passing at scale 1, twice) and `MotionFramesTest`'s frame wait on ASan; no DCHECK,
-dangling-pointer or ASan report. Not checked: 100% on Windows; a new window of the owner's own
-profile (the timing test makes 443 records, as theirs holds).
+dangling-pointer or ASan report. Not checked: 100% on Windows; a new window of the profile the fault
+was found on (the timing test makes 443 records, as that profile holds).
 
 ## 2026-11-17 -- 0.6.0: the row's buttons inside the row, the Mac's lights with the row, and the release
 
 The night of 2026-11-16 ran on both machines until a power cut; the round finished on the evening of
-2026-11-17. 0.6.0 ships on 157.0.8103.79, the owner's choice: 157.0.8103.80 and M158 came out on
+2026-11-17. 0.6.0 ships on 157.0.8103.79, by decision: 157.0.8103.80 and M158 came out on
 2026-11-12, and a rebase is due by 2026-11-26.
 
 - S-543 (patch 0113, test in 0193): with the row over the page, the toolbar's menu ended 1 DIP past
@@ -867,9 +863,9 @@ same; S-540's strip and S-542's buttons driven at 150%. Not checked: 100% on Win
 
 ## 2026-11-16 -- settings and extensions in sync, Live Folders, and three reviews
 
-All on the PC, the Mac in use. Each item was reviewed by readers who had not written it, each claim
-checked by a second reader trying to refute it, each surviving fault fixed with a test; the fixes
-were reviewed twice more, and the last review's eight faults (S-495) were fixed the same day.
+All on the PC; the Mac was not used. Each item was reviewed by readers who had not written it, each
+claim checked by a second reader trying to refute it, each surviving fault fixed with a test; the
+fixes were reviewed twice more, and the last review's eight faults (S-495) were fixed the same day.
 
 - S-479 (ADR 0037; patch 0191; sidebar-file Sf58-Sf69, settings T73, T74; GitHub issue 109):
   Stedding's settings and site routes sync, the later edit winning; one computer's settings stay
@@ -890,8 +886,8 @@ were reviewed twice more, and the last review's eight faults (S-495) were fixed 
   there. Fixed, the tests failing first; a second Space already made stays (S-494).
 - S-353: its three sync faults were fixed since 0.4.0 beta 2; their four tests pass on 0.6.0 and
   fail with the fixes out; a real-build check is owed. S-492: the command bar tests look the bar up
-  again (patch 0115). S-95's Mp1: three rendered options for the player inside the window wait for
-  the owner.
+  again (patch 0115). S-95's Mp1: three rendered options for the player inside the window wait for a
+  choice.
 
 Checked on Windows: release suites (1,581 unit, 1,027 browser, 229 one at a time); after the last
 fixes the changed suites (146 unit, 250 browser, 40 one at a time) on release and DCHECK; ASan's
@@ -900,8 +896,8 @@ with the pointer and keyboard.
 
 ## 2026-11-16 -- pins and essentials in every window; a title runs to the row's end
 
-The owner planned 0.6.0 on 2026-11-15, one decision at a time (`BACKLOG.md`, "The next release"),
-and said "Yes, start".
+0.6.0 was planned on 2026-11-15, one decision at a time (`BACKLOG.md`, "The next release"), and the
+work then started.
 
 - S-94's second slice (windows G2, G13-G22; ADR 0035, option B; GitHub issue 111; patch 0190): pins
   and essentials are the profile's. `PinStore` keeps a record of each in `stedding.pins.store`; a
@@ -913,16 +909,15 @@ and said "Yes, start".
   import and bar tests three of three and 615 related browser tests on release (S-492's one crash
   passed three of three alone), 102 on DCHECK (which found the store's factory registered too late;
   98 tests had stopped), 111 on ASan. Owed: the Mac and a real build in two windows.
-- S-491 (tabs R2; patches 0173 and 0182): the owner chose "room on hover" of three renders: at rest
+- S-491 (tabs R2; patches 0173 and 0182): room on hover was chosen of three renders: at rest
   a title runs to the row's end, and the row under the pointer, or with its close button focused,
   makes room. `SidebarClickTest.ATitleRunsToTheEndUntilThePointerComes` failed on the old layout and
   passed three of three; 119 related tests passed. The Mac is owed.
 
 ## 2026-11-14 -- 0.5.1: the Mac's right-click, a row in a colour the page never shows, Shift-click for a peek, a menu on the download toast
 
-On the signed 0.5.0 the owner met a right-click that closed the browser and a start.me tab whose
-blue row never changed. They asked for new issues and discussions to be reviewed and chose to ship
-the crash fix fast with what was ready.
+On the signed 0.5.0 a right-click closed the browser, and a start.me tab's blue row never changed.
+New issues and discussions were reviewed, and the crash fix shipped fast with what was ready.
 
 - S-486 (sessions S32, menus M1, M14; patch 0182): the Mac's native menus refuse the image generator
   S-477 gave the session disc, so the browser stopped at `SetMenuItemIcon` when a Space had its own
@@ -936,8 +931,9 @@ the crash fix fast with what was ready.
   to Trash (Move to Recycle Bin on Windows) and Remove from List. A crash at Move to Trash on the
   Mac's first real right-click is fixed in the patch, with
   `DownloadUiContextMenuViewSteddingTest.ThePanelsVerbsRunFromTheBubble`.
-- S-490 (no address row after a full-screen pair) did not reproduce and waits for the owner's steps.
-  The pin stays on 157.0.8103.79: 157.0.8103.80 and Chromium 158 were at 0.5% of users or less.
+- S-490 (no address row after a full-screen pair) did not reproduce and waits for the steps that led
+  to it. The pin stays on 157.0.8103.79: 157.0.8103.80 and Chromium 158 were at 0.5% of users or
+  less.
 - The gate, one tree on both machines: the Mac's release 1,548 unit and 1,023 browser tests passed
   but `SidebarSyncTest.TheSidebarKeepsItsIdsWhenTheSessionComesBack` (a timeout under load, three of
   three alone) and `PageColourRowTest.TheRowFollowsADarkenedPage`, whose test page now shows the
@@ -958,8 +954,7 @@ Released as `v0.5.1` on 2026-11-14.
 
 ## 2026-11-14 -- 0.5.0: the rail's dots in a grid, the sidebar's width on hover, a list that scrolls in every window
 
-The owner chose the rail's dot grid ("C") and, going to sleep, asked for the release to be prepared
-fully; the Mac was free for the night.
+The rail's dot grid (option C) was chosen, and the release was prepared in full overnight.
 
 - S-483 (sidebar Y56, patch 0187): past four Spaces the rail shows the active chip, the others as
   dots two to a line, then the "+": six Spaces take 98 DIP, not 150. A dragged tab lights the dot
@@ -980,14 +975,14 @@ fully; the Mac was free for the night.
   reinstall passed; acceptance on both (docs/features/acceptance.md); every changed state captured,
   light and dark.
 
-Apple's notary refused requests until the owner accepted its updated agreement in the morning; the
+Apple's notary refused requests until its updated agreement was accepted in the morning; the
 image was then signed, notarized and stapled, `verify-build` and `syspolicy_check` passing. Released
 as `v0.5.0` on 2026-11-14.
 
 ## 2026-11-13 -- Renamed pins keep their names through a file; the archive keeps little windows' links; the command bar finds any script (GitHub issue 114, S-159, S-158, S-164)
 
-The owner: carry on, and the next release is 0.5.0 (`PLAN.md` decision 22). M157's 157.0.8103.80 was
-at 0.5% of users, so the pin stays at .79 until it passes 1% (ADR 0007).
+Decided: the work goes on, and the next release is 0.5.0 (`PLAN.md` decision 22). M157's
+157.0.8103.80 was at 0.5% of users, so the pin stays at .79 until it passes 1% (ADR 0007).
 
 - S-159: the archive's audit leftovers were mostly done (A1, A9, S-188). What was left of Arc's is
   built (patch 0184, archive A17): a link closed in a little window is a row "from a little window",
@@ -1009,7 +1004,7 @@ Not done here: the Mac (not free).
 ## 2026-11-13 -- What's playing, at the sidebar's foot (S-95, Mp3)
 
 As Arc kept the playing tab at its sidebar's foot: of four forms rendered from a Windows build, the
-owner chose the card ("B, Card").
+card (option B) was chosen.
 
 - A window's tab playing sound off screen shows a card above Archived (favicon, title, play or
   pause, stop; its body shows the tab in its Space); a paused card stays until the tab is shown or
@@ -1029,7 +1024,7 @@ Not done here: the Mac (not free).
 ## 2026-11-13 -- An extension's button in a peek shows the peek's page (S-476, GitHub issue 102)
 
 Issue 102's reporter confirmed beta 19: Bitwarden's button counted the pinned Gmail tab's logins
-under a peek, as S-473 had moved only the click. The owner: "Yes, fix the count".
+under a peek, as S-473 had moved only the click. Fixing the count was approved.
 
 - The button reads every per-page state (icon, badge, title, enabled, tooltip, hover card) through
   the page over the tab and repaints when a peek opens or closes (patch 0176, peek P26).
@@ -1040,8 +1035,8 @@ Not done here: the Mac (not free).
 
 ## 2026-11-13 -- Bookmarks and the welcome flow from the keyboard (S-475, GitHub issue 112)
 
-A new user asked to bookmark and to go through the welcome flow from the keyboard; the owner said
-yes. ⌘D (Ctrl+D) pins, as in Arc, so Bookmark This Tab had no key.
+A new user asked to bookmark and to go through the welcome flow from the keyboard; the request was
+approved. ⌘D (Ctrl+D) pins, as in Arc, so Bookmark This Tab had no key.
 
 - The command bar's actions mode lists "Bookmark This Tab" (commandbar K44), with the bubble in
   every row state. Settings › Shortcuts has a row for it under Page with no chord, which takes one
@@ -1057,15 +1052,15 @@ there.
 
 ## 2026-11-13 -- A Space's session shows as a line in its colour (S-477)
 
-Issue 99's comment said the "Independent session" cookie no longer fits shared sessions; the owner
-picked a colour per session from rendered options.
+Issue 99's comment said the "Independent session" cookie no longer fits shared sessions; a colour
+per session was picked from rendered options.
 
 - Each named session keeps one of six colours: a line under its Spaces' chips in the open sidebar (a
   crossing session a row lower), a disc in the rail, title row, menus, command bar, page info,
   Settings and archive page (patch 0182). The first palette was too faint (1.2:1 for amber on light
   blue); each colour now has light and dark shades of at least 3:1, held by a test. 174 unit and 111
   browser tests passed on win-release, and the mark's tests on win-checks.
-- The words followed, once the owner read them: "Own session" or "Session: Clients" after a Space's
+- The words followed, once reviewed: "Own session" or "Session: Clients" after a Space's
   name, a Session submenu, Clear Session Data…, and the command bar's Choose This Space's Session….
   206 unit and 100 browser tests passed; the whole browser suite (950) passed but a sidebar scroll
   test that passed 3 of 3 alone with and without the change.
@@ -1074,8 +1069,7 @@ Not done here: the Mac.
 
 ## 2026-11-13 -- The mini player's first slice (S-95)
 
-The owner asked for more of Arc and chose to start the mini player with Chromium's
-picture-in-picture window.
+More of Arc was asked for, and the mini player started with Chromium's picture-in-picture window.
 
 - With "Pop out a playing video when you leave its tab" on (Settings › Stedding › Pages and menus;
   off by default), leaving a tab or Space while its video plays with sound moves it to picture in
@@ -1090,7 +1084,7 @@ Not done here: the Mac, and a look on a real build with a real video.
 
 ## 2026-11-13 -- The row's bar in macOS full screen (S-471)
 
-From the owner's beta 19 capture: the bar the full-screen overlay paints ran 6 pt, the card's
+From a beta 19 capture: the bar the full-screen overlay paints ran 6 pt, the card's
 gutter, left of the page, to the edge of the view holding the page's card. Beta 19's change had
 guessed another cause, and its test passed either way.
 
@@ -1119,11 +1113,11 @@ Not done here: the Mac (not free), and a look at either fix on a real build.
 
 ## 2026-11-13 -- 0.4.0 beta 19: Chromium 157.0.8103.79, and password managers in a peek
 
-The owner, on the evening of 2026-11-12: "you can use mac now, finish all and release". The Mac
-moved to the pin the PC had proved, both on one tree, and the gate ran overnight.
+Decided on 2026-11-12: finish everything and release, with the Mac available. The Mac moved to the
+pin the PC had proved, both on one tree, and the gate ran overnight.
 
 - The Mac's pin move applied with no conflict; its release build took three hours twenty minutes,
-  past `tooling/build-chromium`'s fifteen-minute budget, which "finish all" allowed. The pin is
+  past `tooling/build-chromium`'s fifteen-minute budget, which that decision allowed. The pin is
   commit `85cfa61` (channel now stable), the re-export `2120925`.
 - The PC's DCHECK build caught patch 0176 asking `IsObservingSource()` about a favicon driver a
   peek's page lacks; fixed (`fdd072e`), and both machines rebuilt from `b46595c`.
@@ -1144,7 +1138,7 @@ Not checked: Bitwarden itself (a test extension that fills as Bitwarden does was
 
 ## 2026-11-12 -- The pin move's Windows half, and a crash at shutdown (S-472)
 
-The owner approved the move to 157.0.8103.79 (GitHub issue 110) for when the Mac is free; the PC
+The move to 157.0.8103.79 (GitHub issue 110) was approved for when the Mac is free; the PC
 went first.
 
 - `tooling/update-pin --to 157.0.8103.79 --apply` synced the point release in about three minutes,
@@ -1163,17 +1157,16 @@ Not done here: the Mac's half of the move, its suites, and the release.
 
 ## 2026-11-12 -- After beta 18: password managers in a peek (S-469), and the row in full screen (S-471)
 
-The owner asked, while using the Mac, for the open issues, discussions and comments to be reviewed
-and their bugs fixed, with a capture of the row in macOS full screen starting left of the page.
-Built on the PC, folded on the Mac with git alone.
+Asked for that day: the open issues, discussions and comments reviewed and their bugs fixed, with a
+capture showing the row in macOS full screen starting left of the page. Built on the PC, folded on
+the Mac with git alone.
 
 - S-469 (GitHub issue 102's second report, beta 18): Bitwarden still filled the pinned page under a
-  peek, after Open as Tab its key filled nothing until a reload, and F5 reloaded the pin. The owner
-  chose that day that an open peek is the window's active
-  tab to extensions (peek P26): the tabs API announces it opening and closing, Open as Tab attaches
-  it, an active-tab query finds it, and its page gets a tab's extension helpers (without them
-  `scripting.executeScript` found no tab). F5, Cmd-R, the row's button and the page's menu reload
-  the peek (P25). All in patch 0176.
+  peek, after Open as Tab its key filled nothing until a reload, and F5 reloaded the pin. Decided
+  that day: an open peek is the window's active tab to extensions (peek P26): the tabs API announces
+  it opening and closing, Open as Tab attaches it, an active-tab query finds it, and its page gets a
+  tab's extension helpers (without them `scripting.executeScript` found no tab). F5, Cmd-R, the
+  row's button and the page's menu reload the peek (P25). All in patch 0176.
 - `PeekOverPageTest.AReloadTakesThePeekNotThePin` and
   `PeekOverPageTest.APasswordManagerFillsThePeeksPage` failed first on Windows' release build, then
   passed three of three, with 143 related browser tests at scale 1 and 28 tabs API unit tests; two,
@@ -1208,19 +1201,19 @@ Not checked: the Mac's build and its real keys, which wait for the Mac.
 
 ## 2026-11-12 -- 0.4.0 beta 18: Spaces that share a session, and four fixes
 
-The owner asked on the evening of 2026-11-11 for the optional fixes on the PC and the release
-overnight, the Mac untouched until midnight. Each fix's test was seen failing on `win-release`
-first, then the fix folded on the Mac's checkout with git alone.
+Planned on 2026-11-11: the optional fixes on the PC and the release overnight, the Mac's part from
+midnight. Each fix's test was seen failing on `win-release` first, then the fix folded on the Mac's
+checkout with git alone.
 
 - S-342 (patch 0121): a pin brought on screen by a Space deletion, then removed on the other
   computer, now goes to Recently Closed.
 - S-467 (patch 0124, tabs R25): VoiceOver calls the toast's Undo a button again.
 - S-468, GitHub issue 101 (patch 0160, toolbar T62): a page's own dark layer under its dialog no
-  longer greys the row (on Windows the header's blue went to rgb(10, 47, 84)). The owner chose to
-  hold the colour: an evenly darkened read with the page's theme colour and background unchanged is
-  not taken.
+  longer greys the row (on Windows the header's blue went to rgb(10, 47, 84)). The row holds its
+  colour, by decision: an evenly darkened read with the page's theme colour and background unchanged
+  is not taken.
 - S-469, issue 102's page half (patch 0176, peek P24): extensions reach a peek's page by its tab id,
-  as Chromium lets them reach a prerendered page. The toolbar half waits on the owner.
+  as Chromium lets them reach a prerendered page. The toolbar half waits on a decision.
 - S-458 waits for the PC's own 4K display at 150%: over Remote Desktop it runs at 100%.
 
 The Mac, from midnight:
@@ -1232,11 +1225,11 @@ The Mac, from midnight:
 - S-467 through the accessibility API: the toast "“Inbox” closed" holds an `AXButton` named Undo.
 - Acceptance: a new copy path raised a firewall prompt for Chromium's time query to
   clients2.google.com (trap 85), stopping the driver; `run-mac.sh` now turns that query and
-  background networking off and reuses one test-copy folder and id; the prompt was left for the
-  owner. The rerun from 06:46 on the notarized build: every part exit 0, but a clipboard manager
-  took ⇧⌘C and the ⌃⌘N after it (trap 94). Alone, Copy Link in the menu bar worked; with the split's
-  empty "Choose a tab" pane in front it copied
-  `chrome://tab-search.top-chrome/split_new_tab_page.html`: S-470, opened.
+  background networking off and reuses one test-copy folder and id; the prompt was left unanswered.
+  The rerun from 06:46 on the notarized build: every part exit 0, but a clipboard manager took ⇧⌘C
+  and the ⌃⌘N after it (trap 94). Alone, Copy Link in the menu bar worked; with the split's empty
+  "Choose a tab" pane in front it copied `chrome://tab-search.top-chrome/split_new_tab_page.html`:
+  S-470, opened.
 
 Checked: 1523 unit and 984 browser tests on the Mac, release and DCHECK; 1511 unit and 930 on
 Windows, release, DCHECK and ASan; acceptance on the notarized Mac copy and the installed Windows
@@ -1246,7 +1239,7 @@ fresh install.
 ## 2026-11-11 -- Spaces that share a session join the series (S-272)
 
 Several Spaces can share one named session, as Arc Spaces share a profile (GitHub issues 8 and 99;
-ADR 0034, accepted by the owner on 2026-11-10 once every check passed): patches 0177–0179 on
+ADR 0034, accepted on 2026-11-10 once every check passed): patches 0177–0179 on
 157.0.8103.51.
 
 - Checks on the final tree: unit and whole browser suites on the Mac's release and DCHECK builds
@@ -1257,7 +1250,7 @@ ADR 0034, accepted by the owner on 2026-11-10 once every check passed): patches 
 - The same night: S-461 was the tests' (two cross-window drags, now serial); S-466's time-out did
   not reproduce in 50 runs; the PC driver now presses only where the browser under test is; a full
   Mac leg after a log out and in left three WindowServer windows, not thousands (S-464). Issue 100
-  became S-465 for the owner; issue 90's new report is in S-450.
+  became S-465, for a decision; issue 90's new report is in S-450.
 - After the merge: the PC's DCHECK and ASan builds at 100% each passed 925 browser and 1,510 unit
   tests; the Mac's release 1,522 unit and 979 browser, its DCHECK 1,522 unit. S-340 closed with real
   input: while a pin asks *Leave site?*, neither the Mac's quit nor Windows' close begins, and Leave
@@ -1267,7 +1260,7 @@ ADR 0034, accepted by the owner on 2026-11-10 once every check passed): patches 
 ## 2026-11-10 -- The Mac's login session went down under the tests' windows
 
 At 20:31, during S-272's `mac-checks` browser leg, WindowServer restarted with no crash report,
-logging the owner out; the Mac had been up 19 days. It counted 17,903 windows: near 14,250 from
+ending the login session; the Mac had been up 19 days. It counted 17,903 windows: near 14,250 from
 earlier runs (18:00 to 19:40) plus about 2,400 from the release leg, though test processes closed
 owning 0 to 5 each (S-464). After logging back in the count was 151.
 
@@ -1294,13 +1287,13 @@ matched only the list's exact bounds; it now matches place and width, 15 of 15 o
 caption-button rectangle ran past Stedding's drawn buttons (2 DIP at 150%, 34 at scale 1), so a drag
 there did not move the window. It holds over the drawn buttons only (patch 0119): 5 of 5 at each
 scale. S-272 was rebased from patch 0139 onto the series after beta 17 as branch `s272`, its ADR
-renumbered 0034, and waits for the owner's read of the ADR. S-92's leftover, children's favicons cut
+renumbered 0034, and waits for the ADR to be accepted. S-92's leftover, children's favicons cut
 under a pinned parent on the Mac, is fixed by clipping at the indent (patch 0173); S-92 closes.
 
 ## 2026-11-10 -- 0.4.0 beta 17: the bookmarks bar under a coloured row (issue 98)
 
-Released while the owner was away, under that day's rule (`PLAN.md` decision 21): nothing goes out
-until every check has passed and nothing published with it is in doubt. Beta 16's site capture,
+Released under that day's rule (`PLAN.md` decision 21): nothing goes out until every check has
+passed and nothing published with it is in doubt. Beta 16's site capture,
 which made a planned look read as a bug, was retaken from a test window and put live first.
 
 GitHub issue 98 (S-462): under a page-coloured row the bookmarks bar kept Material's grey surface
@@ -1493,9 +1486,9 @@ Up24). Tidy names for pinned tabs and downloads (S-398), folder icons in the sid
 the review's list (S-399), a bigger little window, four fifths of the main one (S-407, patch 0122,
 little E1). Checked on Windows on the round's tests only.
 
-## 2026-11-03 -- 0.4.0 beta 7: the owner's list, issues 71 and 72, and a review of every change
+## 2026-11-03 -- 0.4.0 beta 7: the list of 2026-11-02, issues 71 and 72, and a review of every change
 
-On Chromium 157.0.8103.31: the owner's list of 2026-11-02; issue 71, a tab opened in the background
+On Chromium 157.0.8103.31: the list of 2026-11-02; issue 71, a tab opened in the background
 is next for Ctrl-Tab (switcher X6); issue 72, sleeping pins no longer wake each other (tabs R5, pins
 H3, H11). Four reviewers read every change since beta 6: fixes with tests (sidebar Y51, Y53, folders
 F42), the rest S-399. The site's after-update page shows each release's captures, and
@@ -1503,7 +1496,7 @@ F42), the rest S-399. The site's after-update page shows each release's captures
 1362 unit and 858 browser on all three builds, acceptance in 39 steps; the Mac: the notarized image,
 acceptance, 1371 unit and 886 browser.
 
-## 2026-11-02, evening -- the Mac's half of the owner's list, and page bars under the page
+## 2026-11-02, evening -- the Mac's half of the list, and page bars under the page
 
 Mac full screen follows the address row's rules (toolbar T8, T10, T32; S-378); the wheel scrolls a
 sidebar shown at the edge (S-386, sidebar Y52); with the address in the open sidebar the lights show
@@ -1512,9 +1505,9 @@ are a pill in the window's colour under the page (toolbar T54, T36, T38). S-392 
 Release sweeps passed on the Mac, and on Windows but for two that passed alone after a fix. Nothing
 released.
 
-## 2026-11-02, later -- the owner's list after beta 6: a peek's edge, the welcome flow's privacy step, issue 45's version B
+## 2026-11-02, later -- the list after beta 6: a peek's edge, the welcome flow's privacy step, issue 45's version B
 
-The owner's sixteen items are S-377 to S-393. In this round, on Windows: a peek's frosted edge (peek
+The list's sixteen items are S-377 to S-393. In this round, on Windows: a peek's frosted edge (peek
 P21, settings T47; S-377); the welcome flow's privacy step, with link cleaning now off by default
 (welcome W19; S-387; `PLAN.md` decision 20); settings and address-row changes (S-379 to S-384,
 S-388); the sidebar's slide-out and folder icons (sidebar Y50, folders F41, F42; issue 68; S-385,
@@ -1542,7 +1535,7 @@ setting (peek P20, settings T46). Import adds Chrome, Edge, Brave, Vivaldi (I43 
 Released on Chromium 157.0.8103.31: sites' icons in the command bar (issue 58, patch 0115,
 commandbar K38); the hidden sidebar's edge and the speed settings (0116, motion O9); Back, Forward,
 Reload and the site at the sidebar's top (0117; sidebar Y33, Y46; toolbar T50); an Appearance card
-(0118, settings T41 to T43). S-370 was kept on the owner's word; S-327 closed. Both platforms'
+(0118, settings T41 to T43). S-370 was kept by decision; S-327 closed. Both platforms'
 sweeps, the installers, the update from beta 4 and acceptance passed.
 
 ## 2026-10-31 -- 0.4.0 beta 4: the sidebar comes back whatever On startup says
@@ -1573,8 +1566,8 @@ trap 138). The Windows browser leg runs two at a time (S-369). All 639 browser t
 Duplicate in the short tab menu, where a copy of an essential or a pin is a plain tab (issue 63,
 S-363, tabs R64, patch 0110); a pin folds away when put to sleep (issue 35, S-356, patch 0112); a
 split's address field follows the active pane (S-364, toolbar T49, patch 0113), which also fixed
-S-357. `tooling/move-series` writes only the files that differ (trap 89). The owner decided S-355,
-S-358, S-360, S-361, S-362 and S-323.
+S-357. `tooling/move-series` writes only the files that differ (trap 89). S-355, S-358, S-360,
+S-361, S-362 and S-323 were decided.
 
 ## 2026-10-29 -- 0.4.0 beta 2: the fixes of the 2026-10-28 review
 
@@ -1660,7 +1653,7 @@ Space's own session asks when only apps use it (sessions S10); a key after a hel
 taken for a peek (peek P18); pin drags fixed (issue 41); the sidebar's text stays put when a page's
 colour arrives (S-316, patch 0105).
 
-## 2026-10-26 -- 0.3.0 beta 18: the owner's round, a review, then fixes
+## 2026-10-26 -- 0.3.0 beta 18: a round of requests, a review, then fixes
 
 Released on Chromium 156.0.8078.48: a Space's colour tints only the sidebar's ground (patch 0105);
 the first peeks explain themselves (peek P19, patch 0106); separators from a row's menu (sidebar
@@ -1679,7 +1672,7 @@ beta 16 passed on Windows.
 Released on Chromium 156.0.8078.48, both platforms and both feeds: the Peek and sidebar notes and
 the features in the entry below.
 
-## 2026-10-25, day -- the owner's notes on Peek and the sidebar, wave 1 built
+## 2026-10-25, day -- notes on Peek and the sidebar, wave 1 built
 
 Peek on a click or a held press (peek P18, welcome W16, patch 0102); the sidebar's text at 14
 (sidebar Y2, welcome W17); the address row stays in macOS full screen (toolbar T8, patch 0092). The
@@ -1689,7 +1682,7 @@ through a folder, and ad and tracker blocking, off until turned on.
 
 ## 2026-10-25, morning -- Peek on by default
 
-The owner chose Peek on by default (`PLAN.md` decision 2).
+Peek is on by default (`PLAN.md` decision 2).
 
 ## 2026-10-25, night -- Peek rebuilt on the little window
 
@@ -1748,7 +1741,7 @@ essentials on a row before a second (sidebar Y33, S-276, GitHub issue 15).
 patch 0083); the Copy Link button's hover (copy-link L7, S-273); "Give every new Space its own
 session", off by default (sessions S35, settings T29, S-274, patch 0084).
 
-## 2026-10-22, day -- the owner's round after beta 4, GitHub issues 8 and 11, 0.3.0 beta 5
+## 2026-10-22, day -- a round of requests after beta 4, GitHub issues 8 and 11, 0.3.0 beta 5
 
 0.3.0 beta 5 (patch 0083): the Copy Link button (GitHub issue 11, copy-link L7, settings T28); a
 Space with an Independent session has essentials of its own (GitHub issue 8, ADR 0028, spaces B6,
@@ -1756,7 +1749,7 @@ sessions S8, S33); a hover card's memory, CPU and network (pins H25); and sideba
 GitHub issue 12. A crash with animations off was fixed (patch 0071, S-269); Widevine waits on a
 licence (S-270).
 
-## 2026-10-22, night -- the owner's three open decisions, the folder header for Narrator, 0.3.0 beta 4
+## 2026-10-22, night -- three open decisions settled, the folder header for Narrator, 0.3.0 beta 4
 
 0.3.0 beta 4 (patch 0081): ⌘N opens a window on the Space it is pressed in (windows G6, S-145); a
 setting brings back the bookmark bar and the star (settings T27, S-142); a question before more than
@@ -1768,7 +1761,7 @@ setting brings back the bookmark bar and the star (settings T27, S-142); a quest
 0.3.0 beta 3 (patch 0077, toolbar T31): a failed read of the page's top edge is tried again, so the
 address row does not keep the page's declared colour on a slow machine.
 
-## 2026-10-21, night -- child tabs, the owner's Arc import checked, 0.3.0 beta 2
+## 2026-10-21, night -- child tabs, an Arc import from a real profile checked, 0.3.0 beta 2
 
 0.3.0 beta 2 released patches 0078 to 0080: child tabs under the page that opened them (tabs R56 to
 R59, settings T26, patch 0080), and an Arc folder of folders comes across as a folder (S-48).
@@ -1779,7 +1772,7 @@ Patch 0078 (S-258): quieter defaults and an updater check at launch, then every 
 0079: a split's address row ends at each pane (toolbar T41, splits J16), Space chips shrink before
 they turn to dots (spaces B24), and a collapsed folder shows no count (folders F33).
 
-## 2026-10-20 night to 2026-10-21 -- the owner's notes on beta 21, the Chrome 156 stable pin, 0.3.0 beta 1
+## 2026-10-20 night to 2026-10-21 -- notes on beta 21, the Chrome 156 stable pin, 0.3.0 beta 1
 
 0.3.0 beta 1 (patch 0077), on Chromium 156.0.8078.48 after the pin moved to that stable release (ADR
 0007): the first build published as the latest release rather than a pre-release. A GitHub issue is
@@ -1788,7 +1781,7 @@ home (decision 11); a folder can join the pinned run (decision 12); a sideways s
 Space (issue 10, decision 15); the Mac's little window gets Open in Stedding and Open in Split View
 (issue 9, S-157); the sidebar's motions ease out (motion O4 to O8). Issue 8 was declined (S-254).
 
-## 2026-10-19 night to 2026-10-20 -- the planned fixes, six features, the owner's look notes, beta 21
+## 2026-10-19 night to 2026-10-20 -- the planned fixes, six features, notes on the look, beta 21
 
 0.2.0 beta 21 (patches 0071 to 0076). Patch 0075: a tab dropped on the page splits (S-113, issue
 7), a close shows the last tab used (S-112), only the chosen tab loads at launch (S-110), tabs sleep

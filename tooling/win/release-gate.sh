@@ -8,7 +8,7 @@
 #
 #   tooling/win/release-gate.sh <version> <previous version> [--tree <hash>] [--no-drive] [--no-sanitizers]
 #
-# Start it in the operator's session, detached (docs/AGENT-LOOP.md, "Long jobs"; trap 40):
+# Start it in the signed-in user's session, detached (docs/AGENT-LOOP.md, "Long jobs"; trap 40):
 #   powershell -File tooling\win\run-in-session.ps1 -Script tooling\win\release-gate.sh -Arguments '0.6.1 0.6.0'
 # Wait for its log, %TEMP%\stedding-gate\gate-<version>.log, to end in GATE_DONE. Markers on
 # the way: BUILDS_DONE, RELEASE_DONE, INSTALLER_DONE, ACCEPTANCE_DONE, CHECKS_DONE, ASAN_DONE.

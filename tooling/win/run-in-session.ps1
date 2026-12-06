@@ -1,9 +1,9 @@
 <#
-Runs a bash script in the operator's interactive session, detached, as a one-off scheduled task.
+Runs a bash script in the signed-in user's interactive session, detached, as a one-off scheduled task.
 An SSH session lands in session 0, where browser tests have no desktop and an installer sees a
-virtualised profile (docs/HANDOFF.md, trap 40); the task runs where the operator is logged in, and
+virtualised profile (docs/HANDOFF.md, trap 40); the task runs where the user is signed in, and
 survives the SSH session that started it. A task cannot delete itself: it was made from the
-elevated SSH session, and the operator's session gets "Access is denied". So the script's
+elevated SSH session, and the user's session gets "Access is denied". So the script's
 launcher deletes itself when the script ends, and each run first deletes the one-off tasks of
 earlier runs whose launcher is gone; tooling\win\leftovers.ps1 -Clean deletes any left.
 

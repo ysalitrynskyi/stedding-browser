@@ -601,8 +601,8 @@ class Driver:
                 # Explicit flags every time: a created event otherwise inherits the
                 # modifier state left behind by the last chord (Cmd stuck after Cmd+T).
                 # The character rides along too: with a non-Latin input source
-                # active on the machine, the virtual code alone typed Cyrillic
-                # into the address bar (docs/HANDOFF.md trap 18). Chromium keys
+                # active on the machine, the virtual code alone typed that layout's
+                # letters into the address bar (docs/HANDOFF.md trap 18). Chromium keys
                 # accelerators off the code and text off the characters.
                 self.tap_key(code, q.kCGEventFlagMaskShift if ch.isupper() else 0, ch, 0.03)
             else:

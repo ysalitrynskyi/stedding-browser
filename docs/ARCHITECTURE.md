@@ -345,7 +345,7 @@ beta 10, the image since 0.3.0 beta 16): `tooling/sign-release` runs Chromium's 
 (`chrome/installer/mac/signing`), `tooling/package-dmg` signs the image, and the script
 fails unless, after stapling, `spctl` answers `accepted, source=Notarized Developer ID`.
 `STEDDING_SIGN_IDENTITY`, `STEDDING_NOTARY_ARGS` and `STEDDING_PROVISION_PROFILE` come from
-the operator's environment, never this repository. The provisioning profile enables Touch ID
+the signer's environment, never this repository. The provisioning profile enables Touch ID
 passkeys ([ADR 0033](decisions/0033-passkeys-and-the-signing-team.md)) and names the
 certificate, so a new certificate needs a new profile.
 

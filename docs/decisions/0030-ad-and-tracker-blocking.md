@@ -1,6 +1,6 @@
 # 0030 — Ad and tracker blocking on Chromium’s subresource filter, with lists fetched at run time
 
-Status: Proposed. Phase 1 is in the product (patch 0098, `docs/features/blocker.md` Bk1–Bk13), released in 0.3.0 beta 16, off by default. The owner has not accepted this record (Bk0, `BACKLOG.md` `S-88`). On 2026-11-02 the owner asked for the switch to be offered in the welcome flow, saying how it works and that an extension can block more; it stays off until the user chooses it there or in Settings (`docs/features/welcome.md` W19, `PLAN.md` decision 20).
+Status: Proposed. Phase 1 is in the product (patch 0098, `docs/features/blocker.md` Bk1–Bk13), released in 0.3.0 beta 16, off by default. This record is not yet accepted (Bk0, `BACKLOG.md` `S-88`). Decided on 2026-11-02: the welcome flow offers the switch, says how it works and that an extension can block more; it stays off until the user chooses it there or in Settings (`docs/features/welcome.md` W19, `PLAN.md` decision 20).
 Date: 2026-10-25
 
 ## Context
@@ -37,4 +37,4 @@ B, as follows.
 - A new ruleset reaches pages loaded after it is published.
 - Element hiding, a page for a blocked top-level load, optional lists and a count are Bk20–Bk23.
 - A pin move re-applies the throttle-manager hunk; a conflict is resolved by reading the upstream change first.
-- Still the owner’s to decide before the default is turned on: whether fetching from `easylist.to`, with the attribution, meets the lists’ licences; whether Chromium’s “Intrusive ads” page is relabelled; and this record as a whole.
+- Still to be decided before the default is turned on: whether fetching from `easylist.to`, with the attribution, meets the lists’ licences; whether Chromium’s “Intrusive ads” page is relabelled; and this record as a whole.

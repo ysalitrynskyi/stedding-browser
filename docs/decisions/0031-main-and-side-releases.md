@@ -1,11 +1,11 @@
 # 0031 — Main and side releases, and an important update shown as one
 
-Status: Accepted (the owner, 2026-11-03). Amends ADR 0014 on tags and ADR 0022 and 0023 on what the feeds may carry. Built in 0.4.0 beta 8 (S-405, S-406). Amended by [ADR 0041](0041-arm64-joins-the-main-line.md) (2026-12-06): ARM64 builds join every main release and update themselves.
+Status: Accepted (2026-11-03). Amends ADR 0014 on tags and ADR 0022 and 0023 on what the feeds may carry. Built in 0.4.0 beta 8 (S-405, S-406). Amended by [ADR 0041](0041-arm64-joins-the-main-line.md) (2026-12-06): ARM64 builds join every main release and update themselves.
 Date: 2026-11-03
 
 ## Context
 
-Stedding will publish builds that are not the next version for everyone: a Linux build, a Windows build for ARM, a test build for the Mac or Windows. The owner, 2026-11-03: none of them may reach the updaters, the site, Homebrew or the README, a test copy must not update by surprise, and the system has to hold for every release to come.
+Stedding will publish builds that are not the next version for everyone: a Linux build, a Windows build for ARM, a test build for the Mac or Windows. Decided on 2026-11-03: none of them reaches the updaters, the site, Homebrew or the README; a test copy never updates by surprise; and the scheme applies to every later release.
 
 What read the releases on 2026-11-03:
 
@@ -22,7 +22,7 @@ What read the releases on 2026-11-03:
 3. **The feeds carry main releases only.** A test item is never added to a feed, not even briefly. A test of the updater runs against a copy of the feed (`--stedding-update-feed`).
 4. **Every reader keys on the main tag.** The site reads only main tags that are not pre-releases; the README's badge stops counting pre-releases.
 5. **A side build's own updates.** A side build with an updater keeps reading the main feed, so the next main release returns it to the main line. A build for another architecture reads only items for its own `sparkle:os` (S-404). A Linux build is updated by its package system (S-216).
-6. **An important update.** `tooling/publish-appcast --important "<reason>"` marks a release's items, as Sparkle's `criticalUpdate` with the reason beside it. The browser shows it strongly and never forces it (the owner): the sidebar's pill turns red as "Important update", and a bar under the page at every launch gives the reason with Restart now, until it is installed. A copy with automatic updates off is not reached.
+6. **An important update.** `tooling/publish-appcast --important "<reason>"` marks a release's items, as Sparkle's `criticalUpdate` with the reason beside it. The browser shows it strongly and never forces it: the sidebar's pill turns red as "Important update", and a bar under the page at every launch gives the reason with Restart now, until it is installed. A copy with automatic updates off is not reached.
 
 ## Consequences
 
@@ -33,6 +33,6 @@ What read the releases on 2026-11-03:
 
 ## Amendment, 2026-12-04: test builds on the site
 
-The owner, 2026-12-04: the site lets a visitor choose among the current builds for each platform, and offers the Windows build for ARM with a note that it is a test that is not updated. So the site now reads two kinds of side release as **test builds**: `side-win-arm64-<version>` (`Stedding-side-win-arm64-<version>.zip`) and `side-linux-arm64-<version>` (`Stedding-side-linux-arm64-<version>.tar.xz`). The newest published one of each kind is shown in a "Test builds" card of its own under the platforms, with its own version, checksum and a link to its notes, marked as a test build that has not been tried on an ARM computer and does not update itself.
+Decided on 2026-12-04: the site lets a visitor choose among the current builds for each platform, and offers the Windows build for ARM marked as a test build that does not update. So the site now reads two kinds of side release as **test builds**: `side-win-arm64-<version>` (`Stedding-side-win-arm64-<version>.zip`) and `side-linux-arm64-<version>` (`Stedding-side-linux-arm64-<version>.tar.xz`). The newest published one of each kind is shown in a "Test builds" card of its own under the platforms, with its own version, checksum and a link to its notes, marked as a test build that has not been tried on an ARM computer and does not update itself.
 
 Point 4 still holds for everything else: a test build is never a platform's download, never in the hero or the site's structured data, and never lends a file to a main release; every other side release stays off the site. `tooling/publish-side` still writes nothing to the site, which reads the release list at build time (that repository's `src/lib/release.mjs`, `TEST_BUILD_FILES`).

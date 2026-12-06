@@ -15,8 +15,8 @@ Usage (PowerShell):
   update-key.ps1 -Verify <file> -Signature <base64> [-Key <base64>]
                                          exit 0 when the signature verifies
   update-key.ps1 -Backup <folder>        writes the encrypted key there and its passphrase to the
-                                         sibling folder <folder>-passphrase, for the operator to
-                                         keep in two separate safe places and then delete
+                                         sibling folder <folder>-passphrase, to be kept
+                                         in two separate safe places and then deleted
 
 The passphrase never leaves DPAPI except into OpenSSL's environment for one call, and into
 -Backup's passphrase folder on the operator's word. OpenSSL is Git for Windows' (3.0 or later:

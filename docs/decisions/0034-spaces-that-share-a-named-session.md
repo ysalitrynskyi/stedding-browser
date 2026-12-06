@@ -1,6 +1,6 @@
 # 0034 — Spaces that share a named session
 
-Status: Accepted (the owner's yes to build it, 2026-11-05, and to take it into the next release once every check passed, 2026-11-10; S-272). Amends ADR 0019 ("Binding two Spaces to one jar ... needs a later ADR"), ADR 0028 (whose essentials a session has) and ADR 0029 (what sync carries of a session). "The words" below were amended on 2026-11-13 (`BACKLOG.md` S-477, GitHub issue 99).
+Status: Accepted (to build, 2026-11-05; for the next release once every check passed, 2026-11-10; S-272). Amends ADR 0019 ("Binding two Spaces to one jar ... needs a later ADR"), ADR 0028 (whose essentials a session has) and ADR 0029 (what sync carries of a session). "The words" below were amended on 2026-11-13 (`BACKLOG.md` S-477, GitHub issue 99).
 Date: 2026-11-05
 
 ## Context
@@ -26,7 +26,7 @@ Names are kept in one new list, `stedding.spaces.sessions` (`{id, name}`), only 
 
 As first decided: "Shared" is the profile's jar, a session is otherwise named by its name, and the Space menu, the command bar and the mark keep "Independent session". Settings' switch on each Space becomes a choice, since one switch cannot say which session.
 
-Amended 2026-11-13 (the owner approved the words that day): "Independent session" is no longer shown. A Space alone on its session is marked "Own session"; a Space on a session other Spaces share is marked with the session's name, as "Session: Clients". The Space menu's check item became a Session submenu (Shared, each session, New Session…), Clear Independent Session became Clear Session Data…, and the command bar's row became Choose This Space's Session…, which opens Edit Space on the session (`docs/features/sessions.md` S10, S13, S16, S48).
+Amended 2026-11-13, with the wording approved that day: "Independent session" is no longer shown. A Space alone on its session is marked "Own session"; a Space on a session other Spaces share is marked with the session's name, as "Session: Clients". The Space menu's check item became a Session submenu (Shared, each session, New Session…), Clear Independent Session became Clear Session Data…, and the command bar's row became Choose This Space's Session…, which opens Edit Space on the session (`docs/features/sessions.md` S10, S13, S16, S48).
 
 ### What changes a Space's session
 

@@ -26,8 +26,8 @@ as a scheduled task of the user's own, created once on the machine:
     from a file>"
   schtasks /Run /TN SteddingInstallTest            # then read -Log
 
-An earlier version of this cycle ended in an uninstall that deleted the profile and took the
-operator's own beta 5 (2026-09-10): the steps that remove anything keep the profile and need
+An earlier version of this cycle ended in an uninstall that deleted the profile of the beta 5
+installed on the test machine (2026-09-10): the steps that remove anything keep the profile and need
 the backup first. The defaults keep the log and the backup in dist\installer-test\, which is
 outside AppData and not tracked.
 #>

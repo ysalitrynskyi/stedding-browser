@@ -8,7 +8,7 @@ This is the plan for making all three in parallel with few rebuilds. The command
 
 | Machine | Builds | Tests | Release role |
 |---|---|---|---|
-| The Mac (Apple silicon) | `release`, `mac-checks` | the Mac's suites and acceptance, only when the owner frees it (`docs/AGENT-LOOP.md`) | signs, notarizes and publishes the DMG; the Sparkle feed (ADR 0022) |
+| The Mac (Apple silicon) | `release`, `mac-checks` | the Mac's suites and acceptance, only while the Mac is free for them (`docs/AGENT-LOOP.md`) | signs, notarizes and publishes the DMG; the Sparkle feed (ADR 0022) |
 | The Windows PC, Windows | `win-release`, `win-checks`, `win-asan` | the Windows suites, in the signed-in session | the installer and its feed (ADR 0026 key) |
 | The Windows PC, WSL2 Ubuntu 24.04 | `linux-release`, the `.deb` and `.rpm` | the Linux suites under Xvfb, which never reach a screen | signs the Linux repositories (ADR 0039 key) |
 | The Windows PC, a Hyper-V VM: Ubuntu 24.04 GNOME | nothing | the real Linux desktop: launch, keys, the window's buttons, Wayland and X11, installing and upgrading the packages | none |

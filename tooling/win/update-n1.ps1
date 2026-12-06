@@ -6,7 +6,7 @@ pressing the pill restarts into the new version. The pill is pressed through UI 
 needs neither the pointer nor the foreground (docs/HANDOFF.md, trap 118): a one-off task's window
 could not take the foreground, and drive.ps1 refused the click.
 
-Run it in the operator's own session, from a one-off scheduled task (trap 40: a process of the
+Run it in the signed-in user's session, from a one-off scheduled task (trap 40: a process of the
 agent's app sees a virtualised %LOCALAPPDATA% and HKCU):
 
   tooling\win\update-n1.ps1 -Feed <dir>

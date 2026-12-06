@@ -1,11 +1,11 @@
 # 0029 — The sidebar syncs through a folder the user picks
 
-Status: Built in patch 0101 and released in 0.3.0 beta 16. The owner’s acceptance of this record is still open (`BACKLOG.md` `S-282`). Current behaviour, row by row: `docs/features/sidebar-file.md`. Amended by ADR 0032 (2026-11-06): WebDAV and S3 storage the user sets up are a second way to the same files; this record stays true of a folder. Amended by [ADR 0034](0034-spaces-that-share-a-named-session.md), accepted 2026-11-10: a named session syncs by its id. Amended by [ADR 0037](0037-settings-and-extensions-in-sync.md), 2026-11-15: Stedding's settings, the routes and the extension list can travel too.
+Status: Built in patch 0101 and released in 0.3.0 beta 16. Acceptance of this record is still open (`BACKLOG.md` `S-282`). Current behaviour, row by row: `docs/features/sidebar-file.md`. Amended by ADR 0032 (2026-11-06): WebDAV and S3 storage the user sets up are a second way to the same files; this record stays true of a folder. Amended by [ADR 0034](0034-spaces-that-share-a-named-session.md), accepted 2026-11-10: a named session syncs by its id. Amended by [ADR 0037](0037-settings-and-extensions-in-sync.md), 2026-11-15: Stedding's settings, the routes and the extension list can travel too.
 Date: 2026-10-25
 
 ## Context
 
-GitHub issue 20 (`S-282`) asked for the sidebar on several computers with no account and no Stedding server: Spaces, pins, folders and essentials written to a folder the user picks, and merged by each install. The owner took it up on 2026-10-23 (`PLAN.md` decision 18). The same idea had been sidebar-file Sf3–Sf5, withdrawn on 2026-09-26.
+GitHub issue 20 (`S-282`) asked for the sidebar on several computers with no account and no Stedding server: Spaces, pins, folders and essentials written to a folder the user picks, and merged by each install. It was taken up on 2026-10-23 (`PLAN.md` decision 18). The same idea had been sidebar-file Sf3–Sf5, withdrawn on 2026-09-26.
 
 This is not a sync service. Stedding makes no network request for it; the user’s own sync tool, or a shared drive, moves the files. Export and import (Settings › Stedding › Sync and import) stay add-only: they cannot carry a rename, a recolour, a move, a reorder or a deletion both ways.
 

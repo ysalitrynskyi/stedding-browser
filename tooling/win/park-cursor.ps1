@@ -2,14 +2,14 @@
 # the browser tests (docs/HANDOFF.md, trap 78): test windows open at the screen's top
 # left, and a cursor resting over a test window's sidebar expands it on hover and fails
 # the hover and edge tests. It moves the cursor only when nobody has touched the mouse or
-# keyboard for ten seconds, so it never takes the pointer from the operator's hand; then
+# keyboard for ten seconds, so it never takes the pointer from someone using the machine; then
 # it says so and does nothing.
 #
 # Windows PowerShell 5.1; tooling/dev runs it before stedding_browser_tests:
 #
 #   powershell -NoProfile -File tooling\win\park-cursor.ps1
 #
-# The exit code is 0 when the cursor is parked, 1 when the operator was busy.
+# The exit code is 0 when the cursor is parked, 1 when the machine was in use.
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;

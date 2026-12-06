@@ -1,6 +1,6 @@
 # 0036 — Live Folders: GitHub pull requests in the sidebar
 
-Status: Accepted, option B (the owner, 2026-11-15: "Yes, option B"). Proposed 2026-11-13 (BACKLOG S-478, discussion 106). Built 2026-11-16 (`docs/features/live-folders.md` Lf1–Lf13) and released in 0.6.0 (2026-11-18).
+Status: Accepted, option B (2026-11-15). Proposed 2026-11-13 (BACKLOG S-478, discussion 106). Built 2026-11-16 (`docs/features/live-folders.md` Lf1–Lf13) and released in 0.6.0 (2026-11-18).
 Date: 2026-11-13
 
 ## Context
@@ -13,7 +13,7 @@ A live folder is the first thing in Stedding that would ask a site for data with
 
 ## Decision
 
-**B**, the owner's choice on 2026-11-15. Options considered:
+**B**, chosen on 2026-11-15. Options considered:
 
 - **A. Read github.com's pages with the Space's sign-in, as Arc did.** No setup, but it reads pages written for people, so any redesign of GitHub breaks it, as it broke Arc's, and nothing tells Stedding until people report it.
 - **B. GitHub's API, with a token the person makes.** The folder asks `api.github.com` (GitHub's search API, `is:pr is:open`) for the pull requests the person opened, is assigned, is asked to review or is mentioned in, with a fine-grained, read-only token the person creates on github.com and pastes once. The API is documented and versioned. The token is kept in the profile, encrypted by the system's key store, and sent to `api.github.com` alone. Settings links to the page where the token is made.

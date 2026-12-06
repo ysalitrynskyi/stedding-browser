@@ -1,6 +1,6 @@
 # 0032 — The sidebar can also sync through WebDAV or S3 storage the user sets up
 
-Status: Accepted (the owner, 2026-11-06). Amends ADR 0029, which stays true of a folder. Built in patch 0164 (`BACKLOG.md` S-426).
+Status: Accepted (2026-11-06). Amends ADR 0029, which stays true of a folder. Built in patch 0164 (`BACKLOG.md` S-426).
 Date: 2026-11-06
 
 ## Context
@@ -9,7 +9,7 @@ Sync goes through a folder, so it needs a sync app or a shared drive to carry th
 
 Options considered:
 
-- **One-click sign-in to Google Drive, Dropbox or OneDrive.** Needs an app registered with each company, shipped in the browser and approved by each; Google also issues a client secret it says a desktop app cannot keep confidential. The owner will not ship any of that.
+- **One-click sign-in to Google Drive, Dropbox or OneDrive.** Needs an app registered with each company, shipped in the browser and approved by each; Google also issues a client secret it says a desktop app cannot keep confidential. Stedding will not ship any of that.
 - **WebDAV and S3.** Need none of it: the user types an address and their own credentials.
 
 ## Decision

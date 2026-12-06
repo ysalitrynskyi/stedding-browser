@@ -198,7 +198,7 @@ try {
   }
   $ninjaArgs += @("-j", "$Jobs")
   $ninjaArgs += $Targets
-  $budgetNote = if ($BudgetMinutes -eq 0) { "no budget: the operator said so" } else { "budget: $BudgetMinutes min; progress every minute" }
+  $budgetNote = if ($BudgetMinutes -eq 0) { "no budget: -BudgetMinutes 0" } else { "budget: $BudgetMinutes min; progress every minute" }
   Write-Host "autoninja $($ninjaArgs -join ' ')  ($budgetNote)"
 
   $log = Join-Path (Get-Location).Path "$out\build.log"

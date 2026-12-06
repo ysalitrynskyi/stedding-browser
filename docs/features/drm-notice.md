@@ -2,7 +2,7 @@
 
 Status: **Dn1–Dn12 built.** BACKLOG S-421. The Windows half of Dn3 and Dn4 is written and has not been built or run.
 
-Nothing protected by Widevine plays in Stedding yet (BACKLOG S-270), so Netflix and the like load and then fail. These sites are not blocked (owner, 2026-11-05): a bar says why the video will not play and offers the page in a browser that can play it.
+Nothing protected by Widevine plays in Stedding yet (BACKLOG S-270), so Netflix and the like load and then fail. These sites are not blocked (decided 2026-11-05): a bar says why the video will not play and offers the page in a browser that can play it.
 
 The code is `chrome/browser/ui/stedding/drm_notice.cc`: the table, the list of dismissed sites, the bar, and `DrmNoticeTabHelper`, which `TabFeatures` attaches to every tab. `drm_notice_browser_mac.mm` and `drm_notice_browser_win.cc` hold the other browser.
 

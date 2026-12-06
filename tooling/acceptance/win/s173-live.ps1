@@ -8,7 +8,7 @@ captures are for the record.
 
 It moves the real pointer and presses real keys: run it only with the operator's yes, nobody
 at the keyboard, in a connected session (docs/HANDOFF.md trap 59). drive.ps1's guards stop
-input whenever another window is in front or the operator touched the machine.
+input whenever another window is in front or someone touched the machine.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File s173-live.ps1 -Part layout
   powershell -NoProfile -ExecutionPolicy Bypass -File s173-live.ps1 -Part all
@@ -185,7 +185,7 @@ function ShellMenuAway {
   }
   if (-not (Drive-ForegroundIsBrowser)) { $null = Drive-Focus; Start-Sleep -Milliseconds 500 }
   # The Escape and Drive-Focus's Alt nudge are this script's input: marked as ours, the next
-  # guarded step does not take them for the operator's and wait.
+  # guarded step does not take them for someone else's and wait.
   Drive-Mark
 }
 # The pointer off the sidebar, so a hover-expanded rail folds back (sidebar Y11).
@@ -254,7 +254,7 @@ function Fixture([string]$Name, [switch]$NoHoverExpand) {
   # On a busy machine the window stood for about twenty seconds with no page drawn and took no
   # key, and the fixture's keys were lost (2026-10-19, after a multi-gigabyte link): wait for
   # DevTools to call Page A visible, up to a minute. A part that starts seconds after another
-  # part's keys opens behind the operator's window, where Windows keeps it, with Page A hidden
+  # part's keys opens behind the window in front, where Windows keeps it, with Page A hidden
   # for the whole minute (S-248): bring it to the front first, and again while it waits.
   ShellMenuAway
   $ready = (Get-Date).AddSeconds(60)

@@ -1,11 +1,11 @@
 # 0041 — ARM64 joins the main line and updates itself
 
-Status: Accepted (the owner, 2026-12-06). Amends ADR 0031 (point 5 and its amendment of 2026-12-04: the ARM test builds), ADR 0023 (the Windows feed's items), ADR 0039 and ADR 0040 (what each Linux release carries). Not built yet: BACKLOG S-604.
+Status: Accepted (2026-12-06). Amends ADR 0031 (point 5 and its amendment of 2026-12-04: the ARM test builds), ADR 0023 (the Windows feed's items), ADR 0039 and ADR 0040 (what each Linux release carries). Not built yet: BACKLOG S-604.
 Date: 2026-12-06
 
 ## Context
 
-Since 0.7.5 the Windows and Linux builds for ARM64 have been side releases (ADR 0031): a zip and a tarball, tagged `side-<kind>-<version>.1`, never in a feed, shown on the site as test builds. Neither updates itself. The zip cannot: the Windows updater acts only on a copy installed under `%LOCALAPPDATA%\Stedding\Application` (updates Up21), and the feed reader takes only `windows-x64` items (`update_feed.cc`), so an installed ARM copy would be offered the x64 installer. The owner, 2026-12-06: the ARM builds should update themselves from the next version.
+Since 0.7.5 the Windows and Linux builds for ARM64 have been side releases (ADR 0031): a zip and a tarball, tagged `side-<kind>-<version>.1`, never in a feed, shown on the site as test builds. Neither updates itself. The zip cannot: the Windows updater acts only on a copy installed under `%LOCALAPPDATA%\Stedding\Application` (updates Up21), and the feed reader takes only `windows-x64` items (`update_feed.cc`), so an installed ARM copy would be offered the x64 installer. Decided on 2026-12-06: the ARM builds update themselves from the next version.
 
 Nothing here runs ARM64: the PC cross-compiles both builds, and the Mac is the only ARM machine, without Windows or Linux on it.
 

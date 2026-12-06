@@ -236,7 +236,7 @@ choose_recorder() {
     window|screencapture|ffmpeg) log "recorder: $RECORDER"; return 0 ;;
   esac
   # The browser's own window and nothing else (tooling/record-window): no other app's
-  # window, notification or desktop can reach the file (the owner, 2026-10-23). The two
+  # window, notification or desktop can reach the file (decided 2026-10-23). The two
   # screen recorders below are kept for a Mac without Swift, used only by name.
   if xcrun --find swiftc >/dev/null 2>&1; then
     RECORDER=window

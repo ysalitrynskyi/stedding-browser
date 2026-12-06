@@ -31,11 +31,11 @@ history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its d
 | S-552 | ⌃⇥ listed asleep essentials and pins, and stopping on one woke it (GitHub issue 126) | Shipped in 0.7.1, closed 2026-11-23 (switcher X1; tabs R33). |
 | S-556 | Settings' Languages and the live-caption menu asked Google for Translate's language list | Shipped in 0.7.1, closed 2026-11-23 (a patch of its own; `docs/PRIVACY.md`; `TranslateLanguageListTest.NoFetchWithoutAnApiKey`): never asked for without an API key. |
 | S-557 | Collapse All Folders and Expand All Folders in a folder's own menu (discussion 128) | Shipped in 0.7.1, closed 2026-11-23 (folders F30; menus M7): named for what ⇧⌘E (Ctrl+Shift+E) would do. |
-| S-555 | The other Spaces' icons were too faint | Shipped in 0.7.1, closed 2026-11-23 (spaces B11): they grey at 50%, the owner's pick (A of four renders). |
+| S-555 | The other Spaces' icons were too faint | Shipped in 0.7.1, closed 2026-11-23 (spaces B11): they grey at 50%, option A of four renders. |
 | S-553 | Switching Spaces did not keep each Space's list scroll | Shipped in 0.7.1, closed 2026-11-23 (spaces B48). |
-| S-554 | A Space switch read as one Space taken away and another popping up | Shipped in 0.7.1, closed 2026-11-23 (spaces B32, B35, B37): the new list pushes the old out in 260 ms, the title row with it (owner, 2026-11-22: "Slide the name too"; of the frames: "Looks good"). |
+| S-554 | A Space switch read as one Space taken away and another popping up | Shipped in 0.7.1, closed 2026-11-23 (spaces B32, B35, B37): the new list pushes the old out in 260 ms, the title row with it (decided 2026-11-22, and approved from its frames). |
 | S-551 | On the Mac, ⌃ shortcuts did nothing under a non-Latin keyboard layout | Shipped in 0.7.1, closed 2026-11-23 (shortcuts; tabs R29; `GlobalKeyboardShortcuts.AControlChordUnderANonLatinLayoutMatchesByItsKey`): such a chord matches by the key's place. |
-| S-548 | The Spaces you are not in stand back further in the switcher (GitHub issue 122) | Shipped in 0.7.0, closed 2026-11-20 (patch 0194; spaces B11, B38): the other Spaces' icons grey at 35%, the look the owner picked from four renders. |
+| S-548 | The Spaces you are not in stand back further in the switcher (GitHub issue 122) | Shipped in 0.7.0, closed 2026-11-20 (patch 0194; spaces B11, B38): the other Spaces' icons grey at 35%, the look picked from four renders. |
 | S-547 | ⌃⇥ changes the tab only when ⌃ is let go (GitHub issue 123) | Shipped in 0.7.0, closed 2026-11-20 (patch 0193; switcher X2, X3; TST-9). |
 | S-358 | Sparkle 2.10.1 | Shipped in 0.7.0, closed 2026-11-20: pinned by its archive's digest in `tooling/fetch-sparkle`; the update from 0.6.1 (Sparkle 2.10.0) passed. |
 | S-549 | A download started just before leaving a full-screen window flew and rang on the next Space | Shipped in 0.6.1, closed 2026-11-19 (patch 0123). |
@@ -97,19 +97,19 @@ history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its d
 | S-486 | On the Mac, a right-click on a link or tab ended 0.5.0 when another Space had its own session | Fixed 2026-11-14, released in 0.5.1 (patch 0182; sessions S32, menus M1, M14): S-477's session disc is an `NSImage` now. |
 | S-480 | On Windows the sidebar list sometimes never scrolled to a row made active | Fixed 2026-11-14 for 0.5.0 (sidebar Y58; the sidebar-on-the-right patch). |
 | S-484 | The sidebar expanded on hover or slid in ignored its set width (GitHub discussion 117) | Fixed 2026-11-14 for 0.5.0 (sidebar Y57; the patch that hides the sidebar completely): it takes the open sidebar's width, not Chromium's 352 DIP. |
-| S-483 | Past four Spaces the rail's Space dots took a column, 18 DIP a dot | Built 2026-11-13 for 0.5.0 (patch 0187; sidebar Y56), as the owner chose from renders. |
+| S-483 | Past four Spaces the rail's Space dots took a column, 18 DIP a dot | Built 2026-11-13 for 0.5.0 (patch 0187; sidebar Y56), as chosen from renders. |
 | S-481 | The WebDAV sync restart tests shared one port and failed together on Windows | Fixed 2026-11-13 (the WebDAV and S3 patch): each test's port comes from its name, the same across its PRE_ steps, between 40001 and 49000, below Windows' dynamic ports. |
 | S-482 | A renamed pin lost its name through a sidebar file Stedding wrote (GitHub issue 114) | Fixed 2026-11-13 (import I3, I18): the name is the item's `title`, as in Arc's file, beside `savedTitle`. Older exports hold it as the page's title. |
 | S-159 | Archive clock, scope and page | Closed 2026-11-13 (patch 0184; archive A1, A9, A17): the audit's list was done or decided, Clear archive emptying the whole list by design. |
 | S-471 | In macOS full screen the address row started 8 DIP left of the page under it | Fixed 2026-11-13 (patch 0120; toolbar T32): the overlay's bar (S-454's code) starts at the page card, not `MultiContentsView`'s edge. |
-| S-476 | Under a peek, an extension's button showed the pinned tab's state (GitHub issue 102) | Fixed 2026-11-13, on the owner's word (patch 0176; peek P26). |
+| S-476 | Under a peek, an extension's button showed the pinned tab's state (GitHub issue 102) | Fixed 2026-11-13, as decided (patch 0176; peek P26). |
 | S-475 | No keyboard way to bookmark, and a welcome that needed the pointer (GitHub issue 112) | Built 2026-11-13 (patches 0057, 0087; commandbar K44, shortcuts Z25, welcome W21). |
 | S-473 | In a peek, an extension's popup-less click and keys still named the pinned tab | Fixed 2026-11-13 (patch 0176; peek P26), left from S-469: `action.onClicked`, `commands.onCommand` and their activeTab grant act on the peek; the button's state is S-476. |
 | S-474 | On Windows a rename ended by a key sometimes left the keys on a sidebar row | Fixed 2026-11-13 (patch 0103; tabs R14). |
 | S-472 | On Windows a passkey check pending at shutdown crashed the quitting browser | Fixed 2026-11-12 (patch 0180): Chromium's `CredentialPresenceCacher` observes the profile now. Chromium 158 has the same code. |
-| S-469 | Password managers acted on the pinned tab, not its peek (GitHub issue 102) | Fixed 2026-11-12, as the owner chose (patch 0176; peek P24–P26): an open peek is the active tab to extensions (`scripting.executeScript` included). Toolbar clicks: S-473. |
+| S-469 | Password managers acted on the pinned tab, not its peek (GitHub issue 102) | Fixed 2026-11-12, as decided (patch 0176; peek P24–P26): an open peek is the active tab to extensions (`scripting.executeScript` included). Toolbar clicks: S-473. |
 | S-470 | Copy Link on a split's empty "Choose a tab" pane copied an internal address | Fixed 2026-11-12 (patches 0057, 0123; copy-link L9). |
-| S-468 | The address row turned grey when a page dimmed itself under a dialog (GitHub issue 101) | Fixed 2026-11-11, released in 0.4.0 beta 18 (patch 0160; toolbar T62): as the owner chose, an evenly darker reading is not taken. |
+| S-468 | The address row turned grey when a page dimmed itself under a dialog (GitHub issue 101) | Fixed 2026-11-11, released in 0.4.0 beta 18 (patch 0160; toolbar T62): as decided, an evenly darker reading is not taken. |
 | S-467 | The close toast's Undo read as a group, not a button, on the Mac | Fixed 2026-11-11, released in 0.4.0 beta 18 (patch 0124; tabs R25). |
 | S-341 | Two first launches can delete a moved profile | Fixed in the series (`chrome/common/chrome_paths_mac.mm`), checked 2026-11-11 with S-272: a lock is held from the first look to the rename. |
 | S-340 | A pin's Leave-site question can wedge closing and quitting | Fixed in the series (pins H3, H4), checked 2026-11-11 with S-272. |
@@ -126,10 +126,10 @@ history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its d
 | S-459 | `TabDropTest.RailDropsJoinTheFolderAndMoveToTheChip` failed on the PC's DCHECK and ASan builds at 150% | Fixed 2026-11-10 (spaces B12), in the test. |
 | S-460 | On the Mac's DCHECK build a page's full screen stopped at a check | Fixed 2026-11-10 (sidebar Y17), after S-454. |
 | S-452 | The first computer got copies of every pin and essential once the second was used (GitHub issue 89) | Fixed 2026-11-09 (sidebar-file Sf2). |
-| S-454 | In macOS full screen the traffic lights had a strip of their own above the row | Fixed 2026-11-09, as the owner chose (sidebar Y17): with the row always shown, the overlay is the title bar's row. |
-| S-453 | On the Mac the traffic lights drew over the page with sidebar and row hidden (GitHub issue 93) | Fixed 2026-11-09, as the owner chose (sidebar Y55): they hide until the pointer rests at the top. |
+| S-454 | In macOS full screen the traffic lights had a strip of their own above the row | Fixed 2026-11-09, as decided (sidebar Y17): with the row always shown, the overlay is the title bar's row. |
+| S-453 | On the Mac the traffic lights drew over the page with sidebar and row hidden (GitHub issue 93) | Fixed 2026-11-09, as decided (sidebar Y55): they hide until the pointer rests at the top. |
 | S-449 | Sync between two computers showed every pin twice (GitHub issue 89) | Fixed 2026-11-08 (sidebar-file Sf10, Sf23): a join pairs never-named Spaces by name. Earlier copies stay until the extra Space is deleted by hand. |
-| S-451 | The peek's card had no motion (GitHub issue 91) | Done 2026-11-08 (motion O10, peek P20): a 160 ms fade under "Animate the sidebar and overlays", with no setting of its own (the owner's choice). |
+| S-451 | The peek's card had no motion (GitHub issue 91) | Done 2026-11-08 (motion O10, peek P20): a 160 ms fade under "Animate the sidebar and overlays", with no setting of its own, as decided. |
 | S-446 | A pin closed came back after the next close (GitHub issue 85) | Fixed 2026-11-07 (tabs R33). |
 | S-447 | Copy Link over a peek copied the pinned tab (GitHub issue 86) | Fixed 2026-11-07 (copy-link L8, peek P20). |
 | S-448 | ⌘Q could quit at once only from a menu people did not find (GitHub issue 88) | Done 2026-11-07 (settings T60): "Hold ⌘Q to quit", the same switch as Warn Before Quitting. |
@@ -143,7 +143,7 @@ history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its d
 | S-423 | The lit circle behind the shield and the moon was too big and too bright | Fixed in patches 0132 and 0160, closed 2026-11-06 (toolbar): 21 DIP in the 32 DIP row, from 26, and dimmer. |
 | S-440 | Raising a Space's name during a layout stopped the browser | Fixed in patch 0158, closed 2026-11-06 (spaces): the name is raised a turn later. |
 | S-424 | A selected folder touched the selected tab under it | Built 2026-11-05 in patch 0133 (folders): 2 DIP between a folder's rows. |
-| S-425 | A folder's − button (GitHub issue 78) | Built 2026-11-05 in patch 0134 (folders F43–F46), at the owner's yes. |
+| S-425 | A folder's − button (GitHub issue 78) | Built 2026-11-05 in patch 0134 (folders F43–F46), as approved. |
 | S-429 | A crash when a tab with a dialog came to the front (GitHub issue 82) | Fixed in patch 0141 (tabs R67). What closed the dialog, likely the peek, is unknown. |
 | S-430 | Space ended a rename of a pin that was not on screen (GitHub issue 81) | Fixed in patch 0142 (tabs R14). |
 | S-326 | A little window came back as a plain popup | Closed on 0.4.0 beta 11 (little E1, E8). |
@@ -153,8 +153,8 @@ history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its d
 | S-402 | A site's device picker never opened (GitHub issue 73) | Done 2026-11-04 (spaces B47): it failed only in an own-session Space, whose jar now counts as the profile's default storage partition. Confirmed by the reporter. |
 | S-420 | A stalled update download ended in an error with no way to try again | Fixed for the release after 0.4.0 beta 10 (updates Up5, Up25): three tries in all. |
 | S-416 | On Windows a second window's corner buttons never showed (GitHub issue 45, a comment on beta 8) | Done 2026-11-04 (sidebar Y54). |
-| S-417 | Links from other apps as a peek (GitHub issue 74) | Done 2026-11-04 (little E11, settings T54), the owner's choice: "Open links from other apps as a peek", off by default. |
-| S-418 | Which pins a collapsed folder keeps out (GitHub issue 78) | Done 2026-11-04 (folders F3, settings T55), the owner's choice: only the selected pins stay out, or with a setting, off by default, every awake pin. |
+| S-417 | Links from other apps as a peek (GitHub issue 74) | Done 2026-11-04 (little E11, settings T54), as decided: "Open links from other apps as a peek", off by default. |
+| S-418 | Which pins a collapsed folder keeps out (GitHub issue 78) | Done 2026-11-04 (folders F3, settings T55), as decided: only the selected pins stay out, or with a setting, off by default, every awake pin. |
 | S-414 | Back, Forward and Reload in the site panel when the sidebar's top line drops them (GitHub issue 45, a comment on beta 8) | Done 2026-11-04 (sidebar Y51, site-controls Si15). |
 | S-415 | Sidebar icons a pixel off their hover circles on Windows (GitHub issue 45, a comment on beta 8) | Done 2026-11-04 (sidebar Y51). 18 DIP icons still land half a pixel off at 125% and 175%. |
 | S-419 | A new window on Windows opened too close to the one it came from | Done 2026-11-04 (windows G11): a new window steps 22 DIP clear, where Chromium stepped 10. |
@@ -169,13 +169,13 @@ history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its d
 | S-405 | Main and side releases | Closed 2026-11-04, 0.4.0 beta 8 (ADR 0031; `tooling/publish-side`). No side release had been published then. |
 | S-403 | Issue 45 after beta 7: the sidebar's top line | Closed 2026-11-04, 0.4.0 beta 8 (patch 0119; sidebar Y48–Y54, site-controls Si14). |
 | S-401 | Launching with `--incognito` crashes at startup | Closed 2026-11-04, 0.4.0 beta 8 (patch 0119; windows G10). |
-| S-400 | The download's animation is easy to miss | Closed 2026-11-04, 0.4.0 beta 8 (patch 0123; sidebar-panels Pn18): a 48 DIP chip, chosen by the maintainers as the owner asked. |
+| S-400 | The download's animation is easy to miss | Closed 2026-11-04, 0.4.0 beta 8 (patch 0123; sidebar-panels Pn18): a 48 DIP chip, chosen by the maintainers, as asked. |
 | S-398 | Tidy names for pinned tabs and downloads, as local rules | Closed 2026-11-04, 0.4.0 beta 8 (patch 0121; tabs R65, sidebar-panels Pn17, settings T52, T53). |
-| S-396 | A Space with no row awake shows no page (GitHub issue 72) | Closed 2026-11-04, 0.4.0 beta 8 (patch 0123; tabs R66): `chrome://stedding-space`, version A of the owner's mockups. |
+| S-396 | A Space with no row awake shows no page (GitHub issue 72) | Closed 2026-11-04, 0.4.0 beta 8 (patch 0123; tabs R66): `chrome://stedding-space`, version A of the mockups. |
 | S-392 | The top row beside the camera housing | Closed 2026-11-04, 0.4.0 beta 8 (patch 0120; toolbar T55–T59, settings T51), off by default. |
 | S-397 | A tab opened in the background is the next one ⌃⇥ reaches (GitHub issue 71) | Closed 2026-11-03, 0.4.0 beta 7 (patch 0119; switcher X6, settings T50), on by default. |
 | S-390 | The sidebar's width across a real update (GitHub issue 65) | Closed 2026-11-03, 0.4.0 beta 7: a 300 DIP sidebar kept its width from beta 6 to beta 7 on Windows. |
-| S-377 | An edge round the peek over the page | Closed 2026-11-02, after 0.4.0 beta 6 (peek P21, settings T47): the owner chose the frosted rim from four styles; a soft glow or none is a setting. |
+| S-377 | An edge round the peek over the page | Closed 2026-11-02, after 0.4.0 beta 6 (peek P21, settings T47): the frosted rim was chosen from four styles; a soft glow or none is a setting. |
 | S-378 | The address in the sidebar in macOS full screen | Closed 2026-11-02, after 0.4.0 beta 6 (toolbar T8, T10, T32). |
 | S-379 | "Address field" defaults to wide and centred | Closed 2026-11-02, after 0.4.0 beta 6 (toolbar T48, PLAN.md decision 19). |
 | S-380 | Chips in the address row sit off centre | Closed 2026-11-02, after 0.4.0 beta 6 (toolbar T52). |
@@ -190,9 +190,9 @@ history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its d
 | S-389 | Folder icons and even gaps (GitHub issue 68) | Closed 2026-11-02, after 0.4.0 beta 6 (folders F41, F42). The icon in the sidebar file and sync is S-393. |
 | S-391 | The address in the sidebar, version B (GitHub issue 45) | Closed 2026-11-02, after 0.4.0 beta 6 (sidebar Y51, Y53, site-controls Si13): the reporter's version B. |
 | S-360 | Peek attached to its tab, as Arc's (GitHub issue 62) | Closed 2026-11-02, 0.4.0 beta 6 (patch 0119; peek P20, settings T46): "Over the page", the default, or "In a small window". Prompts in it are S-376. |
-| S-359 | Three sidebar ideas from GitHub issue 45 | Closed 2026-11-01, 0.4.0 beta 5 (patches 0116 to 0118), at the owner's word: Show a hidden sidebar, Sidebar animation and hover delays (settings T11, T37, T38); the address in the sidebar and Essentials per row (sidebar Y33, Y46); an Appearance card (settings T41–T43). |
+| S-359 | Three sidebar ideas from GitHub issue 45 | Closed 2026-11-01, 0.4.0 beta 5 (patches 0116 to 0118), as decided: Show a hidden sidebar, Sidebar animation and hover delays (settings T11, T37, T38); the address in the sidebar and Essentials per row (sidebar Y33, Y46); an Appearance card (settings T41–T43). |
 | S-327 | Copy Link's check mark lasts about a tenth of a second | Closed 2026-11-01, not a fault (copy-link L7; `docs/HANDOFF.md` trap 142): it lasts 1.5 seconds; the stills were taken late. |
-| S-370 | In a narrow Windows window a split's address field ran across both panes | Closed 2026-11-01, kept (the owner: "keep what is looking better"; toolbar T49): it spans both panes at about 1040 pixels wide, and sits over the active one from about 1300. |
+| S-370 | In a narrow Windows window a split's address field ran across both panes | Closed 2026-11-01, kept as the better look (toolbar T49): it spans both panes at about 1040 pixels wide, and sits over the active one from about 1300. |
 | S-361 | Favicons in the command bar's rows (GitHub issue 58) | Closed 2026-11-01, 0.4.0 beta 5 (patch 0115; commandbar K38). |
 | S-357 | In a centred address field the buttons at its end did not respond on Windows (GitHub issue 14) | Closed 2026-10-31, 0.4.0 beta 3 (patch 0113). |
 | S-364 | In a side-by-side split the address field spanned both panes (GitHub issue 14) | Closed 2026-10-31, 0.4.0 beta 3 (patch 0113). A window about 1040 pixels wide is S-370. |
@@ -201,16 +201,16 @@ history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its d
 | S-366 | `MotionFramesTest.HiddenOmniboxPopupsFollowTheSidebarOnceAMotion` is flaky on the Mac | Closed 2026-10-31, the test's own count (patch 0077). |
 | S-367 | `WelcomeFirstRunTest.TheFlowOpensOnceAndNotAfterFinish` failed once on Windows | Closed 2026-10-31, the test's own choice of window (patch 0104): it reads the first tabbed window, not `browser()`. |
 | S-369 | Windows browser tests that fail four at a time and pass alone | Closed 2026-10-31 (`tooling/dev`): six moved to the Windows serial leg, which runs two at a time. |
-| S-355 | ⇧⌘T does not reopen a closed little window | Closed 2026-10-30, declined (the owner): a little window is meant to be thrown away, and Chromium records no closed popup (S-354). |
-| S-362 | Manifest V2 extensions (GitHub issue 59) | Closed 2026-10-30, declined for now (the owner): Chromium 157 still has the code, but turning it back on would be a patch every Chromium update could break, kept for one kind of extension. `docs/FAQ.md` points to uBlock Origin Lite and the built-in blocker. |
-| S-363 | Duplicate in the short tab menu (GitHub issue 63) | Closed 2026-10-30, after 0.4.0 beta 2 (patch 0110; tabs R64, menus M1): a copy of an essential or Space pin is a plain tab (the owner's choice). |
+| S-355 | ⇧⌘T does not reopen a closed little window | Closed 2026-10-30, declined: a little window is meant to be thrown away, and Chromium records no closed popup (S-354). |
+| S-362 | Manifest V2 extensions (GitHub issue 59) | Closed 2026-10-30, declined for now: Chromium 157 still has the code, but turning it back on would be a patch every Chromium update could break, kept for one kind of extension. `docs/FAQ.md` points to uBlock Origin Lite and the built-in blocker. |
+| S-363 | Duplicate in the short tab menu (GitHub issue 63) | Closed 2026-10-30, after 0.4.0 beta 2 (patch 0110; tabs R64, menus M1): a copy of an essential or Space pin is a plain tab (as decided). |
 | S-356 | A slept pin stayed listed in a collapsed folder (GitHub issue 35) | Closed 2026-10-29, after 0.4.0 beta 2 (patch 0112; folders F3). |
-| S-329 | Peek from any tab, and a link straight into a split | Asked 2026-10-27 (owner; merged 2026-12-04). Built since: Shift-click on any link peeks from any tab (peek P27) and Option-click opens a link in split view (splits J19, settings T77). |
-| S-330 | Translation on this computer | Asked 2026-10-27 (owner; merged 2026-12-04). Done as S-577: Chromium's Translate over its on-device translator, nothing sent to Google (0.7.4 onward; ADR 0038). |
+| S-329 | Peek from any tab, and a link straight into a split | Asked 2026-10-27 (merged 2026-12-04). Built since: Shift-click on any link peeks from any tab (peek P27) and Option-click opens a link in split view (splits J19, settings T77). |
+| S-330 | Translation on this computer | Asked 2026-10-27 (merged 2026-12-04). Done as S-577: Chromium's Translate over its on-device translator, nothing sent to Google (0.7.4 onward; ADR 0038). |
 | S-352 | An extension's keyword in the command bar is not handed to the extension | Closed 2026-10-29 (patch 0109; commandbar K18): through `chrome.omnibox.onInputEntered`. |
 | S-354 | A little window brought back with ⇧⌘T comes back as a plain popup | Not reproduced 2026-10-29: a popup leaves no entry for ⇧⌘T. Whether it should is S-355, for the owner. |
 | S-309 | Docs brought up to date and trimmed | Done 2026-10-28 (`docs/PROJECT-LOG.md`, 2026-10-28). |
-| S-304 | A pinned tab in a folder stays listed while it is open (issue 35) | Built 2026-10-28 on the owner's word (folders F3, patch 0112). |
+| S-304 | A pinned tab in a folder stays listed while it is open (issue 35) | Built 2026-10-28 as decided (folders F3, patch 0112). |
 | S-332 | A pinned tab's x removes it, after asking (issue 50) | Released 2026-10-28 in 0.3.0 beta 22. Patch 0110 (pins H29) then put a minus on every awake pin, an x once asleep. |
 | S-316 | Sidebar row text shifted when a page's colour arrived | Fixed in patch 0105 (`SteddingColorMixerTest.APagesColourLeavesTheRowsTextAlone`); closed 2026-10-28. |
 | S-313 | Settings › Stedding reorganised | Built in patch 0109 (settings T13): a card for each group; closed 2026-10-28. |

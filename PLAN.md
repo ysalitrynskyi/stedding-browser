@@ -12,7 +12,7 @@ still open is a BACKLOG row naming its id.
    not crash, Stedding's views are torn down and rebuilt with the strip, menu ids are
    range-checked, and Spaces, pins and folders keep working in horizontal mode
    (`docs/features/spaces.md` B34, `docs/features/menus.md` M9).
-2. Peek is on by default (owner, 2026-10-25; `S-93`): `stedding.peek.enabled` registers true.
+2. Peek is on by default (2026-10-25; `S-93`): `stedding.peek.enabled` registers true.
 3. The Space sleep timer defaults to Never (`stedding.spaces.sleep_minutes` is 0). A tab
    sleeps only when `MaySleep` in `sleep_tabs.cc` allows it; a pin or essential sent home by
    decision 11 is unloaded whatever it is doing (`docs/features/tabs.md` R6).
@@ -65,39 +65,39 @@ still open is a BACKLOG row naming its id.
     `verify` (released, waiting for the reporter). `upstream` is the pin workflow's own.
 17. The address does not jump when the field takes focus (2026-10-23, GitHub issue 14;
     `S-275`; `docs/features/toolbar.md` T18). The field is the whole row in every state
-    (owner, 2026-10-24; toolbar T34). Its width is a setting: full width, or a field centred
-    on the page at 800, 640 or 480 DIP (owner, 2026-10-28; toolbar T48). Wide and centred,
-    800, is the default (owner, 2026-11-02).
+    (2026-10-24; toolbar T34). Its width is a setting: full width, or a field centred on the
+    page at 800, 640 or 480 DIP (2026-10-28; toolbar T48). Wide and centred, 800, is the
+    default (2026-11-02).
 18. Sync has no account and no Stedding server. It goes through a folder the user picks, and
     is off by default (2026-10-23, GitHub issue 20; `S-282`; ADR 0029;
     `docs/features/sidebar-file.md` Sf7–Sf41). WebDAV or S3 storage the user sets up is an
     alternative to the folder, never a replacement, and nothing for it ships with the
-    browser: no provider, key or sign-in client (owner, 2026-11-06, GitHub issue 77;
+    browser: no provider, key or sign-in client (2026-11-06, GitHub issue 77;
     `S-426`; ADR 0032; Sf43–Sf57).
-19. A peek shows over the page, inside the pinned tab's window, as Arc's does (owner,
-    2026-11-01, GitHub issue 62: "current behaviour must be possible to set up in settings
-    too"). "Show a peek: In a small window" keeps the little window; over the page is the
-    default (`stedding.peek.style`, `docs/features/peek.md` P20). Its card wears a frosted
-    rim, so it shows on a page as dark as itself; a soft glow or none is a setting (owner,
-    2026-11-02, from four rendered styles; peek P21).
+19. A peek shows over the page, inside the pinned tab's window, as Arc's does (2026-11-01,
+    GitHub issue 62), and the earlier behaviour stays available as a setting: "Show a peek:
+    In a small window" keeps the little window; over the page is the default
+    (`stedding.peek.style`, `docs/features/peek.md` P20). Its card wears a frosted rim, so
+    it shows on a page as dark as itself; a soft glow or none is a setting (2026-11-02,
+    chosen from four rendered styles; peek P21).
 20. Privacy choices that cost the user something are theirs, asked in the welcome flow's
-    privacy step (owner, 2026-11-02; `docs/features/welcome.md` W19): Global Privacy Control
+    privacy step (2026-11-02; `docs/features/welcome.md` W19): Global Privacy Control
     stays on by default, ad and tracker blocking stays off until chosen, and link cleaning
     is off by default because it can strip the code a site credits a referral by. The
     blocker's step says how it works and that an extension can block more, without running
     Stedding down.
 21. A release goes out only when everything in it has passed and nothing published with it
     is in doubt: the build, the notes, the feeds, and the site's text and captures, each
-    looked at as a user meets it (owner, 2026-11-10). An item that is not ready moves to the
+    looked at as a user meets it (2026-11-10). An item that is not ready moves to the
     next release rather than going out half-checked. A capture that makes the browser look
     wrong is a defect, even when the browser is right.
-22. The 0.4.0 betas ended at 0.5.0 (owner, 2026-11-13). A release's pin is its milestone's
+22. The 0.4.0 betas ended at 0.5.0 (2026-11-13). A release's pin is its milestone's
     newest point release at more than 1% of users when the release is cut (ADR 0007), unless
     the owner names another.
 23. Superseded by decision 28. It had made a release that carries features a new minor
-    version (0.6.0, owner, 2026-11-15: pins in every window, ADR 0035; settings in sync,
+    version (0.6.0, 2026-11-15: pins in every window, ADR 0035; settings in sync,
     ADR 0037; Live Folders, ADR 0036), which moved the version a minor every week or so.
-24. From pictured options (owner, 2026-11-16): (a) on Windows with the address in the
+24. From pictured options (2026-11-16): (a) on Windows with the address in the
     sidebar, the window's buttons show only from a thin strip along the window's top edge,
     never over the page, and stay while the pointer is on them (GitHub issues 118, 119);
     (b) closing the last tab of a Space shows only a row or essential that is awake, else
@@ -105,29 +105,27 @@ still open is a BACKLOG row naming its id.
     mode can hide the title bar too, shown on hover, in 0.6.0 (issue 120); (d) the player
     inside the window is option A, the audio card grows a 16:9 video above its row (S-95's
     Mp1, discussion 104), built after 0.6.0.
-25. Owner, 2026-11-19: the next release moves to Chromium 158 now, due 2026-11-26 under the
+25. Decided on 2026-11-19: the next release moves to Chromium 158 now, due 2026-11-26 under the
     14-day promise, rather than waiting for M159, whose rollout began that day; it carries
     S-547 and S-548 (GitHub issues 123 and 122) with the move, as 0.7.0 (`BACKLOG.md`, "The
     next release").
-26. Owner, 2026-11-21: Stedding stays on Chromium 158 until the owner says to move. This
+26. Decided on 2026-11-21: Stedding stays on Chromium 158 until the owner says to move. This
     holds over decision 22 and over ADR 0007's 7- and 14-day rebase for M159 and later; a
     point release of M158 is still M158. While M159 is ahead, `tooling/check-pin` reporting
     the pin behind and the `upstream` workflow keeping its issue open are both expected.
     Ended on 2026-12-03 by decision 36: 0.7.6 moves to M159.
-27. Owner, 2026-11-21: the next release carries every fix that can be made and some small
-    backlog items, and it is 0.7.1 ("it is 7.1.0 at most"), not 0.8.0 (decision 28). Three
-    looks: the other Spaces' icons grey at 50%, not 35% (option A of four rendered; S-555);
-    a Space switch pushes the old list out as a page dragged across, the two joined, rather
-    than one fading out and the other in (S-554); each Space keeps its list's scroll
-    (S-553).
-28. Version numbers move slowly (owner, 2026-11-21: "We were having like 20 betas into one
-    release, and then you start just bumping it one by one. It doesn't make any sense.").
-    Every release takes the next patch number after the latest release, whatever it
-    carries: 0.7.1, 0.7.2, 0.7.3 and on, past 0.7.9 to 0.7.10. A new minor or major version
-    comes only when the owner names it in chat for that release; an agent never proposes
-    one in notes, docs, the backlog or a tag. `tooling/publish-release` refuses any other
-    version unless `STEDDING_OWNER_VERSION` names it.
-29. Owner, 2026-11-28, choosing 0.7.3's contents from a form of the open GitHub issues and
+27. Decided on 2026-11-21: the next release carries every fix that can be made and some
+    small backlog items, and it is 0.7.1, not 0.8.0 (decision 28). Three looks: the other
+    Spaces' icons grey at 50%, not 35% (option A of four rendered; S-555); a Space switch
+    pushes the old list out as a page dragged across, the two joined, rather than one fading
+    out and the other in (S-554); each Space keeps its list's scroll (S-553).
+28. Version numbers move slowly (2026-11-21). Every release takes the next patch number
+    after the latest release, whatever it carries: 0.7.1, 0.7.2, 0.7.3 and on, past 0.7.9
+    to 0.7.10. A new minor or major version comes only when the owner names it in chat for
+    that release; an agent never proposes one in notes, docs, the backlog or a tag.
+    `tooling/publish-release` refuses any other version unless `STEDDING_OWNER_VERSION`
+    names it.
+29. 0.7.3's contents, decided on 2026-11-28 from a form of the open GitHub issues and
     discussions. The release carries: the mouse's back and forward buttons over the sidebar
     switching Spaces (issue 139); the wheel over the Space chips switching Spaces
     (discussion 128), a narrow exception to decision 15 that holds only over the chips;
@@ -138,56 +136,51 @@ still open is a BACKLOG row naming its id.
     tab dropped on another tab to make a split (issue 131); a drag to the hidden sidebar's
     edge revealing it, and drops on its rows (issue 138); a setting to allow new extensions
     in private windows (issue 143); the player inside the window, off by default (S-95's
-    Mp1, discussion 104), which the owner then moved to 0.7.4 (about 11 to 13 days; plan in
+    Mp1, discussion 104), later moved to 0.7.4 (about 11 to 13 days; plan in
     S-95's row). A pin's drift mark counts the query and the fragment too (issue 147).
     Translate, which has no key, keeps no dead settings (issue 133); nothing translates a
     page in 0.7.3 (superseded for 0.7.4 by decision 30: pages are translated on the
     computer). Reading List stays hidden (issue 142). A new window lists the same unpinned
-    tabs as the others, as Arc's do (issue 111): the owner chose option A, one list per
+    tabs as the others, as Arc's do (issue 111): option A was chosen, one list per
     Space in every window with each page live in one window at a time, for 0.7.4 rather
     than holding 0.7.3 for it. Chromium stays on 158 (decision 26; issue 141). The Windows
     build for ARM (issue 69) is not in it.
-30. Owner, 2026-11-29: pages are translated on the computer, planned for 0.7.4 (issue 133,
-    ADR 0038, `docs/features/translate.md`, S-577). Chromium's Translate UI stays, over
+30. Decided on 2026-11-29: pages are translated on the computer, planned for 0.7.4 (issue
+    133, ADR 0038, `docs/features/translate.md`, S-577). Chromium's Translate UI stays, over
     Chromium's on-device translator, with no key and no page text leaving the machine. It is
-    offered by an icon only, never by a bubble that opens by itself ("Icon only"). The first
-    translation into a language starts its download at once and says its size ("Say the
-    size, then go"). The icon, in the address field, the bubble, the page menu and the
-    toast, is Chromium's neutral translate glyph, not Google Translate's G (owner,
-    2026-11-29, option B of rendered options). A fact of the build, not a further decision:
-    the page's right-click Translate row and a Translate button pinned to the WebUI toolbar
-    show the same glyph (`docs/features/translate.md` Tr7).
-31. Owner, 2026-11-29, on "implement next version": 0.7.4 carries all four of its items,
-    S-573 (the first Option-click on a page did nothing), S-577 (translation), S-572 (issue
-    111, option A) and S-95's Mp1, with S-578 already on main, and waits for all of them
-    rather than shipping the smaller ones first. They are built one at a time in one
-    checkout, in that order; Arc's own behaviour with two windows, which S-572 needs, is
-    checked early, before Arc shuts down on 2026-12-22. Superseded on 2026-11-30 by
-    decision 32.
-32. Owner, 2026-11-30, asked whether 0.7.4 could go out by the morning: 0.7.4 is released
-    now, with S-573, S-578, the review fixes of 2026-11-30 and translation (S-577) as far as
-    it is finished overnight; S-572 (issue 111) and S-95's Mp1 move to 0.7.5. The Mac's
-    real-input checks run once the owner has gone to bed (about 23:00 that night); until
-    then the Mac gets builds only, nothing on its screen. Quick fixes from the latest issues
-    may join. First, the work's own processes and tests are improved ("start with improving
-    our work processes and tests").
-33. Owner, 2026-12-01: every release is Windows, macOS and Linux from now on ("we aim to
-    release all 3 versions: windows, macos and linux from now on"), tested well, with a plan
-    of what builds where and when that rebuilds little and runs in parallel
-    (`docs/PLATFORMS.md`, ADR 0039). Linux's updates come from a signed apt and dnf
-    repository on GitHub; its key is backed up on the Mac ("make sure to backup it here
-    properly"). The PC may run a Hyper-V VM for Linux's real screen, and reboot for it.
-34. Owner, 2026-12-02, asked to choose the next releases: "Linux first, soon". 0.7.5 ships
+    offered by an icon only, never by a bubble that opens by itself. The first translation
+    into a language starts its download at once and says its size. The icon, in the address
+    field, the bubble, the page menu and the toast, is Chromium's neutral translate glyph,
+    not Google Translate's G (2026-11-29, option B of rendered options). A fact of the
+    build, not a further decision: the page's right-click Translate row and a Translate
+    button pinned to the WebUI toolbar show the same glyph (`docs/features/translate.md`
+    Tr7).
+31. Decided on 2026-11-29: 0.7.4 carries all four of its items, S-573 (the first Option-click
+    on a page did nothing), S-577 (translation), S-572 (issue 111, option A) and S-95's Mp1,
+    with S-578 already on main, and waits for all of them rather than shipping the smaller
+    ones first. They are built one at a time in one checkout, in that order; Arc's own
+    behaviour with two windows, which S-572 needs, is checked early, before Arc shuts down on
+    2026-12-22. Superseded on 2026-11-30 by decision 32.
+32. Decided on 2026-11-30: 0.7.4 is released by the next morning, with S-573, S-578, the
+    review fixes of 2026-11-30 and translation (S-577) as far as it is finished overnight;
+    S-572 (issue 111) and S-95's Mp1 move to 0.7.5. The Mac's real-input checks run late
+    that night; until then the Mac gets builds only, nothing on its screen. Quick fixes from
+    the latest issues may join. First, the work's own processes and tests are improved.
+33. Decided on 2026-12-01: every release is Windows, macOS and Linux from now on, tested
+    well, with a plan of what builds where and when that rebuilds little and runs in
+    parallel (`docs/PLATFORMS.md`, ADR 0039). Linux's updates come from a signed apt and dnf
+    repository on GitHub; its signing key has a backup on the Mac. The PC may run a Hyper-V
+    VM for Linux's real screen, and reboot for it.
+34. Decided on 2026-12-02, choosing the next releases: Linux comes first. 0.7.5 ships
     within days, the first release on all three platforms, with S-582's fixes, translation's
     remaining rows that need no pick (Tr11, Tr13-Tr15) and bug fixes. S-572 (issue 111) and
     S-95's Mp1 move to 0.7.6 and after; the check of Arc's own two-window behaviour that
     S-572 needs still happens before Arc shuts down on 2026-12-22.
-35. Owner, 2026-12-02: "we should kind of try to avoid releasing version until all versions
-    for all platforms are ready". A release is published on the three platforms together:
-    no platform's image goes out ahead of the others' (0.7.5 went out for Windows and Linux
-    first, the Mac's image after). The Mac's checks fit the owner's short windows away from
-    it where they can; the long suites run while they are away for hours.
-36. Owner, 2026-12-03, from a page of choices on every open issue and discussion:
+35. Decided on 2026-12-02: a release is published on the three platforms together, once
+    every platform's build is ready: no platform's image goes out ahead of the others' (0.7.5
+    went out for Windows and Linux first, the Mac's image after). On the Mac, short checks
+    run in short idle stretches and the long suites in long ones.
+36. Decided on 2026-12-03, from a page of choices on every open issue and discussion:
     - 0.7.6 moves to Chromium 159, the newest M159 stable at release time, which ends
       decision 26's hold (S-595, issue 141). It goes out by about 9 December if the port
       allows, small and safe: M159, S-587, S-588, a Save dialog for the sidebar's exports
@@ -197,8 +190,8 @@ still open is a BACKLOG row naming its id.
       Mp1 go to 0.7.7.
     - A Windows ARM64 test build (S-404, issue 69) now, before 0.7.6's own builds: a zip
       that does not update itself, marked untested. Linux ARM64 too, if it can be built.
-    - Linux (S-586): a signed tarball in 0.7.6, the AUR package once the owner has made the
-      AUR account, the AppImage next; no Flatpak, Flathub or Snap for now.
+    - Linux (S-586): a signed tarball in 0.7.6, the AUR package once an AUR account exists,
+      the AppImage next; no Flatpak, Flathub or Snap for now.
     - S-572 (issue 111) is a setting. A page live in one window moves to another only on a
       click or a keyboard choice there, never because a window was focused. Each Space keeps
       its own pins.
@@ -209,19 +202,17 @@ still open is a BACKLOG row naming its id.
       closes that go with them (issues 148 and 153 and discussion 128, 2026-12-03). The
       owner posts every other comment and moves issues to Discussions (146 and 152 are to
       move).
-    - Amended by the owner, 2026-12-04: Linux also ships a Flatpak from Stedding's own
-      repository at flatpak.stedding.dev, not Flathub, with 0.7.6 (S-597, ADR 0040); the
-      AppImage ships in 0.7.6 too. The tab-group fix ships in 0.7.6 ("Ship in 0.7.6"; S-598),
-      and so do Translate's settings and shortcut (S-577's Tr10 and Tr17), once planned for
-      0.7.7, since the owner asked for every pending branch to be merged. The site offers
-      every build of the current release and the ARM test builds in a card of their own
-      (ADR 0031's amendment).
-37. Owner, 2026-12-06: "for the next version you should add autoupdate to them", then yes to
-    the ARM builds joining every main release. From 0.7.7 the Windows and Linux builds for
-    ARM64 are built, tested and published with each release and update themselves: an ARM64
-    installer on Windows with its own items in the feed, arm64 packages in the apt and dnf
-    repositories, an aarch64 AppImage and Flatpak on Linux (S-604, ADR 0041). The ARM side
-    releases end at 0.7.6.1.
+    - Amended on 2026-12-04: Linux also ships a Flatpak from Stedding's own repository at
+      flatpak.stedding.dev, not Flathub, with 0.7.6 (S-597, ADR 0040); the AppImage ships in
+      0.7.6 too. The tab-group fix ships in 0.7.6 (S-598), and so do Translate's settings and
+      shortcut (S-577's Tr10 and Tr17), once planned for 0.7.7, since every pending branch
+      was to be merged. The site offers every build of the current release and the ARM test
+      builds in a card of their own (ADR 0031's amendment).
+37. Decided on 2026-12-06: the ARM builds join every main release. From 0.7.7 the Windows
+    and Linux builds for ARM64 are built, tested and published with each release and update
+    themselves: an ARM64 installer on Windows with its own items in the feed, arm64 packages
+    in the apt and dnf repositories, an aarch64 AppImage and Flatpak on Linux (S-604, ADR
+    0041). The ARM side releases end at 0.7.6.1.
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

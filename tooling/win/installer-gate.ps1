@@ -12,8 +12,8 @@ release's image sits beside it as dist\Stedding-<From>-win-x64.exe.
 2. The cycle. <From> again, upgraded by <Version>'s installer; an uninstall that keeps the
    profile; a fresh install. It ends with <Version> installed.
 
-Run it in the operator's session (run-in-session.ps1; trap 40). It refuses, changing nothing,
-while Stedding runs from the installed folder: that is the owner's browser (trap 62). The log
+Run it in the signed-in user's session (run-in-session.ps1; trap 40). It refuses, changing nothing,
+while Stedding runs from the installed folder: that copy may be in use (trap 62). The log
 (-Log, default %TEMP%\stedding-gate\installer-<Version>.log) ends in INSTALLER_CHECKS_DONE.
 
   tooling\win\installer-gate.ps1 -Version 0.6.1 -From 0.6.0

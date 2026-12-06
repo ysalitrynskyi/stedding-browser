@@ -142,7 +142,7 @@ the local lists stay empty, and no page is checked, whichever mode is chosen. Se
 Privacy and security › Security says so, above the modes (`features/privacy.md` Q13,
 `SettingsSecurityTest.ThePageSaysSafeBrowsingDoesNotWork`). The requests still reach
 Google, and so do the download check and the password leak check (the table above). The
-route the owner chose, lists through stedding.dev with the key on the server (`BACKLOG.md`
+chosen route, lists through stedding.dev with the key on the server (`BACKLOG.md`
 S-75), is set aside for now.
 
 The stance, once it is settled:
@@ -331,7 +331,7 @@ restart (`features/privacy.md` Q4).
 
 Off until you turn it on, in Settings or the welcome flow's privacy step: some sites
 credit a referral by these parameters, so removing them is your choice, not a default
-(owner, 2026-11-02). When it is on, a page you open from a link, a new tab, the address
+(decided 2026-11-02). When it is on, a page you open from a link, a new tab, the address
 field, a bookmark or another app loads without the tracking parameters a copied link loses
 (`utm_*`, `fbclid`, `gclid` and the rest of one table, `features/copy-link.md` L2), and
 History keeps the clean address. A link through a redirect page that carries its target in

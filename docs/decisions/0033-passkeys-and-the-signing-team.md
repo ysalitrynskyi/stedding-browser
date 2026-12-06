@@ -1,6 +1,6 @@
 # 0033 — Passkeys on the Mac, and the team they stay with
 
-Status: Accepted (the owner made the App ID and the profile, and asked Apple, on 2026-11-06). Touch ID is `BACKLOG.md` S-239. Apple Passwords waits for Apple's answer.
+Status: Accepted (2026-11-06, with the App ID and the profile made and the request sent to Apple that day). Touch ID is `BACKLOG.md` S-239. Apple Passwords waits for Apple's answer.
 Date: 2026-11-06
 
 ## Context

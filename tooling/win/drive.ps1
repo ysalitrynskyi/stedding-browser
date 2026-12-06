@@ -19,15 +19,15 @@ input path found them in half an hour. Capture-only tools (capture.ps1, cdp.ps1)
 without touching; this one touches, so it is guarded:
 
   * Input goes only while the foreground window belongs to the browser this script
-    started. Anything else in front (the operator's terminal, a dialog): nothing is sent.
+    started. Anything else in front (a terminal, a dialog): nothing is sent.
     A click, a drag or a wheel goes only where a window of that browser is under the point.
-  * The operator's own input is seen through GetLastInputInfo. If the last event was not
+  * Input from anyone at the machine is seen through GetLastInputInfo. If the last event was not
     this script's and is under six seconds old, it waits (up to two minutes), then
     refuses. Keys are never mixed into somebody's typing.
   * Screenshots are of the window's rectangle, taken only while the window is in front,
-    so the operator's other windows are not in the picture.
+    so no other window is in the picture.
   * It kills only a browser it launched, found by its profile path in the command line,
-    never by name (trap 40): the operator's own Stedding is not touched.
+    never by name (trap 40): an installed Stedding in use is not touched.
 
 Whether to use it at all is the operator's call: ask once, at the start of a session,
 not after the first long job (docs/AGENT-LOOP.md, "Ask once"). Without a yes, use
@@ -225,9 +225,9 @@ function Drive-ForegroundIsBrowser {
 # Brings the browser window forward: the plain call, then the Alt-key nudge Windows allows.
 # It closes an open menu: never call it between a menu opening and its row being clicked.
 # Windows keeps a new window behind the foreground one when its process did not get the last
-# input: a browser launched seconds after this script's own keys opens behind the operator's
-# window, its pages hidden, and takes no key (BACKLOG S-248). The nudge is input, so it waits
-# for the operator to be idle, and it is marked as this script's.
+# input: a browser launched seconds after this script's own keys opens behind the window in
+# front, its pages hidden, and takes no key (BACKLOG S-248). The nudge is input, so it waits
+# until nobody is using the machine, and it is marked as this script's.
 function Drive-Focus {
   $h = $script:Drive.Hwnd
   if ([StedDrive]::IsIconic($h)) { [void][StedDrive]::ShowWindow($h, 9) }
@@ -242,7 +242,7 @@ function Drive-Focus {
   return (Drive-ForegroundIsBrowser)
 }
 
-# Input that is not this script's is the operator's: a last event that came after ours and is
+# Input that is not this script's is a person's: a last event that came after ours and is
 # recent means someone is at the keyboard or pointer.
 function Drive-OwnerActive {
   $t = [StedDrive]::LastInputTick(); $idle = [int64][StedDrive]::GetTickCount() - [int64]$t
@@ -273,7 +273,7 @@ function Drive-GuardPoint([int]$x, [int]$y) {
 }
 
 function Drive-Guard {
-  if (-not (Drive-WaitOwnerIdle 120)) { Drive-Log 'REFUSED: the operator has been at the keyboard or pointer for two minutes'; return $false }
+  if (-not (Drive-WaitOwnerIdle 120)) { Drive-Log 'REFUSED: someone has been at the keyboard or pointer for two minutes'; return $false }
   if (-not (Drive-ForegroundIsBrowser)) { Drive-Log 'REFUSED: the foreground window is not the browser under test'; return $false }
   return $true
 }

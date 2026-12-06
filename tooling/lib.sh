@@ -298,8 +298,8 @@ app_instance_pids() {
   } | sort -un
 }
 
-# Refuses to go on while another instance of the app runs. The owner's own
-# Stedding shares the bundle id with every build, and a tool that starts beside
+# Refuses to go on while another instance of the app runs. An installed
+# Stedding in use shares the bundle id with every build, and a tool that starts beside
 # it could photograph it or type into it (docs/history/plan-2026-09-26.md PLT-3).
 require_no_other_instance() {
   local app="$1" id pids
@@ -331,8 +331,8 @@ pointer_over_window() {
 # a window that opens under a resting pointer hovers what lies under it, and a
 # capture keeps that hover. Parks the pointer with tooling/park-cursor, which moves
 # it only after ten seconds with no mouse or keyboard input, so it never takes the
-# pointer from the operator's hand; while they work it waits up to a minute for
-# them to move it or stop. Returns 1 when the pointer is still there.
+# pointer from someone using the machine; while they work it waits up to a minute
+# for them to move it or stop. Returns 1 when the pointer is still there.
 keep_pointer_off_window() {
   local size="$1" waited=0
   pointer_over_window "$size" || return 0

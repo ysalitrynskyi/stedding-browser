@@ -127,7 +127,7 @@ The tab-group chords are not bound, and their rows are absent from the short tab
 - **macOS:** Once a second desktop exists, ⌃1–⌃9 are Mission Control's Switch to Desktop, and macOS takes them first. Turn them off under System Settings → Keyboard → Keyboard Shortcuts → Mission Control, or choose other number keys under Jump to Space. The Spaces menu in the menu bar keeps the commands reachable.
 - **macOS:** Muting a tab is ⌃M. ⌘M still minimizes the window.
 - **macOS:** ⌘Q quits once it is held, as in Chrome. Settings → Stedding → Pages and menus → **Hold ⌘Q to quit**, or the Stedding menu's **Warn Before Quitting (⌘Q)**, makes it quit at once.
-- **macOS:** A clipboard manager that owns ⇧⌘C system-wide (Maccy does by default) takes it before the browser does. The File menu row still copies the link.
+- **macOS:** A clipboard manager that owns ⇧⌘C system-wide takes it before the browser does. The File menu row still copies the link.
 - **macOS:** While Arc is running it takes ⌥⌘N from every app for its Little Arc window, so that chord opens Arc. ⌃⌘N, the menu's chord, still splits, and so does **New Split View with Current Tab** on a tab's right-click menu.
 - **Windows:** A tap of Alt on its own still focuses the app menu, as in Chromium. The digit goes with the key held.
 - **Windows:** Ctrl+Alt with an arrow is also the display-rotation hotkey some Intel graphics drivers install. Turn that off in the driver if the two collide.

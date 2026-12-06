@@ -2,7 +2,7 @@
 Before driven checks: minimises File Explorer and Task Manager windows in this session, so they
 cannot hold the foreground while a script drives the window under test. Nothing is closed. Lists
 every visible top-level window, and what it minimised, in -Log (default
-%TEMP%\stedding-gate\quiet-desktop.txt). Run it in the operator's session (run-in-session.ps1).
+%TEMP%\stedding-gate\quiet-desktop.txt). Run it in the signed-in user's session (run-in-session.ps1).
 #>
 param([string]$Log = (Join-Path $env:TEMP 'stedding-gate\quiet-desktop.txt'))
 New-Item -ItemType Directory -Force (Split-Path $Log) | Out-Null

@@ -15,7 +15,7 @@ A build at or below 1% of a platform's stable users is a partial rollout (early 
 
 Moving the pin is its own commit. The file records the tag, the milestone, the upstream commit, the channel and the date. The pin stays back only for a named, fixed blocker, written in that commit.
 
-A stable cut may be merged before Mac stable serves it, as the owner did with M157's, 157.0.8103.31, on 2026-10-28. The file then records the channel as beta, `tooling/check-pin` reports `ahead`, and the pin still moves to the build Mac stable serves once that build is past 1%. Amended 2026-11-18: the pin has since moved to an M157 build on the stable channel (2026-11-12); `tooling/chromium-version` has the current one.
+A stable cut may be merged before Mac stable serves it, as was done with M157's, 157.0.8103.31, on 2026-10-28. The file then records the channel as beta, `tooling/check-pin` reports `ahead`, and the pin still moves to the build Mac stable serves once that build is past 1%. Amended 2026-11-18: the pin has since moved to an M157 build on the stable channel (2026-11-12); `tooling/chromium-version` has the current one.
 
 A security update on stable is a rebased release within 7 days when the fix is in the wild, and within 14 days otherwise ([ROADMAP.md](../ROADMAP.md#the-quality-bar)). `tooling/check-pin` runs daily; the `upstream` workflow opens one issue while the pin is not current and closes it when it is.
 

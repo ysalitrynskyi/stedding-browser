@@ -1,6 +1,6 @@
 # 0038 — Pages are translated on the computer
 
-Status: Accepted, option A (the owner, 2026-11-29: "Yes, plan it"). Being built for 0.7.4, in patch 0207 (`docs/features/translate.md`, BACKLOG S-577, GitHub issue 133).
+Status: Accepted, option A (2026-11-29). Being built for 0.7.4, in patch 0207 (`docs/features/translate.md`, BACKLOG S-577, GitHub issue 133).
 Date: 2026-11-29
 
 ## Context
@@ -13,7 +13,7 @@ ADR 0020 says that a feature that gives page content to a model, even a local on
 
 ## Decision
 
-**A**, the owner's choice on 2026-11-29. Options considered:
+**A**, chosen on 2026-11-29. Options considered:
 
 - **A. Chromium's on-device translator.** Chromium's Translate UI stays. A script of Stedding's own stands in for the one Chromium fetches, and translates through TranslateKit on the computer. No cost, no server, no page text leaving the machine, 40 languages. The engine (21 MB) and each language (78 MB for English–German) come from Google's component updater the first time they are needed. TranslateKit is Google's closed binary.
 - **B. Google's paid translation service through stedding.dev,** with the key on the server (as planned for Safe Browsing, S-75). The best quality and Chromium's script as it is, but every translated page's text goes to Google through Stedding's server, at $20 per million characters past the first 500,000 a month.

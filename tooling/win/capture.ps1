@@ -19,7 +19,7 @@
 #
 # Captures are the client area at scale 1, so they map 1:1 onto tooling/probes/
 # coordinates. Chromium stops drawing a window it considers fully occluded, so the
-# launch disables occlusion tracking; without that a capture behind the operator's own
+# launch disables occlusion tracking; without that a capture behind another
 # window is stale or black. The window to render is the largest Chrome_WidgetWin_1 of
 # the process: bubbles and toasts have the same class, and a console launched with
 # redirected output is what MainWindowHandle returns.

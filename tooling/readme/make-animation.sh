@@ -9,7 +9,7 @@
 # repository's video/TOUR.md has how it is made). <out> gets demo.webp from the light one and
 # demo-dark.webp from the dark one, the README's <picture> in each look.
 #
-# Animated WebP, not GIF (the owner, 2026-11-03): the cut's camera moves change nearly every
+# Animated WebP, not GIF (decided 2026-11-03): the cut's camera moves change nearly every
 # pixel of every frame, and the 51 s tour of 2026-11-03 was 23 MB as a GIF at 1200 px and still 11 MB at
 # 900 px and 8 fps; as WebP it is under 8 MB at 1200 px and 15 fps. GitHub shows it as it
 # shows a GIF. Each file is at most 8 MB, which promote-readme.py checks: too big, it is
@@ -20,7 +20,7 @@
 # ground, and the first frame is the picture shown before it plays. It ends on the end card
 # as one still frame, lossless, held for END_HOLD_MS: the cut dissolves into the card, draws
 # its mark over a moving glow and fades out, and lossy WebP turned all three into blocks and
-# bands (the owner, 2026-11-03). The card is a whole frame that replaces the picture, not
+# bands (seen 2026-11-03). The card is a whole frame that replaces the picture, not
 # one blended over it: img2webp writes each frame as what changed, over the frame before,
 # and the earlier shots' lossy leftovers showed through the card's dark ground. So the
 # shots are made with img2webp and the file is assembled again with webpmux, the card added

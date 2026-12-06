@@ -2,7 +2,7 @@
 # Stedding's OpenPGP key for its Linux packages and their apt and dnf repositories (ADR 0039).
 # It lives on the release PC, in WSL, as the Windows update key does (ADR 0026): a GnuPG home
 # under ~/.stedding/linux-signing, the passphrase protected by Windows' DPAPI for the
-# operator's account (a file only the account can read off Windows). Never in this repository.
+# signed-in Windows account (a file only the account can read off Windows). Never in this repository.
 #
 #   tooling/linux/signing-key.sh create            make the key, once; prints its fingerprint
 #   tooling/linux/signing-key.sh fingerprint       the key's fingerprint

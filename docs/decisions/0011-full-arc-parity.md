@@ -7,7 +7,7 @@ Date: 2026-08-30
 
 [ADR 0010](0010-ride-upstream-vertical-tabs.md) left a product question: Chromium now has vertical tabs, so a sidebar alone does not define the project.
 
-The owner set the target as full functional parity with Arc, the workflow as Arc shipped it, plus what Arc could not offer: open source under BSD, no telemetry by default, and no vendor that can discontinue it. Arc's maker put it in maintenance mode in May 2025 and moved to Dia ([VISION.md](../VISION.md#competitors)), so the target does not keep moving.
+The target is full functional parity with Arc, the workflow as Arc shipped it, plus what Arc could not offer: open source under BSD, no telemetry by default, and no vendor that can discontinue it. Arc's maker put it in maintenance mode in May 2025 and moved to Dia ([VISION.md](../VISION.md#competitors)), so the target does not keep moving.
 
 ## Decision
 

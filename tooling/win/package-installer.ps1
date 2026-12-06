@@ -2,21 +2,29 @@
 Package the Windows installer for a release: the mini_installer.exe a win-release
 build produced, named for the product version and platform beside its sha256, in
 dist/ -- the Windows half of what tooling/package-dmg does on the Mac (ADR 0018).
+-Arch arm64 packages the ARM64 installer from win-arm64-release (ADR 0041), which
+every release carries beside the x64 one.
 
 Usage (PowerShell, from anywhere):
   tooling\win\package-installer.ps1 [-Config win-release] [-Src <checkout src>]
+      dist\Stedding-<VERSION>-win-x64.exe
+  tooling\win\package-installer.ps1 -Arch arm64 [-Config win-arm64-release] [-Src <checkout src>]
+      dist\Stedding-<VERSION>-win-arm64.exe
 
 The checksum file is "<sha256>  <name>", the shape shasum writes and
 tooling/publish-release reads; paste the number into docs/release-notes/v<VERSION>.md
 under Windows, or publish-release refuses the notes.
 #>
 param(
-  [string]$Config = "win-release",
+  [ValidateSet("x64", "arm64")]
+  [string]$Arch = "x64",
+  [string]$Config = "",
   [string]$Src = $env:STEDDING_CHROMIUM_SRC
 )
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 if (-not $Src) { throw "set STEDDING_CHROMIUM_SRC to the checkout's src directory, or pass -Src" }
+if (-not $Config) { $Config = if ($Arch -eq "arm64") { "win-arm64-release" } else { "win-release" } }
 $version = (Get-Content (Join-Path $root "VERSION") -Raw).Trim()
 $installer = Join-Path $Src "out\$Config\mini_installer.exe"
 if (-not (Test-Path $installer)) { throw "no mini_installer.exe in out\$Config; run tooling\win\build.ps1 -Config $Config" }
@@ -36,9 +44,23 @@ if ($built.Trim() -ne $want) {
   throw "mini_installer.exe in out\$Config is $built, not $want (VERSION $version): build it again with this VERSION"
 }
 
+# The processor the installer is built for, from its PE header's machine field: an x64 installer
+# under the ARM64 name would put the x64 build on an ARM computer, and the ARM64 feed item with it.
+$stream = [IO.File]::OpenRead($installer)
+try {
+  $head = New-Object byte[] 4096
+  [void]$stream.Read($head, 0, $head.Length)
+} finally { $stream.Dispose() }
+$pe = [BitConverter]::ToInt32($head, 0x3C)
+$machine = [BitConverter]::ToUInt16($head, $pe + 4)
+$expect = if ($Arch -eq "arm64") { 0xAA64 } else { 0x8664 }
+if ($machine -ne $expect) {
+  throw ("mini_installer.exe in out\$Config is built for machine 0x{0:X4}, not {1} (0x{2:X4})" -f $machine, $Arch, $expect)
+}
+
 $dist = Join-Path $root "dist"
 New-Item -ItemType Directory -Force $dist | Out-Null
-$name = "Stedding-$version-win-x64.exe"
+$name = "Stedding-$version-win-$Arch.exe"
 $target = Join-Path $dist $name
 Copy-Item $installer $target -Force
 $hash = (Get-FileHash $target -Algorithm SHA256).Hash.ToLower()
@@ -47,6 +69,8 @@ $hash = (Get-FileHash $target -Algorithm SHA256).Hash.ToLower()
 $mb = [math]::Round((Get-Item $target).Length / 1MB, 1)
 Write-Host "$name  ($mb MB)"
 Write-Host "sha256 $hash"
-Get-ChildItem $dist -File | Where-Object { $_.Name -ne $name -and $_.Name -ne "$name.sha256" } | ForEach-Object {
-  Write-Warning "also in dist/: $($_.Name) -- publish-release takes the image named for this version"
+# This version's installer for the other architecture belongs beside this one (ADR 0041).
+$thisVersion = "^Stedding-$([regex]::Escape($version))-win-(x64|arm64)\.exe(\.sha256)?$"
+Get-ChildItem $dist -File | Where-Object { $_.Name -notmatch $thisVersion } | ForEach-Object {
+  Write-Warning "also in dist/: $($_.Name) -- publish-release takes the installers named for this version"
 }

@@ -5,8 +5,9 @@ updates/appcast-windows.xml for Windows (ADR 0023, ADR 0026).
 Sparkle reads the feed from the repository's main branch. tooling/publish-appcast
 calls this with the release it adds; the newest item comes first and the older
 ones follow, up to a few, so a Mac whose system the newest no longer supports
-still finds the last one that runs there. The feed's own signature is added
-afterwards by Sparkle's sign_update, over exactly the text written here.
+still finds the last one that runs there. The Windows feed has items for two
+architectures (ADR 0041), each kept to the same few. The feed's own signature is
+added afterwards by Sparkle's sign_update, over exactly the text written here.
 
 Usage:
   appcast.py write --feed updates/appcast.xml --repo owner/name --version 0.2.0-beta.16 \
@@ -16,6 +17,9 @@ Usage:
   appcast.py write --platform windows --feed updates/appcast-windows.xml --repo owner/name \
       --version 0.2.0-beta.19 --bundle-version 156.2.0.19 --minimum-system 10.0 \
       --length 176000000 --signature <base64> --date "..."   # the Windows installer's item
+      [--arch arm64]             # the ARM64 installer's item (ADR 0041): sparkle:os
+                                # windows-arm64 instead of windows-x64. Each architecture
+                                # has its own items; a rewrite keeps the other's
       [--important "<reason>"]   # an important update (updates Up23, ADR 0031): Sparkle's
                                 # criticalUpdate and the reason, one line of plain text
       [--phased 3d]              # a phased rollout (ADR 0042): seven groups, one more every
@@ -23,8 +27,9 @@ Usage:
   A beta version (0.7.8-beta.1) is written into the beta channel (ADR 0042), which only
   copies with "Get beta versions" on take.
   appcast.py pause --feed f --version 0.7.8 [--resume]
-      # ADR 0042: the Windows item is marked stedding:paused (or no longer); a Mac item,
-      # which Sparkle cannot skip, moves to updates/paused/ and back
+      # ADR 0042: the Windows items, of both architectures, are marked stedding:paused
+      # (or no longer); a Mac item, which Sparkle cannot skip, moves to updates/paused/
+      # and back
   appcast.py attach-signature --feed f --signature <base64>
       # appends the feed's own signature, over every byte written before it, as Sparkle's
       # sign_update does; the Windows browser checks it (updates Up15)
@@ -41,7 +46,9 @@ from xml.sax.saxutils import escape, quoteattr
 SPARKLE = 'http://www.andymatuschak.org/xml-namespaces/sparkle'
 # Stedding's own elements beside Sparkle's (ADR 0031): Sparkle ignores them.
 STEDDING = 'https://stedding.dev/xml/appcast'
-WINDOWS_OS = 'windows-x64'
+# ADR 0041: a Windows item is for one architecture, and each build reads its own.
+WINDOWS_ARCHES = ('x64', 'arm64')
+WINDOWS_OSES = tuple('windows-' + arch for arch in WINDOWS_ARCHES)
 SIGNATURE_MARK = '<!-- sparkle-signatures:'
 KEEP = 5
 VERSION_RE = re.compile(r'^\d+\.\d+\.\d+(-beta\.\d+)?$')
@@ -122,7 +129,7 @@ def phased_seconds(text):
 
 
 def item_xml(item):
-    if item.get('os') == WINDOWS_OS:
+    if item.get('os') in WINDOWS_OSES:
         return '\n'.join([
             '    <item>',
             '      <title>%s</title>' % escape(item['title']),
@@ -138,7 +145,7 @@ def item_xml(item):
             '      <enclosure url=%s length=%s type="application/octet-stream" '
             'sparkle:os=%s sparkle:edSignature=%s/>' % (
                 quoteattr(item['url']), quoteattr(item['length']),
-                quoteattr(WINDOWS_OS), quoteattr(item['signature'])),
+                quoteattr(item['os']), quoteattr(item['signature'])),
             '    </item>',
         ])
     return '\n'.join([
@@ -183,6 +190,13 @@ def new_item(args):
     windows = getattr(args, 'platform', 'mac') == 'windows'
     if not VERSION_RE.match(args.version):
         raise SystemExit('not a Stedding version: %s' % args.version)
+    # ADR 0041: the Windows installer for x64 or for ARM64; the Mac's image is arm64 alone.
+    arch = getattr(args, 'arch', None)
+    if arch and not windows:
+        raise SystemExit('--arch is for the Windows feed (--platform windows)')
+    arch = arch or 'x64'
+    if arch not in WINDOWS_ARCHES:
+        raise SystemExit('not a Windows architecture: %s' % arch)
     # The Mac's CFBundleVersion (updates Up11) or the Windows installer's four-part version
     # (updates Up14).
     shape = r'^\d+\.\d+\.\d+\.\d+$' if windows else r'^\d+\.\d+$'
@@ -208,10 +222,10 @@ def new_item(args):
             'version': args.version,
             'bundle_version': args.bundle_version,
             'minimum_system': getattr(args, 'minimum_system', None) or '10.0',
-            'os': WINDOWS_OS,
+            'os': 'windows-' + arch,
             'url': getattr(args, 'url', None) or
-            'https://github.com/%s/releases/download/%s/Stedding-%s-win-x64.exe'
-            % (args.repo, tag, args.version),
+            'https://github.com/%s/releases/download/%s/Stedding-%s-win-%s.exe'
+            % (args.repo, tag, args.version, arch),
             'length': args.length,
             'signature': args.signature,
             'important': important,
@@ -245,6 +259,20 @@ def unsigned(text):
     return text if at < 0 else text[:at]
 
 
+def newest_of_each(items):
+    """The items newest first, and the newest KEEP of each architecture (ADR 0041): the
+    Windows feed keeps five releases for x64 and five for ARM64, the Mac's feed five.
+    Items of one version keep the order given."""
+    items = sorted(items, key=lambda i: _version_key(i['version']), reverse=True)
+    count = {}
+    kept = []
+    for item in items:
+        count[item['os']] = count.get(item['os'], 0) + 1
+        if count[item['os']] <= KEEP:
+            kept.append(item)
+    return kept
+
+
 def write(args):
     try:
         with open(args.feed, encoding='utf-8') as f:
@@ -252,10 +280,12 @@ def write(args):
     except FileNotFoundError:
         old = []
     item = new_item(args)
-    kept = [o for o in old if o['version'] != item['version']]
+    # The item replaces only its own: the same version for the same architecture. The
+    # other architecture's item of that version stays (ADR 0041).
+    kept = [o for o in old if (o['version'], o['os']) != (item['version'], item['os'])]
     platform = getattr(args, 'platform', 'mac')
     with open(args.feed, 'w', encoding='utf-8', newline='\n') as f:
-        f.write(feed_xml(args.repo, [item] + kept[:KEEP - 1], platform))
+        f.write(feed_xml(args.repo, newest_of_each([item] + kept), platform))
 
 
 def _version_key(version):
@@ -271,7 +301,7 @@ def pause(args):
     import os
     with open(args.feed, encoding='utf-8') as f:
         items = read_items(unsigned(f.read()))
-    windows = any(i.get('os') == WINDOWS_OS for i in items)
+    windows = any(i.get('os') in WINDOWS_OSES for i in items)
     stash_dir = os.path.join(os.path.dirname(os.path.abspath(args.feed)), 'paused')
     stash = os.path.join(stash_dir, '%s-%s.json' % (
         os.path.splitext(os.path.basename(args.feed))[0], args.version))
@@ -322,8 +352,9 @@ def check(args):
     with open(args.feed, encoding='utf-8') as f:
         items = read_items(f.read())
     for item in items:
-        print('%s  %s  %s bytes' % (item['version'], item['bundle_version'],
-                                    item['length']))
+        print('%s  %s  %s bytes%s' % (item['version'], item['bundle_version'],
+                                      item['length'],
+                                      '  ' + item['os'] if item['os'] else ''))
     return 0 if items else 1
 
 
@@ -356,7 +387,7 @@ def selftest():
     win = new_item(a)
     text = feed_xml('o/r', [win], 'windows')
     items = read_items(text)
-    assert items[0]['os'] == WINDOWS_OS and items[0]['bundle_version'] == '156.2.0.19', items
+    assert items[0]['os'] == 'windows-x64' and items[0]['bundle_version'] == '156.2.0.19', items
     assert items[0]['url'].endswith('/v0.2.0-beta.19/Stedding-0.2.0-beta.19-win-x64.exe')
     assert 'for Windows' in text
     a.bundle_version = '10020.19'
@@ -440,6 +471,80 @@ def selftest():
         with open(mfeed, encoding='utf-8') as f:
             assert [i['version'] for i in read_items(f.read())] == ['0.4.1', '0.4.0-beta.9']
         assert not os.path.exists(os.path.join(d, 'paused', 'appcast-0.4.1.json'))
+    # ADR 0041: the Windows feed has an item per architecture, each with its own sparkle:os
+    # and address. A rewrite replaces only its own architecture's item of that version,
+    # keeps five of each, and a pause marks the items of both.
+    with tempfile.TemporaryDirectory() as d:
+        wfeed = os.path.join(d, 'appcast-windows.xml')
+
+        def publish(version, arch, signature='abc=', phased=None):
+            w = A()
+            w.feed, w.repo, w.platform, w.arch, w.version = wfeed, 'o/r', 'windows', arch, version
+            w.bundle_version = '159.5.%s.999' % version.split('.')[2]
+            w.minimum_system, w.length, w.signature = '10.0', '100', signature
+            w.date, w.phased = 'Sun, 06 Dec 2026 12:00:00 +0000', phased
+            write(w)
+            with open(wfeed, encoding='utf-8') as f:
+                text = f.read()
+            return text, [(i['version'], i['os']) for i in read_items(text)], read_items(text)
+
+        publish('0.5.1', 'x64')
+        text, got, items = publish('0.5.1', 'arm64')
+        assert got == [('0.5.1', 'windows-arm64'), ('0.5.1', 'windows-x64')], got
+        assert 'sparkle:os="windows-arm64"' in text and 'sparkle:os="windows-x64"' in text
+        assert items[0]['url'] == ('https://github.com/o/r/releases/download/v0.5.1/'
+                                   'Stedding-0.5.1-win-arm64.exe'), items[0]
+        assert items[1]['url'].endswith('/v0.5.1/Stedding-0.5.1-win-x64.exe'), items[1]
+        # The x64 item written again replaces its own and keeps the ARM64 one.
+        text, got, items = publish('0.5.1', 'x64', signature='again=')
+        assert got == [('0.5.1', 'windows-x64'), ('0.5.1', 'windows-arm64')], got
+        assert [i['signature'] for i in items] == ['again=', 'abc='], items
+        # A phased ARM64 item keeps its rollout when the x64 item of its version is written.
+        publish('0.5.2', 'arm64', phased='7d')
+        text, got, items = publish('0.5.2', 'x64')
+        assert got[:2] == [('0.5.2', 'windows-x64'), ('0.5.2', 'windows-arm64')], got
+        assert items[1]['phased'] == '86400' and items[0]['phased'] == '', items
+        # Five of each architecture: x64 releases do not push the ARM64 items out.
+        for patch in range(3, 8):
+            text, got, items = publish('0.5.%d' % patch, 'x64')
+        assert [v for v, o in got if o == 'windows-x64'] == [
+            '0.5.7', '0.5.6', '0.5.5', '0.5.4', '0.5.3'], got
+        assert [v for v, o in got if o == 'windows-arm64'] == ['0.5.2', '0.5.1'], got
+        for patch in range(3, 8):
+            text, got, items = publish('0.5.%d' % patch, 'arm64')
+        assert len(got) == 10 and got[:2] == [('0.5.7', 'windows-arm64'),
+                                              ('0.5.7', 'windows-x64')], got
+        assert [v for v, o in got if o == 'windows-arm64'] == [
+            '0.5.7', '0.5.6', '0.5.5', '0.5.4', '0.5.3'], got
+        # An ARM64 item written late for an older release still sits by its version.
+        publish('0.5.4', 'arm64', signature='late=')
+        with open(wfeed, encoding='utf-8') as f:
+            got = [(i['version'], i['os']) for i in read_items(f.read())]
+        assert got[4:6] == [('0.5.5', 'windows-arm64'), ('0.5.5', 'windows-x64')], got
+        assert got[6] == ('0.5.4', 'windows-arm64'), got
+        p = A()
+        p.feed, p.version, p.resume, p.repo = wfeed, '0.5.7', False, 'o/r'
+        pause(p)
+        with open(wfeed, encoding='utf-8') as f:
+            got = [(i['version'], i['os'], i['paused']) for i in read_items(f.read())]
+        assert [g for g in got if g[2]] == [('0.5.7', 'windows-arm64', '1'),
+                                            ('0.5.7', 'windows-x64', '1')], got
+        p.resume = True
+        pause(p)
+        with open(wfeed, encoding='utf-8') as f:
+            assert not any(i['paused'] for i in read_items(f.read()))
+    a.platform, a.arch, a.version, a.bundle_version = 'mac', 'arm64', '0.5.1', '10051.999'
+    try:
+        new_item(a)
+        raise AssertionError('--arch passed for the Mac')
+    except SystemExit:
+        pass
+    a.platform, a.arch, a.bundle_version = 'windows', 'x86', '159.5.1.999'
+    try:
+        new_item(a)
+        raise AssertionError('accepted the architecture x86')
+    except SystemExit:
+        pass
     print('appcast.py: ok')
     return 0
 
@@ -455,6 +560,8 @@ def main(argv):
     # "The updater"); a release's comes from the release.
     w.add_argument('--url')
     w.add_argument('--platform', choices=('mac', 'windows'), default='mac')
+    # ADR 0041: which Windows installer the item is for (x64 when not given).
+    w.add_argument('--arch', choices=WINDOWS_ARCHES)
     # updates Up23 (ADR 0031): an important update, with its reason.
     w.add_argument('--important')
     # ADR 0042: a phased rollout over this duration (36h, 3d).

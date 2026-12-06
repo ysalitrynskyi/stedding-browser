@@ -27,8 +27,11 @@
 # written by hand in the register docs/VISION.md#brand-and-voice asks for; nothing is generated from
 # commits. The assets are one image per platform and its .sha256: the DMG from the
 # Mac (tooling/package-dmg), the installer from Windows (tooling/win/package-installer.ps1,
-# ADR 0018). Whichever platform publishes first creates the release; the other uploads
-# its image into it and refreshes the notes, so the release body carries both checksums.
+# ADR 0018). Windows adds its ARM64 installer, Stedding-<VERSION>-win-arm64.exe, when
+# dist/ has it (ADR 0041): the x64 installer is required, the ARM64 one goes up beside it,
+# each with its .sha256 and each checksum in the notes. Whichever platform publishes first
+# creates the release; the other uploads its images into it and refreshes the notes, so
+# the release body carries every checksum.
 #
 # Three things this refuses to guess at, each of which has a way of publishing something
 # that is not what was built:
@@ -85,7 +88,9 @@ prune_dist() {
     fi
     for other in "$STEDDING_ROOT/dist"/*.dmg "$STEDDING_ROOT/dist"/*.exe; do
       [ -f "$other" ] || continue
-      [ "$other" = "$asset" ] && continue
+      for mine in ${assets[@]+"${assets[@]}"}; do
+        [ "$other" = "$mine" ] && continue 2
+      done
       name="$(basename "$other")"
       if grep -qxF "$name" <<<"$published"; then
         rm -f "$other" "$other.sha256"
@@ -115,7 +120,7 @@ main() {
         --linux-only) LINUX_ONLY=1; shift ;;
         --beta)       BETA=1; shift ;;
         --prerelease) die "a test release is a side release: tooling/publish-side (ADR 0031)" ;;
-        -h|--help)    sed -n '2,36p' "$0"; exit 0 ;;
+        -h|--help)    sed -n '2,39p' "$0"; exit 0 ;;
         *)         die "unknown argument: $1" ;;
       esac
     done
@@ -136,6 +141,24 @@ main() {
     fi
     missing=0
     report() { printf '  %-16s %s\n' "$1" "$2" >&2; }
+    # <label> <image>: the checksum beside the image is there and is the image's. The
+    # .sha256 is what the release notes tell people to verify against; if it was written
+    # for a different image, this is where it shows.
+    check_image() {
+      local recorded actual
+      if [ ! -f "$2.sha256" ]; then
+        report "$1" "MISSING: no checksum beside $(basename "$2")"; missing=1
+        return 0
+      fi
+      recorded="$(cut -d' ' -f1 < "$2.sha256")"
+      actual="$(sha256_of "$2")"
+      if [ "$recorded" = "$actual" ]; then
+        report "$1" "$(basename "$2") ($(du -sh "$2" | cut -f1)), checksum verified"
+      else
+        report "$1" "MISSING: $(basename "$2").sha256 says $recorded, the image is $actual"
+        missing=1
+      fi
+    }
 
     # One image per platform, named for the version and the platform by the packaging
     # script of that platform.
@@ -203,8 +226,10 @@ main() {
     fi
 
     # The image for THIS release, by name. Falling back to a lone image keeps a
-    # hand-built one publishable; two images is a question only a human can answer.
+    # hand-built one publishable; two images is a question only a human can answer. The
+    # ARM64 installer is never taken for the x64 one: it is an image of its own, below.
     asset=""
+    assets=()
     if [ "$LINUX_ONLY" -eq 1 ]; then
       report "image" "none: a release for Linux alone (ADR 0042); tooling/linux/publish.sh adds its files"
     else
@@ -214,7 +239,8 @@ main() {
     if [ "$(printf '%s\n' "$exact" | grep -c . || true)" -eq 1 ]; then
       asset="$exact"
     else
-      all="$(find "$STEDDING_ROOT/dist" -maxdepth 1 -name "*.$ext" 2>/dev/null | sort || true)"
+      all="$(find "$STEDDING_ROOT/dist" -maxdepth 1 -name "*.$ext" ! -name '*-win-arm64.exe' \
+               2>/dev/null | sort || true)"
       count="$(printf '%s\n' "$all" | grep -c . || true)"
       if [ "$count" -eq 1 ]; then
         asset="$all"
@@ -230,26 +256,33 @@ main() {
 
     if [ -z "$asset" ]; then
       [ "$missing" -eq 1 ] || { report "$ext" "MISSING: $packager"; missing=1; }
-    elif [ ! -f "$asset.sha256" ]; then
-      report "$ext" "MISSING: no checksum beside $(basename "$asset")"; missing=1
     else
-      # The checksum in the file is what the release notes tell people to verify
-      # against. If it was written for a different image, this is where it shows.
-      recorded="$(cut -d' ' -f1 < "$asset.sha256")"
-      actual="$(sha256_of "$asset")"
-      if [ "$recorded" = "$actual" ]; then
-        report "$ext" "$(basename "$asset") ($(du -sh "$asset" | cut -f1)), checksum verified"
-      else
-        report "$ext" "MISSING: $(basename "$asset").sha256 says $recorded, the image is $actual"
-        missing=1
-      fi
+      assets+=("$asset")
+      check_image "$ext" "$asset"
+    fi
+
+    # Windows: this version's installer for every other architecture in dist/ goes up
+    # beside the x64 one (ADR 0041). An architecture a release does not carry is refused
+    # rather than published.
+    if [ "$ext" = exe ]; then
+      while IFS= read -r other; do
+        [ -n "$other" ] && [ "$other" != "$asset" ] || continue
+        case "$(basename "$other")" in
+          "Stedding-$version-win-arm64.exe")
+            assets+=("$other")
+            check_image "exe arm64" "$other" ;;
+          *)
+            report "exe" "MISSING: $(basename "$other") is for no architecture a release carries (x64, arm64)"
+            missing=1 ;;
+        esac
+      done < <(find "$STEDDING_ROOT/dist" -maxdepth 1 -name "Stedding-$version-win-*.exe" 2>/dev/null | sort)
     fi
     fi
 
     if [ -f "$notes" ] && [ "$LINUX_ONLY" -eq 1 ]; then
       # Notes copied from a release for every platform would offer a DMG and an
       # installer this release does not carry.
-      if grep -qE "Stedding-$version-(arm64\.dmg|win-x64\.exe)" "$notes"; then
+      if grep -qE "Stedding-$version-(arm64\.dmg|win-(x64|arm64)\.exe)" "$notes"; then
         report "notes" "MISSING: $tag.md names a Mac or Windows file; a release for Linux alone has none"
         missing=1
       elif ! grep -qi 'linux' "$notes"; then
@@ -258,14 +291,16 @@ main() {
         report "notes" "docs/release-notes/$tag.md (Linux alone)"
       fi
     elif [ -f "$notes" ]; then
-      # The notes quote the checksum; a stale one sends people to verify against a
-      # number that is not the image they downloaded.
-      if [ -n "$asset" ] && [ -f "$asset.sha256" ] \
-         && ! grep -q "$(cut -d' ' -f1 < "$asset.sha256")" "$notes"; then
-        report "notes" "MISSING: $tag.md does not carry this image's sha256"; missing=1
-      else
-        report "notes" "docs/release-notes/$tag.md"
-      fi
+      # The notes quote each image's checksum; a stale one sends people to verify against
+      # a number that is not the image they downloaded.
+      stale=0
+      for image in ${assets[@]+"${assets[@]}"}; do
+        if [ -f "$image.sha256" ] && ! grep -q "$(cut -d' ' -f1 < "$image.sha256")" "$notes"; then
+          report "notes" "MISSING: $tag.md does not carry $(basename "$image")'s sha256"
+          stale=1; missing=1
+        fi
+      done
+      [ "$stale" -eq 1 ] || report "notes" "docs/release-notes/$tag.md"
     else
       report "notes" "MISSING: $notes"; missing=1
     fi
@@ -340,11 +375,15 @@ main() {
         missing=1
       elif [ "$LINUX_ONLY" -eq 1 ]; then
         report "tag" "$tag ALREADY RELEASED; tooling/linux/publish.sh adds Linux's files to it"; missing=1
-      elif [ -n "$asset" ] && printf '%s\n' "$uploaded" | grep -qx "$(basename "$asset")"; then
-        report "tag" "$tag ALREADY RELEASED with $(basename "$asset")"; missing=1
       else
         mode=upload
-        report "tag" "$tag exists; this image would be added to it"
+        for image in ${assets[@]+"${assets[@]}"}; do
+          if printf '%s\n' "$uploaded" | grep -qxF "$(basename "$image")"; then
+            report "tag" "$tag ALREADY RELEASED with $(basename "$image")"
+            mode=create; missing=1
+          fi
+        done
+        [ "$mode" = create ] || report "tag" "$tag exists; this machine's images would be added to it"
       fi
     else
       report "tag" "$tag (new)"
@@ -374,9 +413,16 @@ main() {
     [ "$missing" -eq 0 ] || die "not ready; run with --check for the list"
 
     title="Stedding $(printf '%s' "$version" | sed 's/-beta\./ beta /')"
+    # Each image and its checksum, the x64 installer first.
+    files=()
+    names=""
+    for image in ${assets[@]+"${assets[@]}"}; do
+      files+=("$image" "$image.sha256")
+      names="$names${names:+, }$(basename "$image")"
+    done
     if [ "$mode" = upload ]; then
-      log "adding $(basename "$asset") to $tag"
-      gh release upload "$tag" --repo "$repo" "$asset" "$asset.sha256" \
+      log "adding $names to $tag"
+      gh release upload "$tag" --repo "$repo" "${files[@]}" \
         || die "gh release upload failed"
       gh release edit "$tag" --repo "$repo" --notes-file "$notes" \
         || die "gh release edit failed"
@@ -400,7 +446,7 @@ main() {
       log "now: tooling/linux/publish.sh <dist/linux>, which adds Linux's files and updates its repositories"
       return
     fi
-    log "from $(git -C "$STEDDING_ROOT" rev-parse --short HEAD) with $(basename "$asset")"
+    log "from $(git -C "$STEDDING_ROOT" rev-parse --short HEAD) with $names"
     if [ "$BETA" -eq 1 ]; then
       release_kind=(--prerelease --latest=false)
     else
@@ -412,7 +458,7 @@ main() {
       "${release_kind[@]}" \
       --title "$title" \
       --notes-file "$notes" \
-      "$asset" "$asset.sha256" || die "gh release create failed"
+      "${files[@]}" || die "gh release create failed"
     # Take the tag gh made rather than making a second one locally: they are the same
     # commit by --target, and fetching says so instead of assuming it.
     git -C "$STEDDING_ROOT" fetch --quiet origin "refs/tags/$tag:refs/tags/$tag" \

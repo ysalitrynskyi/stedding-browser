@@ -1,7 +1,9 @@
 <#
 Offers this release's Windows installer to installed copies of Stedding: signs it with the Windows
 update key and puts it first in updates/appcast-windows.xml, signed too (ADR 0023, ADR 0026,
-docs/features/updates.md Up18). The Mac's counterpart is tooling/publish-appcast.
+docs/features/updates.md Up18). The Mac's counterpart is tooling/publish-appcast. Each release has
+an item for the x64 installer and one for the ARM64 installer (-Arch arm64, ADR 0041); each run
+writes one and keeps the other.
 
 Usage (PowerShell, after tooling/publish-release and once the release was tried the way a user
 gets it, trap 47):
@@ -13,11 +15,17 @@ gets it, trap 47):
                                                 shown strongly with its reason, never forced
   tooling\win\publish-appcast.ps1 -Phased 3d  a phased rollout (ADR 0042): seven groups of
                                                 copies, one more every seventh of the time
+  tooling\win\publish-appcast.ps1 -Arch arm64 [-Check] [-Push]
+                                                the ARM64 installer's item, sparkle:os
+                                                windows-arm64 (ADR 0041): only after the
+                                                release's ARM check on GitHub's ARM runner
+                                                passed (ADR 0041, point 4)
   tooling\win\publish-appcast.ps1 -Pause 0.7.8 [-Push]
   tooling\win\publish-appcast.ps1 -Resume 0.7.8 [-Push]
                                                 ADR 0042: mark the release paused in the feed
                                                 (skipped by copies from 0.7.8 on) or no longer,
-                                                and sign the feed again
+                                                both architectures' items, and sign the feed
+                                                again
   tooling\win\publish-appcast.ps1 -Feed <file> -Url <installer url>
                                                 the update test's local feed (docs/HANDOFF.md,
                                                 "The updater"): writes <file> only
@@ -27,8 +35,9 @@ downloading the installer, within a day: pushing is the release's own step and n
 operator's yes for that release, like publishing it.
 
 What it refuses:
-  * an installer that is not the release's: dist\Stedding-<VERSION>-win-x64.exe must match the
+  * an installer that is not the release's: dist\Stedding-<VERSION>-win-<Arch>.exe must match the
     .sha256 the GitHub release carries (not checked for a local feed);
+  * an installer built for another processor than -Arch (its PE header);
   * an installer whose version resource is not VERSION's Windows version (S-72): an installer
     of Chromium's number could not update a copy that runs;
   * a signature that does not verify against the public key the builds carry;
@@ -36,6 +45,8 @@ What it refuses:
     from a branch other than main (the feed is read from main), as tooling/publish-appcast does.
 #>
 param(
+  [ValidateSet('x64', 'arm64')]
+  [string]$Arch = 'x64',
   [switch]$Check,
   [switch]$Push,
   [string]$Feed = '',
@@ -86,7 +97,8 @@ $pin = (Get-Content (Join-Path $Repo 'tooling\chromium-version') | Where-Object 
 $milestone = ($pin.Trim() -split '\.')[0]
 $windowsVersion = "$milestone.$product.$patch.$beta"
 
-if (-not $Installer) { $Installer = Join-Path $Repo "dist\Stedding-$version-win-x64.exe" }
+$installerName = "Stedding-$version-win-$Arch.exe"
+if (-not $Installer) { $Installer = Join-Path $Repo "dist\$installerName" }
 if (-not (Test-Path $Installer)) { throw "no installer at $Installer (tooling\win\package-installer.ps1)" }
 $local = [bool]$Feed
 if (-not $Feed) { $Feed = Join-Path $Repo 'updates\appcast-windows.xml' }
@@ -99,21 +111,31 @@ if ($github -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw "cannot read 
 function Report([string]$what, [string]$value) { '  {0,-16} {1}' -f $what, $value }
 
 $fileVersion = (Get-Item $Installer).VersionInfo.FileVersion
-Report 'version' "$version (Windows $windowsVersion)"
+Report 'version' "$version (Windows $windowsVersion), $Arch"
 Report 'installer' "$Installer ($([math]::Round((Get-Item $Installer).Length / 1MB, 1)) MB), file version $fileVersion"
 if ($fileVersion -ne $windowsVersion) { throw "the installer's file version is $fileVersion, not ${windowsVersion}: built before S-72, or for another VERSION" }
+# The processor the installer is built for, from its PE header's machine field (ADR 0041): an
+# item cannot be withdrawn, and an x64 installer in the ARM64 item would replace ARM copies with it.
+$stream = [IO.File]::OpenRead($Installer)
+try {
+  $head = New-Object byte[] 4096
+  [void]$stream.Read($head, 0, $head.Length)
+} finally { $stream.Dispose() }
+$machine = [BitConverter]::ToUInt16($head, [BitConverter]::ToInt32($head, 0x3C) + 4)
+$expect = if ($Arch -eq 'arm64') { 0xAA64 } else { 0x8664 }
+if ($machine -ne $expect) { throw ("the installer is built for machine 0x{0:X4}, not {1} (0x{2:X4})" -f $machine, $Arch, $expect) }
 
 $hash = (Get-FileHash $Installer -Algorithm SHA256).Hash.ToLower()
 if (-not $local) {
   $tag = "v$version"
-  $releaseSha = (& gh release download $tag --repo $github --pattern "Stedding-$version-win-x64.exe.sha256" --output - 2>$null)
-  if (-not $releaseSha) { throw "the release $tag carries no Windows installer checksum: publish it first (tooling/publish-release)" }
+  $releaseSha = (& gh release download $tag --repo $github --pattern "$installerName.sha256" --output - 2>$null)
+  if (-not $releaseSha) { throw "the release $tag carries no $installerName.sha256: publish it first (tooling/publish-release)" }
   if (($releaseSha -split '\s+')[0].ToLower() -ne $hash) { throw "dist's installer is not the one the release $tag carries" }
   Report 'release' "$tag on $github carries this installer"
-  if (-not $Url) { $Url = "https://github.com/$github/releases/download/$tag/Stedding-$version-win-x64.exe" }
+  if (-not $Url) { $Url = "https://github.com/$github/releases/download/$tag/$installerName" }
   # The installer as installed copies fetch it, from that address, is this one: what the feed
   # is about to offer is checked as users will get it.
-  $probe = Join-Path ([IO.Path]::GetTempPath()) "stedding-release-probe-$version.exe"
+  $probe = Join-Path ([IO.Path]::GetTempPath()) "stedding-release-probe-$version-$Arch.exe"
   Remove-Item $probe -ErrorAction SilentlyContinue
   $took = Measure-Command { & curl.exe -sSfL --retry 3 -o $probe $Url 2>$null }
   $probeHash = if (Test-Path $probe) { (Get-FileHash $probe -Algorithm SHA256).Hash.ToLower() } else { '' }
@@ -157,7 +179,7 @@ $length = (Get-Item $Installer).Length
 $importantArgs = @()
 if ($Important) { $importantArgs = @('--important', $Important) }
 if ($Phased) { $importantArgs += @('--phased', $Phased) }
-& $python -I (Join-Path $Repo 'tooling\appcast.py') write --platform windows --feed $Feed --repo $github `
+& $python -I (Join-Path $Repo 'tooling\appcast.py') write --platform windows --arch $Arch --feed $Feed --repo $github `
   --version $version --bundle-version $windowsVersion --minimum-system 10.0 --length $length `
   --signature $signature --date $date --url $Url @importantArgs
 if ($LASTEXITCODE -ne 0) { throw 'appcast.py write failed' }
@@ -170,7 +192,8 @@ if ($local) { exit 0 }
 Push-Location $Repo
 try {
   git add -- updates/appcast-windows.xml
-  git commit -q -m "release: offer $version to installed copies on Windows" -- updates/appcast-windows.xml
+  $on = if ($Arch -eq 'arm64') { 'Windows on ARM' } else { 'Windows' }
+  git commit -q -m "release: offer $version to installed copies on $on" -- updates/appcast-windows.xml
   if ($LASTEXITCODE -ne 0) { throw 'git commit failed' }
   Report 'commit' (git log -1 --format=%h)
   if ($Push) {

@@ -1,0 +1,632 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Sun, 6 Dec 2026 05:07:47 -0500
+Subject: fix: the open sidebar is as far from the page as from the window
+ (S-605)
+
+sidebar Y62. The page card keeps its 6 DIP gutter beside the sidebar
+(Y18, Y22, Y35), and the open sidebar's padding gave nothing up for it:
+a row stood 12 DIP from the window's edge and 18 from the card, and the
+essentials up to 23, since their container took the padding off twice
+and the grid left what its equal widths did not use at the row's end.
+
+VerticalTabStripRegionView::SteddingSidePadding gives the open sidebar's
+padding on each side, logical: the side toward the card gives up the
+card's gutter, on the right as on the left (Y35), and nothing while the
+page is flush (Y23) or the sidebar hidden; the rail and a strip expanded
+on hover over the page keep theirs. The essentials, the rows, the New Tab
+row, the Clear line, the Space's title row, the top line, the bottom
+container, the drop bar and a drag's clamp take it, and a change of the
+gutter or the side lays the containers out again. The essentials keep
+equal widths (Y33) and give the DIP left over to their first gaps, so a
+full row ends at the grid's edge. The drop place is the nearest place by
+its exact centre, so a point halfway between two places is a tie the
+first keeps at every width.
+
+Why: sidebar Y62, Y33 (docs/features/sidebar.md; BACKLOG S-605).
+Removable when: never; the layout is Stedding's own.
+---
+ .../frame/vertical_tab_strip_region_view.cc   |  75 +++++++++--
+ .../frame/vertical_tab_strip_region_view.h    |  16 +++
+ .../tabs/common/dragged_tabs_container.cc     |   6 +-
+ .../tabs/common/pinned_tab_container_view.cc  |  35 ++++-
+ .../tabs/common/pinned_tab_container_view.h   |   3 +
+ ...nned_tab_container_view_vertical_layout.cc |  10 +-
+ .../tabs/common/tab_strip_view_layout.cc      |  22 +++-
+ .../common/unpinned_tab_container_view.cc     |  28 ++--
+ ...nned_tab_container_view_vertical_layout.cc |  26 ++--
+ .../test/stedding/sidebar_rail_browsertest.cc | 124 ++++++++++++++++++
+ 10 files changed, 299 insertions(+), 46 deletions(-)
+
+diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+index e0308ddfcc3f1..809d03685ac3b 100644
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -1872,7 +1872,8 @@ void VerticalTabStripRegionView::Layout(PassKey) {
+   // while. Applied only when the answer changes.
+   // sidebar Y50: a slide to or from nothing keeps the open form throughout.
+   const bool rail = IsRailWidth(SlideOpenWidth(width()).value_or(width()));
+-  if (applied_rail_form_ != rail) {
++  if (applied_rail_form_ != rail ||
++      applied_side_padding_ != SteddingSidePadding(this, width())) {
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+     // sidebar Y42: Windows' (and Linux's) caption buttons take the sidebar
+     // ground's colours while they sit over the open sidebar at the window's
+@@ -4288,6 +4289,37 @@ int VerticalTabStripRegionView::CollapsedWidthNow() const {
+              : kCollapsedWidth;
+ }
+ 
++// static
++VerticalTabStripRegionView::SidePadding
++VerticalTabStripRegionView::SteddingSidePadding(const views::View* view,
++                                                int width) {
++  const int padding =
++      GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
++  SidePadding sides{padding, padding};
++  if (!base::FeatureList::IsEnabled(stedding::kArcStyleWindow) ||
++      IsRailWidth(width)) {
++    return sides;
++  }
++  const VerticalTabStripRegionView* region = nullptr;
++  for (const views::View* v = view; v && !region; v = v->parent()) {
++    region = views::AsViewClass<VerticalTabStripRegionView>(v);
++  }
++  if (!region || region->is_expanded_on_hover_ || !region->browser_view()) {
++    return sides;
++  }
++  // The card is on the strip's trailing side, or its leading side with the
++  // strip at the window's trailing edge (Y35). The sides are logical: views
++  // mirrors them in a right-to-left layout.
++  const int toward_card =
++      std::max(0, padding - SteddingCardGutter(region->browser_view()));
++  if (region->IsAtTrailingEdge()) {
++    sides.leading = toward_card;
++  } else {
++    sides.trailing = toward_card;
++  }
++  return sides;
++}
++
+ // static
+ int VerticalTabStripRegionView::SteddingCardGutter(
+     const BrowserView* browser_view) {
+@@ -4910,20 +4942,41 @@ void VerticalTabStripRegionView::ApplyRailForm(bool rail) {
+   // 3.5 DIP right of the rows' centre in a container narrower than itself.
+   // With the page flush against the window that margin is split across both
+   // sides (sidebar Y23), and the containers carry its trailing half too.
+-  const int padding =
+-      arc_style && rail
+-          ? stedding::kRailRowPadding
+-          : GetLayoutConstant(
+-                LayoutConstant::kVerticalTabStripHorizontalPadding);
++  // sidebar Y62: open, the side toward the card gives up the card's gutter.
++  const SidePadding sides = SteddingSidePadding(this, width());
++  const bool sides_changed = applied_side_padding_ != sides;
++  applied_side_padding_ = sides;
++  // The essentials and the rows read the side padding in layouts of their
++  // own, which a change of the gutter (Y23) or of the side (Y35) does not
++  // otherwise invalidate: they kept the side they were laid out with.
++  if (sides_changed && tab_strip_view()) {
++    for (views::View* const container :
++         {static_cast<views::View*>(tab_strip_view()->GetPinnedTabsContainer()),
++          static_cast<views::View*>(
++              tab_strip_view()->GetUnpinnedTabsContainer())}) {
++      for (views::View* view = container; view && view != this;
++           view = view->parent()) {
++        view->InvalidateLayout(/*avoid_propagate_during_layout=*/true);
++      }
++    }
++  }
++  const int leading = arc_style && rail ? stedding::kRailRowPadding
++                                        : applied_side_padding_.leading;
++  const int trailing = arc_style && rail ? stedding::kRailRowPadding
++                                         : applied_side_padding_.trailing;
+   top_button_container_->SetProperty(
+       views::kMarginsKey,
+-      gfx::Insets::TLBR(0, padding + rail_left_, 0, padding + rail_right_));
++      gfx::Insets::TLBR(0, leading + rail_left_, 0, trailing + rail_right_));
+   bottom_button_container_->SetProperty(
+       views::kMarginsKey,
+       gfx::Insets::TLBR(
+           GetLayoutConstant(
+               LayoutConstant::kVerticalTabStripCollapsedVerticalPadding),
+-          padding + rail_left_, 0, padding + rail_right_));
++          leading + rail_left_, 0, trailing + rail_right_));
++  if (top_button_separator_) {
++    top_button_separator_->SetProperty(
++        views::kMarginsKey, gfx::Insets::TLBR(0, leading, 0, trailing));
++  }
+   // player Mp3, Mp8: the card in the open sidebar, its favicon in the rail.
+   for (stedding::AudioStripView* const card : {audio_card_.get(),
+                                                audio_rail_.get()}) {
+@@ -5017,9 +5070,9 @@ void VerticalTabStripRegionView::ApplyRailForm(bool rail) {
+   if (stedding::UpdatePill* const pill =
+           stedding::FindUpdatePill(*content_area_view_)) {
+     pill->SetRailForm(rail);
+-    pill->SetProperty(views::kMarginsKey,
+-                      gfx::Insets::TLBR(6, padding + rail_left_, 6,
+-                                        padding + rail_right_));
++    pill->SetProperty(
++        views::kMarginsKey,
++        gfx::Insets::TLBR(6, leading + rail_left_, 6, trailing + rail_right_));
+   }
+   if (space_switcher_) {
+     space_switcher_->SetCollapsed(rail);
+diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+index 1e26a8c341227..e9164a8164d38 100644
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+@@ -360,6 +360,19 @@ class VerticalTabStripRegionView final
+   // page flush against the window (sidebar Y23). None does not mean hidden:
+   // code for the hidden sidebar alone asks IsHiddenCompletely.
+   static int SteddingCardGutter(const BrowserView* browser_view);
++  // sidebar Y62 (BACKLOG S-605): the open sidebar's padding on its two
++  // sides, logical, for `view` in a strip laid out `width` DIP wide. The
++  // page card keeps its gutter beside the sidebar (Y18, Y22, Y35), so the
++  // side toward the card gives the gutter up: an element is as far from the
++  // card as the elements on the window's side are from the window's edge.
++  // The rail, a strip expanded on hover over the page, and a view outside a
++  // strip keep the padding on both sides.
++  struct SidePadding {
++    int leading = 0;
++    int trailing = 0;
++    bool operator==(const SidePadding&) const = default;
++  };
++  static SidePadding SteddingSidePadding(const views::View* view, int width);
+   // BACKLOG S-124 (sidebar Y23): the user's choice of a page flush against
+   // the window (stedding.sidebar.page_flush) in `browser_view`'s profile.
+   static bool IsPageFlush(const BrowserView* browser_view);
+@@ -597,6 +610,9 @@ class VerticalTabStripRegionView final
+   // apply one whatever the width -- a new strip, new rail margins, or a
+   // new favicon size.
+   std::optional<bool> applied_rail_form_;
++  // The side padding ApplyRailForm last gave the containers (sidebar Y62):
++  // a change of the card's gutter or of the side applies the form again.
++  SidePadding applied_side_padding_;
+   // The density's favicon size ApplyRailForm last sized the icons by
+   // (sidebar Y1): a density change applies the form again.
+   int applied_favicon_size_ = 0;
+diff --git a/chrome/browser/ui/views/tabs/common/dragged_tabs_container.cc b/chrome/browser/ui/views/tabs/common/dragged_tabs_container.cc
+index b53628c16a5d9..e1ec4caf60c8f 100644
+--- a/chrome/browser/ui/views/tabs/common/dragged_tabs_container.cc
++++ b/chrome/browser/ui/views/tabs/common/dragged_tabs_container.cc
+@@ -695,11 +695,13 @@ gfx::Rect DraggedTabsContainer::GetDraggingViewsClampingBounds() const {
+     const bool rail =
+         base::FeatureList::IsEnabled(stedding::kArcStyleWindow) &&
+         scroll_view->width() <= VerticalTabStripRegionView::kCollapsedWidth;
++    // sidebar Y62: open, the trailing padding gives up the card's gutter.
+     clamping_bounds.set_width(
+         clamping_bounds.width() -
+         (rail ? stedding::kRailRowPadding + stedding::RailRowInset()
+-              : GetLayoutConstant(
+-                    LayoutConstant::kVerticalTabStripHorizontalPadding)));
++              : VerticalTabStripRegionView::SteddingSidePadding(
++                    scroll_view, scroll_view->width())
++                    .trailing));
+   }
+   return clamping_bounds;
+ }
+diff --git a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
+index 8390e28d71afd..fcee71ba2590a 100644
+--- a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
++++ b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
+@@ -33,7 +33,9 @@
+ #include "components/tabs/public/tab_collection.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/views/controls/scroll_view.h"
+ #include "ui/views/layout/layout_types.h"
+ #include "ui/views/layout/proposed_layout.h"
+@@ -377,8 +379,14 @@ PinnedTabContainerView::MeasureVerticalGrid(
+     const bool rail =
+         arc_style && size_bounds.width().value() + stedding::kRailRowPadding <=
+                          VerticalTabStripRegionView::kCollapsedWidth;
++    // sidebar Y62: open, the trailing padding is the side padding's, the
++    // card's gutter given up when the page is beside the sidebar.
+     int horizontal_padding =
+-        GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
++        arc_style ? VerticalTabStripRegionView::SteddingSidePadding(
++                        this, size_bounds.width().value())
++                        .trailing
++                  : GetLayoutConstant(
++                        LayoutConstant::kVerticalTabStripHorizontalPadding);
+     if (rail) {
+       horizontal_padding = stedding::kRailRowPadding;
+     }
+@@ -431,6 +439,15 @@ PinnedTabContainerView::MeasureVerticalGrid(
+       child_width =
+           (available_width - kTabPadding * (cards_per_row - 1)) / cards_per_row;
+       children_on_row = cards_per_row;
++      // sidebar Y62: what the equal widths leave over goes to the gaps, one
++      // DIP each from the first, so the row ends at the grid's edge: it
++      // stayed at the row's end, up to 5 DIP nearer the page's side.
++      measures.wider_gaps =
++          cards_per_row > 1
++              ? std::max(0, available_width -
++                                kTabPadding * (cards_per_row - 1) -
++                                child_width * cards_per_row)
++              : 0;
+     } else if (children_on_row > 0) {
+       // Allocate extra space to the tabs.
+       available_width -= (children_on_row * child_width) +
+@@ -484,7 +501,8 @@ gfx::Rect PinnedTabContainerView::VerticalPlaceBounds(int index,
+   const int column = index % measures.cards_per_row;
+   const int row = index / measures.cards_per_row;
+   return gfx::Rect(
+-      measures.inset + column * (measures.card_width + kTabPadding),
++      measures.inset + column * (measures.card_width + kTabPadding) +
++          std::min(column, measures.wider_gaps),
+       row * (height + measures.row_gap), measures.card_width, height);
+ }
+ 
+@@ -509,11 +527,16 @@ int PinnedTabContainerView::EssentialsDropIndexAt(
+   gfx::Point point = screen_point;
+   views::View::ConvertPointFromScreen(this, &point);
+   int nearest = 0;
+-  int64_t nearest_distance = std::numeric_limits<int64_t>::max();
++  double nearest_distance = std::numeric_limits<double>::max();
+   for (int i = 0; i < places; ++i) {
+-    const gfx::Point centre = VerticalPlaceBounds(i, places).CenterPoint();
+-    const int64_t dx = point.x() - centre.x();
+-    const int64_t dy = point.y() - centre.y();
++    // sidebar Y62: the places' exact centres, so a point halfway between two
++    // is a tie the first place keeps, whatever the cards' widths round to.
++    // The integer centres leaned on the rounding: over a lone essential's
++    // centre the room went after it at some widths.
++    const gfx::PointF centre =
++        gfx::RectF(VerticalPlaceBounds(i, places)).CenterPoint();
++    const double dx = point.x() - centre.x();
++    const double dy = point.y() - centre.y();
+     if (dx * dx + dy * dy < nearest_distance) {
+       nearest_distance = dx * dx + dy * dy;
+       nearest = i;
+diff --git a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h
+index 84473ee12f97d..74832a51172aa 100644
+--- a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h
++++ b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h
+@@ -102,6 +102,9 @@ class PinnedTabContainerView
+   struct GridMeasures {
+     int cards_per_row = 1;
+     int card_width = 0;
++    // sidebar Y62: the DIP the cards' equal widths leave over, one each to
++    // the first gaps of a row, so a full row ends at the grid's edge.
++    int wider_gaps = 0;
+     int inset = 0;
+     int row_gap = 0;
+   };
+diff --git a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view_vertical_layout.cc b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view_vertical_layout.cc
+index bf4c520b49dba..80e4566599543 100644
+--- a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view_vertical_layout.cc
+@@ -93,13 +93,19 @@ PinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+   const int child_width = measures.card_width;
+   const int card_inset = measures.inset;
+   const int row_gap = measures.row_gap;
++  // sidebar Y62: the gap before the card in `column`, one DIP wider for the
++  // first ones while the cards' equal widths leave DIP over.
++  const auto gap_before = [&](int column) {
++    return PinnedTabContainerView::kTabPadding +
++           (column <= measures.wider_gaps ? 1 : 0);
++  };
+   x = card_inset;
+ 
+   int row_index = 0;
+   // A place of the grid taken, by a card or by the room.
+   const auto take_place = [&](int height) {
+     if (row_index != 0) {
+-      x += PinnedTabContainerView::kTabPadding;
++      x += gap_before(row_index);
+     }
+     x += child_width;
+     total_width = std::max(total_width, x);
+@@ -153,7 +159,7 @@ PinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+     bounds.set_x(drag_data ? drag_data->offset.x() : x);
+ 
+     if (row_index != 0 && !taken_out) {
+-      bounds.set_x(bounds.x() + PinnedTabContainerView::kTabPadding);
++      bounds.set_x(bounds.x() + gap_before(row_index));
+     }
+ 
+     if (!taken_out && (!drag_data || !drag_data->should_float)) {
+diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
+index 1ffcc47353579..ea97d6901afa5 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
+@@ -295,8 +295,17 @@ views::ProposedLayout TabStripViewLayout::CalculateVerticalLayout(
+   int y = 0;
+ 
+   // Determine container preferred heights.
++  // sidebar Y62: open, the side toward the card gives up the card's gutter.
++  // The essentials start the leading padding in (the trailing one is the
++  // grid's to keep), and the Space's title row keeps both.
++  const VerticalTabStripRegionView::SidePadding sides =
++      rail ? VerticalTabStripRegionView::SidePadding{region_horizontal_padding,
++                                                     region_horizontal_padding}
++           : VerticalTabStripRegionView::SteddingSidePadding(
++                 tab_strip_view, size_bounds.width().value());
++  const int pinned_leading = sides.leading;
+   views::SizeBounds pinned_tab_container_size_bounds =
+-      size_bounds.Inset(gfx::Insets::TLBR(0, region_horizontal_padding, 0, 0));
++      size_bounds.Inset(gfx::Insets::TLBR(0, pinned_leading, 0, 0));
+   const int pinned_preferred_height =
+       pinned_tabs_scroll_view
+           ->GetPreferredSize(pinned_tab_container_size_bounds)
+@@ -375,8 +384,7 @@ views::ProposedLayout TabStripViewLayout::CalculateVerticalLayout(
+ 
+   // Place the pinned container.
+   gfx::Rect pinned_container_bounds(
+-      region_horizontal_padding, y,
+-      pinned_tab_container_size_bounds.width().value(),
++      pinned_leading, y, pinned_tab_container_size_bounds.width().value(),
+       pinned_container_height);
+   layouts.child_layouts.emplace_back(pinned_tabs_scroll_view,
+                                      pinned_tabs_scroll_view->GetVisible(),
+@@ -409,10 +417,10 @@ views::ProposedLayout TabStripViewLayout::CalculateVerticalLayout(
+   if (title_row) {
+     gfx::Rect row_bounds;
+     if (title_row->GetVisible()) {
+-      row_bounds = gfx::Rect(region_horizontal_padding, y,
+-                             size_bounds.width().value() -
+-                                 2 * region_horizontal_padding,
+-                             title_row_height);
++      row_bounds = gfx::Rect(
++          sides.leading, y,
++          size_bounds.width().value() - sides.leading - sides.trailing,
++          title_row_height);
+       y += title_row_height;
+     }
+     layouts.child_layouts.emplace_back(title_row, title_row->GetVisible(),
+diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
+index 187ca95d2e1a0..f81fc54f106b4 100644
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
+@@ -370,11 +370,14 @@ constexpr int kRowDropIndicatorThickness = 2;
+ constexpr SkAlpha kRowDropIndicatorAlpha = 0xC0;
+ 
+ gfx::Rect RowDropIndicatorBounds(const views::View& container, int y) {
+-  const int inset =
+-      GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
+-  return gfx::Rect(inset, y - kRowDropIndicatorThickness / 2,
+-                   std::max(0, container.width() - 2 * inset),
+-                   kRowDropIndicatorThickness);
++  // sidebar Y62: on the rows' column, the card's gutter given up on its side.
++  const VerticalTabStripRegionView::SidePadding sides =
++      VerticalTabStripRegionView::SteddingSidePadding(&container,
++                                                      container.width());
++  return gfx::Rect(
++      sides.leading, y - kRowDropIndicatorThickness / 2,
++      std::max(0, container.width() - sides.leading - sides.trailing),
++      kRowDropIndicatorThickness);
+ }
+ 
+ // splits J17 (GitHub issue 131): a row a dragged tab would make a split with
+@@ -539,12 +542,17 @@ gfx::Rect UnpinnedTabContainerView::RowBoundsInScreenAt(int screen_y) const {
+   // As the vertical layout insets a row (sidebar Y8).
+   const bool rail = base::FeatureList::IsEnabled(stedding::kArcStyleWindow) &&
+                     width() <= VerticalTabStripRegionView::kCollapsedWidth;
+-  const int inset =
+-      rail ? stedding::kRailRowPadding + stedding::RailRowInset()
+-           : GetLayoutConstant(
+-                 LayoutConstant::kVerticalTabStripHorizontalPadding);
++  const VerticalTabStripRegionView::SidePadding sides =
++      rail ? VerticalTabStripRegionView::
++                 SidePadding{stedding::kRailRowPadding +
++                                 stedding::RailRowInset(),
++                             stedding::kRailRowPadding +
++                                 stedding::RailRowInset()}
++           : VerticalTabStripRegionView::SteddingSidePadding(this, width());
+   const int height = GetLayoutConstant(LayoutConstant::kVerticalTabHeight);
+-  gfx::Rect bounds(inset, 0, std::max(width() - 2 * inset, 0), height);
++  gfx::Rect bounds(sides.leading, 0,
++                   std::max(width() - sides.leading - sides.trailing, 0),
++                   height);
+   views::View::ConvertRectToScreen(this, &bounds);
+   bounds.set_y(screen_y - height / 2);
+   return bounds;
+diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
+index 3d2b826d7cc57..fa4a675c21dcb 100644
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
+@@ -94,10 +94,20 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+                         VerticalTabStripRegionView::kCollapsedWidth;
+   // sidebar Y8, Y12: a rail row is a square a row tall, centred on the
+   // column, and the rows' gap follows the density too.
+-  const int horizontal_padding =
+-      rail ? stedding::kRailRowPadding + stedding::RailRowInset()
+-           : GetLayoutConstant(
+-                 LayoutConstant::kVerticalTabStripHorizontalPadding);
++  // sidebar Y62: open, the side toward the card gives up its gutter.
++  const VerticalTabStripRegionView::SidePadding sides =
++      rail ? VerticalTabStripRegionView::
++                 SidePadding{stedding::kRailRowPadding +
++                                 stedding::RailRowInset(),
++                             stedding::kRailRowPadding +
++                                 stedding::RailRowInset()}
++           : VerticalTabStripRegionView::SteddingSidePadding(
++                 &UnpinnedTabContainerView(),
++                 size_bounds.width().is_bounded()
++                     ? size_bounds.width().value()
++                     : UnpinnedTabContainerView().width());
++  const int horizontal_padding = sides.leading;
++  const int trailing_padding = sides.trailing;
+   const int vertical_padding =
+       rail ? stedding::RailRowGap() : kTabVerticalPadding;
+ 
+@@ -242,7 +252,7 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+   bool boundary_placed = false;
+   const int boundary_width =
+       size_bounds.width().is_bounded()
+-          ? size_bounds.width().value() - 2 * horizontal_padding
++          ? size_bounds.width().value() - horizontal_padding - trailing_padding
+           : 0;
+   const auto place_boundary = [&] {
+     if (boundary_placed || !new_tab_row) {
+@@ -274,7 +284,7 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+                   new_tab_row->GetVisible() ? row_height : 0));
+     if (new_tab_row->GetVisible()) {
+       height += row_height + vertical_padding;
+-      width = std::max(width, boundary_width + horizontal_padding);
++      width = std::max(width, boundary_width + trailing_padding);
+     }
+   };
+ 
+@@ -332,7 +342,7 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+     }
+     views::SizeBounds child_size_bounds =
+         views::SizeBounds(size_bounds.width().is_bounded()
+-                              ? (size_bounds.width() - (x + horizontal_padding))
++                              ? (size_bounds.width() - (x + trailing_padding))
+                               : size_bounds.width(),
+                           child_height_bound);
+     gfx::Rect bounds = gfx::Rect(child->GetPreferredSize(child_size_bounds));
+@@ -341,7 +351,7 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+     // tweens their height when blending the focused and unfocused layouts.
+     if (size_bounds.width().is_bounded()) {
+       bounds.set_width(size_bounds.width().value() - bounds.x() -
+-                       horizontal_padding);
++                       trailing_padding);
+     }
+ 
+     auto drag_data =
+diff --git a/chrome/test/stedding/sidebar_rail_browsertest.cc b/chrome/test/stedding/sidebar_rail_browsertest.cc
+index 55e5bb1733e1f..993f62aedd623 100644
+--- a/chrome/test/stedding/sidebar_rail_browsertest.cc
++++ b/chrome/test/stedding/sidebar_rail_browsertest.cc
+@@ -13,6 +13,7 @@
+ #include <algorithm>
+ #include <cstddef>
+ #include <cstdlib>
++#include <functional>
+ #include <limits>
+ #include <map>
+ #include <memory>
+@@ -2509,3 +2510,126 @@ IN_PROC_BROWSER_TEST_F(SidebarEmojiRtlTest, EveryEmojiStandsOnItsCentre) {
+ }
+ 
+ }  // namespace
++
++// sidebar Y62 (BACKLOG S-605): in the open sidebar every element is as far
++// from the page card as it is from the window's edge: the essentials grid's
++// last card, the rows, the New Tab row and the Clear line, with the sidebar
++// on either side and with the page flush against the window. The card keeps
++// its gutter beside the sidebar (Y18), and the sidebar's padding on the
++// card's side gave nothing up for it: a row stood 12 DIP from the window's
++// edge and 18 from the card, and the essentials 22 (the owner, 2026-12-06).
++IN_PROC_BROWSER_TEST_F(SidebarRailTest, TheOpenSidebarsGapsMatchOnBothSides) {
++  AppendTab();
++  AppendTab();
++  PrefService* const prefs = browser()->GetProfile()->GetPrefs();
++  prefs->SetInteger(stedding::prefs::kSidebarEssentialsPerRow, 5);
++  for (int i = 0; i < 5; ++i) {
++    AppendPinnedTab();
++  }
++  views::Widget* const widget = browser_view()->GetWidget();
++  TabStripModel* const strip = tab_strip_model();
++
++  // Each element's gap to the window's edge and to the card, in DIP.
++  struct Gaps {
++    std::string what;
++    int edge = 0;
++    int card = 0;
++  };
++  const auto measure = [&]() {
++    EXPECT_TRUE(stedding::test::WaitForRowsToSettle(widget));
++    views::test::RunScheduledLayout(widget);
++    const gfx::Rect sidebar = views::View::ConvertRectToTarget(
++        region(), browser_view(), region()->GetLocalBounds());
++    views::View* const page = browser_view()->GetActiveContentsWebView();
++    const gfx::Rect card = views::View::ConvertRectToTarget(
++        page, browser_view(), page->GetLocalBounds());
++    const bool on_right = card.x() < sidebar.x();
++    std::vector<Gaps> gaps;
++    const auto add = [&](const std::string& what, views::View* view) {
++      if (!view || !view->IsDrawn()) {
++        ADD_FAILURE() << what << " is not drawn";
++        return;
++      }
++      const gfx::Rect r = views::View::ConvertRectToTarget(
++          view, browser_view(), view->GetLocalBounds());
++      gaps.push_back(
++          on_right
++              ? Gaps{what, sidebar.right() - r.right(), r.x() - card.right()}
++              : Gaps{what, r.x() - sidebar.x(), card.x() - r.right()});
++    };
++    // The essentials' full row: its first card and its last.
++    std::vector<views::View*> cards;
++    for (int i = 0; i < strip->count(); ++i) {
++      if (strip->IsTabPinned(i)) {
++        cards.push_back(stedding::test::FindDrawnRow(widget->GetRootView(),
++                                                     strip->GetTabAtIndex(i)));
++      }
++    }
++    EXPECT_EQ(5u, cards.size());
++    if (cards.size() == 5u && cards.front() && cards.back()) {
++      // In the row's order on screen: the first card is the window's side.
++      std::ranges::sort(cards, {}, [&](views::View* card_view) {
++        return views::View::ConvertRectToTarget(card_view, browser_view(),
++                                                card_view->GetLocalBounds())
++            .x();
++      });
++      if (on_right) {
++        std::ranges::reverse(cards);
++      }
++      // The window's side is the first card's; the card's side the last's.
++      Gaps row{"the essentials"};
++      const gfx::Rect first = views::View::ConvertRectToTarget(
++          cards.front(), browser_view(), cards.front()->GetLocalBounds());
++      const gfx::Rect last = views::View::ConvertRectToTarget(
++          cards.back(), browser_view(), cards.back()->GetLocalBounds());
++      row.edge =
++          on_right ? sidebar.right() - first.right() : first.x() - sidebar.x();
++      row.card = on_right ? last.x() - card.right() : card.x() - last.right();
++      gaps.push_back(row);
++    }
++    for (int i = 0; i < strip->count(); ++i) {
++      if (!strip->IsTabPinned(i)) {
++        add(base::StringPrintf("row %d", i),
++            stedding::test::FindDrawnRow(widget->GetRootView(),
++                                         strip->GetTabAtIndex(i)));
++      }
++    }
++    std::function<void(views::View*)> walk = [&](views::View* view) {
++      for (views::View* const child : view->children()) {
++        if (!child->IsDrawn()) {
++          continue;
++        }
++        const std::string_view name = child->GetClassName();
++        if (name == "ClearTabsSeparator") {
++          add("the Clear line", child);
++        } else if (name == "VerticalTabStripTopContainer") {
++          add("the top line", child);
++        } else if (name == "VerticalTabStripBottomContainer") {
++          add("the bottom container", child);
++        } else if (name == "SidebarRowButton" &&
++                   child->GetViewAccessibility().GetCachedName() ==
++                       u"New Tab") {
++          add("the New Tab row", child);
++        }
++        walk(child);
++      }
++    };
++    walk(region());
++    return gaps;
++  };
++  const auto expect_equal = [&](const char* scene) {
++    SCOPED_TRACE(scene);
++    for (const Gaps& g : measure()) {
++      EXPECT_EQ(g.edge, g.card)
++          << g.what << ": " << g.edge << " DIP from the window's edge, "
++          << g.card << " from the card";
++    }
++  };
++
++  expect_equal("beside the card's gutter");
++  prefs->SetBoolean(stedding::prefs::kSidebarPageFlush, true);
++  expect_equal("the page flush against the window");
++  prefs->SetBoolean(stedding::prefs::kSidebarPageFlush, false);
++  prefs->SetBoolean(stedding::prefs::kSidebarOnRight, true);
++  expect_equal("the sidebar on the right");
++}

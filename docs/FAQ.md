@@ -75,7 +75,7 @@ changed, and any other distribution. Which one to use on yours, with its command
 [INSTALL.md](INSTALL.md#which-one-for-your-distribution). The tarball does not update
 itself; `flatpak update` updates the Flatpak, and AppImage's own updaters the AppImage
 (not on Ubuntu 23.10 and later, where it cannot run sandboxed). An Arch package (AUR) is
-planned. For 64-bit ARM there is a test tarball that does not update itself; from 0.7.7
+planned. For 64-bit ARM there is a test tarball that does not update itself; from 0.7.8
 the ARM64 builds are planned to update themselves too. Intel Macs, no: the Mac download
 is for Apple silicon.
 

@@ -338,6 +338,6 @@ For a 64-bit ARM computer, the releases page has a test tarball,
 (`side-linux-arm64-<version>`). It has not been tried on an ARM computer yet, does not
 update itself, and is never offered as an update. Unpack it and start `./stedding` in its
 folder; on Ubuntu 23.10 and later, make its `chrome-sandbox` setuid root first, as for the
-tarball above. From 0.7.7 the ARM64 builds are planned to come with every release and
+tarball above. From 0.7.8 the ARM64 builds are planned to come with every release and
 update themselves: packages in the same repositories, and a Flatpak
 ([ADR 0041](decisions/0041-arm64-joins-the-main-line.md)).

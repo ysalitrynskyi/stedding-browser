@@ -179,7 +179,9 @@ still open is a BACKLOG row naming its id.
 35. Decided on 2026-12-02: a release is published on the three platforms together, once
     every platform's build is ready: no platform's image goes out ahead of the others' (0.7.5
     went out for Windows and Linux first, the Mac's image after). On the Mac, short checks
-    run in short idle stretches and the long suites in long ones.
+    run in short idle stretches and the long suites in long ones. Amended on 2026-12-06 (ADR
+    0042): together stays the default, and a fix that cannot wait goes out for its platform
+    alone, with the next patch number.
 36. Decided on 2026-12-03, from a page of choices on every open issue and discussion:
     - 0.7.6 moves to Chromium 159, the newest M159 stable at release time, which ends
       decision 26's hold (S-595, issue 141). It goes out by about 9 December if the port
@@ -208,11 +210,17 @@ still open is a BACKLOG row naming its id.
       shortcut (S-577's Tr10 and Tr17), once planned for 0.7.7, since every pending branch
       was to be merged. The site offers every build of the current release and the ARM test
       builds in a card of their own (ADR 0031's amendment).
-37. Decided on 2026-12-06: the ARM builds join every main release. From 0.7.7 the Windows
+37. Decided on 2026-12-06: the ARM builds join every main release. From 0.7.8 the Windows
     and Linux builds for ARM64 are built, tested and published with each release and update
     themselves: an ARM64 installer on Windows with its own items in the feed, arm64 packages
     in the apt and dnf repositories, an aarch64 AppImage and Flatpak on Linux (S-604, ADR
     0041). The ARM side releases end at 0.7.6.1.
+38. Decided on 2026-12-06 (ADR 0042): releases gain four kinds of flexibility. A fix that cannot
+    wait goes out for its platform alone, with the next patch number (first: 0.7.7 for Linux);
+    a release may be offered in seven groups over a chosen time; a beta channel, off by
+    default in Settings, takes pre-releases on the Mac and Windows; and a release can be
+    paused where the platform allows it. The updater's parts reach the Mac and Windows in
+    0.7.8 (S-610 to S-613).
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

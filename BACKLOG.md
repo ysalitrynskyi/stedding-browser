@@ -53,12 +53,14 @@ fault (`docs/PROJECT-LOG.md`, 2026-12-03).
 
 0.7.7, for Linux alone (ADR 0042, decided 2026-12-06): S-608, Linux's crash at start on GTK
 desktops (issue 156); S-605, the sidebar's trailing gaps; S-606, a pinned tab's title kept by its
-minus; with S-610, the tooling for a release of one platform.
+minus; S-609, the Space's pill with the tabs along the top; with S-610, the tooling for a release
+of one platform.
 
 0.7.8, all three platforms: S-604, the ARM64 builds updating themselves (ADR 0041); S-611 to
-S-613, a phased rollout, a beta channel and a pause (ADR 0042); S-607 and S-609 (the Mac's full
-screen with the bookmarks bar; Spaces with the tabs along the top); S-572 (issue 111) and S-95's
-Mp1; S-601 (a session of their own for agents' groups).
+S-613, a phased rollout, a beta channel and a pause (ADR 0042; the release tools are built); S-607
+(the Mac's full screen with the bookmarks bar) with S-590 and S-591 in the same code; the Mac's and
+Windows' checks of S-605, S-606 and S-609; S-572 (issue 111) and S-95's Mp1; S-601 (a session of
+their own for agents' groups).
 
 Decided on 2026-11-13: more of what people leaving Arc expect, not only fixes. Each feature is
 built to the quality bar, and each visual choice is shown to the owner as rendered options

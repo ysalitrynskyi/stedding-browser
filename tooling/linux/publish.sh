@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Publishes Linux's part of a release (ADR 0039): the .deb, the .rpm, the signed tarball and
-# the signed AppImage with its .zsync (ADR 0040) into the v<VERSION> release that tooling/publish-release made, and the apt
-# repository's files as the assets of the rolling "linux-apt" release that installed packages
-# read. Run on the Mac, where gh is signed in, with dist/linux copied over, after
-# tooling/linux/package.sh and tooling/linux/repo.sh made and signed the files in WSL. Not from
-# the PC's Git Bash: its gpg fails the InRelease check below, and the WSL path is not a
-# directory there (2026-12-02).
+# the signed AppImage with its .zsync (ADR 0040), for x86_64 and, when the release has them,
+# for ARM64 (ADR 0041: the arm64 .deb, the aarch64 .rpm, the arm64 tarball and the aarch64
+# AppImage), into the v<VERSION> release that tooling/publish-release made, and the apt
+# repository's files, both architectures' .debs among them, as the assets of the rolling
+# "linux-apt" release that installed packages read. Run on the Mac, where gh is signed in,
+# with dist/linux copied over, after tooling/linux/package.sh (and package.sh --arm64) and
+# tooling/linux/repo.sh made and signed the files in WSL. Not from the PC's Git Bash: its gpg
+# fails the InRelease check below, and the WSL path is not a directory there (2026-12-02).
 #
 #   tooling/linux/publish.sh <dir> --check    what it would publish; touches nothing
 #   tooling/linux/publish.sh <dir>            publish
+#   tooling/linux/publish.sh <dir> --index-only
+#                                             ADR 0042's pause or resume: the apt repository
+#                                             alone, as tooling/linux/repo.sh --index-from made it
 #
 # <dir> is that WSL clone's dist/linux (from Windows: //wsl.localhost/Ubuntu-24.04/home/<user>/
 # stedding-browser/dist/linux). Afterwards commit updates/rpm and updates/linux from that clone
@@ -60,30 +65,67 @@ check_file_signed() {
   log "$(basename "$tarball").asc signed with $fpr"
 }
 
-publish_index() {
-  local apt="$1" repo="$2" check="$3" deb f old
-  # shellcheck disable=SC2012  # the names are the build's own
-  deb="$(cd "$apt" && ls stedding-stable_*_amd64.deb 2>/dev/null | head -1)"
-  [ -n "$deb" ] || die "no .deb in $apt; run tooling/linux/repo.sh --index-from <version>"
-  for f in InRelease Release Release.gpg Packages Packages.gz; do
-    [ -f "$apt/$f" ] || die "the apt repository in $apt has no $f"
+# The apt repository in $1 holds the .debs named after it, each listed in Packages, and no
+# other; Release names arm64 when one of them is for it.
+check_apt_holds() {
+  local apt="$1" f name arm=0
+  shift
+  for f in InRelease Release Release.gpg Packages Packages.gz "$@"; do
+    [ -f "$apt/$f" ] || die "the apt repository in $apt has no $f; run tooling/linux/repo.sh"
   done
-  grep -q "^Filename: ./$deb$" "$apt/Packages" || die "Packages does not list $deb"
-  check_apt_signed "$apt"
-  log "linux-apt: $deb with its index"
-  [ "$check" -eq 0 ] || { log "--check: nothing published"; return 0; }
-  gh release upload linux-apt --repo "$repo" --clobber "$apt/$deb" ||
-    die "upload of $deb to linux-apt failed; the repository is as it was"
+  for name in "$@"; do
+    grep -q "^Filename: ./$name$" "$apt/Packages" || die "Packages does not list $name"
+    case "$name" in *_arm64.deb) arm=1 ;; esac
+  done
+  for f in "$apt"/stedding-stable_*.deb; do
+    [ -f "$f" ] || continue
+    case " $* " in
+      *" $(basename "$f") "*) ;;
+      *) die "the apt repository holds $(basename "$f"), which this release does not carry; run tooling/linux/repo.sh again" ;;
+    esac
+  done
+  if [ "$arm" -eq 1 ]; then
+    grep -qE '^Architectures:(.* )?arm64( |$)' "$apt/Release" ||
+      die "Release does not name arm64 beside amd64; run tooling/linux/repo.sh again"
+  fi
+}
+
+# The apt repository's files as the assets of linux-apt, in the order that keeps it whole for
+# an apt run at any moment: the new packages beside the old ones first (the old index still
+# names the old packages, which stay), then the index, the signed Release files last; the old
+# packages go only once the new index is up. Between the index and InRelease (seconds) an
+# update reports a mismatch and the next one succeeds; a failure part way leaves the old
+# packages there. $1: the repository folder, $2: owner/name, then the .debs' names.
+upload_apt() {
+  local apt="$1" repo="$2" name old paths=()
+  shift 2
+  for name in "$@"; do paths+=("$apt/$name"); done
+  gh release upload linux-apt --repo "$repo" --clobber "${paths[@]}" ||
+    die "upload of $* to linux-apt failed; the repository is as it was"
   gh release upload linux-apt --repo "$repo" --clobber \
     "$apt/Packages" "$apt/Packages.gz" "$apt/Release" "$apt/Release.gpg" "$apt/InRelease" ||
-    die "upload of the index failed part way; run it again"
+    die "upload of the index to linux-apt failed part way; run tooling/linux/publish.sh again"
   for old in $(gh release view linux-apt --repo "$repo" --json assets --jq '.assets[].name'); do
-    case "$old" in
-      InRelease|Release|Release.gpg|Packages|Packages.gz|"$deb") ;;
+    case " InRelease Release Release.gpg Packages Packages.gz $* " in
+      *" $old "*) ;;
       *) gh release delete-asset linux-apt "$old" --repo "$repo" --yes ;;
     esac
   done
-  log "the apt repository offers $deb; commit updates/rpm to main for dnf"
+}
+
+publish_index() {
+  local apt="$1" repo="$2" check="$3" deb arm_deb
+  # shellcheck disable=SC2012  # the names are the build's own
+  deb="$(cd "$apt" && ls stedding-stable_*_amd64.deb 2>/dev/null | head -1 || true)"
+  # shellcheck disable=SC2012
+  arm_deb="$(cd "$apt" && ls stedding-stable_*_arm64.deb 2>/dev/null | head -1 || true)"
+  [ -n "$deb" ] || die "no .deb in $apt; run tooling/linux/repo.sh --index-from <version>"
+  check_apt_holds "$apt" "$deb" ${arm_deb:+"$arm_deb"}
+  check_apt_signed "$apt"
+  log "linux-apt: $deb${arm_deb:+ and $arm_deb} with their index"
+  [ "$check" -eq 0 ] || { log "--check: nothing published"; return 0; }
+  upload_apt "$apt" "$repo" "$deb" ${arm_deb:+"$arm_deb"}
+  log "the apt repository offers $deb${arm_deb:+ and $arm_deb}; commit updates/rpm to main for dnf"
 }
 
 main() {
@@ -92,7 +134,7 @@ main() {
     case "$arg" in
       --check) check=1 ;;
       --index-only) index_only=1 ;;
-      -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
       *) [ -z "$dir" ] || die "one <dir>"; dir="$arg" ;;
     esac
   done
@@ -124,15 +166,49 @@ main() {
   grep -q " $(basename "$appimage")$" "$dir/SHA256SUMS" || die "SHA256SUMS does not list $(basename "$appimage")"
   # The .zsync names the AppImage beside it on the release, by its name alone.
   grep -q "^URL: $(basename "$appimage")$" "$appimage.zsync" || die "$(basename "$appimage").zsync does not name $(basename "$appimage")"
-  local apt="$dir/apt" f
-  for f in InRelease Release Release.gpg Packages Packages.gz "$(basename "$deb")"; do
-    [ -f "$apt/$f" ] || die "the apt repository in $apt has no $f; run tooling/linux/repo.sh"
+
+  # ARM64 (ADR 0041): the same set, whole, at the same versions, or none (x86_64 alone, as
+  # every release before 0.7.8).
+  local arm=0 arm_deb arm_rpm arm_tarball arm_appimage f
+  arm_deb="$dir/stedding-stable_${want_ver}-1_arm64.deb"
+  arm_rpm="$dir/stedding-stable-${want_ver}-1.aarch64.rpm"
+  arm_tarball="$dir/stedding-$version-linux-arm64.tar.xz"
+  arm_appimage="$dir/stedding-$version-aarch64.AppImage"
+  for f in "$arm_deb" "$arm_rpm" "$arm_tarball" "$arm_appimage"; do
+    if [ -f "$f" ]; then arm=1; fi
   done
-  cmp -s "$deb" "$apt/$(basename "$deb")" || die "the apt repository holds another build of $(basename "$deb")"
-  grep -q "^Filename: ./$(basename "$deb")$" "$apt/Packages" || die "Packages does not list $(basename "$deb")"
+  if [ "$arm" -eq 1 ]; then
+    for f in "$arm_deb" "$arm_rpm" "$arm_tarball" "$arm_tarball.asc" \
+        "$arm_appimage" "$arm_appimage.asc" "$arm_appimage.zsync"; do
+      [ -f "$f" ] || die "the ARM64 set in $dir is not whole: no $(basename "$f"); run tooling/linux/package.sh --arm64 and repo.sh"
+    done
+    for f in "$arm_deb" "$arm_rpm" "$arm_tarball" "$arm_appimage"; do
+      grep -q " $(basename "$f")$" "$dir/SHA256SUMS" || die "SHA256SUMS does not list $(basename "$f")"
+    done
+    grep -q "^URL: $(basename "$arm_appimage")$" "$arm_appimage.zsync" ||
+      die "$(basename "$arm_appimage").zsync does not name $(basename "$arm_appimage")"
+  else
+    warn "no ARM64 set for $version ($want_ver) in $dir: this release carries x86_64 alone"
+  fi
+
+  local apt="$dir/apt" debs=("$deb")
+  if [ "$arm" -eq 1 ]; then debs+=("$arm_deb"); fi
+  for f in "${debs[@]}"; do
+    [ -f "$apt/$(basename "$f")" ] || die "the apt repository in $apt has no $(basename "$f"); run tooling/linux/repo.sh"
+    cmp -s "$f" "$apt/$(basename "$f")" || die "the apt repository holds another build of $(basename "$f")"
+  done
+  if [ "$arm" -eq 1 ]; then
+    check_apt_holds "$apt" "$(basename "$deb")" "$(basename "$arm_deb")"
+  else
+    check_apt_holds "$apt" "$(basename "$deb")"
+  fi
   check_apt_signed "$apt"
   check_file_signed "$tarball"
   check_file_signed "$appimage"
+  if [ "$arm" -eq 1 ]; then
+    check_file_signed "$arm_tarball"
+    check_file_signed "$arm_appimage"
+  fi
 
   local flags
   flags="$(gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease \
@@ -141,7 +217,10 @@ main() {
   [ "$flags" = "false false" ] || die "$tag is a draft or a pre-release ($flags); Linux joins only a published main release"
 
   log "$tag: $(basename "$deb"), $(basename "$rpm"), $(basename "$tarball") and .asc, $(basename "$appimage") with .asc and .zsync, stedding-linux-SHA256SUMS"
-  log "linux-apt: InRelease Release Release.gpg Packages Packages.gz $(basename "$deb")"
+  if [ "$arm" -eq 1 ]; then
+    log "$tag, ARM64: $(basename "$arm_deb"), $(basename "$arm_rpm"), $(basename "$arm_tarball") and .asc, $(basename "$arm_appimage") with .asc and .zsync"
+  fi
+  log "linux-apt: InRelease Release Release.gpg Packages Packages.gz $(for f in "${debs[@]}"; do printf '%s ' "$(basename "$f")"; done)"
   if [ "$check" -eq 1 ]; then
     log "--check: nothing published"
     return 0
@@ -150,20 +229,24 @@ main() {
   # The website fails its build when a release's notes name a file with another SHA-256
   # than GitHub's digest of it (stedding.dev's checksumOf): a line of the notes naming one
   # of these files must carry this file's hash, or nothing is uploaded.
-  local body f h
+  local body h hashed=("$deb" "$rpm" "$tarball" "$appimage")
+  if [ "$arm" -eq 1 ]; then hashed+=("$arm_deb" "$arm_rpm" "$arm_tarball" "$arm_appimage"); fi
   body="$(gh release view "$tag" --repo "$repo" --json body --jq .body)"
-  for f in "$deb" "$rpm" "$tarball" "$appimage"; do
+  for f in "${hashed[@]}"; do
     h="$(sha256sum "$f" | cut -d' ' -f1)"
     if grep -F "$(basename "$f")" <<<"$body" | grep -Eo '\b[0-9a-f]{64}\b' | grep -vqx "$h"; then
       die "the notes of $tag name $(basename "$f") with another SHA-256 than this file's ($h): correct the notes first"
     fi
   done
 
-  local sums
+  local sums uploads=("$deb" "$rpm" "$tarball" "$tarball.asc" "$appimage" "$appimage.asc" "$appimage.zsync")
+  if [ "$arm" -eq 1 ]; then
+    uploads+=("$arm_deb" "$arm_rpm" "$arm_tarball" "$arm_tarball.asc" \
+      "$arm_appimage" "$arm_appimage.asc" "$arm_appimage.zsync")
+  fi
   sums="$(mktemp -d)/stedding-linux-SHA256SUMS"
   cp "$dir/SHA256SUMS" "$sums"
-  gh release upload "$tag" --repo "$repo" --clobber "$deb" "$rpm" "$tarball" "$tarball.asc" \
-    "$appimage" "$appimage.asc" "$appimage.zsync" "$sums" ||
+  gh release upload "$tag" --repo "$repo" --clobber "${uploads[@]}" "$sums" ||
     die "upload to $tag failed"
 
   if ! gh release view linux-apt --repo "$repo" >/dev/null 2>&1; then
@@ -172,23 +255,11 @@ main() {
       --notes "The apt repository that Stedding's .deb adds when it is installed (ADR 0039). Its files change with every release; install Stedding from the latest release instead of from here." ||
       die "could not create linux-apt"
   fi
-  # In the order that keeps the repository whole for an apt run at any moment: the new
-  # package beside the old one first (the old index still names the old package, which
-  # stays), then the index, the signed Release files last; the old package goes only once
-  # the new index is up. Between the index and InRelease (seconds) an update reports a
-  # mismatch and the next one succeeds; a failure part way leaves the old package there.
-  local old
-  gh release upload linux-apt --repo "$repo" --clobber "$apt/$(basename "$deb")" ||
-    die "upload of $(basename "$deb") to linux-apt failed; the repository is as it was"
-  gh release upload linux-apt --repo "$repo" --clobber \
-    "$apt/Packages" "$apt/Packages.gz" "$apt/Release" "$apt/Release.gpg" "$apt/InRelease" ||
-    die "upload of the index to linux-apt failed part way; run tooling/linux/publish.sh again"
-  for old in $(gh release view linux-apt --repo "$repo" --json assets --jq '.assets[].name'); do
-    case "$old" in
-      InRelease|Release|Release.gpg|Packages|Packages.gz|"$(basename "$deb")") ;;
-      *) gh release delete-asset linux-apt "$old" --repo "$repo" --yes ;;
-    esac
-  done
+  if [ "$arm" -eq 1 ]; then
+    upload_apt "$apt" "$repo" "$(basename "$deb")" "$(basename "$arm_deb")"
+  else
+    upload_apt "$apt" "$repo" "$(basename "$deb")"
+  fi
   log "published; now commit updates/rpm and updates/linux to main, then check an apt upgrade"
   rebuild_site "$repo"
 }

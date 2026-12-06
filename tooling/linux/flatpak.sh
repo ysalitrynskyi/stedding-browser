@@ -3,7 +3,9 @@
 # X17), served from an R2 bucket at https://flatpak.stedding.dev. The Flatpak repackages the
 # release's tarball (tooling/linux/package.sh) on Flathub's freedesktop runtime and Chromium
 # BaseApp, with zypak built in for Chromium's sandbox inside Flatpak, started by the BaseApp's
-# cobalt. Flathub itself is not used for Stedding (BACKLOG S-597).
+# cobalt. Flathub itself is not used for Stedding (BACKLOG S-597). The repository holds an
+# x86_64 and an aarch64 build of each version (ADR 0041), so flatpak update gives each computer
+# its own architecture's.
 #
 #   tooling/linux/flatpak.sh build      in WSL, after package.sh and repo.sh: builds the Flatpak
 #                                       from dist/linux's tarball, adds it to the repository in
@@ -11,6 +13,10 @@
 #                                       on the branch "stable", keeps the last three versions,
 #                                       signs it with the packages' key, and writes
 #                                       stedding.flatpakref and stedding.flatpakrepo beside it
+#   tooling/linux/flatpak.sh build --arch aarch64
+#                                       the same for ARM64, from the arm64 tarball (package.sh
+#                                       --arm64), into the same repository; after the x86_64
+#                                       build, before publish
 #   tooling/linux/flatpak.sh publish <dir>   on the release Mac, after the release: uploads <dir>
 #                                       (the repository with its two files, copied from WSL) to
 #                                       $STEDDING_FLATPAK_REMOTE, an rclone destination such as
@@ -21,7 +27,17 @@
 #
 # Needs flatpak and flatpak-builder, and the Flathub remote with org.freedesktop.Platform//25.08,
 # org.freedesktop.Sdk//25.08 (it builds zypak) and org.chromium.Chromium.BaseApp//25.08 in the user
-# installation.
+# installation. --arch aarch64 builds on this x86_64 host by running the aarch64 Sdk's programs
+# through qemu-user, so it also needs:
+#   - the same three for aarch64 in the user installation:
+#       flatpak install --user --arch=aarch64 flathub org.freedesktop.Platform//25.08 \
+#         org.freedesktop.Sdk//25.08 org.chromium.Chromium.BaseApp//25.08
+#   - qemu-user-static (sudo apt-get install qemu-user-static), whose binfmt_misc entry,
+#     /proc/sys/fs/binfmt_misc/qemu-aarch64, is enabled with the F flag: the emulator is opened
+#     when the entry is registered, so flatpak-builder's sandbox, in which its file does not
+#     exist, still runs aarch64 programs through it. In WSL, systemd (on in /etc/wsl.conf)
+#     registers the entry at start.
+# Building zypak under emulation is the slow part: minutes where x86_64 takes seconds.
 
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib.sh
@@ -34,11 +50,33 @@ URL="https://flatpak.stedding.dev"
 build() {
   is_linux || die "the Flatpak is built on Linux, where the key is"
   local dist="$STEDDING_ROOT/dist/linux" repo="${STEDDING_FLATPAK_REPO:-$HOME/stedding-flatpak/repo}"
-  local product tarball stage date key="$STEDDING_ROOT/tooling/linux/signing-key.sh"
+  local product tarball stage date key="$STEDDING_ROOT/tooling/linux/signing-key.sh" arch=x86_64 ref
+  case "${1:-}" in
+    "") ;;
+    --arch)
+      case "${2:-}" in
+        x86_64|aarch64) arch="$2" ;;
+        *) die "--arch takes x86_64 or aarch64" ;;
+      esac ;;
+    *) die "unknown argument: $1" ;;
+  esac
   for tool in flatpak flatpak-builder; do command -v "$tool" >/dev/null || die "missing $tool"; done
   product="$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")"
-  tarball="$dist/stedding-$product-linux-x86_64.tar.xz"
-  [ -f "$tarball" ] || die "no $tarball; run tooling/linux/package.sh first"
+  if [ "$arch" = aarch64 ]; then
+    tarball="$dist/stedding-$product-linux-arm64.tar.xz"
+    [ -f "$tarball" ] || die "no $tarball; run tooling/linux/package.sh --arm64 first"
+    if ! grep -qx enabled /proc/sys/fs/binfmt_misc/qemu-aarch64 2>/dev/null ||
+       ! grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64; then
+      die "no enabled qemu-aarch64 binfmt_misc entry with the F flag: sudo apt-get install qemu-user-static (see the top of this file)"
+    fi
+    for ref in org.freedesktop.Platform org.freedesktop.Sdk org.chromium.Chromium.BaseApp; do
+      flatpak info --user --arch=aarch64 "$ref" 25.08 >/dev/null 2>&1 ||
+        die "no aarch64 $ref//25.08 in the user installation: flatpak install --user --arch=aarch64 flathub $ref//25.08"
+    done
+  else
+    tarball="$dist/stedding-$product-linux-x86_64.tar.xz"
+    [ -f "$tarball" ] || die "no $tarball; run tooling/linux/package.sh first"
+  fi
   date="$(date -u -r "$tarball" +%Y-%m-%d)"
 
   stage="$(mktemp -d)"
@@ -46,9 +84,9 @@ build() {
   cp "$tarball" "$stage/stedding.tar.xz"
   sed -i -e "s/@VERSION@/$product/g" -e "s/@DATE@/$date/g" "$stage/$APP_ID.metainfo.xml"
 
-  log "building $APP_ID $product"
+  log "building $APP_ID $product for $arch"
   mkdir -p "$(dirname "$repo")"
-  (cd "$stage" && "$key" with-agent "$STEDDING_ROOT/tooling/linux/flatpak.sh" signed-build "$repo" "$product") ||
+  (cd "$stage" && "$key" with-agent "$STEDDING_ROOT/tooling/linux/flatpak.sh" signed-build "$repo" "$product" "$arch") ||
     { rm -rf "$stage"; die "the Flatpak build failed"; }
   rm -rf "$stage"
 
@@ -74,17 +112,24 @@ IsRuntime=false
 RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo
 GPGKey=$gpgkey
 EOF
-  log "$APP_ID $product is in $repo; publish $(dirname "$repo") from the release Mac with: tooling/linux/flatpak.sh publish <dir>"
+  log "$APP_ID $product for $arch is in $repo; once both architectures are in, publish $(dirname "$repo") from the release Mac with: tooling/linux/flatpak.sh publish <dir>"
 }
 
 # Run by build() through signing-key.sh with-agent, in the staged folder: GNUPGHOME's agent holds
-# the key named by STEDDING_LINUX_KEY.
+# the key named by STEDDING_LINUX_KEY. $3: the architecture. x86_64, this host's, is built as
+# flatpak-builder builds by default; aarch64 with --arch=aarch64, through qemu-user.
 signed_build() {
-  local repo="$1" product="$2"
+  local repo="$1" product="$2" arch="${3:-x86_64}" subject other=()
   : "${STEDDING_LINUX_KEY:?run through tooling/linux/signing-key.sh with-agent}"
+  subject="Stedding $product"
+  if [ "$arch" != x86_64 ]; then
+    other=(--arch="$arch")
+    subject="$subject ($arch)"
+  fi
   flatpak-builder --user --force-clean --disable-rofiles-fuse --default-branch="$BRANCH" \
+    ${other[@]+"${other[@]}"} \
     --gpg-sign="$STEDDING_LINUX_KEY" --gpg-homedir="$GNUPGHOME" \
-    --repo="$repo" --subject="Stedding $product" build "$APP_ID.yaml" || return 1
+    --repo="$repo" --subject="$subject" build "$APP_ID.yaml" || return 1
   flatpak build-update-repo --title=Stedding --default-branch="$BRANCH" \
     --homepage=https://stedding.dev --comment="Stedding's own Flatpak repository" \
     --generate-static-deltas --prune --prune-depth=2 \
@@ -126,10 +171,10 @@ publish() {
 
 main() {
   case "${1:-}" in
-    build) build ;;
+    build) shift; build "$@" ;;
     publish) shift; publish "$@" ;;
     signed-build) shift; signed_build "$@" ;;
-    -h|--help|"") sed -n '2,24p' "$0"; exit 0 ;;
+    -h|--help|"") sed -n '2,40p' "$0"; exit 0 ;;
     *) die "unknown command: $1" ;;
   esac
 }

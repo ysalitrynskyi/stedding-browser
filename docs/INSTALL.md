@@ -333,11 +333,29 @@ outside the Flatpak are not reached from it.
 
 ### ARM64
 
-For a 64-bit ARM computer, the releases page has a test tarball,
+From 0.7.8, each release carries the same files for a 64-bit ARM computer, beside the
+x86_64 ones and signed by the same key, and they update the same way
+([ADR 0041](decisions/0041-arm64-joins-the-main-line.md)): the `.deb` from the same apt
+repository, the `.rpm` from the same dnf repository, the AppImage through its own update
+file, and the Flatpak from the same Flatpak repository, which gives each computer its own
+architecture's build. The tarball, as on x86_64, does not update itself. The commands
+above work with `arm64` in the names of the `.deb` and the tarball, and `aarch64` in the
+names of the `.rpm` and the AppImage:
+
+```bash
+sudo apt install ./stedding-stable_*_arm64.deb
+sudo dnf install ./stedding-stable-*.aarch64.rpm
+gpg --verify stedding-*-linux-arm64.tar.xz.asc && tar -xJf stedding-*-linux-arm64.tar.xz
+gpg --verify stedding-*-aarch64.AppImage.asc && chmod +x stedding-*-aarch64.AppImage
+```
+
+The Flatpak's command is the same on both. A release's notes say whether its ARM64
+builds have been run on ARM hardware yet.
+
+Before 0.7.8, the releases page has only a test tarball for ARM64,
 `Stedding-side-linux-arm64-<version>.tar.xz`, under a tag of its own
-(`side-linux-arm64-<version>`). It has not been tried on an ARM computer yet, does not
-update itself, and is never offered as an update. Unpack it and start `./stedding` in its
-folder; on Ubuntu 23.10 and later, make its `chrome-sandbox` setuid root first, as for the
-tarball above. From 0.7.8 the ARM64 builds are planned to come with every release and
-update themselves: packages in the same repositories, and a Flatpak
-([ADR 0041](decisions/0041-arm64-joins-the-main-line.md)).
+(`side-linux-arm64-<version>`). It has not been tried on an ARM computer, does not update
+itself, and is never offered as an update. Unpack it and start `./stedding` in its folder;
+on Ubuntu 23.10 and later, make its `chrome-sandbox` setuid root first, as for the tarball
+above. To move to the main line, install the `.deb`, the `.rpm` or the Flatpak once; the
+profile, `~/.config/stedding`, stays (the Flatpak keeps its own).

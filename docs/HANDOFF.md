@@ -425,7 +425,12 @@ real screen is a Hyper-V VM on the same PC. Linux-only code is patch 0210.
 4. **Build.** `tooling/build-chromium linux-release chrome unit_tests stedding_browser_tests --budget 0`.
    The first build was 67,151 steps, 2 h 28 min, 11 GB; an incremental one of a few files, 30
    to 60 s. The job count follows WSL's available memory (`STEDDING_LINUX_JOBS` sets it).
-   `chrome/VERSION` carries the product's version (BACKLOG S-72), as on Windows.
+   `chrome/VERSION` carries the product's version (BACKLOG S-72), as on Windows. From 0.7.8
+   every release also carries ARM64 (ADR 0041): once, Chromium's arm64 sysroot
+   (`build/linux/sysroot_scripts/install-sysroot.py --arch=arm64` in the checkout), then
+   `tooling/build-chromium linux-arm64-release chrome --budget 0`, cross-compiled into
+   `out/linux-arm64-release` from the same tree (143 minutes incremental on 2026-12-05).
+   Nothing here runs it: its suites and its real screen are GitHub's ARM runners (S-604).
 5. **Tests.** `tooling/dev test unit --no-build`, `tooling/dev test browser --no-build`. Each
    binary runs under Chromium's `testing/xvfb.py` (Xvfb and openbox, through depot_tools'
    `vpython3`) on a 1600×1000 screen (`tooling/linux/xvfb-run.py`, `STEDDING_XVFB_WHD`), so no
@@ -449,9 +454,16 @@ real screen is a Hyper-V VM on the same PC. Linux-only code is patch 0210.
    `GetVirtualSystemThumbnailImage` shows its console without a window or input.
 7. **Packages and repositories.** `tooling/linux/package.sh` makes the `.deb` and `.rpm`
    (about 136 MB each) and the tarball of the `.deb`'s files (ADR 0040; its `xz -9` takes about
-   seven minutes beside a build). `tooling/linux/repo.sh` signs the `.rpm` and the tarball and
-   makes the signed flat apt repository in `dist/linux/apt/`, dnf's
-   `updates/rpm/x86_64/repodata`, and `updates/linux/stedding.asc`. The key is
+   seven minutes beside a build). `tooling/linux/package.sh --arm64` makes the ARM64 set from
+   `out/linux-arm64-release` into the same `dist/linux`: `stedding-stable_*_arm64.deb`,
+   `stedding-stable-*.aarch64.rpm`, `stedding-<version>-linux-arm64.tar.xz` and
+   `stedding-<version>-aarch64.AppImage`; each run replaces its own architecture's files and
+   keeps the other's. `tooling/linux/repo.sh`, after both, signs every `.rpm`, tarball and
+   AppImage and makes the signed flat apt repository in `dist/linux/apt/` (both `.deb`s,
+   `Architectures: amd64 arm64`), dnf's `updates/rpm/x86_64/repodata` and
+   `updates/rpm/aarch64/repodata` (the aarch64 package's repository file reads the second),
+   and `updates/linux/stedding.asc`; without the ARM64 set it indexes x86_64 alone and says
+   so. The key is
    `tooling/linux/signing-key.sh`'s, on the PC in WSL under `~/.stedding/linux-signing` with its
    passphrase DPAPI-protected, backed up on the release Mac in `~/.stedding/linux-signing/` with
    its passphrase in the login Keychain ("Stedding Linux signing key passphrase"). `repo.sh`
@@ -463,29 +475,37 @@ real screen is a Hyper-V VM on the same PC. Linux-only code is patch 0210.
    until `chrome-sandbox` is setuid root, then start and load a page (a locked keyring holds
    pages at its prompt; a test profile takes `--password-store=basic`). The AppImage
    (`package.sh` needs AppImage's tools in `~/appimage-tools` and `zsyncmake`, the `zsync`
-   package) must refuse with its dialog and exit 1 on the VM's Ubuntu, and start in WSL with
-   `APPIMAGE_EXTRACT_AND_RUN=1` under Xvfb, its renderers in a user namespace of their own.
-   The Flatpak: `tooling/linux/flatpak.sh build` after `repo.sh`, in the foreground of a WSL
+   package; `--arm64` also needs `runtime-aarch64` from AppImage/type2-runtime beside
+   `runtime-x86_64`) must refuse with its dialog and exit 1 on the VM's Ubuntu, and start in
+   WSL with `APPIMAGE_EXTRACT_AND_RUN=1` under Xvfb, its renderers in a user namespace of their
+   own. The VM and WSL are x86_64, so none of the ARM64 files is tried here. The Flatpak: `tooling/linux/flatpak.sh build` after `repo.sh`, in the foreground of a WSL
    session (it signs through `signing-key.sh with-agent`, which reads the passphrase through
    Windows). It needs flatpak, flatpak-builder and, in the user installation, Flathub's
    `org.freedesktop.Platform`, `org.freedesktop.Sdk` (it builds zypak) and
    `org.chromium.Chromium.BaseApp` (25.08). If dl.flathub.org's `flathub.flatpakrepo` loops on redirects, add the remote from
    `https://dl.flathub.org/repo/flathub.gpg` and `https://dl.flathub.org/repo/` instead. When a
    runtime's static delta answers 503 (the Sdk did for hours on 2026-12-04), install it with
-   `--no-static-deltas`. Check
-   it on the VM: `flatpak install --user` from a local `.flatpakref` pointing at the built
+   `--no-static-deltas`. Then `tooling/linux/flatpak.sh build --arch aarch64` adds the ARM64
+   build to the same repository, from the arm64 tarball, by running the aarch64 Sdk through
+   qemu-user: it needs `qemu-user-static` (its `qemu-aarch64` binfmt entry enabled with the F
+   flag, which systemd registers when WSL starts) and the same three runtimes for aarch64
+   (`flatpak install --user --arch=aarch64 flathub <name>//25.08`); the script checks both
+   before it builds. Check
+   the x86_64 build on the VM: `flatpak install --user` from a local `.flatpakref` pointing at the built
    repository, start it, load a page, and update from the previous version's commit.
 8. **Publishing.** After `tooling/publish-release` has made `v<VERSION>`, copy the WSL clone's
    `dist/linux` to the Mac (through `C:` and `scp`) and run `tooling/linux/publish.sh <dir>`
-   there (`--check` first; it checks the tarball's and the AppImage's `.asc` too), then, with the
-   WSL clone's `~/stedding-flatpak` copied over the same way, `tooling/linux/flatpak.sh publish
+   there (`--check` first; it checks the tarballs' and the AppImages' `.asc` too, and that an
+   ARM64 set, when there is one, is whole and in the apt repository and `SHA256SUMS`; it
+   uploads both architectures' files and both `.deb`s), then, with the
+   WSL clone's `~/stedding-flatpak` copied over the same way (both architectures built into it), `tooling/linux/flatpak.sh publish
    <dir>` with `STEDDING_FLATPAK_REMOTE` set to the R2 bucket's rclone destination. The PC's Git
    Bash cannot: its gpg fails the InRelease check, and the WSL path is no directory there
    (docs/PROJECT-LOG.md, 2026-12-02). Then commit `updates/rpm` and `updates/linux` from the WSL
    clone to `main`. `publish.sh` checks the apt repository as apt will (Release's hashes, both
    signatures by the key in `updates/linux/stedding.asc`) before uploading anything, uploads the
-   new `.deb`, the index and the signed Release files in that order, and only then removes the
-   old `.deb`, so an installed copy never finds the repository half gone. Rerun a run stopped
+   new `.deb`s, the index and the signed Release files in that order, and only then removes the
+   old ones, so an installed copy never finds the repository half gone. Rerun a run stopped
    part way.
 
 On WSLg the custom frame is off (Chromium does not know its window manager) and the window

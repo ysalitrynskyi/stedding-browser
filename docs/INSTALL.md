@@ -169,21 +169,69 @@ Each choice can be changed later in Settings.
 
 ## Linux (x86_64)
 
-From 0.7.5, each release has Linux packages for a 64-bit Intel or AMD computer: a
-`.deb` for Debian, Ubuntu and their derivatives, and an `.rpm` for Fedora, openSUSE and
-RHEL-likes, each with its checksum in `stedding-linux-SHA256SUMS`.
+Each release has five ways to install Stedding on a 64-bit Intel or AMD computer: a
+`.deb` and an `.rpm` that the system then updates (from 0.7.5), and a tarball, an
+AppImage and a Flatpak (from 0.7.6). The files' checksums are in
+`stedding-linux-SHA256SUMS`. For 64-bit ARM there is a test tarball of its own, which
+does not update itself ([below](#arm64)).
 
-On Ubuntu or Debian, download the `.deb` and install it with its dependencies:
+### Which one for your distribution
+
+Download the file from [stedding.dev](https://stedding.dev/#download) or the
+[Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases), then run its
+commands where you saved it:
+
+| Distribution | Use | Updates |
+|---|---|---|
+| Ubuntu 22.04 and later, Debian 12 and later, and the distributions built on them (Linux Mint, Pop!_OS, elementary OS, Zorin OS) | the `.deb` | the system's updates |
+| Fedora 41 and later, RHEL 9 and its rebuilds (Rocky Linux, AlmaLinux) | the `.rpm`, with `dnf` | the system's updates |
+| openSUSE Tumbleweed, openSUSE Leap 15.6 | the `.rpm`, with `zypper`, after importing the key | the system's updates |
+| Arch Linux, Manjaro, EndeavourOS | the Flatpak, or the tarball | `flatpak update`; the tarball by hand |
+| Fedora Silverblue and Kinoite, Bazzite, and other systems whose root cannot be changed | the Flatpak | `flatpak update` |
+| Any other | the Flatpak, or the tarball (it needs glibc, so not Alpine or another musl system) | `flatpak update`; the tarball by hand |
+
+**Ubuntu, Debian, Linux Mint and the like.** `apt` installs the `.deb` with what it needs
+and adds Stedding's repository:
 
 ```bash
 sudo apt install ./stedding-stable_*_amd64.deb
 ```
 
-On Fedora, or openSUSE with `zypper`:
+**Fedora, RHEL 9, Rocky Linux, AlmaLinux:**
 
 ```bash
 sudo dnf install ./stedding-stable-*.x86_64.rpm
 ```
+
+**openSUSE.** `zypper` checks the signature of a file it is given and stops at "public key
+is not available" unless the key is imported first:
+
+```bash
+sudo rpm --import https://raw.githubusercontent.com/ysalitrynskyi/stedding-browser/main/updates/linux/stedding.asc
+sudo zypper install ./stedding-stable-*.x86_64.rpm
+```
+
+**Arch Linux, Manjaro, EndeavourOS.** The Flatpak updates itself through `flatpak update`
+([The Flatpak](#the-flatpak); `sudo pacman -S flatpak` first if you have no Flatpak). The
+tarball runs once the libraries a desktop usually has are there:
+
+```bash
+sudo pacman -S --needed nss gtk3 alsa-lib libcups mesa
+```
+
+An AUR package is planned.
+
+**Flatpak, anywhere.** Install Flatpak from your distribution if it is not there
+(`sudo apt install flatpak` on Ubuntu, Debian and Linux Mint; Fedora has it), then
+follow [The Flatpak](#the-flatpak). Flatpak offers to add Flathub for the runtime the
+app is built on, if Flathub is not set up yet.
+
+The `.deb` and the `.rpm` were tried with 0.7.6 in a clean container of each
+distribution named in the first three rows, and the tarball on Arch Linux: installed,
+`stedding --version` run, and the repository read back. The Flatpak was tried on
+Ubuntu.
+
+### What a package does
 
 Stedding then appears in the applications menu, and `stedding` starts it from a
 terminal. Its profile is `~/.config/stedding`, apart from any Chromium on the same
@@ -271,3 +319,14 @@ signed with the packages' key (fingerprint above). The Flatpak keeps its profile
 `~/.var/app/dev.stedding.Stedding`, apart from the packages' `~/.config/stedding`: to move,
 export the sidebar or use sync. Password managers' desktop apps and other native helpers
 outside the Flatpak are not reached from it.
+
+### ARM64
+
+For a 64-bit ARM computer, the releases page has a test tarball,
+`Stedding-side-linux-arm64-<version>.tar.xz`, under a tag of its own
+(`side-linux-arm64-<version>`). It has not been tried on an ARM computer yet, does not
+update itself, and is never offered as an update. Unpack it and start `./stedding` in its
+folder; on Ubuntu 23.10 and later, make its `chrome-sandbox` setuid root first, as for the
+tarball above. From 0.7.7 the ARM64 builds are planned to come with every release and
+update themselves: packages in the same repositories, and a Flatpak
+([ADR 0041](decisions/0041-arm64-joins-the-main-line.md)).

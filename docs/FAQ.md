@@ -67,13 +67,17 @@ automatically** turns it off. A Windows copy older than 0.2.0 beta 19 needs one 
 release installed by hand.
 
 **Intel Mac? Linux?**
-Linux, yes: from 0.7.5 every release has a `.deb` (Debian, Ubuntu and their relatives)
-and an `.rpm` (Fedora, openSUSE) for 64-bit Intel and AMD computers, and the system's
-updates bring new versions ([INSTALL.md](INSTALL.md#linux-x86_64)). From 0.7.6 a signed
-tarball and an AppImage come with them, for any other distribution. The tarball does
-not update itself; AppImage's own updaters update the AppImage (not on Ubuntu 23.10 and
-later, where it cannot run sandboxed). An Arch package (AUR) is planned; a Flatpak and
-ARM64 Linux are not built. Intel Macs, no: the Mac download is for Apple silicon.
+Linux, yes, on 64-bit Intel and AMD computers. From 0.7.5 every release has a `.deb`
+(Ubuntu, Debian, Linux Mint and their relatives) and an `.rpm` (Fedora, RHEL 9 and its
+rebuilds, openSUSE), and the system's updates bring new versions. From 0.7.6 a signed
+tarball, an AppImage and a Flatpak come with them, for Arch, systems whose root cannot be
+changed, and any other distribution. Which one to use on yours, with its commands, is in
+[INSTALL.md](INSTALL.md#which-one-for-your-distribution). The tarball does not update
+itself; `flatpak update` updates the Flatpak, and AppImage's own updaters the AppImage
+(not on Ubuntu 23.10 and later, where it cannot run sandboxed). An Arch package (AUR) is
+planned. For 64-bit ARM there is a test tarball that does not update itself; from 0.7.7
+the ARM64 builds are planned to update themselves too. Intel Macs, no: the Mac download
+is for Apple silicon.
 
 **Can it be my default browser?**
 Yes. The welcome flow asks, and so does Settings → Default browser.

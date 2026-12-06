@@ -148,7 +148,18 @@ is **0.7.6**, for macOS, Windows and Linux, on Chromium 159.0.8154.59.
 |---|---|---|
 | macOS 13 or later, Apple silicon | `Stedding-<version>-arm64.dmg` | Signed with the project's Developer ID and notarized by Apple. Drag it to Applications and open it |
 | Windows 10 / 11, x64 | `Stedding-<version>-win-x64.exe` | Installs for you alone, with no administrator prompt. Not signed yet: SmartScreen → **More info** → **Run anyway**, once |
-| Linux, x86_64 | `stedding-stable_<package version>-1_amd64.deb`, `stedding-stable-<package version>-1.x86_64.rpm` | Debian and Ubuntu, Fedora and openSUSE. Installing it adds Stedding's signed repository, so the system's updates bring each new version |
+| Linux, x86_64 | a `.deb`, an `.rpm`, a tarball, an AppImage and a Flatpak | Which one, by distribution, is below. The `.deb` and the `.rpm` add Stedding's signed repository, so the system's updates bring each new version |
+
+On Linux, by distribution (each run where the file was saved;
+[docs/INSTALL.md](docs/INSTALL.md#which-one-for-your-distribution) has the details):
+
+| Distribution | Install |
+|---|---|
+| Ubuntu 22.04+, Debian 12+, Linux Mint, Pop!_OS, elementary OS, Zorin OS | `sudo apt install ./stedding-stable_*_amd64.deb` |
+| Fedora 41+, RHEL 9, Rocky Linux, AlmaLinux | `sudo dnf install ./stedding-stable-*.x86_64.rpm` |
+| openSUSE Tumbleweed, Leap 15.6 | `sudo rpm --import https://raw.githubusercontent.com/ysalitrynskyi/stedding-browser/main/updates/linux/stedding.asc`, then `sudo zypper install ./stedding-stable-*.x86_64.rpm` |
+| Arch Linux, Manjaro, EndeavourOS | the Flatpak, or the tarball after `sudo pacman -S --needed nss gtk3 alsa-lib libcups mesa` |
+| Fedora Silverblue, Bazzite and other systems whose root cannot be changed, or any other | `flatpak install --user https://flatpak.stedding.dev/stedding.flatpakref` |
 
 On a Mac, Homebrew installs it too:
 
@@ -158,7 +169,9 @@ brew install --cask ysalitrynskyi/stedding/stedding
 
 After that the Mac and Windows copies update themselves (the Mac from 0.2.0 beta 16, Windows
 from 0.2.0 beta 19; an older Windows copy needs one install by hand); on Linux the system's
-package updates bring each new version. Checksums are in each release's notes;
+package updates bring each new version to the `.deb` and the `.rpm`, `flatpak update` to the
+Flatpak and AppImage's own updaters to the AppImage, while the tarball does not update
+itself. Checksums are in each release's notes;
 [docs/INSTALL.md](docs/INSTALL.md) covers verifying, updating and uninstalling. Intel Macs are
 not supported.
 

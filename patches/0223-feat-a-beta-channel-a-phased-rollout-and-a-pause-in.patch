@@ -1,0 +1,378 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Sun, 6 Dec 2026 13:18:56 -0500
+Subject: feat: a beta channel, a phased rollout and a pause in the updaters
+ (S-611 to S-613)
+
+ADR 0042. Settings > Stedding > Updates gains "Get beta versions", off by
+default (stedding.updates.beta, local state). On the Mac, Sparkle is told
+the allowed channels: {"beta"} with the setting on, none otherwise. On
+Windows the feed reader takes a beta item only with the setting on,
+passes over an item marked stedding:paused, and holds a phased item
+(sparkle:phasedRolloutInterval) until the copy's group is due: the group
+is drawn once at random, 0 to 6, and kept in local state
+(stedding.updates.rollout_group). The replay guard still counts every
+item, paused or not. Updates Up26, Up27, Up28; settings T82.
+
+Why: updates Up26, Up27 and Up28 (docs/features/updates.md; BACKLOG
+S-611 to S-613, ADR 0042).
+Removable when: never; the updaters are Stedding's own.
+---
+ .../api/settings_private/prefs_util.cc        |  3 +
+ .../stedding_page/stedding_page.html.ts       |  7 ++
+ chrome/browser/ui/stedding/app_updater_mac.mm | 13 +++
+ chrome/browser/ui/stedding/app_updater_win.cc | 24 +++++-
+ chrome/browser/ui/stedding/stedding_prefs.cc  |  2 +
+ chrome/browser/ui/stedding/stedding_prefs.h   |  8 ++
+ chrome/browser/ui/stedding/update_feed.cc     | 26 +++++-
+ chrome/browser/ui/stedding/update_feed.h      | 23 +++++-
+ .../ui/stedding/update_feed_unittest.cc       | 80 +++++++++++++++++++
+ .../browser/ui/webui/settings/settings_ui.cc  |  5 ++
+ 10 files changed, 184 insertions(+), 7 deletions(-)
+
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index 7bd8de8698ce5..04921edb15e1a 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -349,6 +349,9 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   // updates Up1, Up10: browser-wide, in local state like the two above.
+   (*s_allowlist)[stedding::prefs::kUpdatesAutomatic] =
+       settings_api::PrefType::kBoolean;
++  // updates Up26 (ADR 0042).
++  (*s_allowlist)[stedding::prefs::kUpdatesBeta] =
++      settings_api::PrefType::kBoolean;
+   (*s_allowlist)[stedding::prefs::kThanksAfterUpdate] =
+       settings_api::PrefType::kBoolean;
+   (*s_allowlist)[stedding::prefs::kSidebarHoverDelayMs] =
+diff --git a/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts b/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
+index 334747da88d53..78c38149ec07e 100644
+--- a/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
++++ b/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
+@@ -1088,6 +1088,13 @@ export function getHtml(this: SettingsSteddingPageElement) {
+       pref-key="stedding.updates.automatic"
+       label="$i18n{steddingUpdatesAutomaticLabel}"
+       sub-label="$i18n{steddingUpdatesAutomaticSubLabel}">
++  </settings-toggle-button>
++  <settings-toggle-button
++      id="updatesBeta"
++      class="hr"
++      pref-key="stedding.updates.beta"
++      label="$i18n{steddingUpdatesBetaLabel}"
++      sub-label="$i18n{steddingUpdatesBetaSubLabel}">
+   </settings-toggle-button>` : ''}
+   <settings-toggle-button
+       id="thanksAfterUpdate"
+diff --git a/chrome/browser/ui/stedding/app_updater_mac.mm b/chrome/browser/ui/stedding/app_updater_mac.mm
+index 484d610cc83d8..1b3d622bb080e 100644
+--- a/chrome/browser/ui/stedding/app_updater_mac.mm
++++ b/chrome/browser/ui/stedding/app_updater_mac.mm
+@@ -504,6 +504,11 @@ class SparkleAppUpdater : public AppUpdater {
+     return local_state_->GetBoolean(prefs::kUpdatesAutomatic);
+   }
+ 
++  // updates Up26 (ADR 0042): beta versions as well as stable ones.
++  bool AllowsBeta() const {
++    return local_state_->GetBoolean(prefs::kUpdatesBeta);
++  }
++
+  private:
+   // updates Up1 (the owner's decision of 2026-10-21): Sparkle's schedule
+   // checks every six hours from the last check (SUScheduledCheckInterval), and
+@@ -873,6 +878,14 @@ using stedding::SparkleAppUpdater;
+   return NO;
+ }
+ 
++// updates Up26 (ADR 0042): the beta channel's items only with "Get beta
++// versions" on; items of no channel are every copy's. Sparkle keeps a phased
++// rollout's group itself (Up27).
++- (NSSet*)allowedChannelsForUpdater:(id)updater {
++  return _updater && _updater->AllowsBeta() ? [NSSet setWithObject:@"beta"]
++                                            : [NSSet set];
++}
++
+ - (BOOL)updaterShouldPromptForPermissionToCheckForUpdates:(id)updater {
+   return NO;
+ }
+diff --git a/chrome/browser/ui/stedding/app_updater_win.cc b/chrome/browser/ui/stedding/app_updater_win.cc
+index 68817e3fa1e57..c2f58a1b376b9 100644
+--- a/chrome/browser/ui/stedding/app_updater_win.cc
++++ b/chrome/browser/ui/stedding/app_updater_win.cc
+@@ -31,6 +31,7 @@
+ #include "base/path_service.h"
+ #include "base/process/launch.h"
+ #include "base/process/process.h"
++#include "base/rand_util.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -318,6 +319,18 @@ class WinAppUpdater : public AppUpdater {
+     return local_state_->GetBoolean(prefs::kUpdatesAutomatic);
+   }
+ 
++  // updates Up27 (ADR 0042): this copy's group of seven in a phased rollout,
++  // drawn once at random and kept in local state; nothing about it leaves the
++  // computer.
++  int RolloutGroup() {
++    int group = local_state_->GetInteger(prefs::kUpdatesRolloutGroup);
++    if (group < 0 || group > 6) {
++      group = base::RandIntInclusive(0, 6);
++      local_state_->SetInteger(prefs::kUpdatesRolloutGroup, group);
++    }
++    return group;
++  }
++
+   // updates Up14, Up20 (the owner's decision of 2026-10-21): the next check,
+   // ten seconds after a launch more than an hour after the last one,
+   // otherwise six hours after the last one and never sooner than ten seconds
+@@ -420,8 +433,15 @@ class WinAppUpdater : public AppUpdater {
+       local_state_->SetString(prefs::kUpdatesNewestListed,
+                               newest.GetString());
+     }
+-    const std::optional<UpdateItem> item =
+-        LaterWindowsItem(*feed, env_.running, env_.allow_local_http);
++    // ADR 0042: beta versions when asked for (updates Up26), a phased
++    // release once this copy's group's turn has come (Up27), never a paused
++    // one (Up28).
++    FeedPolicy policy;
++    policy.beta = local_state_->GetBoolean(prefs::kUpdatesBeta);
++    policy.rollout_group = RolloutGroup();
++    policy.now = base::Time::Now();
++    const std::optional<UpdateItem> item = LaterWindowsItem(
++        *feed, env_.running, env_.allow_local_http, policy);
+     if (!item) {
+       Finish(State::kUpToDate);
+       return;
+diff --git a/chrome/browser/ui/stedding/stedding_prefs.cc b/chrome/browser/ui/stedding/stedding_prefs.cc
+index 66f7a78ede9ad..2ae14ccbdf37e 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs.cc
++++ b/chrome/browser/ui/stedding/stedding_prefs.cc
+@@ -192,6 +192,8 @@ void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
+   registry->RegisterTimePref(kUpdatesLastCheck, base::Time());
+   registry->RegisterStringPref(kUpdatesNewestListed, std::string());
+   registry->RegisterDictionaryPref(kUpdatesImportant);
++  registry->RegisterBooleanPref(kUpdatesBeta, false);
++  registry->RegisterIntegerPref(kUpdatesRolloutGroup, -1);
+   registry->RegisterBooleanPref(kThanksAfterUpdate, true);
+   registry->RegisterStringPref(kLastRunVersion, std::string());
+   registry->RegisterBooleanPref(kThanksAfterInstallShown, false);
+diff --git a/chrome/browser/ui/stedding/stedding_prefs.h b/chrome/browser/ui/stedding/stedding_prefs.h
+index b2bd9ced9c5b4..d4a2e91a79dfc 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs.h
++++ b/chrome/browser/ui/stedding/stedding_prefs.h
+@@ -454,6 +454,14 @@ inline constexpr char kUpdatesNewestListed[] =
+ // installed still says why. Cleared once the browser runs that version or
+ // a later one.
+ inline constexpr char kUpdatesImportant[] = "stedding.updates.important";
++// updates Up26 (ADR 0042): beta versions as well as stable ones, off by
++// default. Browser-wide, in local state, like the updater it steers.
++inline constexpr char kUpdatesBeta[] = "stedding.updates.beta";
++// updates Up27 (ADR 0042): the Windows updater's group of a phased rollout,
++// 0 to 6, drawn once at random and kept; -1 until it is drawn. It never
++// leaves the computer.
++inline constexpr char kUpdatesRolloutGroup[] =
++    "stedding.updates.rollout_group";
+ // updates Up10: the first launch of a later version opens stedding.dev's
+ // thank-you page in one tab. On by default.
+ inline constexpr char kThanksAfterUpdate[] =
+diff --git a/chrome/browser/ui/stedding/update_feed.cc b/chrome/browser/ui/stedding/update_feed.cc
+index e965d4e124fac..756041e68b898 100644
+--- a/chrome/browser/ui/stedding/update_feed.cc
++++ b/chrome/browser/ui/stedding/update_feed.cc
+@@ -158,7 +158,8 @@ std::optional<std::string_view> SignedFeedBody(std::string_view feed,
+ 
+ std::optional<UpdateItem> LaterWindowsItem(const base::Value& feed,
+                                            const base::Version& installed,
+-                                           bool allow_local_http) {
++                                           bool allow_local_http,
++                                           const FeedPolicy& policy) {
+   if (!installed.IsValid()) {
+     return std::nullopt;
+   }
+@@ -186,6 +187,29 @@ std::optional<UpdateItem> LaterWindowsItem(const base::Value& feed,
+         ChildText(*item, data_decoder::GetXmlQualifiedName(stedding_prefix,
+                                                            "important")),
+         base::TRIM_ALL));
++    // ADR 0042: the beta channel (updates Up26), a pause (Up28) and a phased
++    // rollout (Up27), as tooling/appcast.py writes them.
++    const std::string channel = ChildText(*item, sparkle("channel"));
++    if (!channel.empty() && !(channel == "beta" && policy.beta)) {
++      continue;
++    }
++    if (data_decoder::GetXmlElementChildWithTag(
++            *item,
++            data_decoder::GetXmlQualifiedName(stedding_prefix, "paused"))) {
++      continue;
++    }
++    int64_t interval = 0;
++    base::Time published;
++    if (!policy.now.is_null() &&
++        base::StringToInt64(ChildText(*item, sparkle("phasedRolloutInterval")),
++                            &interval) &&
++        interval > 0 &&
++        base::Time::FromString(ChildText(*item, "pubDate").c_str(),
++                               &published) &&
++        policy.now < published + base::Seconds(interval) *
++                                     std::clamp(policy.rollout_group, 0, 6)) {
++      continue;
++    }
+     if (!IsReleaseName(candidate.version) ||
+         !candidate.file_version.IsValid() ||
+         candidate.file_version.components().size() != 4 ||
+diff --git a/chrome/browser/ui/stedding/update_feed.h b/chrome/browser/ui/stedding/update_feed.h
+index 343e92df089cf..83a4bfeff8633 100644
+--- a/chrome/browser/ui/stedding/update_feed.h
++++ b/chrome/browser/ui/stedding/update_feed.h
+@@ -11,6 +11,7 @@
+ #include <string_view>
+ 
+ #include "base/containers/span.h"
++#include "base/time/time.h"
+ #include "base/version.h"
+ #include "url/gurl.h"
+ 
+@@ -68,6 +69,17 @@ struct UpdateItem {
+   std::string important;
+ };
+ 
++// ADR 0042: what a copy may take besides a later version. A beta item only
++// with "Get beta versions" on (updates Up26); an item of a phased rollout only
++// once this copy's group's turn has come, `rollout_group` intervals after its
++// pubDate, as Sparkle does (Up27); never a paused item (Up28). A null `now`
++// takes a phased item at once.
++struct FeedPolicy {
++  bool beta = false;
++  int rollout_group = 0;
++  base::Time now;
++};
++
+ // updates Up14: the newest Windows x64 item of a parsed feed (data_decoder's
+ // XML tree, its root the <rss> element) whose installer version is later than
+ // `installed`. An item without a version (a release name of digits, letters,
+@@ -75,14 +87,17 @@ struct UpdateItem {
+ // length, a signature, or an https address (http to this computer only, for
+ // the update test's local server, and only when `allow_local_http`: a copy
+ // pointed at a test feed) is passed over.
+-std::optional<UpdateItem> LaterWindowsItem(const base::Value& feed,
+-                                           const base::Version& installed,
+-                                           bool allow_local_http);
++std::optional<UpdateItem> LaterWindowsItem(
++    const base::Value& feed,
++    const base::Version& installed,
++    bool allow_local_http,
++    const FeedPolicy& policy = FeedPolicy());
+ 
+ // updates Up15 (BACKLOG S-249): the newest Windows x64 file version a parsed
+ // feed lists, whatever is installed; invalid when it lists none. A verified
+ // feed whose newest is older than one listed before is an old feed served
+-// again, which would hold an installed copy back.
++// again, which would hold an installed copy back. A beta's item and a paused
++// one count (ADR 0042): pausing a listed release is no older feed.
+ base::Version NewestWindowsVersion(const base::Value& feed);
+ 
+ // updates Up14 (BACKLOG S-72): the release a Windows file version stands for,
+diff --git a/chrome/browser/ui/stedding/update_feed_unittest.cc b/chrome/browser/ui/stedding/update_feed_unittest.cc
+index 427fa9f81f011..7362c5e1e957f 100644
+--- a/chrome/browser/ui/stedding/update_feed_unittest.cc
++++ b/chrome/browser/ui/stedding/update_feed_unittest.cc
+@@ -244,5 +244,85 @@ TEST_F(UpdateFeedItemsTest, TheNewestListedWindowsVersionIsRead) {
+           .IsValid());
+ }
+ 
++// The same item with `extra` in it, before its enclosure: Sparkle's and
++// Stedding's elements as tooling/appcast.py writes them (ADR 0042).
++std::string ItemWith(std::string item, std::string_view extra) {
++  item.insert(item.find("<enclosure"), extra);
++  return item;
++}
++
++// updates Up26 (ADR 0042): a beta's item is taken only with "Get beta
++// versions" on, and the newest of beta and stable wins; an item of another
++// channel is never taken.
++TEST_F(UpdateFeedItemsTest, ABetaIsTakenOnlyWithBetasOn) {
++  const std::string kUrl = "https://example.com/i.exe";
++  const base::Value feed = Parse(base::StrCat(
++      {ItemWith(Item("0.7.9-beta.1", "159.7.9.1", kUrl),
++                "<sparkle:channel>beta</sparkle:channel>"),
++       ItemWith(Item("0.8.0-beta.1", "159.8.0.1", kUrl),
++                "<sparkle:channel>nightly</sparkle:channel>"),
++       Item("0.7.8", "159.7.8.999", kUrl)}));
++  const base::Version installed("159.7.7.999");
++  std::optional<UpdateItem> later =
++      LaterWindowsItem(feed, installed, /*allow_local_http=*/false);
++  ASSERT_TRUE(later);
++  EXPECT_EQ("0.7.8", later->version) << "betas off: the stable one";
++  FeedPolicy policy;
++  policy.beta = true;
++  later = LaterWindowsItem(feed, installed, /*allow_local_http=*/false, policy);
++  ASSERT_TRUE(later);
++  EXPECT_EQ("0.7.9-beta.1", later->version) << "betas on: the newest";
++}
++
++// updates Up28 (ADR 0042): a paused release is passed over, and the one
++// before it is offered; the feed still lists it, so it is no older feed.
++TEST_F(UpdateFeedItemsTest, APausedReleaseIsPassedOver) {
++  const std::string kUrl = "https://example.com/i.exe";
++  const base::Value feed = Parse(base::StrCat(
++      {ItemWith(Item("0.7.9", "159.7.9.999", kUrl),
++                "<stedding:paused></stedding:paused>"),
++       Item("0.7.8", "159.7.8.999", kUrl)}));
++  const std::optional<UpdateItem> later = LaterWindowsItem(
++      feed, base::Version("159.7.7.999"), /*allow_local_http=*/false);
++  ASSERT_TRUE(later);
++  EXPECT_EQ("0.7.8", later->version);
++  EXPECT_FALSE(LaterWindowsItem(feed, base::Version("159.7.8.999"),
++                                /*allow_local_http=*/false))
++      << "nothing later but the paused one";
++  EXPECT_EQ(base::Version("159.7.9.999"), NewestWindowsVersion(feed))
++      << "the paused release still counts as listed";
++}
++
++// updates Up27 (ADR 0042): a phased release is taken once this copy's group's
++// turn has come: group g, g intervals after its pubDate; a null clock takes
++// it at once.
++TEST_F(UpdateFeedItemsTest, APhasedReleaseWaitsForItsGroup) {
++  const std::string kUrl = "https://example.com/i.exe";
++  const base::Value feed = Parse(ItemWith(
++      Item("0.7.9", "159.7.9.999", kUrl),
++      "<pubDate>Mon, 07 Dec 2026 12:00:00 +0000</pubDate>"
++      "<sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>"));
++  base::Time published;
++  ASSERT_TRUE(
++      base::Time::FromString("Mon, 07 Dec 2026 12:00:00 +0000", &published));
++  const base::Version installed("159.7.8.999");
++  FeedPolicy policy;
++  policy.rollout_group = 3;
++  policy.now = published + base::Days(3) - base::Minutes(1);
++  EXPECT_FALSE(
++      LaterWindowsItem(feed, installed, /*allow_local_http=*/false, policy))
++      << "group 3 waits three days";
++  policy.now = published + base::Days(3);
++  EXPECT_TRUE(
++      LaterWindowsItem(feed, installed, /*allow_local_http=*/false, policy));
++  policy.rollout_group = 0;
++  policy.now = published;
++  EXPECT_TRUE(
++      LaterWindowsItem(feed, installed, /*allow_local_http=*/false, policy))
++      << "group 0 at once";
++  EXPECT_TRUE(LaterWindowsItem(feed, installed, /*allow_local_http=*/false))
++      << "no clock: at once";
++}
++
+ }  // namespace
+ }  // namespace stedding
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+index 9be385a34259f..439ffac72e03f 100644
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -1520,6 +1520,11 @@ std::make_unique<SteddingLiveFoldersHandler>(profile));
+       "steddingUpdatesAutomaticSubLabel",
+       "Downloads new versions in the background; a restart installs them. "
+       "Off, only when you ask.");
++  html_source->AddString("steddingUpdatesBetaLabel", "Get beta versions");
++  html_source->AddString(
++      "steddingUpdatesBetaSubLabel",
++      "New versions before everyone else, which may have more faults. Off "
++      "again, the next stable version follows.");
+   html_source->AddString("steddingThanksAfterUpdateLabel",
+                          "Show a thank-you page after an update");
+   html_source->AddString(

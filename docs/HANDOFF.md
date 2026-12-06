@@ -549,6 +549,8 @@ Windows joins the same release from the PC. `tooling/win/release-gate.sh <versio
 
 A newer Windows build installs over an older one as an ordinary upgrade, even on the same Chromium milestone (patch 0073, S-72); an installer of the installed version repairs, with Stedding closed (trap 62). A browser suite started over SSH fails (traps 67, 68).
 
+**A release for one platform** (ADR 0042). A fix that cannot wait goes out alone with the next patch number; the platforms it skips take the number after it. The Mac or Windows alone: `tooling/publish-release` from that machine, and the other one does not join. Linux alone: on the Mac, `tooling/publish-release --linux-only` makes the release from its notes (which must name no DMG or installer), then `tooling/linux/publish.sh <dist/linux>` adds Linux's files and updates its repositories. The feeds are not touched; the site shows each platform's newest release and Homebrew moves only with a Mac image.
+
 **Side releases.** An ARM build (Windows or Linux) or a test build is a side release (ADR 0031): `tooling/publish-side`, never `publish-release`. It reaches no feed and none of the places below, except that the site shows the newest ARM test build of each platform in a "Test builds" card of its own (ADR 0031, amendment of 2026-12-04). A test item put in a feed, even for a moment, makes the Windows updater refuse every later feed on the copies that saw it.
 
 **After a release.** Every place that names the release:

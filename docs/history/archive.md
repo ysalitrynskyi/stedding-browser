@@ -440,3 +440,4 @@ history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its d
 | S-11 | Squash the patch series into per-feature patches | Squashed 2026-09-01 from 45 patches to one per feature (patches/README.md). 111 patches on 2026-10-28. |
 | S-2 | Drag a tab onto a folder header to move it in | Built in patch 0008 (folders F7–F9), verified with a synthetic drag. |
 | S-1 | Spaces core semantics: membership on insert, active tab follows the switch, empty Space opens a tab, delete moves tabs | patch 0004, `space_model_window_unittest.cc` (spaces B1–B8) |
+| S-152 | One sidebar width | Closed 2026-12-06 (`PLAN.md` decision 39): each window keeps its own sidebar width, as since 0.7.1; a window's drag or a reopened window's saved width moves only that window, and the Settings row moves them all (sidebar Y1). |

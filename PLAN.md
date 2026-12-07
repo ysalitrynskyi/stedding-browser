@@ -221,6 +221,10 @@ still open is a BACKLOG row naming its id.
     default in Settings, takes pre-releases on the Mac and Windows; and a release can be
     paused where the platform allows it. The updater's parts reach the Mac and Windows in
     0.7.8 (S-610 to S-613).
+39. Decided on 2026-12-06: 0.7.8 waits for its three features: one list of tabs in every
+    window (S-572), the player inside the sidebar's card (S-95's Mp1) and a session of their
+    own for agents' groups (S-601), with the fixes and the updater's parts already on main.
+    Each sidebar keeps its own width (S-152 closed as it behaves).
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

@@ -1,0 +1,1928 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Mon, 7 Dec 2026 05:52:58 -0500
+Subject: feat: keep a tab awake for a while (S-616)
+
+GitHub issue 158. A tab's menu gains Keep Awake: For 30 Minutes, 1, 2 or
+4 Hours, or Until It Closes, checked while it holds, with Stop Keeping
+Awake. A tab kept awake counts as in use to every sleep that is not
+asked for it by name: the Space's sleep timer, the idle sleep, Sleep
+Other Tabs, the archive sweep and Chromium's own discards (it is not
+auto-discardable meanwhile). Sleep Tab on it, or a pin's close, still
+sleeps it, and any sleep ends the keep-awake. When it ends its idle time
+starts then, so the archive does not take it at once. Until It Closes
+is kept in the session and the tab loads at launch; a timed one ends at
+quit. The hover card says until when, and the command bar has Keep Tab
+Awake for an hour.
+
+Why: tabs R70, archive A18, commandbar K50 (docs/features/tabs.md,
+archive.md, commandbar.md; BACKLOG S-616).
+Removable when: never; the sleep rules are Stedding's own.
+---
+ chrome/browser/ui/archive/tab_archiver.cc     |  67 ++++-
+ chrome/browser/ui/archive/tab_archiver.h      |  14 +-
+ .../ui/archive/tab_archiver_unittest.cc       |  65 +++++
+ chrome/browser/ui/browser_tabrestore.cc       |   4 +
+ chrome/browser/ui/stedding/sleep_tabs.cc      | 271 +++++++++++++++++-
+ chrome/browser/ui/stedding/sleep_tabs.h       |  75 ++++-
+ .../ui/stedding/sleep_tabs_unittest.cc        |  96 +++++++
+ chrome/browser/ui/stedding/startup_load.cc    |   7 +-
+ chrome/browser/ui/stedding/startup_load.h     |   7 +-
+ .../ui/stedding/startup_load_unittest.cc      |   6 +-
+ chrome/browser/ui/stedding/tab_menu_verbs.cc  | 113 ++++++++
+ chrome/browser/ui/stedding/tab_menu_verbs.h   |  47 +++
+ .../ui/stedding/tab_menu_verbs_unittest.cc    |  97 +++++++
+ chrome/browser/ui/tabs/tab_menu_model.cc      |  23 ++
+ chrome/browser/ui/tabs/tab_menu_model.h       |   2 +
+ chrome/browser/ui/tabs/tab_strip_model.cc     |   2 +
+ .../ui/views/commandbar/command_bar_view.cc   |  25 ++
+ .../commandbar/command_bar_view_unittest.cc   |  35 +++
+ .../hovercard/tab_hover_card_controller.cc    |  12 +-
+ .../views/tabs/hovercard/tab_resource_line.cc |  11 +
+ .../views/tabs/hovercard/tab_resource_line.h  |   7 +
+ .../hovercard/tab_resource_line_unittest.cc   |  15 +
+ .../stedding/sidebar_click_browsertest.cc     |   3 +
+ .../test/stedding/sleep_timer_browsertest.cc  | 214 ++++++++++++++
+ .../tabs/public/tab_context_menu_command.h    |   3 +
+ 25 files changed, 1194 insertions(+), 27 deletions(-)
+
+diff --git a/chrome/browser/ui/archive/tab_archiver.cc b/chrome/browser/ui/archive/tab_archiver.cc
+index cc9016993036b..45a2421678256 100644
+--- a/chrome/browser/ui/archive/tab_archiver.cc
++++ b/chrome/browser/ui/archive/tab_archiver.cc
+@@ -86,17 +86,22 @@ void AppendRebuildCommands(BrowserWindowInterface* browser,
+   TabStripModel* const tabs = browser->GetTabStripModel();
+   for (int i = 0; i < tabs->count(); ++i) {
+     content::WebContents* const contents = tabs->GetWebContentsAt(i);
+-    const TabIdleSince* const data =
+-        contents ? TabIdleSince::FromWebContents(contents) : nullptr;
+-    if (!data) {
+-      continue;
+-    }
+-    const SessionID tab_id = sessions::SessionTabHelper::IdForTab(contents);
++    const SessionID tab_id = contents
++                                 ? sessions::SessionTabHelper::IdForTab(contents)
++                                 : SessionID::InvalidValue();
+     if (!tab_id.is_valid()) {
+       continue;
+     }
+-    commands->push_back(sessions::CreateAddTabExtraDataCommand(
+-        tab_id, kSessionTabIdleSinceKey, ToSessionValue(data->since())));
++    if (const TabIdleSince* const data =
++            TabIdleSince::FromWebContents(contents)) {
++      commands->push_back(sessions::CreateAddTabExtraDataCommand(
++          tab_id, kSessionTabIdleSinceKey, ToSessionValue(data->since())));
++    }
++    // tabs R70: a tab kept awake until it closes stays so after a restart.
++    if (GetKeepAwake(tabs->GetTabAtIndex(i)) == KeepAwake::kUntilClosed) {
++      commands->push_back(sessions::CreateAddTabExtraDataCommand(
++          tab_id, kSessionTabKeepAwakeKey, "1"));
++    }
+   }
+ }
+ 
+@@ -131,6 +136,7 @@ TabArchiver::TabArchiver(BrowserWindowInterface& browser, PrefService& prefs)
+ 
+   TabStripModel* const model = browser_->GetTabStripModel();
+   model->AddObserver(this);
++  AddKeepAwakeObserver(this);
+   for (int i = 0; i < model->count(); ++i) {
+     Arrive(model->GetTabAtIndex(i));
+   }
+@@ -146,6 +152,7 @@ TabArchiver::TabArchiver(BrowserWindowInterface& browser, PrefService& prefs)
+ }
+ 
+ TabArchiver::~TabArchiver() {
++  RemoveKeepAwakeObserver(this);
+   if (TabStripModel* const model = browser_->GetTabStripModel()) {
+     model->RemoveObserver(this);
+   }
+@@ -319,7 +326,13 @@ void TabArchiver::OnTabChangedAt(tabs::TabInterface* tab,
+   // split sleeps too, as when the sleep gave the pane new contents. Only the
+   // first change that finds the page unloaded counts: a later one to a pane
+   // asleep beside a pane awake is not a sleep.
+-  if (!NoteAsleep(tab) || !tab->IsSplit()) {
++  const bool slept = NoteAsleep(tab);
++  // tabs R70: any sleep ends a keep-awake -- an extension's discard too; the
++  // tab's own Sleep Tab ended it before the discard.
++  if (slept) {
++    SetKeepAwake(tab, KeepAwake::kOff);
++  }
++  if (!slept || !tab->IsSplit()) {
+     return;
+   }
+   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+@@ -328,6 +341,36 @@ void TabArchiver::OnTabChangedAt(tabs::TabInterface* tab,
+                      weak_factory_.GetWeakPtr(), tab->GetWeakPtr()));
+ }
+ 
++void TabArchiver::OnKeepAwakeChanged(tabs::TabInterface* tab) {
++  TabStripModel* const model = browser_->GetTabStripModel();
++  if (!tab || model->GetIndexOfTab(tab) == TabStripModel::kNoTab) {
++    return;
++  }
++  // archive A18: the tab was kept from the archive and the idle sleep while
++  // its idle time ran on. Counted from before, a tab kept awake past the
++  // threshold was archived by the first sweep after its time ran out.
++  if (GetKeepAwake(tab) == KeepAwake::kOff) {
++    Touch(tab);
++  }
++  WriteKeepAwake(tab);
++}
++
++void TabArchiver::WriteKeepAwake(tabs::TabInterface* tab) {
++  // A private window keeps nothing (docs/features/private.md V3).
++  content::WebContents* const contents = tab->GetContents();
++  if (!contents || browser_->GetProfile()->IsOffTheRecord()) {
++    return;
++  }
++  SessionService* const session = SessionServiceFactory::GetForProfileIfExisting(
++      browser_->GetProfile());
++  const SessionID tab_id = sessions::SessionTabHelper::IdForTab(contents);
++  if (session && tab_id.is_valid()) {
++    session->AddTabExtraData(
++        browser_->GetSessionID(), tab_id, kSessionTabKeepAwakeKey,
++        GetKeepAwake(tab) == KeepAwake::kUntilClosed ? "1" : "");
++  }
++}
++
+ bool TabArchiver::NoteAsleep(tabs::TabInterface* tab) {
+   if (!tab) {
+     return false;
+@@ -486,6 +529,12 @@ void TabArchiver::Arrive(tabs::TabInterface* tab) {
+   // tabs R40: a tab the restore loads is not put to sleep at once for the
+   // idle time it had before the restart.
+   sleep_since_[tab->GetHandle()] = now;
++  // tabs R70: a tab restored kept awake until it closes, or brought from
++  // another window kept awake, is not auto-discardable here either.
++  if (GetKeepAwake(tab) != KeepAwake::kOff) {
++    ApplyKeepAwake(tab);
++    WriteKeepAwake(tab);
++  }
+ }
+ 
+ void TabArchiver::Touch(tabs::TabInterface* tab) {
+diff --git a/chrome/browser/ui/archive/tab_archiver.h b/chrome/browser/ui/archive/tab_archiver.h
+index e77ffdc9d25ae..fa510b6fb354e 100644
+--- a/chrome/browser/ui/archive/tab_archiver.h
++++ b/chrome/browser/ui/archive/tab_archiver.h
+@@ -14,6 +14,7 @@
+ #include "base/time/clock.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "components/prefs/pref_change_registrar.h"
+ #include "components/tabs/public/tab_interface.h"
+@@ -50,7 +51,7 @@ void RestoreTabIdleTimeFromExtraData(
+ // a night with the computer asleep counts, as it does in Arc (the Mac's
+ // monotonic clock stands still in a sleep), and it is written to the session,
+ // so it goes on counting across a restart (archive A1, PLAN.md TST-18).
+-class TabArchiver : public TabStripModelObserver {
++class TabArchiver : public TabStripModelObserver, public KeepAwakeObserver {
+  public:
+   // How often the sweep runs. The threshold is hours, so this is generous.
+   static constexpr base::TimeDelta kSweepInterval = base::Minutes(5);
+@@ -98,6 +99,11 @@ class TabArchiver : public TabStripModelObserver {
+   void OnTabChangedAt(tabs::TabInterface* tab,
+                       TabChangeType change_type) override;
+ 
++  // KeepAwakeObserver (tabs R70, archive A18): a keep-awake that ends starts
++  // the tab's idle time and sleep clock again, as a tab just left; one kept
++  // until the tab closes is written to the session.
++  void OnKeepAwakeChanged(tabs::TabInterface* tab) override;
++
+  private:
+   // Threshold from the preference; zero means the feature is off.
+   base::TimeDelta IdleThreshold() const;
+@@ -108,7 +114,8 @@ class TabArchiver : public TabStripModelObserver {
+   // folder, the tab the user is looking at, a tab in use (TabIsInUse:
+   // on screen, sound, a call or a capture, a device, picture-in-picture, a
+   // page that could ask "Leave site?", form input), one with DevTools
+-  // attached, or one Chromium would refuse to close (PLAN.md WEB-6).
++  // attached, or one Chromium would refuse to close (PLAN.md WEB-6). A tab
++  // kept awake (tabs R70) is in use.
+   bool IsProtected(const tabs::TabInterface* tab) const;
+ 
+   // A tab new to this window's strip: its idle time goes on from the one its
+@@ -121,6 +128,9 @@ class TabArchiver : public TabStripModelObserver {
+   // Records that `tab`'s idle time started at `since`, and writes it to the
+   // session and onto the tab's contents.
+   void SetIdleSince(tabs::TabInterface* tab, base::Time since);
++  // tabs R70: writes to the session whether `tab` is kept awake until it
++  // closes; a timed keep-awake is written as none, so it ends at quit.
++  void WriteKeepAwake(tabs::TabInterface* tab);
+   void UpdateTimer();
+   void UpdateSleepTimer();
+   // tabs R42: a pane put to sleep by a discard of Chromium's own (memory
+diff --git a/chrome/browser/ui/archive/tab_archiver_unittest.cc b/chrome/browser/ui/archive/tab_archiver_unittest.cc
+index bc99376d830e1..b17570dc6f530 100644
+--- a/chrome/browser/ui/archive/tab_archiver_unittest.cc
++++ b/chrome/browser/ui/archive/tab_archiver_unittest.cc
+@@ -14,12 +14,14 @@
+ #include "base/test/task_environment.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
+ #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+ #include "chrome/browser/ui/archive/archive_mark.h"
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/spaces/pin_mirror.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/stedding/little_window.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -238,6 +240,69 @@ TEST_F(TabArchiverTest, ANewSleepChoiceTakesEffectAtTheNextSweep) {
+   EXPECT_FALSE(Asleep(later)) << "Never stops the sweep";
+ }
+ 
++// archive A18, tabs R70 (GitHub issue 158): a tab kept awake, until it closes
++// or for a time, is neither put to sleep by the idle sweep nor archived, idle
++// however long. When its keep-awake ends -- stopped, or run out -- its idle
++// time and its sleep clock start then, so the next sweep does not take it at
++// once; once the threshold has passed again, it goes. Any sleep ends a
++// keep-awake, an extension's discard too.
++TEST_F(TabArchiverTest, AKeptAwakeTabStaysAndItsIdleTimeStartsWhenItEnds) {
++  tabs::TabInterface* const screen = AppendAwakeTab("screen.example");
++  tabs::TabInterface* const kept = AppendAwakeTab("kept.example");
++  tabs::TabInterface* const timed = AppendAwakeTab("timed.example");
++  tabs::TabInterface* const discarded = AppendAwakeTab("discarded.example");
++  const tabs::TabHandle plain =
++      AppendAwakeTab("plain.example")->GetHandle();
++  tabs().ActivateTabAt(Index(screen));
++  SetKeepAwake(kept, KeepAwake::kUntilClosed);
++  SetKeepAwake(timed, KeepAwake::kFor30Minutes);
++  SetKeepAwake(discarded, KeepAwake::kFor4Hours);
++
++  Idle(base::Hours(13));
++  // The idle sleep only while this test asks for it: the window's own
++  // archiver sweeps on the task environment's clock, which moves below.
++  prefs()->SetInteger(prefs::kTabsIdleSleepMinutes, 15);
++  archiver().SleepSweep();
++  prefs()->SetInteger(prefs::kTabsIdleSleepMinutes, 0);
++  ASSERT_TRUE(plain.Get());
++  EXPECT_TRUE(Asleep(plain.Get())) << "a tab not kept awake sleeps";
++  EXPECT_FALSE(Asleep(kept)) << "kept awake until it closes";
++  EXPECT_FALSE(Asleep(timed)) << "kept awake for 30 minutes";
++  archiver().Sweep();
++  EXPECT_FALSE(plain.Get()) << "a tab not kept awake is archived";
++  EXPECT_NE(TabStripModel::kNoTab, Index(kept));
++  EXPECT_NE(TabStripModel::kNoTab, Index(timed));
++
++  // Stopped: its idle time starts now.
++  SetKeepAwake(kept, KeepAwake::kOff);
++  EXPECT_EQ(clock()->Now(), archiver().last_active_for_testing(kept));
++  EXPECT_EQ(clock()->Now(), archiver().sleep_since_for_testing(kept));
++  // Run out: its idle time starts when its time is up.
++  task_environment()->FastForwardBy(base::Minutes(30));
++  EXPECT_EQ(KeepAwake::kOff, GetKeepAwake(timed));
++  EXPECT_EQ(clock()->Now(), archiver().last_active_for_testing(timed));
++  archiver().Sweep();
++  EXPECT_NE(TabStripModel::kNoTab, Index(kept)) << "archived as it ended";
++  EXPECT_NE(TabStripModel::kNoTab, Index(timed)) << "archived as it ran out";
++
++  // An extension discards a tab kept awake: the sleep ends its keep-awake.
++  resource_coordinator::TabLifecycleUnitExternal* const unit =
++      resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
++          discarded->GetContents());
++  ASSERT_TRUE(unit);
++  ASSERT_FALSE(unit->IsAutoDiscardable());
++  unit->DiscardTab(mojom::LifecycleUnitDiscardReason::EXTERNAL);
++  ASSERT_TRUE(Asleep(discarded));
++  EXPECT_EQ(KeepAwake::kOff, GetKeepAwake(discarded));
++
++  const tabs::TabHandle kept_handle = kept->GetHandle();
++  const tabs::TabHandle timed_handle = timed->GetHandle();
++  Idle(base::Hours(12));
++  archiver().Sweep();
++  EXPECT_FALSE(kept_handle.Get()) << "idle the whole threshold since it ended";
++  EXPECT_FALSE(timed_handle.Get()) << "idle the whole threshold since";
++}
++
+ // A1: idle unpinned tabs go; the active tab stays.
+ TEST_F(TabArchiverTest, ArchivesIdleUnpinnedTabs) {
+   AddThreeTabs();
+diff --git a/chrome/browser/ui/browser_tabrestore.cc b/chrome/browser/ui/browser_tabrestore.cc
+index 3e5ae23dce074..944b2bd0c3051 100644
+--- a/chrome/browser/ui/browser_tabrestore.cc
++++ b/chrome/browser/ui/browser_tabrestore.cc
+@@ -26,6 +26,7 @@
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
+ #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
+ #include "chrome/browser/ui/stedding/agent_tabs.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/tab_names.h"
+ #include "chrome/browser/ui/stedding/tab_separators.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
+@@ -139,6 +140,9 @@ std::unique_ptr<WebContents> CreateRestoredTab(
+   // again.
+   if (from_session_restore) {
+     stedding::RestoreTabIdleTimeFromExtraData(web_contents.get(), extra_data);
++    // tabs R70: and a tab kept awake until it closes stays kept awake; one
++    // reopened from the recently-closed list was closed, which ended it.
++    stedding::RestoreKeepAwakeFromExtraData(web_contents.get(), extra_data);
+   }
+   glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);
+   contextual_tasks::ContextualTasksTabRestoreData::RestoreFromExtraData(
+diff --git a/chrome/browser/ui/stedding/sleep_tabs.cc b/chrome/browser/ui/stedding/sleep_tabs.cc
+index 9378cf2a71d3c..8a67cfc2dad15 100644
+--- a/chrome/browser/ui/stedding/sleep_tabs.cc
++++ b/chrome/browser/ui/stedding/sleep_tabs.cc
+@@ -5,8 +5,16 @@
+ #include "chrome/browser/ui/stedding/sleep_tabs.h"
+ 
+ #include <algorithm>
++#include <utility>
+ 
++#include "base/functional/bind.h"
++#include "base/location.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/observer_list.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/timer/wall_clock_timer.h"
+ #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+ #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
+@@ -28,6 +36,7 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_capability_type.h"
++#include "content/public/browser/web_contents_user_data.h"
+ #include "content/public/common/url_constants.h"
+ #include "url/gurl.h"
+ 
+@@ -40,6 +49,106 @@ RowAfterSleep g_row_after_sleep = nullptr;
+ // Set by spaces::SpaceModel (SetOnPutAway).
+ PutAway g_on_put_away = nullptr;
+ 
++// tabs R70: a tab's keep-awake, carried by its contents, so it goes with the
++// tab to another window and through a restore, and a sleep that keeps the
++// contents (R69) finds it to end it.
++class KeptAwake : public content::WebContentsUserData<KeptAwake> {
++ public:
++  ~KeptAwake() override = default;
++
++  KeepAwake choice = KeepAwake::kOff;
++  // When a timed choice runs out; base::Time::Max() for kUntilClosed.
++  base::Time ends;
++  // The lifecycle unit's auto-discardable flag from before the keep-awake
++  // turned it off; unset until it has.
++  std::optional<bool> was_auto_discardable;
++  // Wall-clock, so a system sleep counts, as it does for the archive: the
++  // Mac's monotonic clock stands still in one.
++  base::WallClockTimer timer;
++
++ private:
++  friend class content::WebContentsUserData<KeptAwake>;
++  explicit KeptAwake(content::WebContents* contents)
++      : content::WebContentsUserData<KeptAwake>(*contents) {}
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(KeptAwake);
++
++base::ObserverList<KeepAwakeObserver>& KeepAwakeObservers() {
++  static base::NoDestructor<base::ObserverList<KeepAwakeObserver>> observers;
++  return *observers;
++}
++
++void NotifyKeepAwakeChanged(tabs::TabInterface* tab) {
++  base::ObserverList<KeepAwakeObserver>& observers = KeepAwakeObservers();
++  // An empty list is not walked: a walk binds the list to this sequence, and
++  // only a walk over an observer lets go of it again.
++  if (observers.empty()) {
++    return;
++  }
++  for (KeepAwakeObserver& observer : observers) {
++    observer.OnKeepAwakeChanged(tab);
++  }
++}
++
++resource_coordinator::TabLifecycleUnitExternal* UnitOf(
++    content::WebContents* contents) {
++  return contents
++             ? resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
++                   contents)
++             : nullptr;
++}
++
++// Turns the unit's auto-discardable flag off for a keep-awake, once, so
++// extensions see the tab as one not to discard. False while the tab has no
++// lifecycle unit yet.
++bool HoldAutoDiscardable(content::WebContents* contents, KeptAwake& data) {
++  if (data.was_auto_discardable.has_value()) {
++    return true;
++  }
++  resource_coordinator::TabLifecycleUnitExternal* const unit =
++      UnitOf(contents);
++  if (!unit) {
++    return false;
++  }
++  data.was_auto_discardable = unit->IsAutoDiscardable();
++  unit->SetAutoDiscardable(false);
++  return true;
++}
++
++// Sets the flag back as it was before the keep-awake: an extension's own
++// `autoDiscardable: false` from before stays.
++void ReleaseAutoDiscardable(content::WebContents* contents, KeptAwake& data) {
++  const std::optional<bool> was =
++      std::exchange(data.was_auto_discardable, std::nullopt);
++  resource_coordinator::TabLifecycleUnitExternal* const unit =
++      UnitOf(contents);
++  if (unit && was.value_or(false)) {
++    unit->SetAutoDiscardable(true);
++  }
++}
++
++// A timed keep-awake ran out.
++void KeepAwakeRanOut(base::WeakPtr<content::WebContents> contents) {
++  if (!contents) {
++    return;
++  }
++  if (tabs::TabInterface* const tab =
++          tabs::TabInterface::MaybeGetFromContents(contents.get())) {
++    SetKeepAwake(tab, KeepAwake::kOff);
++  } else if (KeptAwake* const data = KeptAwake::FromWebContents(contents.get())) {
++    data->choice = KeepAwake::kOff;
++    data->ends = base::Time();
++    ReleaseAutoDiscardable(contents.get(), *data);
++  }
++}
++
++bool IsKeptAwake(tabs::TabInterface* tab) {
++  return GetKeepAwake(tab) != KeepAwake::kOff;
++}
++
+ TabStripModel* StripOf(tabs::TabInterface* tab) {
+   BrowserWindowInterface* const browser = tab->GetBrowserWindowInterface();
+   return browser ? browser->GetTabStripModel() : nullptr;
+@@ -164,10 +273,14 @@ bool PageIsBusy(tabs::TabInterface* tab) {
+ }
+ 
+ // A split sleeps whole or not at all, so a pane in use keeps its peer awake.
+-bool RowIsBusy(tabs::TabInterface* tab) {
+-  return std::ranges::any_of(RowOf(tab), [](tabs::TabInterface* pane) {
+-    return IsAwake(pane) && PageIsBusy(pane);
+-  });
++// A pane kept awake (R70) is in use, except to a sleep the user asked for
++// that row alone: `kept_awake_counts` false.
++bool RowIsBusy(tabs::TabInterface* tab, bool kept_awake_counts = true) {
++  return std::ranges::any_of(
++      RowOf(tab), [kept_awake_counts](tabs::TabInterface* pane) {
++        return IsAwake(pane) &&
++               ((kept_awake_counts && IsKeptAwake(pane)) || PageIsBusy(pane));
++      });
+ }
+ 
+ // A New Tab page, loaded or on its way.
+@@ -183,10 +296,13 @@ bool IsNewTabPage(tabs::TabInterface* tab) {
+ }
+ 
+ // The one check before any sleep. `may_be_on_screen`: Sleep Tab picks its row
+-// before SleepTabs() moves off it.
+-bool MaySleep(tabs::TabInterface* tab, bool may_be_on_screen) {
++// before SleepTabs() moves off it. `kept_awake_counts` false: Sleep Tab takes a
++// row kept awake (R70), and SleepTabs() ends its keep-awake first.
++bool MaySleep(tabs::TabInterface* tab,
++              bool may_be_on_screen,
++              bool kept_awake_counts = true) {
+   return tab && IsAwake(tab) && (may_be_on_screen || !IsOnScreen(tab)) &&
+-         !RowIsBusy(tab);
++         !RowIsBusy(tab, kept_awake_counts);
+ }
+ 
+ // When the active tab is being slept, activates the row a close would show
+@@ -279,7 +395,8 @@ std::vector<tabs::TabInterface*> TabsToSleep(BrowserWindowInterface* browser,
+         out.push_back(each);
+       }
+     } else if ((selection ? tabs->IsTabSelected(i) : InSameRow(each, tab)) &&
+-               MaySleep(each, /*may_be_on_screen=*/true)) {
++               MaySleep(each, /*may_be_on_screen=*/true,
++                        /*kept_awake_counts=*/false)) {
+       out.push_back(each);
+     }
+   }
+@@ -315,6 +432,16 @@ void SleepTabs(BrowserWindowInterface* browser,
+     return;
+   }
+   ActivateANeighbour(browser, doomed);
++  // tabs R70: Sleep Tab on a row kept awake puts it to sleep all the same,
++  // and so ends its keep-awake, on both panes of a split. Only a row that
++  // sleeps now: one the gate keeps awake for another reason stays kept.
++  if (scope == SleepScope::kThisTab) {
++    for (tabs::TabInterface* const each : doomed) {
++      for (tabs::TabInterface* const pane : RowOf(each)) {
++        SetKeepAwake(pane, KeepAwake::kOff);
++      }
++    }
++  }
+   // tabs R33 (GitHub issue 85): what the user puts to sleep leaves its
+   // Space's history, as a closed tab does. Left in it, a close of another
+   // row showed it again, and it woke. A row the gate keeps awake (R6) stays.
+@@ -355,6 +482,8 @@ void UnloadTabNow(tabs::TabInterface* tab) {
+   if (!tab || !IsAwake(tab) || IsOnScreen(tab)) {
+     return;
+   }
++  // tabs R70: the user closed this pin; a keep-awake ends with its page.
++  SetKeepAwake(tab, KeepAwake::kOff);
+   if (resource_coordinator::TabLifecycleUnitExternal* const unit =
+           resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
+               tab->GetContents())) {
+@@ -366,4 +495,130 @@ bool PageMayAskBeforeLeaving(content::WebContents* contents) {
+   return contents && CouldPromptBeforeUnload(contents);
+ }
+ 
++base::TimeDelta KeepAwakeDuration(KeepAwake choice) {
++  switch (choice) {
++    case KeepAwake::kOff:
++      return base::TimeDelta();
++    case KeepAwake::kFor30Minutes:
++      return base::Minutes(30);
++    case KeepAwake::kFor1Hour:
++      return base::Hours(1);
++    case KeepAwake::kFor2Hours:
++      return base::Hours(2);
++    case KeepAwake::kFor4Hours:
++      return base::Hours(4);
++    case KeepAwake::kUntilClosed:
++      return base::TimeDelta::Max();
++  }
++  return base::TimeDelta();
++}
++
++void SetKeepAwake(tabs::TabInterface* tab, KeepAwake choice) {
++  content::WebContents* const contents = tab ? tab->GetContents() : nullptr;
++  if (!contents) {
++    return;
++  }
++  KeptAwake* data = KeptAwake::FromWebContents(contents);
++  if (choice == KeepAwake::kOff) {
++    if (!data || data->choice == KeepAwake::kOff) {
++      return;
++    }
++    data->choice = KeepAwake::kOff;
++    data->ends = base::Time();
++    // Not from inside the timer's own task, which has stopped it already.
++    if (data->timer.IsRunning()) {
++      data->timer.Stop();
++    }
++    ReleaseAutoDiscardable(contents, *data);
++    NotifyKeepAwakeChanged(tab);
++    return;
++  }
++  if (!data) {
++    KeptAwake::CreateForWebContents(contents);
++    data = KeptAwake::FromWebContents(contents);
++  }
++  // A new choice counts from now, whatever was left of the one before.
++  data->choice = choice;
++  if (data->timer.IsRunning()) {
++    data->timer.Stop();
++  }
++  const base::TimeDelta duration = KeepAwakeDuration(choice);
++  if (duration.is_max()) {
++    data->ends = base::Time::Max();
++  } else {
++    data->ends = base::Time::Now() + duration;
++    data->timer.Start(FROM_HERE, data->ends,
++                      base::BindOnce(&KeepAwakeRanOut, contents->GetWeakPtr()));
++  }
++  HoldAutoDiscardable(contents, *data);
++  NotifyKeepAwakeChanged(tab);
++}
++
++KeepAwake GetKeepAwake(const tabs::TabInterface* tab) {
++  const content::WebContents* const contents =
++      tab ? tab->GetContents() : nullptr;
++  const KeptAwake* const data =
++      contents ? KeptAwake::FromWebContents(contents) : nullptr;
++  if (!data || data->choice == KeepAwake::kOff) {
++    return KeepAwake::kOff;
++  }
++  // The timer ends it on time; until its task has run, the time decides.
++  if (!data->ends.is_max() && base::Time::Now() >= data->ends) {
++    return KeepAwake::kOff;
++  }
++  return data->choice;
++}
++
++base::Time KeepAwakeEnds(const tabs::TabInterface* tab) {
++  if (GetKeepAwake(tab) == KeepAwake::kOff) {
++    return base::Time();
++  }
++  return KeptAwake::FromWebContents(tab->GetContents())->ends;
++}
++
++void AddKeepAwakeObserver(KeepAwakeObserver* observer) {
++  KeepAwakeObservers().AddObserver(observer);
++}
++
++void RemoveKeepAwakeObserver(KeepAwakeObserver* observer) {
++  KeepAwakeObservers().RemoveObserver(observer);
++}
++
++void RestoreKeepAwakeFromExtraData(
++    content::WebContents* contents,
++    const std::map<std::string, std::string>& extra_data) {
++  const auto it = extra_data.find(kSessionTabKeepAwakeKey);
++  if (!contents || it == extra_data.end() || it->second != "1") {
++    return;
++  }
++  KeptAwake::CreateForWebContents(contents);
++  KeptAwake* const data = KeptAwake::FromWebContents(contents);
++  data->choice = KeepAwake::kUntilClosed;
++  data->ends = base::Time::Max();
++}
++
++void ApplyKeepAwake(tabs::TabInterface* tab) {
++  content::WebContents* const contents = tab ? tab->GetContents() : nullptr;
++  if (!contents || GetKeepAwake(tab) == KeepAwake::kOff) {
++    return;
++  }
++  if (HoldAutoDiscardable(contents, *KeptAwake::FromWebContents(contents))) {
++    return;
++  }
++  // The strip makes the tab's lifecycle unit as it tells of the insert, and
++  // the archiver may hear of it first: once more, after that.
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](base::WeakPtr<content::WebContents> contents) {
++            KeptAwake* const data =
++                contents ? KeptAwake::FromWebContents(contents.get())
++                         : nullptr;
++            if (data && data->choice != KeepAwake::kOff) {
++              HoldAutoDiscardable(contents.get(), *data);
++            }
++          },
++          contents->GetWeakPtr()));
++}
++
+ }  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/sleep_tabs.h b/chrome/browser/ui/stedding/sleep_tabs.h
+index 12cc5cb77eb4d..75fdce465124d 100644
+--- a/chrome/browser/ui/stedding/sleep_tabs.h
++++ b/chrome/browser/ui/stedding/sleep_tabs.h
+@@ -5,9 +5,14 @@
+ #ifndef CHROME_BROWSER_UI_STEDDING_SLEEP_TABS_H_
+ #define CHROME_BROWSER_UI_STEDDING_SLEEP_TABS_H_
+ 
++#include <map>
+ #include <optional>
++#include <string>
+ #include <vector>
+ 
++#include "base/observer_list_types.h"
++#include "base/time/time.h"
++
+ class BrowserWindowInterface;
+ 
+ namespace content {
+@@ -37,8 +42,9 @@ enum class SleepScope {
+ // The tabs `scope` would put to sleep for `tab`: never an essential
+ // (Chromium-pinned) tab, a tab the user cannot see (another Space, a
+ // collapsed folder) or one already asleep, and nothing TabIsInUse() keeps
+-// awake, except that kThisTab may take the row on screen: SleepTabs() moves
+-// off it first.
++// awake, except that kThisTab may take the row on screen, which SleepTabs()
++// moves off first, and a row kept awake (R70), whose keep-awake SleepTabs()
++// ends: the user asked for that row.
+ std::vector<tabs::TabInterface*> TabsToSleep(BrowserWindowInterface* browser,
+                                              tabs::TabInterface* tab,
+                                              SleepScope scope);
+@@ -47,7 +53,8 @@ std::vector<tabs::TabInterface*> TabsToSleep(BrowserWindowInterface* browser,
+ // pane of the active split), plays sound or did a moment ago, is in a call or
+ // shares a screen, is captured or mirrored, holds a USB, HID, serial or
+ // Bluetooth device, shows picture-in-picture or a fullscreen video, could ask
+-// "Leave site?", or has form input. Sleep and archive both leave it alone.
++// "Leave site?", or has form input, or is kept awake (R70). Sleep and archive
++// both leave it alone.
+ bool TabIsInUse(tabs::TabInterface* tab);
+ 
+ // tabs R42 (BACKLOG S-111): TabIsInUse() for the page `contents` shows, as
+@@ -99,6 +106,68 @@ void UnloadTabNow(tabs::TabInterface* tab);
+ // beforeunload handler and a user gesture.
+ bool PageMayAskBeforeLeaving(content::WebContents* contents);
+ 
++// Keep Awake (docs/features/tabs.md R70, GitHub issue 158, BACKLOG S-616):
++// the tab menu keeps a tab awake for a while, or until it closes, for a page
++// whose work a sleep or a close would end. While it holds, TabIsInUse()
++// answers true for the tab's row, so the Space timer (R6), the idle sleep
++// (R40), Sleep Other Tabs (R5, R44), the archive (archive A1) and Chromium's
++// own discards (R42) all pass it over; and its lifecycle unit is not
++// auto-discardable, as an extension's `autoDiscardable: false` makes it. A
++// sleep asked for that row alone, Sleep Tab or a pin's Cmd-W, still puts it
++// to sleep, and any sleep of the tab ends its keep-awake.
++enum class KeepAwake {
++  kOff,
++  kFor30Minutes,
++  kFor1Hour,
++  kFor2Hours,
++  kFor4Hours,
++  // Until the tab closes; a restart keeps it, through the session.
++  kUntilClosed,
++};
++
++// The session extra-data key under which a tab kept awake until it closes is
++// written, as "1". A timed keep-awake is never written: it ends at quit.
++inline constexpr char kSessionTabKeepAwakeKey[] = "stedding.keep_awake";
++
++// How long `choice` keeps a tab awake: zero for kOff, base::TimeDelta::Max()
++// for kUntilClosed.
++base::TimeDelta KeepAwakeDuration(KeepAwake choice);
++
++// Keeps `tab` awake as `choice` says, counted from now, in place of any
++// choice before; kOff ends it. Turns the tab's auto-discardable flag off
++// while it holds, and back to what it was before once it ends.
++void SetKeepAwake(tabs::TabInterface* tab, KeepAwake choice);
++
++// The choice that keeps `tab` awake now; kOff when none does, or a timed one
++// has run out.
++KeepAwake GetKeepAwake(const tabs::TabInterface* tab);
++
++// When `tab`'s keep-awake runs out: base::Time::Max() for kUntilClosed, a
++// null time when none holds.
++base::Time KeepAwakeEnds(const tabs::TabInterface* tab);
++
++// Told whenever a tab's keep-awake starts, changes or ends: run out, stopped,
++// or ended by a sleep. The window's archiver starts the tab's idle time again
++// when it ends (archive A18), and writes the session.
++class KeepAwakeObserver : public base::CheckedObserver {
++ public:
++  virtual void OnKeepAwakeChanged(tabs::TabInterface* tab) = 0;
++};
++void AddKeepAwakeObserver(KeepAwakeObserver* observer);
++void RemoveKeepAwakeObserver(KeepAwakeObserver* observer);
++
++// Session restore: a tab the session says was kept awake until it closed is
++// kept awake again. Its lifecycle unit is set once the tab is in a window
++// (ApplyKeepAwake).
++void RestoreKeepAwakeFromExtraData(
++    content::WebContents* contents,
++    const std::map<std::string, std::string>& extra_data);
++
++// Turns off the auto-discardable flag of a tab kept awake whose lifecycle unit
++// did not exist when its keep-awake began, as for a restored tab. Called as a
++// tab arrives in a window's strip; nothing for any other tab.
++void ApplyKeepAwake(tabs::TabInterface* tab);
++
+ }  // namespace stedding
+ 
+ #endif  // CHROME_BROWSER_UI_STEDDING_SLEEP_TABS_H_
+diff --git a/chrome/browser/ui/stedding/sleep_tabs_unittest.cc b/chrome/browser/ui/stedding/sleep_tabs_unittest.cc
+index ad4d4d233f970..31765b6e0f0a3 100644
+--- a/chrome/browser/ui/stedding/sleep_tabs_unittest.cc
++++ b/chrome/browser/ui/stedding/sleep_tabs_unittest.cc
+@@ -22,6 +22,7 @@
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
++#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/recently_audible_helper.h"
+@@ -111,6 +112,12 @@ class SleepTabsTest : public BrowserWithTestWindowTest {
+   static bool Asleep(tabs::TabInterface* tab) {
+     return tab->GetContents()->WasDiscarded();
+   }
++
++  static resource_coordinator::TabLifecycleUnitExternal* UnitOf(
++      tabs::TabInterface* tab) {
++    return resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
++        tab->GetContents());
++  }
+ };
+ 
+ // splits J4, tabs R5: Sleep Tab on the split on screen activates a row
+@@ -372,5 +379,94 @@ TEST_F(SleepTabsTest, ASplitLeavingTheWindowCanBeAskedAbout) {
+   EXPECT_FALSE(TabIsInUse(right));
+ }
+ 
++// tabs R70 (GitHub issue 158, BACKLOG S-616): a tab kept awake for 30
++// minutes is in use: the Space timer and Sleep Other Tabs pass it over, the
++// gate Chromium's own discards ask keeps it, and its lifecycle unit is not
++// auto-discardable, so extensions see it as one not to discard. Once its time
++// is up it is a tab like any other, its flag back as it was.
++TEST_F(SleepTabsTest, AKeptAwakeTabStaysAwakeUntilItsTimeRunsOut) {
++  profile()->GetPrefs()->SetInteger(prefs::kSpaceSleepMinutes, 5);
++  tabs::TabInterface* const kept = OpenTab();
++  tabs::TabInterface* const plain = OpenTab();
++  tabs::TabInterface* const screen = OpenTab();
++  resource_coordinator::TabLifecycleUnitExternal* const unit = UnitOf(kept);
++  ASSERT_TRUE(unit);
++  ASSERT_TRUE(unit->IsAutoDiscardable());
++
++  SetKeepAwake(kept, KeepAwake::kFor30Minutes);
++  EXPECT_EQ(KeepAwake::kFor30Minutes, GetKeepAwake(kept));
++  EXPECT_EQ(base::Time::Now() + base::Minutes(30), KeepAwakeEnds(kept));
++  EXPECT_FALSE(unit->IsAutoDiscardable());
++  EXPECT_TRUE(TabIsInUse(kept));
++  EXPECT_TRUE(SleepGateKeepsAwake(kept->GetContents()));
++  EXPECT_FALSE(TabIsInUse(plain));
++  const std::vector<tabs::TabInterface*> others =
++      TabsToSleep(browser(), screen, SleepScope::kOthersInSpace);
++  EXPECT_FALSE(std::ranges::contains(others, kept)) << "Sleep Other Tabs";
++  EXPECT_TRUE(std::ranges::contains(others, plain));
++
++  space_model().SetActiveSpace(
++      space_model().AddSpace("Other", SK_ColorBLUE)->id());
++  task_environment()->FastForwardBy(base::Minutes(5));
++  EXPECT_TRUE(Asleep(plain)) << "the Space timer ran";
++  EXPECT_FALSE(Asleep(kept)) << "the Space timer passes a tab kept awake";
++
++  task_environment()->FastForwardBy(base::Minutes(25));
++  EXPECT_EQ(KeepAwake::kOff, GetKeepAwake(kept));
++  EXPECT_TRUE(KeepAwakeEnds(kept).is_null());
++  EXPECT_TRUE(unit->IsAutoDiscardable());
++  EXPECT_FALSE(TabIsInUse(kept));
++  EXPECT_FALSE(SleepGateKeepsAwake(kept->GetContents()));
++}
++
++// tabs R70, R5, splits J4: Sleep Other Tabs passes over a split one of whose
++// panes is kept awake, since a split sleeps whole; Sleep Tab on that split
++// puts both panes to sleep all the same, and ends the keep-awake.
++TEST_F(SleepTabsTest, SleepTabSleepsARowKeptAwakeAndEndsIt) {
++  tabs::TabInterface* const left = OpenTab();
++  tabs::TabInterface* const right = OpenTab();
++  tabs::TabInterface* const screen = OpenTab();
++  Split(left, right);
++  Activate(screen);
++  SetKeepAwake(left, KeepAwake::kUntilClosed);
++  EXPECT_EQ(base::Time::Max(), KeepAwakeEnds(left));
++  EXPECT_TRUE(TabIsInUse(right)) << "a split sleeps whole";
++
++  EXPECT_TRUE(
++      TabsToSleep(browser(), screen, SleepScope::kOthersInSpace).empty());
++  SleepTabs(browser(), screen, SleepScope::kOthersInSpace);
++  EXPECT_FALSE(Asleep(left));
++  EXPECT_FALSE(Asleep(right));
++
++  EXPECT_EQ(2u, TabsToSleep(browser(), right, SleepScope::kThisTab).size());
++  SleepTabs(browser(), right, SleepScope::kThisTab);
++  EXPECT_TRUE(Asleep(left));
++  EXPECT_TRUE(Asleep(right));
++  EXPECT_EQ(KeepAwake::kOff, GetKeepAwake(left));
++  EXPECT_TRUE(KeepAwakeEnds(left).is_null());
++}
++
++// tabs R70: a new choice counts from when it is made, and the end of a
++// keep-awake leaves an extension's own `autoDiscardable: false` as it was.
++TEST_F(SleepTabsTest, AKeepAwakeLeavesAnExtensionsFlagAsItWas) {
++  tabs::TabInterface* const tab = OpenTab();
++  OpenTab();
++  resource_coordinator::TabLifecycleUnitExternal* const unit = UnitOf(tab);
++  ASSERT_TRUE(unit);
++  unit->SetAutoDiscardable(false);
++
++  SetKeepAwake(tab, KeepAwake::kFor2Hours);
++  task_environment()->FastForwardBy(base::Hours(1));
++  SetKeepAwake(tab, KeepAwake::kFor4Hours);
++  EXPECT_EQ(base::Time::Now() + base::Hours(4), KeepAwakeEnds(tab));
++  task_environment()->FastForwardBy(base::Hours(2));
++  EXPECT_EQ(KeepAwake::kFor4Hours, GetKeepAwake(tab))
++      << "the first choice's time no longer counts";
++
++  SetKeepAwake(tab, KeepAwake::kOff);
++  EXPECT_EQ(KeepAwake::kOff, GetKeepAwake(tab));
++  EXPECT_FALSE(unit->IsAutoDiscardable()) << "the extension's own setting";
++}
++
+ }  // namespace
+ }  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/startup_load.cc b/chrome/browser/ui/stedding/startup_load.cc
+index d136a16fe8db4..d36321bbf3781 100644
+--- a/chrome/browser/ui/stedding/startup_load.cc
++++ b/chrome/browser/ui/stedding/startup_load.cc
+@@ -19,6 +19,7 @@
+ #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/tabs/tab_change_type.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -129,7 +130,9 @@ StartupLoad StartupLoadFromPref(int value) {
+ }
+ 
+ bool LoadsAtStartup(StartupLoad choice, const RestoredTabFacts& facts) {
+-  if (facts.on_screen) {
++  // tabs R70: a restore that left a tab kept awake asleep would be a sleep,
++  // which ends a keep-awake.
++  if (facts.on_screen || facts.kept_awake) {
+     return true;
+   }
+   switch (choice) {
+@@ -171,6 +174,8 @@ std::vector<content::WebContents*> TabsToLoadAtStartup(
+         .essential = strip->IsTabPinned(index),
+         .shown_in_active_space = !strip->IsTabHidden(index) &&
+                                  !ComesBackInACollapsedFolder(contents),
++        .kept_awake =
++            GetKeepAwake(strip->GetTabAtIndex(index)) != KeepAwake::kOff,
+     };
+     if (LoadsAtStartup(*choice, facts)) {
+       load.push_back(contents);
+diff --git a/chrome/browser/ui/stedding/startup_load.h b/chrome/browser/ui/stedding/startup_load.h
+index a4422969fd0ed..d5be5ebab4fdc 100644
+--- a/chrome/browser/ui/stedding/startup_load.h
++++ b/chrome/browser/ui/stedding/startup_load.h
+@@ -39,11 +39,14 @@ struct RestoredTabFacts {
+   // A row the sidebar shows in the Space on screen: one filed in that Space
+   // that no collapsed folder (and no collapsed pinned run, pins H17) hides.
+   bool shown_in_active_space = false;
++  // Kept awake until it closes (tabs R70): it comes back awake, wherever it
++  // is, since the work it was kept for runs only while it is loaded.
++  bool kept_awake = false;
+ };
+ 
+ // Whether a restored tab with `facts` loads at once under `choice`: the tab on
+-// screen always; with kSelectedTabAndEssentials every essential too; with
+-// kActiveSpace, also every row the active Space shows.
++// screen and a tab kept awake always; with kSelectedTabAndEssentials every
++// essential too; with kActiveSpace, also every row the active Space shows.
+ bool LoadsAtStartup(StartupLoad choice, const RestoredTabFacts& facts);
+ 
+ // One tab a session restore made, and whether it is its window's selected
+diff --git a/chrome/browser/ui/stedding/startup_load_unittest.cc b/chrome/browser/ui/stedding/startup_load_unittest.cc
+index 27ef7ad27c251..44f0acdbc495e 100644
+--- a/chrome/browser/ui/stedding/startup_load_unittest.cc
++++ b/chrome/browser/ui/stedding/startup_load_unittest.cc
+@@ -42,7 +42,8 @@
+ namespace stedding {
+ namespace {
+ 
+-// tabs R45, R46: the three choices against every kind of restored row. The
++// tabs R45, R46, R70: the three choices against every kind of restored row,
++// and a tab kept awake until it closes loads under each of them. The
+ // other pane of the selected split has the selected tab's facts: both are on
+ // screen. An essential is shown in every Space; a tab of another Space and
+ // one in a collapsed folder are not shown.
+@@ -64,6 +65,9 @@ TEST(StartupLoadRulesTest, TheChoiceDecidesWhichRestoredTabsLoad) {
+       {"a tab in a collapsed folder of the active Space", {}, false, false,
+        false},
+       {"a tab of another Space", {}, false, false, false},
++      // tabs R70.
++      {"a tab of another Space kept awake until it closes",
++       {.kept_awake = true}, true, true, true},
+   };
+   for (const Row& row : rows) {
+     SCOPED_TRACE(row.trace);
+diff --git a/chrome/browser/ui/stedding/tab_menu_verbs.cc b/chrome/browser/ui/stedding/tab_menu_verbs.cc
+index 9cac965222fbd..2b49e5d3fd472 100644
+--- a/chrome/browser/ui/stedding/tab_menu_verbs.cc
++++ b/chrome/browser/ui/stedding/tab_menu_verbs.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <cstddef>
+ #include <memory>
++#include <optional>
+ #include <utility>
+ #include <vector>
+ 
+@@ -27,6 +28,8 @@
+ #include "chrome/browser/ui/stedding/tab_separators.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
++#include "components/tabs/public/split_tab_data.h"
++#include "content/public/browser/web_contents.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/tabs/public/tab_collection.h"
+ #include "components/tabs/public/tab_interface.h"
+@@ -113,6 +116,7 @@ bool IsTabMenuVerb(const TabStripModel& tabs, int command_id) {
+     case TabStripModel::CommandSteddingUnfoldChildTabs:
+     case TabStripModel::CommandSteddingSleepTab:
+     case TabStripModel::CommandSteddingSleepOthersInSpace:
++    case TabStripModel::CommandSteddingKeepAwakeMenu:
+     case TabStripModel::CommandSteddingResetToHome:
+     case TabStripModel::CommandSteddingSetHome:
+     case TabStripModel::CommandSteddingEditHome:
+@@ -186,6 +190,9 @@ bool IsTabMenuVerbEnabled(const TabStripModel& tabs,
+     case TabStripModel::CommandSteddingSleepOthersInSpace:
+       return !TabsToSleep(WindowOf(tabs), tab, SleepScope::kOthersInSpace)
+                   .empty();
++    case TabStripModel::CommandSteddingKeepAwakeMenu:
++      // tabs R70: greyed when every row it would take is asleep.
++      return !KeepAwakeTargets(tabs, index).empty();
+     case TabStripModel::CommandSteddingResetToHome:
+       // Only a pin of either tier has a home (pins H1).
+       return space_model && space_model->HomeUrl(tab).has_value();
+@@ -318,6 +325,112 @@ void ExecuteTabMenuVerb(TabStripModel& tabs, int index, int command_id) {
+   }
+ }
+ 
++std::vector<tabs::TabInterface*> KeepAwakeTargets(const TabStripModel& tabs,
++                                                  int index) {
++  std::vector<tabs::TabInterface*> out;
++  const auto add = [&out](tabs::TabInterface* tab) {
++    content::WebContents* const contents = tab->GetContents();
++    if (contents && !contents->WasDiscarded() &&
++        !std::ranges::contains(out, tab)) {
++      out.push_back(tab);
++    }
++  };
++  for (tabs::TabInterface* const tab :
++       tabs.GetTabsForContextMenuCommand(index)) {
++    const std::optional<split_tabs::SplitTabId> split = tab->GetSplit();
++    const split_tabs::SplitTabData* const data =
++        split && tabs.ContainsSplit(*split) ? tabs.GetSplitData(*split)
++                                            : nullptr;
++    if (!data) {
++      add(tab);
++      continue;
++    }
++    for (tabs::TabInterface* const pane : data->ListTabs()) {
++      add(pane);
++    }
++  }
++  return out;
++}
++
++namespace {
++
++KeepAwake ChoiceOf(int command_id) {
++  switch (command_id) {
++    case KeepAwakeMenuModel::kFor30Minutes:
++      return KeepAwake::kFor30Minutes;
++    case KeepAwakeMenuModel::kFor1Hour:
++      return KeepAwake::kFor1Hour;
++    case KeepAwakeMenuModel::kFor2Hours:
++      return KeepAwake::kFor2Hours;
++    case KeepAwakeMenuModel::kFor4Hours:
++      return KeepAwake::kFor4Hours;
++    case KeepAwakeMenuModel::kUntilClosed:
++      return KeepAwake::kUntilClosed;
++    default:
++      return KeepAwake::kOff;
++  }
++}
++
++}  // namespace
++
++KeepAwakeMenuModel::KeepAwakeMenuModel(const TabStripModel& tabs, int index)
++    : ui::SimpleMenuModel(this) {
++  bool any_kept = false;
++  for (tabs::TabInterface* const tab : KeepAwakeTargets(tabs, index)) {
++    tabs_.push_back(tab->GetHandle());
++    any_kept = any_kept || GetKeepAwake(tab) != KeepAwake::kOff;
++  }
++  AddCheckItem(kFor30Minutes, u"For 30 Minutes");
++  AddCheckItem(kFor1Hour, u"For 1 Hour");
++  AddCheckItem(kFor2Hours, u"For 2 Hours");
++  AddCheckItem(kFor4Hours, u"For 4 Hours");
++  AddCheckItem(kUntilClosed, u"Until It Closes");
++  if (any_kept) {
++    AddSeparator(ui::NORMAL_SEPARATOR);
++    AddItem(kStop, u"Stop Keeping Awake");
++  }
++}
++
++KeepAwakeMenuModel::~KeepAwakeMenuModel() = default;
++
++bool KeepAwakeMenuModel::IsCommandIdChecked(int command_id) const {
++  // The choice that holds for every tab the menu takes; none when they
++  // differ, or none holds.
++  const KeepAwake choice = ChoiceOf(command_id);
++  if (choice == KeepAwake::kOff) {
++    return false;
++  }
++  bool any = false;
++  for (const tabs::TabHandle handle : tabs_) {
++    const tabs::TabInterface* const tab = handle.Get();
++    if (!tab) {
++      continue;
++    }
++    if (GetKeepAwake(tab) != choice) {
++      return false;
++    }
++    any = true;
++  }
++  return any;
++}
++
++bool KeepAwakeMenuModel::IsCommandIdEnabled(int command_id) const {
++  return std::ranges::any_of(tabs_, [command_id](tabs::TabHandle handle) {
++    const tabs::TabInterface* const tab = handle.Get();
++    return tab && (command_id != kStop || GetKeepAwake(tab) != KeepAwake::kOff);
++  });
++}
++
++void KeepAwakeMenuModel::ExecuteCommand(int command_id, int event_flags) {
++  // A choice counts from now for every tab, one kept awake already too.
++  const KeepAwake choice = ChoiceOf(command_id);
++  for (const tabs::TabHandle handle : tabs_) {
++    if (tabs::TabInterface* const tab = handle.Get()) {
++      SetKeepAwake(tab, choice);
++    }
++  }
++}
++
+ bool IsTabMenuRowVisible(const TabStripModel& tabs, int index, int command_id) {
+   const tabs::TabInterface* const tab =
+       tabs.ContainsIndex(index) ? tabs.GetTabAtIndex(index) : nullptr;
+diff --git a/chrome/browser/ui/stedding/tab_menu_verbs.h b/chrome/browser/ui/stedding/tab_menu_verbs.h
+index 92d145d497b5d..266a1e36d130f 100644
+--- a/chrome/browser/ui/stedding/tab_menu_verbs.h
++++ b/chrome/browser/ui/stedding/tab_menu_verbs.h
+@@ -5,6 +5,11 @@
+ #ifndef CHROME_BROWSER_UI_STEDDING_TAB_MENU_VERBS_H_
+ #define CHROME_BROWSER_UI_STEDDING_TAB_MENU_VERBS_H_
+ 
++#include <vector>
++
++#include "components/tabs/public/tab_interface.h"
++#include "ui/menus/simple_menu_model.h"
++
+ class TabStripModel;
+ 
+ namespace stedding {
+@@ -16,6 +21,7 @@ namespace stedding {
+ // two cannot drift apart (PLAN.md TAB-18, CMD-2).
+ //
+ // The verbs are the per-Space pin pair, Rename, Sleep Tab and Sleep Others,
++// the Keep Awake submenu row (tabs R70; its rows answer for themselves),
+ // Reset to Pinned Page, Make This the Pinned Page and Edit Pinned Address…
+ // (pins H15), Copy Link and Copy as Markdown outside a web app's window (a web
+ // app keeps Chromium's Copy URL), and "Move to Space" and "Always Open <site>
+@@ -46,6 +52,47 @@ bool IsTabMenuVerbEnabled(const TabStripModel& tabs,
+ // the row can start.
+ void ExecuteTabMenuVerb(TabStripModel& tabs, int index, int command_id);
+ 
++// tabs R70 (GitHub issue 158, BACKLOG S-616): the tabs Keep Awake acts on
++// from the menu opened on the tab at `index`: the selection when that tab is
++// part of it (R21), both panes of each split (splits J4), and only tabs
++// awake, since a tab asleep has no page to keep. Empty for an index the strip
++// no longer has.
++std::vector<tabs::TabInterface*> KeepAwakeTargets(const TabStripModel& tabs,
++                                                  int index);
++
++// The tab menu's Keep Awake submenu (tabs R70): For 30 Minutes, For 1 Hour,
++// For 2 Hours, For 4 Hours and Until It Closes, the one that holds checked,
++// and Stop Keeping Awake while one holds. It answers for itself, as Chromium's
++// split submenu does: the tab menu's delegate cannot ask a check mark per tab
++// (tab_context_menu_command.h). The tabs are fixed when the menu opens.
++class KeepAwakeMenuModel : public ui::SimpleMenuModel,
++                           public ui::SimpleMenuModel::Delegate {
++ public:
++  // Apart from the tab menu's own ids and its other submenus' (Chromium's
++  // window and group submenus start at 1001).
++  enum Command {
++    kFor30Minutes = 1950,
++    kFor1Hour,
++    kFor2Hours,
++    kFor4Hours,
++    kUntilClosed,
++    kStop,
++  };
++
++  KeepAwakeMenuModel(const TabStripModel& tabs, int index);
++  KeepAwakeMenuModel(const KeepAwakeMenuModel&) = delete;
++  KeepAwakeMenuModel& operator=(const KeepAwakeMenuModel&) = delete;
++  ~KeepAwakeMenuModel() override;
++
++  // ui::SimpleMenuModel::Delegate:
++  bool IsCommandIdChecked(int command_id) const override;
++  bool IsCommandIdEnabled(int command_id) const override;
++  void ExecuteCommand(int command_id, int event_flags) override;
++
++ private:
++  std::vector<tabs::TabHandle> tabs_;
++};
++
+ // Whether the menu row `command_id` shows for the tab at `index`, by the kind
+ // of row the tab is (menus M7: an essential, a Space-pinned row, a plain
+ // row). True for every command that rule does not name.
+diff --git a/chrome/browser/ui/stedding/tab_menu_verbs_unittest.cc b/chrome/browser/ui/stedding/tab_menu_verbs_unittest.cc
+index 16ef4174482e0..0dd4f8d7f37c9 100644
+--- a/chrome/browser/ui/stedding/tab_menu_verbs_unittest.cc
++++ b/chrome/browser/ui/stedding/tab_menu_verbs_unittest.cc
+@@ -12,6 +12,7 @@
+ #include "chrome/browser/ui/stedding/tab_menu_verbs.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <optional>
+ #include <string>
+ #include <vector>
+@@ -20,6 +21,8 @@
+ #include "base/run_loop.h"
+ #include "base/strings/strcat.h"
+ #include "base/test/test_future.h"
++#include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
++#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/spaces/isolation_mark.h"
+@@ -28,6 +31,7 @@
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_router.h"
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/tab_names.h"
+ #include "chrome/browser/ui/stedding/tab_separators.h"
+@@ -496,6 +500,99 @@ TEST_F(TabMenuVerbsTest, SleepIsOfferedOnAPlainRow) {
+   EXPECT_FALSE(Enabled(background, TabStripModel::CommandSteddingSleepTab));
+ }
+ 
++// tabs R70 (GitHub issue 158, BACKLOG S-616): the tab menu's Keep Awake
++// submenu lists five times, none checked. A choice keeps the tab awake; the
++// next menu checks it and adds Stop Keeping Awake, which ends it. With rows
++// selected the row takes the plural and acts on each of them; a tab asleep
++// has no page to keep, and its row is greyed.
++TEST_F(TabMenuVerbsTest, TheKeepAwakeSubmenuChecksItsChoiceAndStops) {
++  constexpr int kKeepAwakeRow = TabStripModel::CommandSteddingKeepAwakeMenu;
++  tabs::TabInterface* const a = OpenTab(GURL("https://a.example/"));
++  tabs::TabInterface* const b = OpenTab(GURL("https://b.example/"));
++  ui::UnownedUserDataHost host;
++  SpaceNamesDelegate names(host, space_model());
++  // The Keep Awake row of `menu` and its submenu, as a click opens it.
++  const auto keep_awake_of =
++      [&](TabMenuModel& menu,
++          std::u16string* label) -> ui::SimpleMenuModel* {
++    const std::optional<size_t> at = menu.GetIndexOfCommandId(kKeepAwakeRow);
++    if (!at.has_value() || !menu.IsEnabledAt(*at)) {
++      return nullptr;
++    }
++    *label = menu.GetLabelAt(*at);
++    return static_cast<ui::SimpleMenuModel*>(menu.GetSubmenuModelAt(*at));
++  };
++  const std::array<int, 5> commands = {
++      KeepAwakeMenuModel::kFor30Minutes, KeepAwakeMenuModel::kFor1Hour,
++      KeepAwakeMenuModel::kFor2Hours, KeepAwakeMenuModel::kFor4Hours,
++      KeepAwakeMenuModel::kUntilClosed};
++  const std::array<std::u16string, 5> labels = {
++      u"For 30 Minutes", u"For 1 Hour", u"For 2 Hours", u"For 4 Hours",
++      u"Until It Closes"};
++  {
++    ModelMenuDelegate delegate(tabs(), IndexOf(a));
++    TabMenuModel menu(&delegate, &names, &tabs(), IndexOf(a));
++    std::u16string label;
++    ui::SimpleMenuModel* const keep = keep_awake_of(menu, &label);
++    ASSERT_TRUE(keep) << "no Keep Awake row, or a greyed one";
++    EXPECT_EQ(u"Keep Awake", label);
++    ASSERT_EQ(5u, keep->GetItemCount()) << "Stop shows only while kept";
++    for (size_t i = 0; i < 5; ++i) {
++      EXPECT_EQ(commands[i], keep->GetCommandIdAt(i));
++      EXPECT_EQ(labels[i], keep->GetLabelAt(i));
++      EXPECT_TRUE(keep->IsEnabledAt(i));
++      EXPECT_FALSE(keep->IsItemCheckedAt(i));
++    }
++    keep->ActivatedAt(1);
++  }
++  EXPECT_EQ(KeepAwake::kFor1Hour, GetKeepAwake(a));
++  EXPECT_EQ(KeepAwake::kOff, GetKeepAwake(b));
++  {
++    ModelMenuDelegate delegate(tabs(), IndexOf(a));
++    TabMenuModel menu(&delegate, &names, &tabs(), IndexOf(a));
++    std::u16string label;
++    ui::SimpleMenuModel* const keep = keep_awake_of(menu, &label);
++    ASSERT_TRUE(keep);
++    for (size_t i = 0; i < 5; ++i) {
++      EXPECT_EQ(i == 1, keep->IsItemCheckedAt(i)) << labels[i];
++    }
++    const std::optional<size_t> stop =
++        keep->GetIndexOfCommandId(KeepAwakeMenuModel::kStop);
++    ASSERT_TRUE(stop.has_value());
++    EXPECT_EQ(u"Stop Keeping Awake", keep->GetLabelAt(*stop));
++    EXPECT_TRUE(keep->IsEnabledAt(*stop));
++    keep->ActivatedAt(*stop);
++  }
++  EXPECT_EQ(KeepAwake::kOff, GetKeepAwake(a));
++
++  // Both rows selected: the plural, and both kept.
++  tabs().ActivateTabAt(IndexOf(a));
++  tabs().ExtendSelectionTo(IndexOf(b));
++  ASSERT_TRUE(tabs().IsTabSelected(IndexOf(b)));
++  {
++    ModelMenuDelegate delegate(tabs(), IndexOf(a));
++    TabMenuModel menu(&delegate, &names, &tabs(), IndexOf(a));
++    std::u16string label;
++    ui::SimpleMenuModel* const keep = keep_awake_of(menu, &label);
++    ASSERT_TRUE(keep);
++    EXPECT_EQ(u"Keep 2 Tabs Awake", label);
++    keep->ActivatedAt(4);
++  }
++  EXPECT_EQ(KeepAwake::kUntilClosed, GetKeepAwake(a));
++  EXPECT_EQ(KeepAwake::kUntilClosed, GetKeepAwake(b));
++
++  // A tab asleep: its own row is greyed.
++  tabs().ActivateTabAt(IndexOf(b));
++  resource_coordinator::TabLifecycleUnitExternal* const unit =
++      resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
++          a->GetContents());
++  ASSERT_TRUE(unit);
++  unit->DiscardTab(mojom::LifecycleUnitDiscardReason::EXTERNAL);
++  ASSERT_TRUE(a->GetContents()->WasDiscarded());
++  EXPECT_FALSE(Enabled(a, kKeepAwakeRow));
++  EXPECT_TRUE(Enabled(b, kKeepAwakeRow));
++}
++
+ // menus M7: the rows each kind of row shows, the same for both strips.
+ TEST_F(TabMenuVerbsTest, RowsByKind) {
+   tabs::TabInterface* const plain = OpenTab();
+diff --git a/chrome/browser/ui/tabs/tab_menu_model.cc b/chrome/browser/ui/tabs/tab_menu_model.cc
+index d14e3a693a361..36d1489b8a691 100644
+--- a/chrome/browser/ui/tabs/tab_menu_model.cc
++++ b/chrome/browser/ui/tabs/tab_menu_model.cc
+@@ -36,6 +36,7 @@
+ #include "chrome/browser/ui/spaces/isolation_mark.h"
+ #include "chrome/browser/ui/spaces/space_router.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/stedding/tab_menu_verbs.h"
+ #include "chrome/browser/ui/stedding_ui_metrics.h"
+ #include "chrome/browser/ui/tabs/contextual_tasks_tab_sub_menu_model.h"
+ #include "chrome/browser/ui/tabs/existing_tab_group_sub_menu_model.h"
+@@ -226,6 +227,18 @@ void TabMenuModel::AppendExtensionItems() {
+ #endif
+ }
+ 
++namespace {
++
++// tabs R70: "Keep Awake", or "Keep 3 Tabs Awake" for a selection (R21).
++std::u16string KeepAwakeLabel(int num_tabs) {
++  return num_tabs == 1 ? u"Keep Awake"
++                       : base::StrCat({u"Keep ",
++                                       base::NumberToString16(num_tabs),
++                                       u" Tabs Awake"});
++}
++
++}  // namespace
++
+ void TabMenuModel::BuildStedding(int index) {
+   std::vector<int> indices;
+   if (tab_strip_->IsTabSelected(index)) {
+@@ -365,6 +378,11 @@ void TabMenuModel::BuildStedding(int index) {
+                                            num_tabs));
+   AddItemWithStringId(TabStripModel::CommandSteddingSleepOthersInSpace,
+                       IDS_STEDDING_SLEEP_OTHERS_IN_SPACE);
++  // tabs R70 (GitHub issue 158): kept from every sleep but the user's own.
++  keep_awake_submenu_ =
++      std::make_unique<stedding::KeepAwakeMenuModel>(*tab_strip_, index);
++  AddSubMenu(TabStripModel::CommandSteddingKeepAwakeMenu,
++             KeepAwakeLabel(num_tabs), keep_awake_submenu_.get());
+   std::vector<tabs::TabHandle> handles;
+   for (const int i : indices) {
+     handles.push_back(tab_strip_->GetTabAtIndex(i)->GetHandle());
+@@ -877,6 +895,11 @@ void TabMenuModel::Build(tabs::TabHandle context_tab) {
+                                              num_tabs));
+     AddItemWithStringId(TabStripModel::CommandSteddingSleepOthersInSpace,
+                         IDS_STEDDING_SLEEP_OTHERS_IN_SPACE);
++    // tabs R70: kept from every sleep but the user's own.
++    keep_awake_submenu_ = std::make_unique<stedding::KeepAwakeMenuModel>(
++        *tab_strip_, tab_strip_->GetIndexOfTab(context_tab_ptr));
++    AddSubMenu(TabStripModel::CommandSteddingKeepAwakeMenu,
++               KeepAwakeLabel(num_tabs), keep_awake_submenu_.get());
+     // A pinned tab's home page (docs/features/pins.md H6) and typing one
+     // (H15); the collection controller hides them on an unpinned row.
+     AddItemWithStringId(TabStripModel::CommandSteddingResetToHome,
+diff --git a/chrome/browser/ui/tabs/tab_menu_model.h b/chrome/browser/ui/tabs/tab_menu_model.h
+index 37bc62be71ba1..cccedd3b11cf8 100644
+--- a/chrome/browser/ui/tabs/tab_menu_model.h
++++ b/chrome/browser/ui/tabs/tab_menu_model.h
+@@ -125,6 +125,8 @@ class TabMenuModel : public ui::SimpleMenuModel {
+   // Stedding menus M1: "Move to Space".
+   std::unique_ptr<ui::SimpleMenuModel> move_to_space_submenu_;
+   std::unique_ptr<ui::SimpleMenuModel> route_to_space_submenu_;
++  // Stedding tabs R70: "Keep Awake".
++  std::unique_ptr<ui::SimpleMenuModel> keep_awake_submenu_;
+   std::unique_ptr<ui::SimpleMenuModel> glic_tab_sub_menu_model_;
+   std::unique_ptr<ui::SimpleMenuModel> contextual_tasks_tab_sub_menu_model_;
+   std::unique_ptr<ui::SimpleMenuModel> send_tab_to_self_submenu_;
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
+index 8282569a5e51c..e3415c7457949 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -3244,6 +3244,7 @@ bool TabStripModel::IsContextMenuCommandEnabled(
+     case CommandSteddingRouteToSpaceMenu:
+     case CommandSteddingRouteToSpaceFirst:
+     case CommandSteddingRouteToSpaceLast:
++    case CommandSteddingKeepAwakeMenu:
+       return false;
+ 
+     case CommandGoBack:
+@@ -3726,6 +3727,7 @@ void TabStripModel::ExecuteContextMenuCommand(tabs::TabHandle context_tab,
+     case CommandSteddingRouteToSpaceMenu:
+     case CommandSteddingRouteToSpaceFirst:
+     case CommandSteddingRouteToSpaceLast:
++    case CommandSteddingKeepAwakeMenu:
+       break;
+ 
+     case CommandGoBack: {
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view.cc b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+index 499519c237849..ae51cb4056501 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+@@ -1014,6 +1014,31 @@ void CommandBarView::BuildActions() {
+                  },
+                  base::Unretained(browser_))});
+       }
++      // tabs R70 (GitHub issue 158): the tab menu's Keep Awake, For 1 Hour,
++      // on the rows the menu would take from the active row; while one of
++      // them is kept awake, Stop in its place.
++      const std::vector<tabs::TabInterface*> keep =
++          stedding::KeepAwakeTargets(*tabs, tabs->GetIndexOfTab(active));
++      if (!keep.empty()) {
++        const bool kept =
++            std::ranges::any_of(keep, [](tabs::TabInterface* tab) {
++              return stedding::GetKeepAwake(tab) != stedding::KeepAwake::kOff;
++            });
++        actions_.push_back(
++            {kept ? u"Stop Keeping Tab Awake" : u"Keep Tab Awake",
++             std::u16string(),
++             base::BindRepeating(
++                 [](TabStripModel* strip, stedding::KeepAwake choice) {
++                   for (tabs::TabInterface* const tab :
++                        stedding::KeepAwakeTargets(*strip,
++                                                   strip->active_index())) {
++                     stedding::SetKeepAwake(tab, choice);
++                   }
++                 },
++                 base::Unretained(tabs),
++                 kept ? stedding::KeepAwake::kOff
++                      : stedding::KeepAwake::kFor1Hour)});
++      }
+     }
+     // commandbar K34, tabs R44 (BACKLOG S-111): the tab menu's verb for the
+     // Space, and the same for every Space of every window, each listed only
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+index 181a593fcd858..431bb9591e7b1 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+@@ -37,6 +37,7 @@
+ #include "chrome/browser/ui/stedding/dark_pages.h"
+ #include "chrome/browser/ui/stedding/extension_keyword.h"
+ #include "chrome/browser/ui/stedding/new_documents.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/stedding_command_ids.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/tab_names.h"
+@@ -434,6 +435,40 @@ TEST_F(CommandBarViewTest, TheSleepRowsAreListedOnlyWithSomethingToSleep) {
+   EXPECT_EQ(std::pair(false, true), rows()) << "the other tab in Work";
+ }
+ 
++// tabs R70 (GitHub issue 158): "Keep Tab Awake" keeps the active tab awake
++// for an hour, as the tab menu's For 1 Hour does; the bar then offers "Stop
++// Keeping Tab Awake" in its place, which ends it.
++TEST_F(CommandBarViewTest, TheKeepAwakeRowsActOnTheActiveTab) {
++  AddTab(browser(), GURL("https://example.com/"));
++  tabs::TabInterface* const active = tabs().GetActiveTab();
++  ASSERT_TRUE(active);
++  const auto rows = [&]() {
++    auto bar = std::make_unique<CommandBarView>(browser());
++    bar->SetModeForTesting(CommandBarView::Mode::kActions);
++    return std::pair(HasTitle(*bar, u"Keep Tab Awake"),
++                     HasTitle(*bar, u"Stop Keeping Tab Awake"));
++  };
++  // Runs the row named `title`, which must be listed.
++  const auto run = [&](const std::u16string& title) {
++    auto bar = std::make_unique<CommandBarView>(browser());
++    bar->SetModeForTesting(CommandBarView::Mode::kActions);
++    bar->PrefillForTesting(title);
++    const size_t row = RowIndex(*bar, title);
++    ASSERT_LT(row, bar->row_count_for_testing())
++        << "no row " << base::UTF16ToUTF8(title);
++    Down(*bar, static_cast<int>(row));
++    EXPECT_TRUE(Enter(*bar));
++  };
++
++  EXPECT_EQ(std::pair(true, false), rows());
++  ASSERT_NO_FATAL_FAILURE(run(u"Keep Tab Awake"));
++  EXPECT_EQ(KeepAwake::kFor1Hour, GetKeepAwake(active));
++  EXPECT_EQ(std::pair(false, true), rows());
++  ASSERT_NO_FATAL_FAILURE(run(u"Stop Keeping Tab Awake"));
++  EXPECT_EQ(KeepAwake::kOff, GetKeepAwake(active));
++  EXPECT_EQ(std::pair(true, false), rows());
++}
++
+ // commandbar K49, sidebar Y45 (BACKLOG S-286): "Add Separator Above" puts
+ // the line above the active tab's row, as the row menu's item does, and
+ // then the bar offers "Remove Separator" in its place, which takes it away.
+diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
+index 6fb6b83c819af..198e860dd8e12 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
++++ b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
+@@ -20,6 +20,7 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/layout_constants.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state.h"
+@@ -34,6 +35,8 @@
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/common/pref_names.h"
+ #include "components/prefs/pref_service.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
+ #include "ui/events/event.h"
+ #include "ui/events/event_observer.h"
+ #include "ui/events/types/event_type.h"
+@@ -611,9 +614,16 @@ void TabHoverCardController::ShowResourceLine(const std::u16string& text) {
+   if (!hover_card_ || !target_tab_ || GetCardWidget()->IsClosed()) {
+     return;
+   }
++  // tabs R70: a tab kept awake says until when, before its figures. A tab
++  // asleep is never kept awake: its sleep ended that.
++  content::WebContents* const contents = GetContentsOf(target_tab_);
++  const tabs::TabInterface* const tab =
++      contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
++  const std::u16string line =
++      stedding::WithKeepAwakeNote(text, stedding::KeepAwakeEnds(tab));
+   // The card grows or shrinks by the line at once, never animated, whatever
+   // the motion settings.
+-  if (hover_card_->SetResourceLine(text)) {
++  if (hover_card_->SetResourceLine(line)) {
+     slide_animator_->UpdateTargetBounds(target_tab_->GetAnchor());
+   }
+ }
+diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_resource_line.cc b/chrome/browser/ui/views/tabs/hovercard/tab_resource_line.cc
+index cba8b94597908..61b97148cecc5 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/tab_resource_line.cc
++++ b/chrome/browser/ui/views/tabs/hovercard/tab_resource_line.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <utility>
+ 
++#include "base/i18n/time_formatting.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "chrome/browser/task_manager/task_manager_interface.h"
+@@ -48,6 +49,16 @@ std::u16string TabResourceLineAsleep() {
+   return u"Asleep";
+ }
+ 
++std::u16string WithKeepAwakeNote(const std::u16string& line, base::Time ends) {
++  if (ends.is_null()) {
++    return line;
++  }
++  const std::u16string note =
++      ends.is_max() ? std::u16string(u"Awake until it closes")
++                    : u"Awake until " + base::TimeFormatTimeOfDay(ends);
++  return line.empty() ? note : note + kSeparator + line;
++}
++
+ std::optional<double> CpuPercentBetween(base::TimeDelta cpu_before,
+                                         base::TimeTicks read_before,
+                                         base::TimeDelta cpu_after,
+diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_resource_line.h b/chrome/browser/ui/views/tabs/hovercard/tab_resource_line.h
+index 9707fa578a75b..891b1afa8f181 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/tab_resource_line.h
++++ b/chrome/browser/ui/views/tabs/hovercard/tab_resource_line.h
+@@ -50,6 +50,13 @@ std::u16string FormatTabResourceLine(const TabResourceFigures& figures);
+ // nothing to measure.
+ std::u16string TabResourceLineAsleep();
+ 
++// docs/features/tabs.md R70: the line of a tab kept awake starts with until
++// when, "Awake until 3:40 PM · 312 MB · CPU 4%", or "Awake until it closes",
++// first so that a line too long for the card loses figures, not the note; with
++// no figures yet the note shows alone. `ends` is stedding::KeepAwakeEnds(): a
++// null time adds nothing.
++std::u16string WithKeepAwakeNote(const std::u16string& line, base::Time ends);
++
+ // CPU used between two readings of a cumulative CPU time, in percent of one
+ // core; nullopt when no time passed between them. A reading lower than the
+ // one before counts as no use.
+diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_resource_line_unittest.cc b/chrome/browser/ui/views/tabs/hovercard/tab_resource_line_unittest.cc
+index bb2cd03fbb8aa..5487571ff87be 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/tab_resource_line_unittest.cc
++++ b/chrome/browser/ui/views/tabs/hovercard/tab_resource_line_unittest.cc
+@@ -13,6 +13,7 @@
+ #include <string>
+ 
+ #include "base/byte_size.h"
++#include "base/i18n/time_formatting.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/ui/views/tabs/hovercard/fade_footer_view.h"
+ #include "chrome/test/views/chrome_views_test_base.h"
+@@ -68,6 +69,20 @@ TEST_F(TabResourceLineTest, AFigureNotYetMeasuredIsLeftOut) {
+   EXPECT_EQ(u"Asleep", TabResourceLineAsleep());
+ }
+ 
++// tabs R70: a tab kept awake says until when, before its figures, and alone
++// while there are none yet; a tab not kept awake has no note.
++TEST_F(TabResourceLineTest, AKeptAwakeTabSaysUntilWhen) {
++  const base::Time ends = base::Time::Now() + base::Hours(1);
++  EXPECT_EQ(u"Awake until " + base::TimeFormatTimeOfDay(ends) +
++                u" \u00B7 312 MB",
++            WithKeepAwakeNote(u"312 MB", ends));
++  EXPECT_EQ(u"Awake until it closes \u00B7 312 MB",
++            WithKeepAwakeNote(u"312 MB", base::Time::Max()));
++  EXPECT_EQ(u"Awake until it closes",
++            WithKeepAwakeNote(u"", base::Time::Max()));
++  EXPECT_EQ(u"312 MB", WithKeepAwakeNote(u"312 MB", base::Time()));
++}
++
+ // CPU use between two readings of a cumulative CPU time, in percent of one
+ // core.
+ TEST_F(TabResourceLineTest, CpuIsTheShareOfTheTimeBetweenTwoReadings) {
+diff --git a/chrome/test/stedding/sidebar_click_browsertest.cc b/chrome/test/stedding/sidebar_click_browsertest.cc
+index d6ce175eea0ca..550dc1221cf99 100644
+--- a/chrome/test/stedding/sidebar_click_browsertest.cc
++++ b/chrome/test/stedding/sidebar_click_browsertest.cc
+@@ -3274,6 +3274,7 @@ IN_PROC_BROWSER_TEST_F(SidebarClickTest,
+           split_this,
+           u"Sleep Tab",
+           u"Sleep Other Tabs in This Space",
++          u"Keep Awake ▸",
+           mute,
+           u"—",
+           u"Duplicate",
+@@ -3300,6 +3301,7 @@ IN_PROC_BROWSER_TEST_F(SidebarClickTest,
+           split_with,
+           u"Sleep Tab",
+           u"Sleep Other Tabs in This Space",
++          u"Keep Awake ▸",
+           mute,
+           u"Reset to Pinned Page",
+           u"Make This the Pinned Page",
+@@ -3324,6 +3326,7 @@ IN_PROC_BROWSER_TEST_F(SidebarClickTest,
+           split_with,
+           u"Sleep Tab",
+           u"Sleep Other Tabs in This Space",
++          u"Keep Awake ▸",
+           mute,
+           u"Reset to Pinned Page",
+           u"Make This the Pinned Page",
+diff --git a/chrome/test/stedding/sleep_timer_browsertest.cc b/chrome/test/stedding/sleep_timer_browsertest.cc
+index 214d98530a479..31c11a5069bac 100644
+--- a/chrome/test/stedding/sleep_timer_browsertest.cc
++++ b/chrome/test/stedding/sleep_timer_browsertest.cc
+@@ -12,6 +12,7 @@
+ 
+ #include <algorithm>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+@@ -26,18 +27,24 @@
+ #include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
+ #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
+ #include "chrome/browser/performance_manager/policies/stedding_discard_veto.h"
++#include "chrome/browser/prefs/session_startup_pref.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+ #include "chrome/browser/ui/archive/tab_archiver.h"
+ #include "chrome/browser/ui/spaces/space.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/stedding/tab_menu_verbs.h"
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
++#include "chrome/browser/ui/tabs/tab_menu_model.h"
++#include "chrome/browser/ui/tabs/tab_menu_model_delegate.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/commandbar/command_bar_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view.h"
++#include "chrome/browser/ui/views/tabs/tab/tab_context_menu_controller.h"
+ #include "chrome/browser/ui/views/tabs/tab/tab_title.h"
+ #include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+@@ -48,6 +55,8 @@
+ #include "components/prefs/pref_service.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+ #include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/visibility.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_features.h"
+@@ -58,6 +67,7 @@
+ #include "ui/base/window_open_disposition.h"
+ #include "ui/events/event.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/menus/simple_menu_model.h"
+ #include "ui/views/test/views_test_utils.h"
+ #include "ui/views/widget/widget.h"
+ #include "url/gurl.h"
+@@ -416,4 +426,208 @@ IN_PROC_BROWSER_TEST_F(SleepPressureTest, TheTerminationPolicyAsksOnceAPage) {
+ }
+ #endif  // BUILDFLAG(IS_WIN)
+ 
++// tabs R70 (GitHub issue 158, BACKLOG S-616): Keep Awake, chosen in the tab
++// menu as a click on its rows chooses it.
++class KeepAwakeTest : public SleepTimerTestBase {
++ protected:
++  // Chooses `command` in the Keep Awake submenu of the menu opened on `tab`'s
++  // row.
++  void Choose(tabs::TabInterface* tab, int command) {
++    TabContextMenuController controller(tab->GetHandle(),
++                                        vertical_tab_strip_controller());
++    TabMenuModel menu(&controller, TabMenuModelDelegate::From(browser()),
++                      tabs(), Index(tab));
++    ui::SimpleMenuModel* const keep = KeepAwakeSubmenu(menu);
++    ASSERT_TRUE(keep) << "the tab menu has no Keep Awake row, or a greyed one";
++    const std::optional<size_t> item = keep->GetIndexOfCommandId(command);
++    ASSERT_TRUE(item.has_value()) << "Keep Awake has no row " << command;
++    ASSERT_TRUE(keep->IsEnabledAt(*item));
++    keep->ActivatedAt(*item);
++  }
++
++  // The row the Keep Awake submenu of `tab`'s menu checks; 0 for none.
++  int Checked(tabs::TabInterface* tab) {
++    TabContextMenuController controller(tab->GetHandle(),
++                                        vertical_tab_strip_controller());
++    TabMenuModel menu(&controller, TabMenuModelDelegate::From(browser()),
++                      tabs(), Index(tab));
++    ui::SimpleMenuModel* const keep = KeepAwakeSubmenu(menu);
++    if (!keep) {
++      return -1;
++    }
++    for (size_t i = 0; i < keep->GetItemCount(); ++i) {
++      if (keep->IsItemCheckedAt(i)) {
++        return keep->GetCommandIdAt(i);
++      }
++    }
++    return 0;
++  }
++
++  // The tab showing `path`, loaded or restored and not yet loaded.
++  tabs::TabInterface* Find(const std::string& path) {
++    for (int i = 0; i < tabs()->count(); ++i) {
++      tabs::TabInterface* const tab = tabs()->GetTabAtIndex(i);
++      const content::NavigationEntry* const entry =
++          tab->GetContents()->GetController().GetLastCommittedEntry();
++      const GURL url =
++          entry ? entry->GetURL() : tab->GetContents()->GetVisibleURL();
++      if (url.path() == path) {
++        return tab;
++      }
++    }
++    return nullptr;
++  }
++
++  static resource_coordinator::TabLifecycleUnitExternal* UnitOf(
++      tabs::TabInterface* tab) {
++    return resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
++        tab->GetContents());
++  }
++
++ private:
++  static ui::SimpleMenuModel* KeepAwakeSubmenu(TabMenuModel& menu) {
++    const std::optional<size_t> row =
++        menu.GetIndexOfCommandId(TabStripModel::CommandSteddingKeepAwakeMenu);
++    if (!row.has_value() || !menu.IsEnabledAt(*row)) {
++      return nullptr;
++    }
++    return static_cast<ui::SimpleMenuModel*>(menu.GetSubmenuModelAt(*row));
++  }
++};
++
++// tabs R70, archive A18: For 1 Hour keeps the tab awake through the idle
++// sweep (R40), the archive (A1) and the Space's own timer (R6), each of which
++// takes a tab beside it that nobody keeps; Chromium's discards are asked
++// through the gate, and extensions read it as not auto-discardable. The menu
++// checks For 1 Hour. Stop Keeping Awake ends it: the menu checks nothing, the
++// flag is back, and its idle time starts then, so the archive takes it only
++// once the threshold has passed again.
++IN_PROC_BROWSER_TEST_F(KeepAwakeTest, ForOneHourKeepsATabFromEverySleep) {
++  using stedding::KeepAwake;
++  using stedding::KeepAwakeMenuModel;
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  ASSERT_TRUE(model);
++  const spaces::SpaceId home = model->active_id();
++  tabs::TabInterface* const kept = Open("/title1.html");
++  const tabs::TabHandle idle = Open("/title2.html")->GetHandle();
++  tabs::TabInterface* const screen = Open("/title3.html");
++
++  ASSERT_NO_FATAL_FAILURE(Choose(kept, KeepAwakeMenuModel::kFor1Hour));
++  EXPECT_EQ(KeepAwake::kFor1Hour, stedding::GetKeepAwake(kept));
++  EXPECT_EQ(KeepAwakeMenuModel::kFor1Hour, Checked(kept));
++  ASSERT_TRUE(UnitOf(kept));
++  EXPECT_FALSE(UnitOf(kept)->IsAutoDiscardable());
++  EXPECT_TRUE(stedding::SleepGateKeepsAwake(kept->GetContents()));
++
++  // The idle sleep and the archive, as an archiver of the window sees its
++  // tabs with its clock seven hours on.
++  PrefService* const prefs = browser()->GetProfile()->GetPrefs();
++  prefs->SetInteger(stedding::prefs::kTabsIdleSleepMinutes, 5);
++  prefs->SetInteger(stedding::prefs::kArchiveIdleHours, 6);
++  stedding::TabArchiver archiver(*browser(), *prefs);
++  base::SimpleTestClock clock;
++  clock.SetNow(base::Time::Now() + base::Hours(7));
++  archiver.set_clock_for_testing(&clock);
++  archiver.SleepSweep();
++  ASSERT_TRUE(base::test::RunUntil([&]() { return Asleep(idle.Get()); }))
++      << "the idle sweep never ran";
++  EXPECT_FALSE(Asleep(kept)) << "the idle sweep took a tab kept awake";
++  prefs->SetInteger(stedding::prefs::kTabsIdleSleepMinutes, 0);
++  archiver.Sweep();
++  ASSERT_TRUE(base::test::RunUntil([&]() { return !idle.Get(); }))
++      << "the archive never ran";
++  EXPECT_NE(TabStripModel::kNoTab, Index(kept))
++      << "the archive took a tab kept awake";
++
++  // The Space's timer, on a delay a test can wait for.
++  tabs::TabInterface* const left = Open("/title2.html");
++  tabs()->ActivateTabAt(Index(screen));
++  model->SetSleepPolicy(
++      base::Milliseconds(200),
++      base::BindRepeating([](const spaces::SpaceId&,
++                             const std::vector<tabs::TabInterface*>& tabs) {
++        stedding::SleepTabList(tabs);
++      }));
++  ASSERT_TRUE(model->SetActiveSpace(model->AddSpace("Away", SK_ColorBLUE)->id()));
++  ASSERT_TRUE(base::test::RunUntil([&]() { return Asleep(left); }))
++      << "the Space's timer never ran";
++  EXPECT_FALSE(Asleep(kept)) << "the Space's timer took a tab kept awake";
++  ASSERT_TRUE(model->SetActiveSpace(home));
++  ASSERT_NE(kept, tabs()->GetActiveTab());
++
++  ASSERT_NO_FATAL_FAILURE(Choose(kept, KeepAwakeMenuModel::kStop));
++  EXPECT_EQ(KeepAwake::kOff, stedding::GetKeepAwake(kept));
++  EXPECT_EQ(0, Checked(kept));
++  EXPECT_TRUE(UnitOf(kept)->IsAutoDiscardable());
++  EXPECT_FALSE(stedding::SleepGateKeepsAwake(kept->GetContents()));
++  const tabs::TabHandle kept_handle = kept->GetHandle();
++  archiver.Sweep();
++  base::RunLoop().RunUntilIdle();
++  EXPECT_TRUE(kept_handle.Get()) << "archived the moment it was stopped";
++  clock.Advance(base::Hours(7));
++  archiver.Sweep();
++  EXPECT_TRUE(base::test::RunUntil([&]() { return !kept_handle.Get(); }))
++      << "idle past the threshold since it was stopped, it stayed";
++  prefs->SetInteger(stedding::prefs::kArchiveIdleHours, 0);
++}
++
++// tabs R70: Until It Closes outlasts restarts, through the session; a timed
++// keep-awake ends at quit. Each start opens what the session holds and
++// nothing else.
++class KeepAwakeRestartTest : public KeepAwakeTest {
++ public:
++  KeepAwakeRestartTest() { set_open_about_blank_on_browser_launch(false); }
++
++ protected:
++  void SetUpOnMainThread() override {
++    KeepAwakeTest::SetUpOnMainThread();
++    SessionStartupPref::SetStartupPref(
++        browser()->GetProfile(), SessionStartupPref(SessionStartupPref::LAST));
++  }
++
++  // The three tabs of the first run, once the session has brought them back.
++  bool Restored() {
++    return Find("/title1.html") && Find("/title2.html") &&
++           Find("/title3.html");
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(KeepAwakeRestartTest,
++                       PRE_PRE_UntilItClosesOutlastsARestart) {
++  tabs::TabInterface* const until = Open("/title1.html");
++  tabs::TabInterface* const hour = Open("/title2.html");
++  Open("/title3.html");
++  ASSERT_NO_FATAL_FAILURE(
++      Choose(until, stedding::KeepAwakeMenuModel::kUntilClosed));
++  ASSERT_NO_FATAL_FAILURE(Choose(hour, stedding::KeepAwakeMenuModel::kFor1Hour));
++  EXPECT_EQ(stedding::KeepAwake::kUntilClosed, stedding::GetKeepAwake(until));
++  EXPECT_EQ(stedding::KeepAwake::kFor1Hour, stedding::GetKeepAwake(hour));
++}
++
++// A run in between: the session is rebuilt from the live browser at every
++// start, and a key not written again then lasts one restart only.
++IN_PROC_BROWSER_TEST_F(KeepAwakeRestartTest,
++                       PRE_UntilItClosesOutlastsARestart) {
++  ASSERT_TRUE(base::test::RunUntil([&]() { return Restored(); }))
++      << "the session did not come back";
++  EXPECT_EQ(stedding::KeepAwake::kUntilClosed,
++            stedding::GetKeepAwake(Find("/title1.html")));
++  EXPECT_EQ(stedding::KeepAwake::kOff,
++            stedding::GetKeepAwake(Find("/title2.html")))
++      << "a timed keep-awake outlasted the quit";
++}
++
++IN_PROC_BROWSER_TEST_F(KeepAwakeRestartTest, UntilItClosesOutlastsARestart) {
++  ASSERT_TRUE(base::test::RunUntil([&]() { return Restored(); }))
++      << "the session did not come back";
++  tabs::TabInterface* const until = Find("/title1.html");
++  EXPECT_EQ(stedding::KeepAwake::kUntilClosed, stedding::GetKeepAwake(until));
++  EXPECT_EQ(stedding::KeepAwakeMenuModel::kUntilClosed, Checked(until));
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return UnitOf(until) && !UnitOf(until)->IsAutoDiscardable();
++  })) << "extensions do not see it kept after the restart";
++  EXPECT_EQ(stedding::KeepAwake::kOff,
++            stedding::GetKeepAwake(Find("/title2.html")));
++}
++
+ }  // namespace
+diff --git a/components/tabs/public/tab_context_menu_command.h b/components/tabs/public/tab_context_menu_command.h
+index 5c004b5307a11..04db325360aaf 100644
+--- a/components/tabs/public/tab_context_menu_command.h
++++ b/components/tabs/public/tab_context_menu_command.h
+@@ -85,6 +85,9 @@ enum TabContextMenuCommand {
+   CommandSteddingRouteToSpaceMenu,
+   CommandSteddingRouteToSpaceFirst,
+   CommandSteddingRouteToSpaceLast = CommandSteddingRouteToSpaceFirst + 98,
++  // Stedding (docs/features/tabs.md R70, GitHub issue 158): the Keep Awake
++  // submenu row; its rows are the submenu's own (stedding::KeepAwakeMenuModel).
++  CommandSteddingKeepAwakeMenu,
+ };
+ // LINT.ThenChange(//tools/metrics/histograms/metadata/tab/histograms.xml:TabContextMenuCommand)
+ 

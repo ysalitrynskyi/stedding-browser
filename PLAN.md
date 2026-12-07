@@ -230,6 +230,11 @@ still open is a BACKLOG row naming its id.
     pins (S-596, issue 155); an extension's tab groups count as an agent's unless that
     extension is marked "not an agent" in Settings (S-602); all three of S-125's conveniences;
     and the agents' "needs you" badge follows the same contrast rule in light as in dark.
+41. Decided on 2026-12-06, for S-601 (agents.md Ag20): agents' tabs open in the Space's own
+    session unless Settings chooses another for all agents or one agent; every tab an agent's
+    extension opens takes the chosen session, before its first request; Move to Session waits
+    for the group's quiet moment with no time limit, the group's menu offering Move Now (which
+    asks first) and Cancel; the choice stays on the computer, out of sync and the export file.
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

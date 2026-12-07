@@ -1,0 +1,636 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Mon, 7 Dec 2026 05:17:36 -0500
+Subject: feat: separators in sync and in the command bar (S-286)
+
+GitHub issues 19 and 149. Sync carried no separators: a pin's
+separator, one above a folder's header and those between a folder's
+rows now travel as a field of their row, merged as a name is, the later
+edit winning, and a record from before the field has no say. The
+command bar's Add Separator Above and Remove Separator act on the
+active tab's row through the row menu's own code.
+
+Why: sidebar-file Sf73 and commandbar K49 (docs/features/sidebar-file.md,
+docs/features/commandbar.md; BACKLOG S-286).
+Removable when: never; separators are Stedding's own.
+---
+ .../browser/ui/spaces/sidebar_sync_apply.cc   |  32 ++-
+ chrome/browser/ui/spaces/sidebar_sync_file.cc |   3 +
+ .../browser/ui/spaces/sidebar_sync_state.cc   |   5 +-
+ chrome/browser/ui/spaces/sidebar_sync_state.h |   4 +
+ .../browser/ui/spaces/sidebar_sync_tracker.cc |  13 ++
+ .../ui/spaces/sidebar_sync_unittest.cc        |  85 ++++++++
+ chrome/browser/ui/views/commandbar/BUILD.gn   |   2 +
+ .../ui/views/commandbar/command_bar_view.cc   |  25 +++
+ .../commandbar/command_bar_view_unittest.cc   |  49 +++++
+ .../test/stedding/sidebar_sync_browsertest.cc | 193 ++++++++++++++++++
+ 10 files changed, 409 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_apply.cc b/chrome/browser/ui/spaces/sidebar_sync_apply.cc
+index ecd1310a4e801..e448adeda98e4 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_apply.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_apply.cc
+@@ -29,6 +29,7 @@
+ #include "chrome/browser/ui/stedding/little_window.h"
+ #include "chrome/browser/ui/stedding/tab_names.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
++#include "chrome/browser/ui/stedding/tab_separators.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "components/tabs/public/folder_tab_collection.h"
+@@ -99,6 +100,12 @@ std::string SpaceOfContainer(const State& desired, std::string container) {
+   return SpaceOfList(container);
+ }
+ 
++// sidebar Y45, folders F50, F51 (BACKLOG S-286): whether the record asks
++// for a separator above its row or header.
++bool SeparatorOf(const Record& record) {
++  return record.Get(kFieldSeparator) == "1";
++}
++
+ bool IsEssentialsContainer(const std::string& container) {
+   return container == kEssentialsList ||
+          (!SpaceOfList(container).empty() &&
+@@ -393,6 +400,13 @@ class Applier {
+         folder->SetIcon(icon);
+         ++out_->applied;
+       }
++      // folders F50 (BACKLOG S-286): the separator above its header. A
++      // record from a version before it synced has no say.
++      if (record.f.contains(kFieldSeparator) &&
++          folder->separator_above() != SeparatorOf(record)) {
++        folder->SetSeparatorAbove(SeparatorOf(record));
++        ++out_->applied;
++      }
+       return;
+     }
+   }
+@@ -525,7 +539,13 @@ class Applier {
+                         item.fields.contains(kFieldHome) &&
+                         field(kFieldHome) != home;
+     const bool rename = !remove && field(kFieldName) != name;
+-    if (!remove && !move && !rehome && !rename) {
++    // sidebar Y45, folders F51 (BACKLOG S-286): the separator above the
++    // row, as a name is; a record from before it synced has no say, and an
++    // essential draws none.
++    const bool reseparate =
++        !remove && !tab->IsPinned() && record.f.contains(kFieldSeparator) &&
++        (field(kFieldSeparator) == "1") != SeparatorOf(record);
++    if (!remove && !move && !rehome && !rename && !reseparate) {
+       return;
+     }
+     // Sf21, Sf25: the tab the user is on is left alone until they leave it.
+@@ -548,6 +568,9 @@ class Applier {
+     if (rename) {
+       stedding::SetTabName(window, tab, base::UTF8ToUTF16(name));
+     }
++    if (reseparate) {
++      stedding::SetSeparatorAbove(window, tab, SeparatorOf(record));
++    }
+     ++out_->applied;
+   }
+ 
+@@ -732,6 +755,8 @@ class Applier {
+       }
+       made->SetTitle(desired_->records.at(chain[i]).Get(kFieldTitle));
+       made->SetIcon(desired_->records.at(chain[i]).Get(kFieldIcon));
++      // folders F50 (BACKLOG S-286).
++      made->SetSeparatorAbove(SeparatorOf(desired_->records.at(chain[i])));
+       deepest = made;
+     }
+     if (!deepest) {
+@@ -895,6 +920,11 @@ class Applier {
+       if (!name.empty()) {
+         stedding::SetTabName(window, tab, base::UTF8ToUTF16(name));
+       }
++      // sidebar Y45, folders F51 (BACKLOG S-286): the pin comes with the
++      // separator above its row.
++      if (!tab->IsPinned() && SeparatorOf(*record)) {
++        stedding::SetSeparatorAbove(window, tab, true);
++      }
+       ledger_->inserted_unopened.insert(id);
+       ledger_->pending_adds.erase(id);
+       present.insert(id);
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_file.cc b/chrome/browser/ui/spaces/sidebar_sync_file.cc
+index d56578770cae6..069017ea8851b 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_file.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_file.cc
+@@ -188,6 +188,9 @@ ArcImportPlan::Node NodeFor(const State& state, const std::string& id) {
+   const Record& record = state.records.at(id);
+   ArcImportPlan::Node node;
+   node.arc_id = id;
++  // sidebar Y45, folders F50, F51 (BACKLOG S-286): imported by hand, the
++  // file gives a row or a header its separator as the export file does.
++  node.separator_above = record.Get(kFieldSeparator) == "1";
+   if (record.kind == Kind::kFolder) {
+     node.kind = ArcImportPlan::Node::Kind::kFolder;
+     node.title = base::UTF8ToUTF16(record.Get(kFieldTitle));
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_state.cc b/chrome/browser/ui/spaces/sidebar_sync_state.cc
+index 0a3541688bca2..e0581745e2b08 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_state.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_state.cc
+@@ -351,7 +351,10 @@ bool RecordLocalEdits(State& ledger,
+         // clear an icon another computer set, newer than its own.
+         // sessions S51: nor is an empty session field, which every Space
+         // would otherwise stamp at its first launch after the field came.
+-        edited = (name != kFieldIcon && name != kFieldSession) ||
++        // sidebar Y45 (BACKLOG S-286): nor is "no separator", for the same
++        // reason; a separator the row had before the field came is one.
++        edited = (name != kFieldIcon && name != kFieldSession &&
++                  name != kFieldSeparator) ||
+                  !value.empty();
+       } else if (seen) {
+         const auto was = seen->fields.find(name);
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_state.h b/chrome/browser/ui/spaces/sidebar_sync_state.h
+index 90b8cf3b5ad85..4cfc2eaf59337 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_state.h
++++ b/chrome/browser/ui/spaces/sidebar_sync_state.h
+@@ -40,6 +40,10 @@ inline constexpr char kFieldSession[] = "session";
+ inline constexpr char kFieldHome[] = "home";
+ inline constexpr char kFieldTitle[] = "title";
+ inline constexpr char kFieldParent[] = "parent";
++// sidebar Y45, folders F50, F51 (BACKLOG S-286): the separator above a pin's
++// row or a folder's header, "1", or empty for none. A record from before it
++// synced has no such field, and a reader of that version keeps it unread.
++inline constexpr char kFieldSeparator[] = "separator";
+ 
+ // sessions S51: `id` and `name` as the session field holds them, and back. An
+ // id that is no token reads as no session.
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_tracker.cc b/chrome/browser/ui/spaces/sidebar_sync_tracker.cc
+index be195407c9e25..b293dcf0e45a5 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_tracker.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_tracker.cc
+@@ -23,6 +23,7 @@
+ #include "chrome/browser/ui/stedding/pin_home.h"
+ #include "chrome/browser/ui/stedding/tab_names.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
++#include "chrome/browser/ui/stedding/tab_separators.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "components/tabs/public/folder_tab_collection.h"
+ #include "components/tabs/public/tab_collection.h"
+@@ -183,6 +184,10 @@ LocalView BuildLocalView(Profile* profile,
+             item.fields[kFieldTitle] = FitSyncedText(folder->title());
+             // folders F42 (BACKLOG S-393): the icon, or none, syncs too.
+             item.fields[kFieldIcon] = FitSyncedText(folder->icon());
++            // folders F50 (BACKLOG S-286): so does the separator above its
++            // header.
++            item.fields[kFieldSeparator] =
++                folder->separator_above() ? "1" : std::string();
+             item.fields[kFieldParent] = container;
+             view.items[folder_id] = std::move(item);
+           }
+@@ -216,6 +221,14 @@ LocalView BuildLocalView(Profile* profile,
+       item.fields[kFieldName] = FitSyncedText(
+           base::UTF16ToUTF8(stedding::TabName(tab->GetContents())));
+       item.fields[kFieldParent] = container;
++      // sidebar Y45, folders F51 (BACKLOG S-286): the separator above a pin's
++      // row, in the run or between a folder's rows. The essentials are a
++      // grid, which draws none, so theirs carry no field.
++      if (!tab->IsPinned()) {
++        item.fields[kFieldSeparator] =
++            stedding::HasSeparatorAbove(tab->GetContents()) ? "1"
++                                                            : std::string();
++      }
+       view.items[id] = std::move(item);
+       AppendOnce(view.lists[container], id);
+     }
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_unittest.cc b/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
+index 2852931a173ec..28fbfad97778e 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
+@@ -1086,6 +1086,91 @@ TEST(SidebarSyncFileTest, AnEmptyIconFromBeforeIsNoEdit) {
+   EXPECT_EQ("📚", state.records.at(kFolder).Get(kFieldIcon));
+ }
+ 
++// sidebar-file Sf73, sidebar Y45, folders F50, F51 (BACKLOG S-286): the
++// separator above a pin's row in the run, above a folder's header and
++// between a folder's rows is a field of the record, merged as a name is:
++// the later edit wins, a removal included, on every computer, and the file
++// Import sidebar… reads gives each its separator.
++TEST(SidebarSyncMergeTest, SeparatorsTravelAsTheirRowsFields) {
++  LocalView base = WorkView();
++  LocalItem folder;
++  folder.kind = Kind::kFolder;
++  folder.fields[kFieldTitle] = "Reading";
++  folder.fields[kFieldParent] = PinsListOf(kWork);
++  folder.fields[kFieldSeparator] = "";
++  base.items[kFolder] = folder;
++  base.items[kPinA].fields[kFieldSeparator] = "";
++  base.items[kPinB].fields[kFieldParent] = kFolder;
++  base.items[kPinB].fields[kFieldSeparator] = "";
++  base.items[kPinC] = PinItem("https://c.example/", kFolder);
++  base.items[kPinC].fields[kFieldSeparator] = "";
++  base.lists[PinsListOf(kWork)] = {kPinA, kFolder};
++  base.lists[kFolder] = {kPinB, kPinC};
++  State office = StateOf(base, 100, kOffice);
++  State laptop = office;
++
++  // The office adds one above the run's pin, one above the folder's header
++  // and one between the folder's rows.
++  LocalView lined = base;
++  lined.items[kPinA].fields[kFieldSeparator] = "1";
++  lined.items[kFolder].fields[kFieldSeparator] = "1";
++  lined.items[kPinC].fields[kFieldSeparator] = "1";
++  ASSERT_TRUE(RecordLocalEdits(office, &base, lined, {}, Stamp{200, kOffice}));
++  EXPECT_TRUE(MergeState(laptop, office));
++  EXPECT_EQ("1", laptop.records[kPinA].Get(kFieldSeparator));
++  EXPECT_EQ("1", laptop.records[kFolder].Get(kFieldSeparator));
++  EXPECT_EQ("1", laptop.records[kPinC].Get(kFieldSeparator));
++  EXPECT_EQ("", laptop.records[kPinB].Get(kFieldSeparator));
++
++  // Imported by hand, the file draws them where they were.
++  const std::optional<ArcImportPlan> plan =
++      ParseArcSidebar(SerializeSyncFile(laptop, Meta(kLaptop)));
++  ASSERT_TRUE(plan);
++  ASSERT_EQ(1u, plan->spaces.size());
++  ASSERT_EQ(2u, plan->spaces[0].pinned.size());
++  EXPECT_TRUE(plan->spaces[0].pinned[0].separator_above) << "the run's pin";
++  const ArcImportPlan::Node& reading = plan->spaces[0].pinned[1];
++  ASSERT_EQ(ArcImportPlan::Node::Kind::kFolder, reading.kind);
++  EXPECT_TRUE(reading.separator_above) << "the folder's header";
++  ASSERT_EQ(2u, reading.children.size());
++  EXPECT_FALSE(reading.children[0].separator_above);
++  EXPECT_TRUE(reading.children[1].separator_above) << "between its rows";
++
++  // The laptop later takes the folder's row line away; the office, which
++  // shows its own older line, takes the removal and keeps the others.
++  LocalView laptop_shows = lined;
++  LocalView taken = lined;
++  taken.items[kPinC].fields[kFieldSeparator] = "";
++  ASSERT_TRUE(
++      RecordLocalEdits(laptop, &laptop_shows, taken, {}, Stamp{300, kLaptop}));
++  EXPECT_TRUE(MergeState(office, laptop));
++  EXPECT_EQ("", office.records[kPinC].Get(kFieldSeparator));
++  EXPECT_EQ("1", office.records[kPinA].Get(kFieldSeparator));
++  EXPECT_EQ("1", office.records[kFolder].Get(kFieldSeparator));
++  MergeState(laptop, office);
++  EXPECT_EQ(office, laptop);
++}
++
++// sidebar-file Sf73 (BACKLOG S-286): a row recorded before separators synced
++// has no separator field. The first look after the update, with no line
++// here, stamps nothing, so a line another computer drew since still wins; a
++// line the row had here before the update is an edit, and travels.
++TEST(SidebarSyncMergeTest, NoSeparatorFromBeforeIsNoEdit) {
++  const LocalView before = WorkView();
++  State state = StateOf(before, 100, kOffice);
++  ASSERT_FALSE(state.records.at(kPinA).f.contains(kFieldSeparator));
++
++  LocalView now = before;
++  now.items[kPinA].fields[kFieldSeparator] = "";
++  now.items[kPinB].fields[kFieldSeparator] = "1";
++  ASSERT_TRUE(RecordLocalEdits(state, &before, now, {}, Stamp{200, kOffice}));
++  EXPECT_FALSE(state.records.at(kPinA).f.contains(kFieldSeparator))
++      << "no line was stamped as an edit";
++  EXPECT_EQ("1", state.records.at(kPinB).Get(kFieldSeparator));
++  EXPECT_EQ((Stamp{200, kOffice}),
++            state.records.at(kPinB).f.at(kFieldSeparator).s);
++}
++
+ // Sf36: a record carries only the synced fields; no address, title, jar
+ // or host name is written.
+ TEST(SidebarSyncFileTest, NoSecretTravels) {
+diff --git a/chrome/browser/ui/views/commandbar/BUILD.gn b/chrome/browser/ui/views/commandbar/BUILD.gn
+index ffa686973879e..931b782a3d0a8 100644
+--- a/chrome/browser/ui/views/commandbar/BUILD.gn
++++ b/chrome/browser/ui/views/commandbar/BUILD.gn
+@@ -50,6 +50,8 @@ source_set("commandbar") {
+     "//chrome/browser/ui/stedding:find_words",
+     "//chrome/browser/ui/stedding:new_documents",
+     "//chrome/browser/ui/stedding:tab_names",
++    # commandbar K49: the row menu's separator verbs.
++    "//chrome/browser/ui/stedding:tab_menu_verbs",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/views/peek",
+     "//chrome/browser/ui/views/spaces",
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view.cc b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+index f2e249b7c822b..499519c237849 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+@@ -78,6 +78,7 @@
+ #include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/stedding_command_ids.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/stedding/tab_menu_verbs.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/stedding/tab_names.h"
+@@ -959,6 +960,30 @@ void CommandBarView::BuildActions() {
+                                 }
+                               },
+                               base::Unretained(tabs))});
++      // commandbar K49, sidebar Y45 (BACKLOG S-286): the row menu's
++      // separator pair, for the active tab's row. The menu's own verb
++      // decides whether the row takes one and runs it, so the bar and the
++      // menu cannot disagree; like the menu, no chord.
++      for (const auto& [verb, title] :
++           {std::pair(TabStripModel::CommandSteddingAddSeparator,
++                      u"Add Separator Above"),
++            std::pair(TabStripModel::CommandSteddingRemoveSeparator,
++                      u"Remove Separator")}) {
++        if (!IsTabMenuVerbEnabled(*tabs, tabs->GetIndexOfTab(active), verb,
++                                  RenameInPlace::kUnavailable)) {
++          continue;
++        }
++        actions_.push_back(
++            {title, std::u16string(),
++             base::BindRepeating(
++                 [](TabStripModel* strip, int command) {
++                   const int index = strip->active_index();
++                   if (index != TabStripModel::kNoTab) {
++                     ExecuteTabMenuVerb(*strip, index, command);
++                   }
++                 },
++                 base::Unretained(tabs), static_cast<int>(verb))});
++      }
+       // tabs R60: a row with children folds them away.
+       if (prefs->GetBoolean(stedding::prefs::kNestChildTabs) &&
+           stedding::HasChildTabs(*tabs, active)) {
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+index de5221889f0a5..181a593fcd858 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+@@ -40,6 +40,7 @@
+ #include "chrome/browser/ui/stedding/stedding_command_ids.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/tab_names.h"
++#include "chrome/browser/ui/stedding/tab_separators.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+@@ -433,6 +434,54 @@ TEST_F(CommandBarViewTest, TheSleepRowsAreListedOnlyWithSomethingToSleep) {
+   EXPECT_EQ(std::pair(false, true), rows()) << "the other tab in Work";
+ }
+ 
++// commandbar K49, sidebar Y45 (BACKLOG S-286): "Add Separator Above" puts
++// the line above the active tab's row, as the row menu's item does, and
++// then the bar offers "Remove Separator" in its place, which takes it away.
++// An essential's row takes none, so neither row is listed for it (K16).
++TEST_F(CommandBarViewTest, TheSeparatorRowsActOnTheActiveRow) {
++  AddTab(browser(), GURL("https://example.com/"));
++  AddTab(browser(), GURL("https://example.org/"));
++  ASSERT_EQ(2, tabs().count());
++  tabs::TabInterface* const active = tabs().GetActiveTab();
++  ASSERT_TRUE(active);
++  tabs::TabInterface* const other =
++      tabs().GetTabAtIndex(tabs().GetIndexOfTab(active) == 0 ? 1 : 0);
++  const auto rows = [&]() {
++    auto bar = std::make_unique<CommandBarView>(browser());
++    bar->SetModeForTesting(CommandBarView::Mode::kActions);
++    return std::pair(HasTitle(*bar, u"Add Separator Above"),
++                     HasTitle(*bar, u"Remove Separator"));
++  };
++  // Runs the row named `title`, which must be listed.
++  const auto run = [&](const std::u16string& title) {
++    auto bar = std::make_unique<CommandBarView>(browser());
++    bar->SetModeForTesting(CommandBarView::Mode::kActions);
++    bar->PrefillForTesting(title);
++    const size_t row = RowIndex(*bar, title);
++    ASSERT_LT(row, bar->row_count_for_testing())
++        << "no row " << base::UTF16ToUTF8(title);
++    Down(*bar, static_cast<int>(row));
++    EXPECT_TRUE(Enter(*bar));
++    // The bar runs a row's command after it closes, in a posted task.
++    base::RunLoop().RunUntilIdle();
++  };
++
++  EXPECT_EQ(std::pair(true, false), rows()) << "no line yet";
++  run(u"Add Separator Above");
++  EXPECT_TRUE(HasSeparatorAbove(active->GetContents()));
++  EXPECT_FALSE(HasSeparatorAbove(other->GetContents()))
++      << "only the active tab's row";
++  EXPECT_EQ(std::pair(false, true), rows()) << "the line drawn";
++  run(u"Remove Separator");
++  EXPECT_FALSE(HasSeparatorAbove(active->GetContents()));
++  EXPECT_EQ(std::pair(true, false), rows()) << "the line taken away";
++
++  tabs().SetTabPinned(tabs().GetIndexOfTab(active), true);
++  ASSERT_TRUE(active->IsPinned());
++  ASSERT_EQ(active, tabs().GetActiveTab());
++  EXPECT_EQ(std::pair(false, false), rows()) << "an essential";
++}
++
+ // commandbar K16: while a peek is open the tab-scoped rows step aside and
+ // the Space rows stay.
+ TEST_F(CommandBarViewTest, TabRowsStepAsideWhileAPeekIsOpen) {
+diff --git a/chrome/test/stedding/sidebar_sync_browsertest.cc b/chrome/test/stedding/sidebar_sync_browsertest.cc
+index 90c6d972be32a..52a0902e30e02 100644
+--- a/chrome/test/stedding/sidebar_sync_browsertest.cc
++++ b/chrome/test/stedding/sidebar_sync_browsertest.cc
+@@ -55,11 +55,14 @@
+ #include "chrome/browser/ui/spaces/space_registry_factory.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
++#include "chrome/browser/ui/stedding/tab_separators.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/common/chrome_paths.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
++#include "components/tabs/public/folder_tab_collection.h"
++#include "components/tabs/public/tab_collection.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/test/browser_test.h"
+@@ -827,6 +830,100 @@ IN_PROC_BROWSER_TEST_F(SidebarSyncTest,
+   EXPECT_EQ("Office", registry().Find(here_id)->name);
+ }
+ 
++// Sf10, Sf18 (BACKLOG S-494): the copy an earlier version made, deleted by
++// hand while it is on screen with a third Space beside it, and then the
++// person's own Space deleted while a copy is kept: neither writes a removal
++// of the shared Space or of the other computer's pin, since the Space left
++// still stands for the shared id, and what the other computer changes then
++// lands on that Space. Where the pin goes with a deleted Space's tabs (B5,
++// windows G21) is not asserted here.
++IN_PROC_BROWSER_TEST_F(SidebarSyncTest,
++                       DeletingEitherCopyOnScreenRemovesNothingElsewhere) {
++  const spaces::SpaceId here_id = model().active_id();
++  const std::string here = here_id.ToString();
++  model().SetSpaceName(here_id, "Work");
++  std::string there = base::Token::CreateRandom().ToString();
++  while (there >= here) {
++    there = base::Token::CreateRandom().ToString();
++  }
++  const std::string pin = NewTabId();
++  const int64_t start = NowMs();
++  sb::State peer = PeerState(there, {pin}, start, "Work");
++  WritePeer(peer, 1);
++  {
++    const base::DictValue preview = Preview(shared_.GetPath());
++    ASSERT_FALSE(preview.FindString("refusal"));
++    const base::ListValue* const pairs = preview.FindList("pairs");
++    ASSERT_TRUE(pairs);
++    ASSERT_EQ(1u, pairs->size()) << preview.DebugString();
++  }
++  ASSERT_TRUE(service()->ConfirmJoin(/*combine=*/true, "Test computer", {0}));
++  ASSERT_TRUE(base::test::RunUntil([&] { return service()->enabled(); }));
++  ASSERT_TRUE(
++      base::test::RunUntil([&] { return TabWithToken(pin) != nullptr; }));
++  const spaces::SpaceId third = model().AddSpace("Home", SK_ColorBLUE)->id();
++  service()->CommitForTesting();
++
++  // The copy, after the third Space, holding the other computer's pin.
++  const auto make_copy = [&]() {
++    spaces::RegistryEntry copy = *registry().Find(here_id);
++    copy.id = SpaceOf(there);
++    registry().AddExisting(copy);
++    ASSERT_TRUE(model().GetSpace(SpaceOf(there)));
++    tabs::TabInterface* const arrived = TabWithToken(pin);
++    ASSERT_TRUE(arrived);
++    model().SetSpaceForTab(arrived, SpaceOf(there));
++    if (!model().IsSpacePinned(arrived)) {
++      model().SetSpacePinned(arrived, true);
++    }
++    service()->CommitForTesting();
++    ASSERT_EQ(SpaceOf(there), model().FindSpaceForTab(arrived));
++  };
++  const auto nothing_removed = [&]() {
++    ASSERT_TRUE(LedgerRecord(there));
++    EXPECT_TRUE(LedgerRecord(there)->Alive())
++        << "a deletion here removed the other computer's Space";
++    ASSERT_TRUE(LedgerRecord(pin));
++    EXPECT_TRUE(LedgerRecord(pin)->Alive())
++        << "a deletion here removed the other computer's pin";
++    EXPECT_TRUE(TabWithToken(pin));
++  };
++
++  ASSERT_NO_FATAL_FAILURE(make_copy());
++  {
++    SCOPED_TRACE("the copy deleted while it is on screen");
++    ASSERT_TRUE(model().SetActiveSpace(SpaceOf(there)));
++    ASSERT_TRUE(model().RemoveSpace(SpaceOf(there)));
++    service()->CommitForTesting();
++    EXPECT_FALSE(registry().Find(SpaceOf(there)));
++    ASSERT_TRUE(registry().Find(here_id));
++    ASSERT_TRUE(registry().Find(third));
++    nothing_removed();
++  }
++
++  ASSERT_NO_FATAL_FAILURE(make_copy());
++  {
++    SCOPED_TRACE("the person's own Space deleted, the copy kept");
++    ASSERT_TRUE(model().SetActiveSpace(SpaceOf(there)));
++    ASSERT_TRUE(model().RemoveSpace(here_id));
++    service()->CommitForTesting();
++    EXPECT_FALSE(registry().Find(here_id));
++    ASSERT_TRUE(registry().Find(SpaceOf(there)));
++    nothing_removed();
++  }
++
++  // The copy left stands for the shared Space: the other computer's rename
++  // lands on it, and no Space is made for it.
++  const size_t spaces_now = registry().entries().size();
++  peer.records[there].f[sb::kFieldName] =
++      sb::Field{"Office", sb::Stamp{start + 60'000, kPeer}};
++  WritePeer(peer, 2);
++  Scan();
++  EXPECT_EQ(spaces_now, registry().entries().size());
++  ASSERT_TRUE(registry().Find(SpaceOf(there)));
++  EXPECT_EQ("Office", registry().Find(SpaceOf(there))->name);
++}
++
+ // Sf10, Sf35: a backup taken after a join names the Space and the pin paired
+ // under the other computer's ids by their ids here, so importing it makes no
+ // second Space and no second pin.
+@@ -2200,4 +2297,100 @@ IN_PROC_BROWSER_TEST_F(SidebarSyncTest,
+   EXPECT_EQ(taxes, view.items.at(pin).fields.at(sb::kFieldParent));
+ }
+ 
++// sidebar-file Sf73, sidebar Y45, folders F50, F51 (BACKLOG S-286): the
++// separators of another computer's sidebar arrive with its pins: above a
++// pin's row in the run, above a folder's header and between a folder's rows.
++// Those the user then adds or takes away here reach this computer's file.
++IN_PROC_BROWSER_TEST_F(SidebarSyncTest, SeparatorsTravelBothWays) {
++  const std::string space = base::Token::CreateRandom().ToString();
++  const std::string run_first = NewTabId();
++  const std::string run_lined = NewTabId();
++  const std::string folder = "folder:" + base::Token::CreateRandom().ToString();
++  const std::string in_first = NewTabId();
++  const std::string in_lined = NewTabId();
++  const int64_t start = NowMs();
++  sb::State peer = PeerState(space, {run_first, run_lined}, start, "Work");
++  const sb::Stamp stamp{start, kPeer};
++  peer.records[run_lined].f[sb::kFieldSeparator] = sb::Field{"1", stamp};
++  sb::Record header(sb::Kind::kFolder);
++  header.f[sb::kFieldTitle] = sb::Field{"Reading", stamp};
++  header.f[sb::kFieldParent] = sb::Field{sb::PinsListOf(space), stamp};
++  header.f[sb::kFieldSeparator] = sb::Field{"1", stamp};
++  peer.records[folder] = header;
++  peer.lists[sb::PinsListOf(space)].order.push_back(folder);
++  sb::List& rows = peer.lists[folder];
++  rows.s = stamp;
++  for (const std::string& id : {in_first, in_lined}) {
++    sb::Record pin(sb::Kind::kTab);
++    pin.f[sb::kFieldHome] =
++        sb::Field{"https://peer.example/folder/" + id.substr(4, 8), stamp};
++    pin.f[sb::kFieldName] = sb::Field{"", stamp};
++    pin.f[sb::kFieldParent] = sb::Field{folder, stamp};
++    peer.records[id] = pin;
++    rows.order.push_back(id);
++  }
++  peer.records[in_lined].f[sb::kFieldSeparator] = sb::Field{"1", stamp};
++  WritePeer(peer, 1);
++  Join(/*combine=*/false);
++
++  const auto lined = [&](const std::string& id) {
++    tabs::TabInterface* const tab = TabWithToken(id);
++    return tab && stedding::HasSeparatorAbove(tab->GetContents());
++  };
++  // The folder the strip made here, which the test changes as the header's
++  // menu does.
++  const auto local_folder = [&]() -> tabs::FolderTabCollection* {
++    tabs::TabInterface* const tab = TabWithToken(in_first);
++    const tabs::TabCollection* const parent =
++        tab ? tab->GetParentCollection() : nullptr;
++    return parent && parent->type() == tabs::TabCollection::Type::FOLDER
++               ? const_cast<tabs::FolderTabCollection*>(
++                     static_cast<const tabs::FolderTabCollection*>(parent))
++               : nullptr;
++  };
++  for (const std::string& id : {run_first, run_lined, in_first, in_lined}) {
++    ASSERT_TRUE(TabWithToken(id)) << "a pin was not inserted";
++  }
++  ASSERT_TRUE(local_folder()) << "the folder was not made";
++  ASSERT_EQ(local_folder(), TabWithToken(in_lined)->GetParentCollection());
++  EXPECT_FALSE(lined(run_first));
++  EXPECT_TRUE(lined(run_lined)) << "above a pin's row";
++  EXPECT_TRUE(local_folder()->separator_above()) << "above the header";
++  EXPECT_FALSE(lined(in_first));
++  EXPECT_TRUE(lined(in_lined)) << "between the folder's rows";
++
++  // Here the user takes the folder's lines away and draws one above the
++  // run's first pin.
++  stedding::SetSeparatorAbove(browser(), TabWithToken(run_first), true);
++  stedding::SetSeparatorAbove(browser(), TabWithToken(in_lined), false);
++  local_folder()->SetSeparatorAbove(false);
++  Scan();
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    const sb::ParsedFile own = ReadOwnFile();
++    const auto value = [&](const std::string& id) {
++      const auto it = own.state.records.find(id);
++      return it == own.state.records.end()
++                 ? std::string("missing")
++                 : it->second.Get(sb::kFieldSeparator);
++    };
++    return value(run_first) == "1" && value(run_lined) == "1" &&
++           value(folder) == "" && value(in_lined) == "";
++  })) << "this computer's file does not hold its separators";
++  // Nothing the user did was put back.
++  EXPECT_TRUE(lined(run_first));
++  EXPECT_FALSE(lined(in_lined));
++  EXPECT_FALSE(local_folder()->separator_above());
++
++  // A later line the other computer draws between the folder's rows comes
++  // back here; one it never touched stays as the user left it.
++  sb::State later = peer;
++  later.records[in_lined].f[sb::kFieldSeparator] =
++      sb::Field{"1", sb::Stamp{NowMs() + 60'000, kPeer}};
++  WritePeer(later, 2);
++  Scan();
++  EXPECT_TRUE(lined(in_lined));
++  EXPECT_FALSE(local_folder()->separator_above());
++  EXPECT_TRUE(lined(run_first));
++}
++
+ }  // namespace

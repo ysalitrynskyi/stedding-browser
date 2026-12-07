@@ -1,0 +1,508 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Mon, 7 Dec 2026 05:17:32 -0500
+Subject: feat: a pin dropped on a pin makes a pinned split in its place
+ (S-596)
+
+GitHub issue 155. A Space pin dragged onto another Space pin, on the
+middle of its row or on its page, was refused, since it would leave its
+place in the pinned run. Decided on 2026-12-06 (PLAN decision 40): the
+two become one pinned split in the target's place, the dragged pin's
+place closing up; both keep their pins and homes, and Separate gives
+back both pins. A pin onto a loose row or page is still refused. Pinned
+splits already restore and travel as two pins, so only the drop rule
+changes.
+
+Why: splits J5, J13, J17 and pins H14 (docs/features/splits.md,
+docs/features/pins.md; BACKLOG S-596).
+Removable when: never; the sidebar's drops are Stedding's own.
+---
+ .../ui/views/spaces/page_split_drag_target.cc |   2 +
+ .../ui/views/spaces/split_drop_rules.cc       |   8 +-
+ .../ui/views/spaces/split_drop_rules.h        |  15 +-
+ .../views/spaces/split_drop_rules_unittest.cc |  23 +-
+ .../tabs/common/row_split_drag_target.cc      |  14 +-
+ .../views/tabs/common/row_split_drag_target.h |   8 +-
+ chrome/test/stedding/tab_drop_browsertest.cc  | 269 +++++++++++++++++-
+ 7 files changed, 321 insertions(+), 18 deletions(-)
+
+diff --git a/chrome/browser/ui/views/spaces/page_split_drag_target.cc b/chrome/browser/ui/views/spaces/page_split_drag_target.cc
+index 12a1b7ba05437..b08677bc41c7c 100644
+--- a/chrome/browser/ui/views/spaces/page_split_drag_target.cc
++++ b/chrome/browser/ui/views/spaces/page_split_drag_target.cc
+@@ -217,6 +217,8 @@ TabDragContext* PageSplitDragTarget::OnTabDragUpdated(
+   if (!candidate.page_missing) {
+     candidate.page_is_dragged = page == dragged;
+     candidate.page_essential = page->IsPinned();
++    // splits J5 (BACKLOG S-596): a Space pin's page takes another Space pin.
++    candidate.page_space_pin = model_->IsSpacePinned(page);
+     candidate.page_split = page->IsSplit();
+     candidate.page_browser_page =
+         page->GetContents() &&
+diff --git a/chrome/browser/ui/views/spaces/split_drop_rules.cc b/chrome/browser/ui/views/spaces/split_drop_rules.cc
+index 330023467ba94..6a9bf8ebb0734 100644
+--- a/chrome/browser/ui/views/spaces/split_drop_rules.cc
++++ b/chrome/browser/ui/views/spaces/split_drop_rules.cc
+@@ -17,8 +17,12 @@ SplitDropSide SplitDropSideAt(int x_in_page, int page_width, bool rtl) {
+ 
+ bool PageTakesSplitDrop(const SplitDropCandidate& candidate) {
+   if (candidate.dragged_tabs != 1 || candidate.dragged_group_header ||
+-      candidate.dragged_essential || candidate.dragged_space_pin ||
+-      candidate.dragged_split) {
++      candidate.dragged_essential || candidate.dragged_split) {
++    return false;
++  }
++  // J5 (BACKLOG S-596): a Space pin stays in the pinned run, so it makes a
++  // split only with another Space pin, in that pin's place.
++  if (candidate.dragged_space_pin && !candidate.page_space_pin) {
+     return false;
+   }
+   return !candidate.page_missing && !candidate.page_is_dragged &&
+diff --git a/chrome/browser/ui/views/spaces/split_drop_rules.h b/chrome/browser/ui/views/spaces/split_drop_rules.h
+index 5e140a2cedc95..e5d13406792fc 100644
+--- a/chrome/browser/ui/views/spaces/split_drop_rules.h
++++ b/chrome/browser/ui/views/spaces/split_drop_rules.h
+@@ -42,6 +42,8 @@ struct SplitDropCandidate {
+   bool page_missing = false;
+   bool page_is_dragged = false;
+   bool page_essential = false;
++  // The page is a Space pin (splits J5, BACKLOG S-596).
++  bool page_space_pin = false;
+   bool page_split = false;
+   // A browser page (chrome://) other than the New Tab page, which Chromium's
+   // own split drop refuses too.
+@@ -51,11 +53,14 @@ struct SplitDropCandidate {
+ // J13: whether the page takes the drop: one plain tab -- a folder's tab
+ // included -- dragged onto a page that is not that tab, not already a split,
+ // and not a browser page other than the New Tab page. Essentials are refused
+-// on either side (decided 2026-10-20). A Space pin is refused only as the
+-// tab dragged; a Space pin's page takes the drop, and the split joins its
+-// pinned run (splits J5, J13). A row a tab is dropped on takes exactly the
+-// same (J17), the row's tab standing for the page, a Space pin's row
+-// included.
++// on either side (decided 2026-10-20). A Space pin's page takes the drop, and
++// the split joins its pinned run (splits J5, J13). A Space pin dragged is
++// taken only by another Space pin's page: the two make a pinned split in the
++// target's place, and the dragged pin's place in the run closes up (decided
++// 2026-12-06, BACKLOG S-596, GitHub issue 155). Onto any other page it would
++// leave the pinned run, so it is refused. A row a tab is dropped on takes
++// exactly the same (J17), the row's tab standing for the page, a Space pin's
++// row included.
+ bool PageTakesSplitDrop(const SplitDropCandidate& candidate);
+ 
+ // J13, J17: whether `url` is a browser page (chrome://) other than the New
+diff --git a/chrome/browser/ui/views/spaces/split_drop_rules_unittest.cc b/chrome/browser/ui/views/spaces/split_drop_rules_unittest.cc
+index 5be47cc317d0f..5249b519b36f6 100644
+--- a/chrome/browser/ui/views/spaces/split_drop_rules_unittest.cc
++++ b/chrome/browser/ui/views/spaces/split_drop_rules_unittest.cc
+@@ -41,10 +41,16 @@ TEST(SplitDropRulesTest, TheHalfUnderThePointerIsTheSide) {
+ }
+ 
+ // splits J13: one plain row, or a folder's row, onto a page that is another
+-// plain tab or the New Tab page; nothing else.
++// plain tab, a Space pin or the New Tab page; a Space pin onto another Space
++// pin (J5, BACKLOG S-596); nothing else.
+ TEST(SplitDropRulesTest, WhichDragsThePageTakes) {
+   const SplitDropCandidate plain{.dragged_tabs = 1};
+   EXPECT_TRUE(PageTakesSplitDrop(plain));
++  EXPECT_TRUE(PageTakesSplitDrop({.dragged_tabs = 1, .page_space_pin = true}))
++      << "a plain row onto a Space pin (J5)";
++  EXPECT_TRUE(PageTakesSplitDrop(
++      {.dragged_tabs = 1, .dragged_space_pin = true, .page_space_pin = true}))
++      << "a Space pin onto another Space pin (S-596)";
+ 
+   struct Case {
+     const char* what;
+@@ -56,7 +62,20 @@ TEST(SplitDropRulesTest, WhichDragsThePageTakes) {
+       {"a tab group's header",
+        {.dragged_tabs = 1, .dragged_group_header = true}},
+       {"an essential", {.dragged_tabs = 1, .dragged_essential = true}},
+-      {"a Space pin", {.dragged_tabs = 1, .dragged_space_pin = true}},
++      {"a Space pin onto a page that is no Space pin",
++       {.dragged_tabs = 1, .dragged_space_pin = true}},
++      {"a Space pin onto an essential",
++       {.dragged_tabs = 1, .dragged_space_pin = true, .page_essential = true}},
++      {"a Space pin onto a pinned split",
++       {.dragged_tabs = 1,
++        .dragged_space_pin = true,
++        .page_space_pin = true,
++        .page_split = true}},
++      {"a Space pin onto its own page",
++       {.dragged_tabs = 1,
++        .dragged_space_pin = true,
++        .page_is_dragged = true,
++        .page_space_pin = true}},
+       {"a split row", {.dragged_tabs = 1, .dragged_split = true}},
+       {"no page left", {.dragged_tabs = 1, .page_missing = true}},
+       {"the row onto its own page",
+diff --git a/chrome/browser/ui/views/tabs/common/row_split_drag_target.cc b/chrome/browser/ui/views/tabs/common/row_split_drag_target.cc
+index e9736fc743fa5..94ff7b9fb1d67 100644
+--- a/chrome/browser/ui/views/tabs/common/row_split_drag_target.cc
++++ b/chrome/browser/ui/views/tabs/common/row_split_drag_target.cc
+@@ -119,7 +119,9 @@ tabs::TabInterface* RowSplitDragTarget::SplittableDraggedTab(
+   candidate.dragged_space_pin = model && model->IsSpacePinned(dragged);
+   candidate.dragged_split = dragged->IsSplit();
+   // The page's side is the row's, which RowTakes judges; here it is left as
+-  // a page that takes anything.
++  // a page that takes anything, a Space pin's included, which alone takes a
++  // dragged Space pin (splits J5, BACKLOG S-596).
++  candidate.page_space_pin = true;
+   return stedding::PageTakesSplitDrop(candidate) ? dragged : nullptr;
+ }
+ 
+@@ -138,6 +140,10 @@ bool RowSplitDragTarget::RowTakes(tabs::TabInterface& dragged,
+       (model && model->FindSpaceForTab(&row) != model->FindSpaceForTab(&dragged));
+   candidate.page_is_dragged = &row == &dragged;
+   candidate.page_essential = row.IsPinned();
++  // J5 (BACKLOG S-596): a Space pin makes a split only with another Space
++  // pin, the pair a pinned split in the row's place.
++  candidate.dragged_space_pin = model && model->IsSpacePinned(&dragged);
++  candidate.page_space_pin = model && model->IsSpacePinned(&row);
+   candidate.page_split = row.IsSplit();
+   candidate.page_browser_page =
+       row.GetContents() &&
+@@ -270,7 +276,11 @@ void RowSplitDragTarget::MakeSplit(tabs::TabHandle dragged_handle,
+     return;
+   }
+   // J17: the row dropped on is the pivot, so the split takes its place, its
+-  // folder (J8) and its pinned run (J5). The dragged tab leaves its own.
++  // folder (J8) and its pinned run (J5). The dragged tab leaves its own; a
++  // Space pin dropped on a Space pin leaves its place in the run, which
++  // closes up, and keeps its pin and its home (BACKLOG S-596). Separated
++  // again, the two are pins side by side, the row's first, as the panes
++  // stand.
+   const split_tabs::SplitTabId split = tabs_->AddToNewSplit(
+       {row_index, dragged_index},
+       split_tabs::SplitTabVisualData(split_tabs::SplitTabLayout::kSideBySide),
+diff --git a/chrome/browser/ui/views/tabs/common/row_split_drag_target.h b/chrome/browser/ui/views/tabs/common/row_split_drag_target.h
+index c2bb392ce068e..9637d7673364d 100644
+--- a/chrome/browser/ui/views/tabs/common/row_split_drag_target.h
++++ b/chrome/browser/ui/views/tabs/common/row_split_drag_target.h
+@@ -47,14 +47,16 @@ class RowSplitDragTarget : public TabDragTarget {
+   ~RowSplitDragTarget() override;
+ 
+   // J13's dragged side: the one tab `session` carries, if a split may be made
+-  // of it -- not a selection of two, a group, an essential, a Space pin or a
+-  // split's pane -- and the switch is on (J15); else null.
++  // of it -- not a selection of two, a group, an essential or a split's pane;
++  // a Space pin, which only another Space pin's row takes (J5, BACKLOG
++  // S-596) -- and the switch is on (J15); else null.
+   static tabs::TabInterface* SplittableDraggedTab(
+       const DragSessionData& session);
+   // J13's page side, with the row's tab for the page: whether `row` takes
+   // `dragged` for a split. Not the tab itself, not an essential, not already
+   // a split, not a browser page other than the New Tab page, and in the
+-  // dragged tab's window and Space. A Space pin takes it (J5).
++  // dragged tab's window and Space. A Space pin takes it (J5); a dragged
++  // Space pin, only a Space pin takes (BACKLOG S-596).
+   static bool RowTakes(tabs::TabInterface& dragged,
+                        const tabs::TabInterface& row);
+ 
+diff --git a/chrome/test/stedding/tab_drop_browsertest.cc b/chrome/test/stedding/tab_drop_browsertest.cc
+index e3ac318480d1a..f49a0f32c2c70 100644
+--- a/chrome/test/stedding/tab_drop_browsertest.cc
++++ b/chrome/test/stedding/tab_drop_browsertest.cc
+@@ -20,6 +20,7 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ #include "base/auto_reset.h"
+@@ -36,6 +37,7 @@
+ #include "base/test/run_until.h"
+ #include "base/time/time.h"
+ #include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/prefs/session_startup_pref.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/themes/theme_service.h"
+ #include "chrome/browser/themes/theme_service_factory.h"
+@@ -3248,9 +3250,9 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, ARowGrabbedNearItsEdgeKeepsTheRowItIsOn) {
+ 
+ // splits J13, J15, J17 (GitHub issue 131): a row takes exactly the drops the
+ // page does. None of these lights a row or makes a split, and none opens a
+-// window: a selection of two, a Space pin or an essential dragged, a row
+-// dropped on a split's pane, on a browser page or on itself, and any drag
+-// with Chrome's "split view drag and drop" switch off.
++// window: a selection of two, a Space pin dropped on a loose row, an
++// essential dragged, a row dropped on a split's pane, on a browser page or on
++// itself, and any drag with Chrome's "split view drag and drop" switch off.
+ IN_PROC_BROWSER_TEST_F(TabDropTest, ARowSplitTakesOnlyWhatThePageTakes) {
+   tabs::TabInterface* const target = Open("target-refused.test");
+   tabs::TabInterface* const plain = Open("plain-refused.test");
+@@ -3312,7 +3314,8 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, ARowSplitTakesOnlyWhatThePageTakes) {
+     ASSERT_NO_FATAL_FAILURE(refused(plain, from + gfx::Vector2d(30, 0)));
+   }
+   {
+-    SCOPED_TRACE("a Space pin");
++    // Only another Space pin takes a Space pin (J5, BACKLOG S-596).
++    SCOPED_TRACE("a Space pin onto a loose row");
+     model()->SetSpacePinned(pin, true);
+     ASSERT_TRUE(ShownWhole({pin, target}));
+     ASSERT_NO_FATAL_FAILURE(refused(pin, RowCentre(target)));
+@@ -3337,6 +3340,264 @@ IN_PROC_BROWSER_TEST_F(TabDropTest, ARowSplitTakesOnlyWhatThePageTakes) {
+   }
+ }
+ 
++// splits J5, J13, J17 (decided 2026-12-06, BACKLOG S-596, GitHub issue
++// 155): a Space pin dropped on the middle of another Space pin's row makes
++// one pinned split in that pin's place, the pin dropped on the first pane and
++// the dropped pin the second and the active one. Both stay pins, each with
++// its own home, and the dragged pin's place in the run closes up. The split's
++// Separate command (SplitTabMenuModel, TabStripModel::RemoveSplit) gives back
++// both pins with their homes, the dragged one right after the target. A pin
++// dropped on a pin's page makes the split there too; over a loose tab's page
++// it lights nothing and stays where it was, a pin. A pin dropped on a pinned
++// folder's pin makes the split in that folder, which stays pinned.
++IN_PROC_BROWSER_TEST_F(TabDropTest,
++                       APinDroppedOnAPinMakesAPinnedSplitInItsPlace) {
++  tabs::TabInterface* const first = tab_strip_model()->GetActiveTab();
++  ASSERT_TRUE(first);
++  tabs::TabInterface* const p1 = Open("p1-pin-onto.test");
++  tabs::TabInterface* const p2 = Open("p2-pin-onto.test");
++  tabs::TabInterface* const p3 = Open("p3-pin-onto.test");
++  tabs::TabInterface* const p4 = Open("p4-pin-onto.test");
++  tabs::TabInterface* const loose = Open("loose-pin-onto.test");
++  std::map<const tabs::TabInterface*, GURL> homes;
++  for (tabs::TabInterface* const pin : {p1, p2, p3, p4}) {
++    model()->SetSpacePinned(pin, true);
++    const std::optional<GURL> home = model()->HomeUrl(pin);
++    ASSERT_TRUE(home.has_value()) << "a pin with no home";
++    homes[pin] = *home;
++  }
++  // [p1, p2, p3, p4 | first, loose]
++  ASSERT_EQ(Index(p1) + 1, Index(p2));
++  ASSERT_EQ(Index(p3) + 1, Index(p4));
++  ASSERT_LT(Index(p4), Index(first));
++  ASSERT_TRUE(ShownWhole({p1, p2, p3, p4, first, loose}))
++      << "the window is too short for the test's rows";
++
++  // Every pin still a pin, at its own home.
++  const auto expect_pins_at_home = [&]() {
++    for (tabs::TabInterface* const pin : {p1, p2, p3, p4}) {
++      EXPECT_TRUE(model()->IsSpacePinned(pin)) << homes[pin];
++      EXPECT_EQ(homes[pin], model()->HomeUrl(pin)) << "a pin's home changed";
++    }
++    EXPECT_FALSE(model()->IsSpacePinned(first));
++    EXPECT_FALSE(model()->IsSpacePinned(loose));
++  };
++
++  {
++    SCOPED_TRACE("a pin's row onto a pin's row");
++    const Kept kept = KeptOf(p2);
++    const gfx::Point to = RowCentre(p4);
++    PointerPressAndMove(RowCentre(p2), to);
++    EXPECT_EQ(stedding::test::FindDrawnRow(root(), p4), SplitLitRow())
++        << "the pin under the pointer is not lit";
++    EXPECT_TRUE(Ringed(p4)) << "the list draws no ring round the pin";
++    EXPECT_EQ(1u, WindowCount()) << "a window tore off over the row";
++    Release(to);
++    ASSERT_TRUE(base::test::RunUntil([&]() { return p2->IsSplit(); }))
++        << "the drop made no split";
++    ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++    EXPECT_EQ((std::vector<tabs::TabInterface*>{p4, p2}),
++              PanesOf(tab_strip_model(), p4))
++        << "the pin dropped on is not the first pane";
++    EXPECT_EQ(p2, tab_strip_model()->GetActiveTab())
++        << "the dropped pin is not the active pane";
++    ExpectKept(p2, kept);
++    expect_pins_at_home();
++    // [p1, p3, (p4, p2) | first, loose]
++    EXPECT_EQ(Index(p1) + 1, Index(p3))
++        << "the dragged pin's place in the run did not close up";
++    EXPECT_EQ(Index(p3) + 1, Index(p4))
++        << "the split is not in the target's place";
++    EXPECT_LT(Index(p2), Index(first)) << "the split left the pinned run";
++    EXPECT_EQ(nullptr, SplitLitRow()) << "a row stays lit after the drop";
++    EXPECT_EQ(1u, WindowCount()) << "a window tore off";
++  }
++  {
++    SCOPED_TRACE("separated again");
++    tab_strip_model()->RemoveSplit(*p4->GetSplit());
++    ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++    EXPECT_FALSE(p2->IsSplit());
++    EXPECT_FALSE(p4->IsSplit());
++    expect_pins_at_home();
++    // [p1, p3, p4, p2 | first, loose]
++    EXPECT_EQ(Index(p4) + 1, Index(p2))
++        << "the dragged pin is not right after the target";
++    EXPECT_EQ(Index(p3) + 1, Index(p4));
++    EXPECT_EQ(Index(p2) + 1, Index(first)) << "a pin left the run";
++  }
++  const PageHalves halves = HalvesOf(browser_view());
++  // Presses on `tab`'s row and moves straight across, out of the sidebar,
++  // then over the page to `to`: no row is passed on the way, so the pin
++  // keeps its place in the run until the drop.
++  const auto press_and_move_to_page = [&](tabs::TabInterface* tab,
++                                          const gfx::Point& to) {
++    const gfx::Point from = RowCentre(tab);
++    const gfx::Point beside(to.x(), from.y());
++    stedding::test::SendLeftMouse(widget(), ui::EventType::kMousePressed, from);
++    MoveHeld(from, beside);
++    MoveHeld(beside, to);
++  };
++  {
++    SCOPED_TRACE("a pin over a loose tab's page");
++    spaces::PageSplitDragTarget* const target =
++        spaces::PageSplitDragTarget::From(browser());
++    ASSERT_TRUE(target);
++    tab_strip_model()->ActivateTabAt(Index(loose));
++    press_and_move_to_page(p3, halves.left);
++    EXPECT_EQ(std::nullopt, target->lit_side()) << "the page lit for a pin";
++    EXPECT_EQ(1u, WindowCount()) << "a window tore off over the page";
++    Release(halves.left);
++    ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++    EXPECT_FALSE(p3->IsSplit()) << "the drop made a split";
++    EXPECT_FALSE(loose->IsSplit());
++    expect_pins_at_home();
++    EXPECT_EQ(Index(p1) + 1, Index(p3)) << "the pin left its place";
++  }
++  {
++    SCOPED_TRACE("a pin onto a pin's page");
++    tab_strip_model()->ActivateTabAt(Index(p1));
++    ASSERT_TRUE(ShownWhole({p1, p2}));
++    press_and_move_to_page(p2, halves.right);
++    Release(halves.right);
++    ASSERT_TRUE(base::test::RunUntil([&]() { return p2->IsSplit(); }))
++        << "the drop on the pin's page made no split";
++    ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++    EXPECT_EQ((std::vector<tabs::TabInterface*>{p1, p2}),
++              PanesOf(tab_strip_model(), p1));
++    EXPECT_EQ(p2, tab_strip_model()->GetActiveTab());
++    expect_pins_at_home();
++    // [(p1, p2), p3, p4 | first, loose]
++    EXPECT_EQ(Index(p2) + 1, Index(p3)) << "the split is not in p1's place";
++    EXPECT_EQ(Index(p4) + 1, Index(first))
++        << "the dragged pin's place in the run did not close up";
++    EXPECT_EQ(1u, WindowCount());
++  }
++  {
++    // A pinned folder's tabs are Space pins: the split goes into the
++    // folder, which stays pinned (J8).
++    SCOPED_TRACE("a pin onto a pinned folder's pin");
++    tabs::TabInterface* const f1 = Open("f1-pin-onto.test");
++    tabs::FolderTabCollection* const folder =
++        tab_strip_model()->AddToNewFolder({Index(f1)});
++    ASSERT_TRUE(folder);
++    model()->SetFolderSpacePinned(folder, true);
++    ASSERT_TRUE(model()->IsFolderSpacePinned(folder));
++    const std::optional<GURL> f1_home = model()->HomeUrl(f1);
++    ASSERT_TRUE(f1_home.has_value()) << "a pin with no home";
++    // [(p1, p2), p3, p4, [f1] | first, loose]
++    ASSERT_EQ(Index(p4) + 1, Index(f1));
++    ASSERT_TRUE(ShownWhole({p3, p4, f1}));
++    const gfx::Point to = RowCentre(f1);
++    PointerPressAndMove(RowCentre(p3), to);
++    EXPECT_EQ(stedding::test::FindDrawnRow(root(), f1), SplitLitRow())
++        << "the folder's pin under the pointer is not lit";
++    Release(to);
++    ASSERT_TRUE(base::test::RunUntil([&]() { return p3->IsSplit(); }))
++        << "the drop made no split";
++    ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++    EXPECT_EQ((std::vector<tabs::TabInterface*>{f1, p3}),
++              PanesOf(tab_strip_model(), f1));
++    EXPECT_TRUE(IsIn(p3, folder)) << "the split is not in the folder (J8)";
++    EXPECT_TRUE(IsIn(f1, folder)) << "the split left the folder (J8)";
++    EXPECT_TRUE(model()->IsFolderSpacePinned(folder))
++        << "the folder is no longer pinned";
++    expect_pins_at_home();
++    EXPECT_EQ(f1_home, model()->HomeUrl(f1)) << "a pin's home changed";
++    // [(p1, p2), p4, [(f1, p3)] | first, loose]
++    EXPECT_EQ(Index(p2) + 1, Index(p4))
++        << "the dragged pin's place in the run did not close up";
++    EXPECT_LT(Index(p3), Index(first)) << "the split left the pinned run";
++  }
++}
++
++// splits J1, J5 (BACKLOG S-596): the pinned split a pin dropped on a pin
++// makes is still a pinned split after a restart, in the target's place, each
++// pane a pin with its own home; separated then, both are pins, the dragged
++// one right after the target. Each tab is found by its host: the server's
++// port is new at every launch.
++IN_PROC_BROWSER_TEST_F(TabDropTest, PRE_APinnedSplitOfTwoPinsSurvivesARestart) {
++  SessionStartupPref::SetStartupPref(
++      browser()->GetProfile(), SessionStartupPref(SessionStartupPref::LAST));
++  tabs::TabInterface* const a = Open("a-pins-restart.test");
++  tabs::TabInterface* const b = Open("b-pins-restart.test");
++  tabs::TabInterface* const c = Open("c-pins-restart.test");
++  Open("loose-pins-restart.test");
++  for (tabs::TabInterface* const pin : {a, b, c}) {
++    model()->SetSpacePinned(pin, true);
++  }
++  ASSERT_EQ(Index(a) + 1, Index(b));
++  ASSERT_EQ(Index(b) + 1, Index(c));
++  ASSERT_TRUE(ShownWhole({a, b, c})) << "the window is too short";
++  // From below: c onto a's middle.
++  const gfx::Point to = RowCentre(a);
++  PointerPressAndMove(RowCentre(c), to);
++  ASSERT_EQ(stedding::test::FindDrawnRow(root(), a), SplitLitRow())
++      << "the pin under the pointer is not lit";
++  Release(to);
++  ASSERT_TRUE(base::test::RunUntil([&]() { return c->IsSplit(); }))
++      << "the drop made no split";
++  ASSERT_EQ((std::vector<tabs::TabInterface*>{a, c}),
++            PanesOf(tab_strip_model(), a));
++  ASSERT_EQ(Index(c) + 1, Index(b))
++      << "the dragged pin's place in the run did not close up";
++  ASSERT_TRUE(model()->IsSpacePinned(a) && model()->IsSpacePinned(b) &&
++              model()->IsSpacePinned(c));
++}
++
++IN_PROC_BROWSER_TEST_F(TabDropTest, APinnedSplitOfTwoPinsSurvivesARestart) {
++  const auto find = [&](std::string_view host) -> tabs::TabInterface* {
++    for (int i = 0; i < tab_strip_model()->count(); ++i) {
++      tabs::TabInterface* const tab = tab_strip_model()->GetTabAtIndex(i);
++      if (tab->GetContents()->GetVisibleURL().host() == host) {
++        return tab;
++      }
++    }
++    return nullptr;
++  };
++  tabs::TabInterface* a = nullptr;
++  tabs::TabInterface* b = nullptr;
++  tabs::TabInterface* c = nullptr;
++  tabs::TabInterface* loose = nullptr;
++  // The restore rebuilds the split a turn after the tabs are back.
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    a = find("a-pins-restart.test");
++    b = find("b-pins-restart.test");
++    c = find("c-pins-restart.test");
++    loose = find("loose-pins-restart.test");
++    return a && b && c && loose && a->IsSplit();
++  })) << "a tab or the split did not come back";
++  EXPECT_EQ(a->GetSplit(), c->GetSplit()) << "the split's panes changed";
++  EXPECT_EQ((std::vector<tabs::TabInterface*>{a, c}),
++            PanesOf(tab_strip_model(), a));
++  for (tabs::TabInterface* const pin : {a, b, c}) {
++    EXPECT_TRUE(model()->IsSpacePinned(pin)) << "a pin came back unpinned";
++    const std::optional<GURL> home = model()->HomeUrl(pin);
++    ASSERT_TRUE(home.has_value()) << "a pin came back with no home";
++    EXPECT_EQ(pin->GetContents()->GetVisibleURL().host(), home->host())
++        << "a pin came back with another pin's home";
++  }
++  EXPECT_FALSE(model()->IsSpacePinned(loose));
++  // [(a, c), b | loose]
++  EXPECT_EQ(Index(c) + 1, Index(b)) << "the split left the target's place";
++  EXPECT_LT(Index(b), Index(loose));
++
++  std::map<const tabs::TabInterface*, std::optional<GURL>> homes;
++  for (tabs::TabInterface* const pin : {a, b, c}) {
++    homes[pin] = model()->HomeUrl(pin);
++  }
++  tab_strip_model()->RemoveSplit(*a->GetSplit());
++  ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++  EXPECT_FALSE(c->IsSplit());
++  for (tabs::TabInterface* const pin : {a, b, c}) {
++    EXPECT_TRUE(model()->IsSpacePinned(pin)) << "separating unpinned a pane";
++    EXPECT_EQ(homes[pin], model()->HomeUrl(pin)) << "a pin's home changed";
++  }
++  // [a, c, b | loose]
++  EXPECT_EQ(Index(a) + 1, Index(c))
++      << "the dragged pin is not right after the target";
++  EXPECT_EQ(Index(c) + 1, Index(b));
++}
++
+ // splits J17 (GitHub issue 131): a row dropped on a sleeping row makes the
+ // split, and the sleeping page wakes in its pane, on screen with the other.
+ IN_PROC_BROWSER_TEST_F(TabDropTest, ASleepingRowSplitsAndBothPanesWake) {

@@ -142,13 +142,13 @@ Chromium's own importer also lists Firefox when it finds it.
 
 From [stedding.dev](https://stedding.dev/#download) or the
 [Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases). The newest release
-is **0.7.7**, for Linux; macOS and Windows stay on 0.7.6. Both are on Chromium 159.0.8154.59.
+is **0.7.8**, for macOS, Windows and Linux, on Chromium 159.0.8154.59.
 
 | Platform | File | |
 |---|---|---|
 | macOS 13 or later, Apple silicon | `Stedding-<version>-arm64.dmg` | Signed with the project's Developer ID and notarized by Apple. Drag it to Applications and open it |
-| Windows 10 / 11, x64 | `Stedding-<version>-win-x64.exe` | Installs for you alone, with no administrator prompt. Not signed yet: SmartScreen → **More info** → **Run anyway**, once |
-| Linux, x86_64 | a `.deb`, an `.rpm`, a tarball, an AppImage and a Flatpak | Which one, by distribution, is below. The `.deb` and the `.rpm` add Stedding's signed repository, so the system's updates bring each new version |
+| Windows 10 / 11, x64 or ARM64 | `Stedding-<version>-win-x64.exe`, or `-win-arm64.exe` for ARM64 | Installs for you alone, with no administrator prompt. Not signed yet: SmartScreen → **More info** → **Run anyway**, once |
+| Linux, x86_64 or ARM64 | a `.deb`, an `.rpm`, a tarball, an AppImage and a Flatpak | Which one, by distribution, is below. The `.deb` and the `.rpm` add Stedding's signed repository, so the system's updates bring each new version |
 
 On Linux, by distribution (each run where the file was saved;
 [docs/INSTALL.md](docs/INSTALL.md#which-one-for-your-distribution) has the details):

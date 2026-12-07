@@ -7,6 +7,44 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-07 -- 0.7.8 released on macOS, Windows and Linux
+
+Decided on 2026-12-07 (`PLAN.md` decision 42): 0.7.8 goes out with what is built, and S-572,
+S-95's Mp1 and S-601 move to 0.7.9. It carries ARM64 builds that update themselves on Windows
+and Linux (S-604), the beta channel, phased rollout and pause (S-611 to S-613), Keep Awake
+(S-616, issue 158, patch 0229), a pin dropped on a pin making a pinned split (S-596, issue 155,
+patch 0226), separators in sync and the command bar (S-286, patch 0227), the empty essentials
+row, each session's size and the extensions that are not agents (S-125, S-602, patch 0228),
+the Mac's full-screen fixes (S-590, S-591, S-607, S-558) and the night's other fixes. The
+series is 229 patches on Chromium 159.0.8154.59, tree e0c74600.
+
+Evidence, by platform:
+
+- **Linux** (WSL, `linux-release`): unit 1878 green; browser all green but
+  `PinnedRunTest.TheEmptyEssentialsSayATabDropsThere`, which timed out among the others and
+  passed alone. Packages for x86_64 and ARM64 (`.deb`, `.rpm`, tarball, AppImage with
+  `.zsync`), the apt repository naming `amd64 arm64`, dnf's `x86_64` and new `aarch64` indexes,
+  all signed; the Flatpak for both architectures, the aarch64 one installed from a bundle and
+  started on GitHub's ARM runner (ADR 0041's check). On the GNOME VM: signatures good, apt updated 159.7.7.999 to
+  159.7.8.999 from a copy of the repository, the window showed on GNOME, and the Flatpak updated
+  to 0.7.8 and showed its window.
+- **Windows** (`release-gate.sh 0.7.8 0.7.6`): the shipping suites found three faults the
+  night's work had made, all fixed and folded before release: the badge's colour search never
+  tried darker (0220), the command bar's every-row test met rows of the active row's state
+  (0227), and the agents' place test read a tab before its first page committed (0220). On the
+  final tree: unit 1908 green, the fixed tests green; the installer updated 0.7.6 to 0.7.8 by
+  its own updater; acceptance TST-7 5/5, TST-9 20/20, TST-6 14/14; the ARM64 installer built
+  and packed. `NumberBadgeTest.TheNumbersAreTheKeysAndLeaveWithTheWindow` failed alone, as in
+  the 0.7.6 sweep. DCHECK (`win-checks`): unit green; in the browser suite only the S-603
+  tests at 200% and that badge test failed alone. ASan (`win-asan`): unit 1908 green, no
+  sanitizer report in either suite; in the browser suite the S-603 tests failed alone, with
+  `MotionFramesTest.ASpaceSwitchAfterTheSidebarsMotionsSlides` on frame timing as S-603 notes,
+  and `PageColourRowTest.TheRowsButtonsShowAHoverAndAPress` timed out once of two alone, as
+  S-302 records.
+- **macOS**: built, signed with the Developer ID, notarized and stapled; Gatekeeper accepts
+  the DMG. The Mac was in use, so its unit and browser suites and acceptance did not run before
+  release (decision 42).
+
 ## 2026-12-06 -- ARM64 updates proved on ARM machines (S-604), and 0.7.8's ready items
 
 Patch 0224: a Windows copy takes only its own architecture's feed items (`windows-arm64` in an

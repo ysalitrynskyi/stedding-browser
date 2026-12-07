@@ -70,10 +70,12 @@ Keychain Access.
 
 ## Windows (x64)
 
-Windows 10 or 11, 64-bit.
+Windows 10 or 11, 64-bit. From 0.7.8 a computer with an ARM processor (a Snapdragon
+laptop, for one) has an installer of its own, `Stedding-<version>-win-arm64.exe`; it
+installs and updates the same way, from the same feed.
 
-1. Download `Stedding-<version>-win-x64.exe` from the latest release and check
-   its checksum ([below](#verifying-the-windows-download)).
+1. Download `Stedding-<version>-win-x64.exe` (or `-win-arm64.exe` on ARM) from the latest
+   release and check its checksum ([below](#verifying-the-windows-download)).
 2. Run it. If SmartScreen shows "Windows protected your PC", click **More
    info**, then **Run anyway**.
 3. Stedding installs for the current user, into
@@ -172,8 +174,8 @@ Each choice can be changed later in Settings.
 Each release has five ways to install Stedding on a 64-bit Intel or AMD computer: a
 `.deb` and an `.rpm` that the system then updates (from 0.7.5), and a tarball, an
 AppImage and a Flatpak (from 0.7.6). The files' checksums are in
-`stedding-linux-SHA256SUMS`. For 64-bit ARM there is a test tarball of its own, which
-does not update itself ([below](#arm64)).
+`stedding-linux-SHA256SUMS`. From 0.7.8 the same set comes for 64-bit ARM, updated the
+same way ([below](#arm64)).
 
 **0.7.5 and 0.7.6 do not start on GNOME, XFCE, COSMIC and the other desktops that use
 GTK's theme** ([issue 156](https://github.com/ysalitrynskyi/stedding-browser/issues/156)):
@@ -349,8 +351,9 @@ gpg --verify stedding-*-linux-arm64.tar.xz.asc && tar -xJf stedding-*-linux-arm6
 gpg --verify stedding-*-aarch64.AppImage.asc && chmod +x stedding-*-aarch64.AppImage
 ```
 
-The Flatpak's command is the same on both. A release's notes say whether its ARM64
-builds have been run on ARM hardware yet.
+The Flatpak's command is the same on both. Before 0.7.8 was published, an earlier ARM64
+build was installed on ARM machines (Ubuntu 24.04 and Windows 11) and updated itself to it,
+from a copy of the apt repository and of the Windows feed.
 
 Before 0.7.8, the releases page has only a test tarball for ARM64,
 `Stedding-side-linux-arm64-<version>.tar.xz`, under a tag of its own

@@ -10,7 +10,7 @@ Everything under `docs/`, grouped by reader.
 | [SHORTCUTS.md](SHORTCUTS.md) | Every shortcut Stedding adds or changes, on macOS, Windows and Linux, and where it differs from Chromium |
 | [FAQ.md](FAQ.md) | The project, installing and updating, using it (including what Stedding has that Arc did not, and the reverse), privacy, contributing |
 | [PRIVACY.md](PRIVACY.md) | The privacy principles, and every network connection the browser makes |
-| [release-notes/v0.7.7.md](release-notes/v0.7.7.md) | What the current release changed, with checksums. Earlier releases are on the [Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases) |
+| [release-notes/v0.7.8.md](release-notes/v0.7.8.md) | What the current release changed, with checksums. Earlier releases are on the [Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases) |
 | [../LICENSE](../LICENSE) | The BSD-3-Clause licence |
 
 ## About the project

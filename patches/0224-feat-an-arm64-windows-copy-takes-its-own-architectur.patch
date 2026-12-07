@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Sun, 6 Dec 2026 20:37:39 -0500
+Subject: feat: an ARM64 Windows copy takes its own architecture's updates
+ (S-604)
+
+From 0.7.8 the ARM64 builds update themselves with every main release
+(ADR 0041). The feed reader took only `windows-x64` items, so an ARM64
+copy would have been offered the x64 installer. It now takes the items
+of its own architecture: `windows-arm64` in an ARM64 build and
+`windows-x64` in any other, and the replay guard counts only those, so
+a release made for one architecture alone moves no copy of the other
+and does not hold it back.
+
+Why: updates Up29 (docs/features/updates.md; BACKLOG S-604, ADR 0041).
+Removable when: never; the updater is Stedding's own.
+---
+ chrome/browser/ui/stedding/update_feed.cc     | 27 ++++++++----
+ chrome/browser/ui/stedding/update_feed.h      | 19 +++++++--
+ .../ui/stedding/update_feed_unittest.cc       | 41 +++++++++++++++++++
+ 3 files changed, 75 insertions(+), 12 deletions(-)
+
+diff --git a/chrome/browser/ui/stedding/update_feed.cc b/chrome/browser/ui/stedding/update_feed.cc
+index 756041e68b898..5c1db78c8a531 100644
+--- a/chrome/browser/ui/stedding/update_feed.cc
++++ b/chrome/browser/ui/stedding/update_feed.cc
+@@ -15,6 +15,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/values.h"
++#include "build/build_config.h"
+ #include "net/base/url_util.h"
+ #include "services/data_decoder/public/cpp/safe_xml_parser.h"
+ #include "services/data_decoder/public/mojom/xml_parser.mojom.h"
+@@ -29,7 +30,6 @@ constexpr char kSparkleNamespace[] =
+     "http://www.andymatuschak.org/xml-namespaces/sparkle";
+ // Stedding's own elements beside Sparkle's (ADR 0031; tooling/appcast.py).
+ constexpr char kSteddingNamespace[] = "https://stedding.dev/xml/appcast";
+-constexpr char kWindowsOs[] = "windows-x64";
+ 
+ // The value after `key` on its own line of `comment`, trimmed.
+ std::optional<std::string_view> LineValue(std::string_view comment,
+@@ -73,12 +73,13 @@ bool AcceptableAddress(const GURL& url, bool allow_local_http) {
+            net::IsLocalhost(url)));
+ }
+ 
+-// A Windows x64 item of a parsed feed: the item and its enclosure.
++// A Windows item of a parsed feed: the item and its enclosure.
+ using WindowsEntry = std::pair<const base::Value*, const base::Value*>;
+ 
+-// The feed's Windows x64 items, and `prefix` set to the feed's prefix for
+-// Sparkle's tags and attributes.
++// The feed's Windows items for `os` (updates Up29), and `prefix` set to the
++// feed's prefix for Sparkle's tags and attributes.
+ std::vector<WindowsEntry> WindowsEntries(const base::Value& feed,
++                                         std::string_view os,
+                                          std::string* prefix) {
+   if (!data_decoder::IsXmlElementNamed(feed, "rss")) {
+     return {};
+@@ -105,7 +106,7 @@ std::vector<WindowsEntry> WindowsEntries(const base::Value& feed,
+     if (enclosure &&
+         data_decoder::GetXmlElementAttribute(
+             *enclosure, data_decoder::GetXmlQualifiedName(*prefix, "os")) ==
+-            kWindowsOs) {
++            os) {
+       entries.emplace_back(item, enclosure);
+     }
+   }
+@@ -114,6 +115,14 @@ std::vector<WindowsEntry> WindowsEntries(const base::Value& feed,
+ 
+ }  // namespace
+ 
++std::string_view WindowsFeedOs() {
++#if defined(ARCH_CPU_ARM64)
++  return "windows-arm64";
++#else
++  return "windows-x64";
++#endif
++}
++
+ UpdateItem::UpdateItem() = default;
+ UpdateItem::UpdateItem(const UpdateItem&) = default;
+ UpdateItem& UpdateItem::operator=(const UpdateItem&) = default;
+@@ -168,7 +177,8 @@ std::optional<UpdateItem> LaterWindowsItem(const base::Value& feed,
+     return data_decoder::GetXmlQualifiedName(prefix, name);
+   };
+   std::optional<UpdateItem> best;
+-  for (const auto& [item, enclosure] : WindowsEntries(feed, &prefix)) {
++  for (const auto& [item, enclosure] :
++       WindowsEntries(feed, policy.os, &prefix)) {
+     UpdateItem candidate;
+     candidate.version = ChildText(*item, sparkle("shortVersionString"));
+     candidate.file_version = base::Version(ChildText(*item, sparkle("version")));
+@@ -229,10 +239,11 @@ std::optional<UpdateItem> LaterWindowsItem(const base::Value& feed,
+   return best;
+ }
+ 
+-base::Version NewestWindowsVersion(const base::Value& feed) {
++base::Version NewestWindowsVersion(const base::Value& feed,
++                                   std::string_view os) {
+   std::string prefix;
+   base::Version newest;
+-  for (const auto& [item, enclosure] : WindowsEntries(feed, &prefix)) {
++  for (const auto& [item, enclosure] : WindowsEntries(feed, os, &prefix)) {
+     const base::Version version(
+         ChildText(*item, data_decoder::GetXmlQualifiedName(prefix, "version")));
+     if (version.IsValid() && version.components().size() == 4 &&
+diff --git a/chrome/browser/ui/stedding/update_feed.h b/chrome/browser/ui/stedding/update_feed.h
+index 83a4bfeff8633..61ae9c5a1cf0b 100644
+--- a/chrome/browser/ui/stedding/update_feed.h
++++ b/chrome/browser/ui/stedding/update_feed.h
+@@ -69,6 +69,13 @@ struct UpdateItem {
+   std::string important;
+ };
+ 
++// updates Up29 (ADR 0041, BACKLOG S-604): the feed's name for this build's
++// architecture, "windows-arm64" in an ARM64 build and "windows-x64" in any
++// other. A copy takes only its own architecture's items, and its replay guard
++// counts only them, so a release made for one architecture alone moves no copy
++// of the other.
++std::string_view WindowsFeedOs();
++
+ // ADR 0042: what a copy may take besides a later version. A beta item only
+ // with "Get beta versions" on (updates Up26); an item of a phased rollout only
+ // once this copy's group's turn has come, `rollout_group` intervals after its
+@@ -78,9 +85,12 @@ struct FeedPolicy {
+   bool beta = false;
+   int rollout_group = 0;
+   base::Time now;
++  // updates Up29 (ADR 0041): the architecture whose items this copy takes.
++  std::string os{WindowsFeedOs()};
+ };
+ 
+-// updates Up14: the newest Windows x64 item of a parsed feed (data_decoder's
++// updates Up14: the newest Windows item of a parsed feed, of the policy's
++// architecture (Up29), (data_decoder's
+ // XML tree, its root the <rss> element) whose installer version is later than
+ // `installed`. An item without a version (a release name of digits, letters,
+ // dots and hyphens: it names the download's file), a later file version, a
+@@ -93,12 +103,13 @@ std::optional<UpdateItem> LaterWindowsItem(
+     bool allow_local_http,
+     const FeedPolicy& policy = FeedPolicy());
+ 
+-// updates Up15 (BACKLOG S-249): the newest Windows x64 file version a parsed
+-// feed lists, whatever is installed; invalid when it lists none. A verified
++// updates Up15 (BACKLOG S-249): the newest Windows file version a parsed feed
++// lists for `os` (Up29), whatever is installed; invalid when it lists none. A verified
+ // feed whose newest is older than one listed before is an old feed served
+ // again, which would hold an installed copy back. A beta's item and a paused
+ // one count (ADR 0042): pausing a listed release is no older feed.
+-base::Version NewestWindowsVersion(const base::Value& feed);
++base::Version NewestWindowsVersion(const base::Value& feed,
++                                   std::string_view os = WindowsFeedOs());
+ 
+ // updates Up14 (BACKLOG S-72): the release a Windows file version stands for,
+ // <milestone>.<100 x major + minor>.<patch>.<beta n, 999 for a release>:
+diff --git a/chrome/browser/ui/stedding/update_feed_unittest.cc b/chrome/browser/ui/stedding/update_feed_unittest.cc
+index 7362c5e1e957f..404a5a664fd39 100644
+--- a/chrome/browser/ui/stedding/update_feed_unittest.cc
++++ b/chrome/browser/ui/stedding/update_feed_unittest.cc
+@@ -14,6 +14,7 @@
+ #include "base/test/task_environment.h"
+ #include "base/test/test_future.h"
+ #include "base/values.h"
++#include "build/build_config.h"
+ #include "services/data_decoder/public/cpp/data_decoder.h"
+ #include "services/data_decoder/public/cpp/test_support/in_process_data_decoder.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+@@ -244,6 +245,46 @@ TEST_F(UpdateFeedItemsTest, TheNewestListedWindowsVersionIsRead) {
+           .IsValid());
+ }
+ 
++// updates Up29 (ADR 0041, BACKLOG S-604): a copy takes only its own
++// architecture's items, and its replay guard counts only them: an ARM64 copy
++// is not offered the x64 installer of a later release, nor held back by it.
++TEST_F(UpdateFeedItemsTest, ACopyTakesOnlyItsOwnArchitecturesItems) {
++#if defined(ARCH_CPU_ARM64)
++  EXPECT_EQ("windows-arm64", WindowsFeedOs());
++#else
++  EXPECT_EQ("windows-x64", WindowsFeedOs());
++#endif
++  EXPECT_EQ(WindowsFeedOs(), FeedPolicy().os);
++  const std::string kX64 = "https://example.com/Stedding-0.7.9-win-x64.exe";
++  const std::string kArm = "https://example.com/Stedding-0.7.8-win-arm64.exe";
++  const base::Value feed = Parse(base::StrCat(
++      {Item("0.7.9", "159.7.9.999", kX64),
++       Item("0.7.8", "159.7.8.999", kArm, "windows-arm64"),
++       Item("0.7.8", "159.7.8.999", kX64)}));
++  const base::Version installed("159.7.7.999");
++  FeedPolicy x64;
++  x64.os = "windows-x64";
++  std::optional<UpdateItem> later =
++      LaterWindowsItem(feed, installed, /*allow_local_http=*/false, x64);
++  ASSERT_TRUE(later);
++  EXPECT_EQ("0.7.9", later->version);
++  EXPECT_EQ(GURL(kX64), later->url);
++  FeedPolicy arm;
++  arm.os = "windows-arm64";
++  later = LaterWindowsItem(feed, installed, /*allow_local_http=*/false, arm);
++  ASSERT_TRUE(later);
++  EXPECT_EQ("0.7.8", later->version) << "the newest the ARM build has";
++  EXPECT_EQ(GURL(kArm), later->url);
++  EXPECT_FALSE(LaterWindowsItem(feed, base::Version("159.7.8.999"),
++                                /*allow_local_http=*/false, arm))
++      << "an x64-only release is not offered to an ARM64 copy";
++  EXPECT_EQ(base::Version("159.7.9.999"),
++            NewestWindowsVersion(feed, "windows-x64"));
++  EXPECT_EQ(base::Version("159.7.8.999"),
++            NewestWindowsVersion(feed, "windows-arm64"))
++      << "the x64 item does not count in the ARM64 copy's replay guard";
++}
++
+ // The same item with `extra` in it, before its enclosure: Sparkle's and
+ // Stedding's elements as tooling/appcast.py writes them (ADR 0042).
+ std::string ItemWith(std::string item, std::string_view extra) {

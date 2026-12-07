@@ -235,6 +235,11 @@ still open is a BACKLOG row naming its id.
     extension opens takes the chosen session, before its first request; Move to Session waits
     for the group's quiet moment with no time limit, the group's menu offering Move Now (which
     asks first) and Cancel; the choice stays on the computer, out of sync and the export file.
+42. Decided on 2026-12-07, replacing decision 39's hold: 0.7.8 is released now on all three
+    platforms with what is built, and S-572, S-95's Mp1 and S-601 move to 0.7.9. GitHub issue
+    158's "keep a tab awake for a while" joins 0.7.8 (S-616). While the Mac is in use, its half
+    of the gate is what needs no screen: the build, the unit suites, signing, notarization and
+    the feed; the Mac's browser suites and acceptance run at the next time the Mac is free.
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

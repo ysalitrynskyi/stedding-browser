@@ -2,21 +2,25 @@
 # The Windows release gate on the PC, in one detached job: the shipping build and its whole
 # suites, the installer, the update from the previous release, the installer's cycle, the
 # acceptance parts, then the DCHECK build and its suites, then the ASan build and its suites.
+# Then the ARM64 build and its per-user installer (ADR 0041), which no suite runs: nothing here
+# is ARM64, and GitHub's ARM runner tries it (.github/workflows/arm.yml).
 # The shipping evidence comes first: a sanitizer build after a wide change can take hours
 # (a cold win-asan build is a few of them), and no build runs beside a suite. One log, one
 # finish line.
 #
-#   tooling/win/release-gate.sh <version> <previous version> [--tree <hash>] [--no-drive] [--no-sanitizers]
+#   tooling/win/release-gate.sh <version> <previous version> [--tree <hash>] [--no-drive] [--no-sanitizers] [--no-arm]
 #
 # Start it in the signed-in user's session, detached (docs/AGENT-LOOP.md, "Long jobs"; trap 40):
 #   powershell -File tooling\win\run-in-session.ps1 -Script tooling\win\release-gate.sh -Arguments '0.6.1 0.6.0'
 # Wait for its log, %TEMP%\stedding-gate\gate-<version>.log, to end in GATE_DONE. Markers on
-# the way: BUILDS_DONE, RELEASE_DONE, INSTALLER_DONE, ACCEPTANCE_DONE, CHECKS_DONE, ASAN_DONE.
+# the way: BUILDS_DONE, RELEASE_DONE, INSTALLER_DONE, ACCEPTANCE_DONE, ARM_DONE, CHECKS_DONE,
+# ASAN_DONE.
 #
 # --tree <hash>    stop unless the checkout's tree is that one (the Mac's, after a bundle sync)
 # --no-drive       skip the acceptance parts, which press real keys (ask the operator first;
 #                  AGENTS.md, red lines)
 # --no-sanitizers  skip the win-checks and win-asan builds and their suites
+# --no-arm         skip the win-arm64-release build and its installer
 #
 # Needs STEDDING_CHROMIUM_SRC (the checkout, as Windows writes it), STEDDING_DEPOT_TOOLS and
 # STEDDING_VPYTHON_ROOT, as tooling/win/build.ps1 does. dist\Stedding-<previous>-win-x64.exe must be
@@ -29,12 +33,13 @@ usage() { sed -n '6,7p' "$0" | sed 's/^# *//' >&2; exit 2; }
 [ $# -ge 2 ] || usage
 version="$1" from="$2"
 shift 2
-tree="" drive=1 sanitizers=1
+tree="" drive=1 sanitizers=1 arm=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --tree) tree="${2:-}"; shift ;;
     --no-drive) drive=0 ;;
     --no-sanitizers) sanitizers=0 ;;
+    --no-arm) arm=0 ;;
     *) usage ;;
   esac
   shift
@@ -101,7 +106,7 @@ clean() {
 }
 run_ps() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(win "$ROOT/tooling/win/$1")" "${@:2}"; }
 
-ok_release=0 ok_checks=0 ok_asan=0
+ok_release=0 ok_checks=0 ok_asan=0 ok_arm=0
 # Jobs 0: build.ps1 sizes each chunk from the free memory (trap 54), so a Linux build in WSL
 # can run at the same time; each build's memory line lands in supervisor.log.
 build win-release 0 chrome,unit_tests,stedding_browser_tests,mini_installer && ok_release=1
@@ -139,6 +144,18 @@ if [ "$drive" -eq 1 ]; then
   done
 fi
 mark ACCEPTANCE_DONE
+
+# ADR 0041: the ARM64 installer of the same tree, packed and checked (its version resource and
+# its PE header's machine) by package-installer.ps1; publish-release uploads it beside the x64
+# one, and publish-appcast.ps1 -Arch arm64 signs it and writes its feed item.
+if [ "$arm" -eq 1 ]; then
+  if build win-arm64-release 0 chrome,mini_installer; then
+    run_ps package-installer.ps1 -Arch arm64 -Src "$STEDDING_CHROMIUM_SRC" 2>&1 | tail -2
+    [ -f "dist/Stedding-$version-win-arm64.exe" ] && ok_arm=1
+    mark "packaged arm64: $(cat "dist/Stedding-$version-win-arm64.exe.sha256" 2>/dev/null)"
+  fi
+fi
+mark "ARM_DONE built=$ok_arm"
 
 if [ "$sanitizers" -eq 1 ]; then
   build win-checks 0 unit_tests,stedding_browser_tests && ok_checks=1

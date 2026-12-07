@@ -2,29 +2,53 @@
 #
 # Nothing the project owns runs ARM64: the PC cross-compiles the Windows and the
 # Linux builds, and the Mac has neither system on it. GitHub's ARM runners are the
-# machines. Started by hand. It starts the ARM64 test builds of a side release
-# (`side-<kind>-<version>`) as their notes say, loads a page in a window and keeps a
-# screenshot of the screen. It
-# grows into the check ADR 0041 asks for before any ARM item is published: install
-# the previous release, update it from a copy of the feed or the repositories,
-# start it and read its version.
+# machines. Started by hand, in one of two modes:
+#
+#   check  ADR 0041 point 4, before any ARM item reaches a feed or a repository: the
+#          files of the side release side-arm-check-<version> (tooling/publish-side
+#          arm-check <version> ...). An earlier build is installed, then updated as a
+#          user's copy is: on Windows by its own updater, from a signed copy of the feed
+#          served on the runner (the feed's item points at the runner's own server); on
+#          Linux by apt, from a signed copy of the apt repository served the same way.
+#          Each copy is started, shows a page in a window, and reports the version it
+#          should; the .rpm is installed in Fedora, the AppImage and the tarball started.
+#          The files, each with its .sha256 (publish-side writes them):
+#            Stedding-side-arm-check-<v>-from-win-arm64.exe   the earlier installer
+#            Stedding-side-arm-check-<v>-win-arm64.exe        the release's installer
+#            Stedding-side-arm-check-<v>-appcast-windows.xml  the feed copy, signed, whose
+#                                                             windows-arm64 item is that
+#                                                             installer at 127.0.0.1:8766
+#            Stedding-side-arm-check-<v>-from-arm64.deb       the earlier .deb
+#            Stedding-side-arm-check-<v>-apt.tar              the apt repository copy, signed,
+#                                                             with the release's arm64 .deb
+#            Stedding-side-arm-check-<v>-aarch64.rpm
+#            Stedding-side-arm-check-<v>-linux-arm64.tar.xz
+#            Stedding-side-arm-check-<v>-aarch64.AppImage
+#   side   the ARM64 test builds of a side release (side-<kind>-<version>), as their notes
+#          say to start them: the 0.7.5.1 and 0.7.6.1 zips and tarballs.
 
 name: arm
 
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: "check (a main release's ARM files, before they are published) or side"
+        type: choice
+        options: [check, side]
+        default: check
       side:
-        description: "The side releases' version, as in side-linux-arm64-<version>"
+        description: "check: the release's version, as in side-arm-check-<version>; side: the side releases' version, as in side-linux-arm64-<version>"
         required: true
-        default: "0.7.6.1"
+        default: "0.7.8"
 
 permissions:
   contents: read
 
 jobs:
   linux:
-    name: Linux on ARM64
+    name: Linux on ARM64, a side release
+    if: inputs.mode == 'side'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     env:
@@ -67,7 +91,7 @@ jobs:
           sleep 2
           ./stedding --password-store=basic --no-first-run --user-data-dir="$(mktemp -d)" \
             --window-size=1280,800 https://example.com/ >"$RUNNER_TEMP/linux.log" 2>&1 &
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             xwininfo -root -tree | grep -q '"Example Domain - Stedding"' && break
             sleep 2
           done
@@ -82,7 +106,8 @@ jobs:
           path: ${{ runner.temp }}/linux-arm64.png
 
   windows:
-    name: Windows on ARM64
+    name: Windows on ARM64, a side release
+    if: inputs.mode == 'side'
     runs-on: windows-11-arm
     timeout-minutes: 20
     env:
@@ -133,3 +158,184 @@ jobs:
         with:
           name: win-arm64
           path: ${{ runner.temp }}\win-arm64.png
+
+  linux-check:
+    name: Linux on ARM64, the release's packages
+    if: inputs.mode == 'check'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      V: ${{ inputs.side }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: updates/linux
+
+      - name: The files, checked against their checksums
+        run: |
+          mkdir -p "$RUNNER_TEMP/f" && cd "$RUNNER_TEMP/f"
+          gh release download "side-arm-check-$V" --repo "$GITHUB_REPOSITORY" \
+            --pattern "Stedding-side-arm-check-$V-*" --dir .
+          for f in *.sha256; do sha256sum -c "$f"; done
+          ls -la
+
+      - name: The earlier .deb, installed and started
+        run: |
+          cd "$RUNNER_TEMP/f"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq "./Stedding-side-arm-check-$V-from-arm64.deb" >/dev/null
+          dpkg-query -W -f='installed ${Version} ${Architecture}\n' stedding-stable
+          stedding-stable --version
+
+      - name: Updated by apt from a copy of the repository
+        # The package's own source names the published repository, which does not have
+        # this release yet: it is set aside, and apt reads the signed copy instead, served
+        # here, with the key the package itself installs (updates/linux/stedding.asc).
+        run: |
+          cd "$RUNNER_TEMP/f"
+          mkdir apt && tar -xf "Stedding-side-arm-check-$V-apt.tar" -C apt
+          grep -E '^Architectures:' apt/Release
+          (cd apt && python3 -m http.server 8765 >/dev/null 2>&1 &)
+          sleep 2
+          mkdir -p "$RUNNER_TEMP/aside"
+          for l in /etc/apt/sources.list.d/*stedding*; do [ -e "$l" ] && sudo mv "$l" "$RUNNER_TEMP/aside/"; done
+          gpg --dearmor < "$GITHUB_WORKSPACE/updates/linux/stedding.asc" | sudo tee /usr/share/keyrings/stedding-check.gpg >/dev/null
+          echo "deb [signed-by=/usr/share/keyrings/stedding-check.gpg] http://127.0.0.1:8765/ ./" \
+            | sudo tee /etc/apt/sources.list.d/stedding-check.list
+          sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/stedding-check.list \
+            -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+          apt-cache policy stedding-stable
+          sudo apt-get install -y -qq --only-upgrade stedding-stable >/dev/null
+          dpkg-query -W -f='updated ${Version} ${Architecture}\n' stedding-stable
+          want="$(dpkg-deb -f apt/stedding-stable_*_arm64.deb Version)"
+          [ "$(dpkg-query -W -f='${Version}' stedding-stable)" = "$want" ] || { echo "not updated to $want"; exit 1; }
+          stedding-stable --version
+          for l in "$RUNNER_TEMP"/aside/*; do [ -e "$l" ] && sudo mv "$l" /etc/apt/sources.list.d/; done
+          ls /etc/apt/sources.list.d/
+
+      - name: The updated copy, a page in a window
+        run: |
+          sudo apt-get install -y -qq xvfb x11-utils imagemagick >/dev/null
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          sleep 2
+          stedding-stable --password-store=basic --no-first-run --user-data-dir="$(mktemp -d)" \
+            --window-size=1280,800 https://example.com/ >"$RUNNER_TEMP/linux.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            xwininfo -root -tree | grep -q '"Example Domain - Stedding"' && break
+            sleep 2
+          done
+          import -window root "$RUNNER_TEMP/linux-arm64-check.png"
+          xwininfo -root -tree | grep -q '"Example Domain - Stedding"' || { tail -20 "$RUNNER_TEMP/linux.log"; exit 1; }
+
+      - name: The .rpm in Fedora, the AppImage and the tarball
+        run: |
+          cd "$RUNNER_TEMP/f"
+          docker run --rm -v "$PWD:/f" fedora:latest bash -c \
+            "dnf install -y -q /f/Stedding-side-arm-check-$V-aarch64.rpm >/dev/null && rpm -q stedding-stable && stedding-stable --version"
+          chmod +x "Stedding-side-arm-check-$V-aarch64.AppImage"
+          "./Stedding-side-arm-check-$V-aarch64.AppImage" --appimage-extract-and-run --version
+          mkdir t && tar -xJf "Stedding-side-arm-check-$V-linux-arm64.tar.xz" -C t
+          "$(dirname "$(find t -name stedding -type f | head -1)")/stedding" --version
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-arm64-check
+          path: ${{ runner.temp }}/linux-arm64-check.png
+
+  windows-check:
+    name: Windows on ARM64, the release's installer
+    if: inputs.mode == 'check'
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      V: ${{ inputs.side }}
+    steps:
+      - name: The files, checked against their checksums
+        shell: pwsh
+        run: |
+          $d = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'f')
+          gh release download "side-arm-check-$env:V" --repo "$env:GITHUB_REPOSITORY" `
+            --pattern "Stedding-side-arm-check-$env:V-*" --dir $d
+          Get-ChildItem $d -Filter *.sha256 | ForEach-Object {
+            $want, $name = (Get-Content $_.FullName).Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
+            $got = (Get-FileHash (Join-Path $d $name) -Algorithm SHA256).Hash.ToLower()
+            if ($want -ne $got) { throw "${name}: checksum $got, the release says $want" }
+            "$name ok"
+          }
+
+      - name: The earlier installer, installed
+        shell: pwsh
+        run: |
+          $f = Join-Path $env:RUNNER_TEMP 'f'
+          $i = Start-Process -FilePath (Join-Path $f "Stedding-side-arm-check-$env:V-from-win-arm64.exe") `
+            -ArgumentList '--do-not-launch-chrome' -PassThru -Wait
+          "installer exit $($i.ExitCode)"
+          $exe = Join-Path $env:LOCALAPPDATA 'Stedding\Application\chrome.exe'
+          "installed $((Get-Item $exe).VersionInfo.FileVersion)"
+          $k = Get-ItemProperty 'HKCU:\Software\Stedding' -ErrorAction SilentlyContinue
+          "pv=$($k.pv)"
+
+      - name: Updated by its own updater from a copy of the feed
+        # The copy reads the feed named by --stedding-update-feed, which may be http to this
+        # computer alone (updates Up14). Ten seconds after it starts it checks, downloads the
+        # installer, checks its signature and runs it; the swap is staged while the browser
+        # runs, and done when it quits.
+        shell: pwsh
+        run: |
+          $f = Join-Path $env:RUNNER_TEMP 'f'
+          $server = Start-Process python -ArgumentList '-m', 'http.server', '8766' -WorkingDirectory $f -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 3
+          $app = Join-Path $env:LOCALAPPDATA 'Stedding\Application'
+          $exe = Join-Path $app 'chrome.exe'
+          $before = (Get-Item $exe).VersionInfo.FileVersion
+          $profile = Join-Path $env:RUNNER_TEMP 'profile'
+          $feed = "http://127.0.0.1:8766/Stedding-side-arm-check-$env:V-appcast-windows.xml"
+          $p = Start-Process $exe -ArgumentList "--user-data-dir=$profile", '--no-first-run', `
+            '--disable-search-engine-choice-screen', "--stedding-update-feed=$feed", 'https://example.com/' -PassThru
+          $staged = $false
+          for ($i = 0; $i -lt 60 -and -not $staged; $i++) {
+            Start-Sleep -Seconds 5
+            $k = Get-ItemProperty 'HKCU:\Software\Stedding' -ErrorAction SilentlyContinue
+            $staged = (Test-Path (Join-Path $app 'new_chrome.exe')) -or ($k.opv) -or
+              ((Get-Item $exe).VersionInfo.FileVersion -ne $before)
+          }
+          $k = Get-ItemProperty 'HKCU:\Software\Stedding' -ErrorAction SilentlyContinue
+          "staged=$staged after $([int]($i * 5)) s: pv=$($k.pv) opv=$($k.opv) new_chrome.exe=$(Test-Path (Join-Path $app 'new_chrome.exe'))"
+          Get-Process chrome -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }
+          for ($i = 0; $i -lt 30 -and (Get-Process chrome -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 2 }
+          Get-Process chrome -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 5
+          $after = (Get-Item $exe).VersionInfo.FileVersion
+          "before $before, after $after"
+          Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          if (-not $staged -or $after -eq $before) { throw 'the copy did not update itself' }
+
+      - name: The updated copy, a page in a window
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Stedding\Application\chrome.exe'
+          "version $((Get-Item $exe).VersionInfo.FileVersion)"
+          $profile = Join-Path $env:RUNNER_TEMP 'profile'
+          Start-Process $exe -ArgumentList "--user-data-dir=$profile", '--no-first-run', '--window-size=1280,800', 'https://example.com/'
+          $title = ''
+          for ($i = 0; $i -lt 30 -and $title -notlike 'Example Domain*'; $i++) {
+            Start-Sleep -Seconds 2
+            $title = (Get-Process chrome -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | Select-Object -First 1).MainWindowTitle
+          }
+          "window: $title"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$env:RUNNER_TEMP\win-arm64-check.png")
+          if ($title -notlike 'Example Domain*') { throw "no page in a window after a minute" }
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: win-arm64-check
+          path: ${{ runner.temp }}\win-arm64-check.png

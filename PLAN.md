@@ -225,6 +225,11 @@ still open is a BACKLOG row naming its id.
     window (S-572), the player inside the sidebar's card (S-95's Mp1) and a session of their
     own for agents' groups (S-601), with the fixes and the updater's parts already on main.
     Each sidebar keeps its own width (S-152 closed as it behaves).
+40. Decided on 2026-12-06, for 0.7.8: a pin dropped on a pin makes a pinned split in the
+    target's place, the dragged pin's place closing up, and splitting it again returns both
+    pins (S-596, issue 155); an extension's tab groups count as an agent's unless that
+    extension is marked "not an agent" in Settings (S-602); all three of S-125's conveniences;
+    and the agents' "needs you" badge follows the same contrast rule in light as in dark.
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

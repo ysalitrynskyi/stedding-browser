@@ -7,6 +7,29 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-06 -- ARM64 updates proved on ARM machines (S-604), and 0.7.8's ready items
+
+Patch 0224: a Windows copy takes only its own architecture's feed items (`windows-arm64` in an
+ARM64 build), and its replay guard counts only those (updates Up29). The Windows gate builds
+`win-arm64-release` and packs its installer. The first real runs of the ARM64 packaging made
+`Stedding-0.7.8-win-arm64.exe`, the arm64 `.deb`, the aarch64 `.rpm`, the tarball and the
+aarch64 AppImage, and `repo.sh` signed an apt repository for both architectures. ADR 0041's
+check then ran on GitHub's ARM runners from the side release `side-arm-check-0.7.8`: on Windows 11
+ARM a 0.7.8-beta.1 copy found 0.7.8 in a copy of the feed, staged it in 40 seconds and came
+back as 159.7.8.999 with its tabs; on Ubuntu 24.04 ARM apt updated 159.7.8.1-1 to 159.7.8.999-1
+from a copy of the repository and the window showed a page; the `.rpm` installed in Fedora,
+and the AppImage and the tarball started. The ARM items are still to be published with 0.7.8.
+
+The series' comments and messages no longer attribute decisions to a person or quote them;
+three patch files took new names. The backlog's ready items were built and folded the same
+night, untested until the suites below run: sync's Delete here counting reorders and the join's
+backup tests (S-342, S-497), Settings and the welcome (S-161, new patch 0225 for the strings),
+Windows 11's snap layouts from the sidebar's maximize button (S-374), the Mac's full-screen
+title bar filled by the row and a right-to-left band (S-590, S-558), and the agents' place's
+small points and stronger tests (S-600, S-602). The beta and rollout settings joined sync's
+list, which `SidebarSyncSettingsTest.EverySettingIsInOneList` found missing on Linux and
+Windows. 0.7.8 waits for S-572, S-95's Mp1 and S-601 (`PLAN.md` decision 39).
+
 ## 2026-12-06 -- the row beside the camera under a title bar (S-591)
 
 With "Use the row beside the camera in full screen" on, the first ⌃⌘F on macOS 27 left the

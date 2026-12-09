@@ -140,7 +140,9 @@ The sidebar's layout is in "UI spec" below (`features/sidebar.md` Y44).
 - **Split View** **[1.0]** — on Chromium's own: `⌃⌘N`, Chromium's `⌥⌘N` (which Arc takes
   while it runs, `S-79`), a tab dropped on the page (`features/splits.md` J10–J15) or on
   another tab's row, as in Arc (J17, J18; GitHub issue 131). Stacked panes are drawn (J7).
-  More than two panes is **[post-1.0]**.
+  A split holds up to four panes, in a row or a grid of two by two, as Arc's does: a tab
+  dropped on a pane's half or on the split's row, `⌃⌘N` or the command bar's "Add Tab to
+  Split" adds one (J20–J30, `S-632`).
 - **A split is a tab** **[1.0]** — one row and one unit; it survives a restart, and `⌘W`
   closes the pane on screen (`features/splits.md` J1–J5).
 
@@ -160,10 +162,12 @@ The sidebar's layout is in "UI spec" below (`features/sidebar.md` Y44).
 - **A page already open in another window** **[M10]** — Show Here or Go to Window
   (`features/windows.md` G12).
 
-## 6. Boosts — [deferred]
+## 6. Boosts — [basic part built; the rest deferred]
 
-Deferred by `decisions/0012-defer-boosts-and-easels.md`; why, and what brings them back:
-`ROADMAP.md` ("Deferred, with the intent to return").
+Zap and a site's own CSS are built (`features/boosts.md`; `PLAN.md` decision 47, BACKLOG
+S-633), kept on this computer, with no scripts. The rest stays deferred by
+`decisions/0012-defer-boosts-and-easels.md`, amended 2026-12-09; why, and what brings it
+back: `ROADMAP.md` ("Deferred, with the intent to return").
 
 - **Boosts** — per-site restyling (colour, inverted lightness, contrast, font presets, size),
   with **full CSS and JavaScript editors**.

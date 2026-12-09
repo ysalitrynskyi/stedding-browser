@@ -63,9 +63,9 @@ Over the sidebar or its icons, scroll sideways. With a wheel, and with a sideway
 | Most recent tabs, the other way round | ⌃⇧⇥ | Ctrl+Shift+Tab |
 | Move the row down / up. A folder beside it is one row | ⌥⇧⌘↓ / ⌥⇧⌘↑ | Ctrl+Alt+Shift+↓ / ↑ |
 | Collapse the Space's folders, or expand them all when none is open | ⇧⌘E | Ctrl+Shift+E |
-| Split the current tab with a new one. ⌥⌘N does it too, unless Arc is running | ⌃⌘N | Alt+Shift+N |
-| Split with the page on screen: drag a tab onto the page's left or right half, and let go when that half lights | drag | drag |
-| Split two tabs: drag a tab onto the middle of another tab's row, and let go when that row is ringed. The row's tab is the first pane | drag | drag |
+| Split the current tab with a new one. ⌥⌘N does it too, unless Arc is running. On a split of fewer than four panes, a new pane after the one on screen | ⌃⌘N | Alt+Shift+N |
+| Split with the page on screen: drag a tab onto the page's left or right half, and let go when that half lights. Over a split of fewer than four panes, the half of a pane lights, and the tab goes before or after that pane | drag | drag |
+| Split two tabs: drag a tab onto the middle of another tab's row, and let go when that row is ringed. The row's tab is the first pane. Onto a split's row, the tab is its last pane, up to four | drag | drag |
 | With the sidebar hidden: drag a link, text, a file or a tab to the window's sidebar edge and hold it there; the sidebar slides in. A link, text or a file resting on a row for half a second shows its tab; let go on the row to open it there | drag | drag |
 | Mute the tab or unmute it. A split's two panes go together | ⌃M | Ctrl+M |
 | Go to the tab playing sound in the background, the one the card above Archived shows, in its Space | ⌥⇧⌘M | Ctrl+Alt+Shift+M |

@@ -7,6 +7,24 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-09 -- 0.7.9's in-flight items land in the series (patches 0233 to 0240)
+
+Fixes folded into the patches that own the code: an agent's group made on a pin keeps the pins
+under it (S-626, 0220), the Space swipe's halfway stall (S-628, 0197), the waiting move's mark
+(S-601 Ag24, 0232) and the player card's controls (Mp1, 0231). New patches: a separator's label
+(S-286, 0233), memory limits (S-624, 0234), Sleep Tab in the Task Manager (S-625, 0235), quiet
+agents and many agent groups (S-629, 0236), splits of up to four panes (S-632, 0237), Boosts'
+zap and site CSS (S-633, 0238), the welcome's layout step with pictures (S-630, 0239) and the
+sidebar's edge (S-631, 0240). The series is 240 patches on Chromium 159.0.8154.59.
+
+Evidence, Windows (`win-release`, `tooling/pc-round`): each item's unit and browser tests green.
+The last rounds found and fixed: Boosts' Esc tests sent keys that content keeps from the
+browser's key listeners (`content::SimulateKeyPress` marks them `skip_if_unhandled`), so the
+tests now send the key as the platform's view does; on Windows the sidebar's bottom corner took
+the last row of the edge's band (S-631's sweep, the first time it ran); the welcome's layout
+tests built a selector `JsReplace` took apart; the horizontal strip test needed more tabs in the
+PC's wide window. Not yet run: the whole suites after the folds, the Mac, Linux.
+
 ## 2026-12-07 -- 0.7.8 released on macOS, Windows and Linux
 
 Decided on 2026-12-07 (`PLAN.md` decision 42): 0.7.8 goes out with what is built, and S-572,

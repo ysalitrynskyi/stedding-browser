@@ -172,8 +172,9 @@ once. This is on the Mac only; Windows has no such reminder.
 **Can I divide the sidebar with lines?**
 Yes. Right-click a tab, a pinned tab or a folder in a Space’s list and choose **Add
 Separator Above**. A faint line goes above that row and stays after a restart.
-**Remove Separator** on the same menu takes it away. Essentials, a split’s panes, and
-the tabs and folders inside a folder have no separator.
+**Name Separator…** on the same menu gives the line a label, shown at its start, and
+**Remove Separator** takes it away. A folder’s rows take lines between them too.
+Essentials, a split’s panes, a folder’s first row and a folder inside a folder have none.
 
 **What happens to tabs I do not close?**
 Nothing, until you choose a time in Settings → Stedding → Tabs → **Archive tabs

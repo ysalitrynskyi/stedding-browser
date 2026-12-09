@@ -42,12 +42,17 @@ Removable when: never; this is Stedding's own behaviour.
  chrome/browser/ui/stedding/motion.cc          |   7 -
  chrome/browser/ui/stedding/motion.h           |   3 -
  chrome/browser/ui/stedding/motion_unittest.cc |   8 +-
- .../frame/vertical_tab_strip_region_view.cc   | 314 +++++++++++-
+ .../theme/page_theme_color_controller.cc      |  25 +
+ .../theme/page_theme_color_controller.h       |  20 +
+ .../page_theme_color_controller_unittest.cc   |  52 ++
+ .../views/frame/stedding_window_background.cc |  19 +-
+ .../frame/vertical_tab_strip_region_view.cc   | 387 +++++++++++++-
  .../frame/vertical_tab_strip_region_view.h    |  35 +-
  .../spaces/space_tab_visibility_controller.cc |   5 +
  .../spaces/space_tab_visibility_controller.h  |   5 +
- .../test/stedding/space_switch_browsertest.cc | 476 +++++++++++++++++-
- 10 files changed, 845 insertions(+), 40 deletions(-)
+ .../stedding/motion_frames_browsertest.cc     | 321 +++++++++++-
+ .../test/stedding/space_switch_browsertest.cc | 485 +++++++++++++++++-
+ 15 files changed, 1352 insertions(+), 52 deletions(-)
 
 diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
 index f3215a5d79f25..ebfa4354e1502 100644
@@ -163,11 +168,220 @@ index 5506f01acab84..bd6a08c3d8c77 100644
  }
  
  // Spaces B35: the lift switches past 75 DIPs or three tenths of the list,
+diff --git a/chrome/browser/ui/stedding/theme/page_theme_color_controller.cc b/chrome/browser/ui/stedding/theme/page_theme_color_controller.cc
+index 41208c944a4db..8982ab0a26673 100644
+--- a/chrome/browser/ui/stedding/theme/page_theme_color_controller.cc
++++ b/chrome/browser/ui/stedding/theme/page_theme_color_controller.cc
+@@ -391,6 +391,27 @@ void PageThemeColorController::SetSteddingHeldContents(
+   }
+ }
+ 
++void PageThemeColorController::HoldRethemes() {
++  rethemes_held_ = true;
++  // A hold its owner never ends -- the sidebar taken away in the middle of a
++  // slide -- ends by itself, so the window does not keep its icons in an old
++  // page's colours for good.
++  retheme_hold_timer_.Start(FROM_HERE, kRethemeHoldLimit,
++                            base::BindOnce(
++                                [](PageThemeColorController* self) {
++                                  if (self->EndRethemeHold()) {
++                                    self->PostNotify();
++                                  }
++                                },
++                                base::Unretained(this)));
++}
++
++bool PageThemeColorController::EndRethemeHold() {
++  retheme_hold_timer_.Stop();
++  rethemes_held_ = false;
++  return std::exchange(retheme_owed_, false);
++}
++
+ void PageThemeColorController::FollowTab(tabs::TabInterface* tab) {
+   // A click on a split's other pane makes it the active tab and the tab
+   // left the partner, which keeps the colour it showed (T41).
+@@ -1000,6 +1021,10 @@ void PageThemeColorController::NotifyChanged() {
+   if (browser_->GetTabStripModel()->closing_all()) {
+     return;
+   }
++  // HoldRethemes(): the callbacks leave the re-theme, which is owed.
++  if (rethemes_held_) {
++    retheme_owed_ = true;
++  }
+   changed_callbacks_.Notify();
+ }
+ 
+diff --git a/chrome/browser/ui/stedding/theme/page_theme_color_controller.h b/chrome/browser/ui/stedding/theme/page_theme_color_controller.h
+index 78c927e925a77..cbfdf38e2853e 100644
+--- a/chrome/browser/ui/stedding/theme/page_theme_color_controller.h
++++ b/chrome/browser/ui/stedding/theme/page_theme_color_controller.h
+@@ -86,6 +86,22 @@ class PageThemeColorController : public TabStripModelObserver,
+   // follows the active tab again.
+   void SetSteddingHeldContents(content::WebContents* contents);
+ 
++  // spaces B32, B35 (BACKLOG S-628): while a Space slides in, the window does
++  // not re-theme for a new colour. A re-theme tells every view of the window
++  // and every page it holds, and then paints the whole window again: done for
++  // the page the switch shows, it held the slide still for a moment. The
++  // changed callbacks still run, and the row is painted in the new colour at
++  // once (SteddingWindowBackground), its icons and field keeping the colours
++  // they have; rethemes_held() tells the callbacks to leave the re-theme.
++  // EndRethemeHold() ends the hold and returns whether a colour changed while
++  // it held, which the caller then re-themes the window for. A hold not ended
++  // within kRethemeHoldLimit ends by itself, and a colour changed meanwhile
++  // is told again.
++  void HoldRethemes();
++  [[nodiscard]] bool EndRethemeHold();
++  bool rethemes_held() const { return rethemes_held_; }
++  static constexpr base::TimeDelta kRethemeHoldLimit = base::Seconds(1);
++
+   // TabStripModelObserver:
+   void OnTabStripModelChanged(
+       TabStripModel* tab_strip_model,
+@@ -249,6 +265,10 @@ class PageThemeColorController : public TabStripModelObserver,
+   ui::ScopedUnownedUserData<PageThemeColorController> scoped_user_data_;
+   std::unique_ptr<DarkPagesWatcher> dark_pages_watcher_;
+   bool notify_pending_ = false;
++  // HoldRethemes().
++  bool rethemes_held_ = false;
++  bool retheme_owed_ = false;
++  base::OneShotTimer retheme_hold_timer_;
+   base::WeakPtrFactory<PageThemeColorController> weak_factory_{this};
+ };
+ 
+diff --git a/chrome/browser/ui/stedding/theme/page_theme_color_controller_unittest.cc b/chrome/browser/ui/stedding/theme/page_theme_color_controller_unittest.cc
+index bdc9b2cdb6a8d..c32db8aba4a6e 100644
+--- a/chrome/browser/ui/stedding/theme/page_theme_color_controller_unittest.cc
++++ b/chrome/browser/ui/stedding/theme/page_theme_color_controller_unittest.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/callback_list.h"
+ #include "base/test/bind.h"
++#include "base/test/task_environment.h"
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+@@ -53,6 +54,57 @@ TEST_F(PageThemeColorControllerTest, ReThemesAfterTheChangeNotInsideIt) {
+   EXPECT_EQ(1, notified) << "two changes in one turn re-theme once";
+ }
+ 
++// spaces B32, B35 (BACKLOG S-628): while a Space slides in, a new colour
++// still reaches the window, which paints the row in it, and says the
++// re-theme is held; ending the hold says one is owed, once. A hold never
++// ended ends by itself and tells the colour again, when the window
++// re-themes for it.
++class PageThemeColorHoldTest : public BrowserWithTestWindowTest {
++ public:
++  PageThemeColorHoldTest()
++      : BrowserWithTestWindowTest(
++            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
++};
++
++TEST_F(PageThemeColorHoldTest, AHeldRethemeIsOwedUntilTheHoldEnds) {
++  AddTab(browser(), GURL("https://example.com/"));
++  PageThemeColorController* const controller =
++      PageThemeColorController::From(browser());
++  ASSERT_TRUE(controller);
++  int notified = 0;
++  bool held_when_told = false;
++  const base::CallbackListSubscription subscription =
++      controller->AddChangedCallback(base::BindLambdaForTesting([&] {
++        ++notified;
++        held_when_told = controller->rethemes_held();
++      }));
++
++  controller->HoldRethemes();
++  controller->SetColorForTesting(SK_ColorBLACK);
++  task_environment()->RunUntilIdle();
++  EXPECT_EQ(1, notified) << "the window was not told of the colour";
++  EXPECT_TRUE(held_when_told) << "the window was not told to hold";
++  EXPECT_TRUE(controller->EndRethemeHold()) << "no re-theme is owed";
++  EXPECT_FALSE(controller->rethemes_held());
++  EXPECT_FALSE(controller->EndRethemeHold()) << "the re-theme is owed twice";
++
++  // A hold that saw no change owes nothing.
++  controller->HoldRethemes();
++  EXPECT_FALSE(controller->EndRethemeHold());
++
++  // A hold never ended.
++  controller->HoldRethemes();
++  controller->SetColorForTesting(SK_ColorWHITE);
++  task_environment()->RunUntilIdle();
++  ASSERT_EQ(2, notified);
++  task_environment()->FastForwardBy(
++      PageThemeColorController::kRethemeHoldLimit);
++  task_environment()->RunUntilIdle();
++  EXPECT_FALSE(controller->rethemes_held()) << "the hold never ended";
++  EXPECT_EQ(3, notified) << "the colour was not told again";
++  EXPECT_FALSE(held_when_told);
++}
++
+ // private V9: one colour's supplier is the same for every window and is
+ // never freed: providers are cached by the supplier's address, and a normal
+ // window's supplier freed with its window could come back as a private
+diff --git a/chrome/browser/ui/views/frame/stedding_window_background.cc b/chrome/browser/ui/views/frame/stedding_window_background.cc
+index 51efcff5f2867..fb619cf24aae3 100644
+--- a/chrome/browser/ui/views/frame/stedding_window_background.cc
++++ b/chrome/browser/ui/views/frame/stedding_window_background.cc
+@@ -10,6 +10,7 @@
+ 
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/trace_event/trace_event.h"
+ #include "cc/paint/paint_flags.h"
+ #include "cc/paint/paint_shader.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -70,14 +71,22 @@ SteddingWindowBackground::SteddingWindowBackground(BrowserView* browser_view)
+   if (PageThemeColorController* const page_color =
+           PageThemeColorController::From(browser_view->browser())) {
+     // A new page colour is a new ColorProviderKey (toolbar T7): the widget
+-    // re-themes, which repaints everything, the bar included.
++    // re-themes, which repaints everything, the bar included. While a Space
++    // slides in, the bar is painted in the new colour now and the re-theme
++    // waits for the slide's end (spaces B32, B35; BACKLOG S-628): it stood
++    // the slide still.
+     page_color_subscription_ =
+         page_color->AddChangedCallback(base::BindRepeating(
+             [](BrowserView* browser_view) {
+-              if (auto* observer = BrowserWindowThemeObserver::From(
+-                      browser_view->browser())) {
+-                observer->NotifyThemeChanged(
+-                    BrowserThemeChangeType::kWebAppTheme);
++              const PageThemeColorController* const page_color =
++                  PageThemeColorController::From(browser_view->browser());
++              if (!page_color || !page_color->rethemes_held()) {
++                TRACE_EVENT0("views", "Stedding::PageColourRetheme");
++                if (auto* observer = BrowserWindowThemeObserver::From(
++                        browser_view->browser())) {
++                  observer->NotifyThemeChanged(
++                      BrowserThemeChangeType::kWebAppTheme);
++                }
+               }
+               browser_view->SchedulePaint();
+               // toolbar T16: the page starts square under a row in its
 diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
-index 90e6a8442ccb3..c52a5f8d2f76d 100644
+index 90e6a8442ccb3..81a0e2a2d6f1b 100644
 --- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
 +++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
-@@ -164,6 +164,7 @@
+@@ -41,7 +41,9 @@
+ #include "chrome/browser/ui/browser_actions.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
++#include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window_theme_observer/browser_window_theme_observer.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+ #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
+@@ -63,6 +65,7 @@
+ #include "chrome/browser/ui/stedding/sidebar_panels_view.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/tab_numbers.h"
++#include "chrome/browser/ui/stedding/theme/page_theme_color_controller.h"
+ #include "chrome/browser/ui/stedding_ui_metrics.h"
+ #include "chrome/browser/ui/tabs/features.h"
+ #include "chrome/browser/ui/tabs/hover_tab_selector.h"
+@@ -164,6 +167,7 @@
  #include "ui/views/controls/native/native_view_host.h"
  #include "ui/views/controls/resize_area.h"
  #include "ui/views/controls/scroll_view.h"
@@ -175,7 +389,64 @@ index 90e6a8442ccb3..c52a5f8d2f76d 100644
  #include "ui/views/controls/scrollbar/scroll_bar.h"
  #include "ui/views/controls/separator.h"
  #include "ui/views/controls/textfield/textfield.h"
-@@ -2639,7 +2640,8 @@ void VerticalTabStripRegionView::SlideInSpaceList(const spaces::SpaceId& from,
+@@ -460,7 +464,7 @@ class VerticalTabStripRegionView::SpaceTint
+  public:
+   // `model` is the window's and outlives the window's views; `host` is the
+   // view whose widget wears the tint.
+-  SpaceTint(spaces::SpaceModel& model, views::View& host)
++  SpaceTint(spaces::SpaceModel& model, VerticalTabStripRegionView& host)
+       : model_(model), host_(host) {
+     observation_.Observe(&model);
+   }
+@@ -471,6 +475,17 @@ class VerticalTabStripRegionView::SpaceTint
+   // Sets the widget's colour from the active Space. Before the host has a
+   // widget there is nothing to tint; AddedToWidget calls this again.
+   void Apply() {
++    TRACE_EVENT0("views", "Stedding::SpaceTint");
++    // spaces B32, B35 (BACKLOG S-628): while a Space slides in, the colour
++    // waits for the slide's end (ApplyHeld). A new colour re-themes the
++    // window: every view of it is told, every page it holds too, and the
++    // whole window is painted again, which held the slide still halfway
++    // through a swipe.
++    if (!host_->outgoing_space_.empty()) {
++      held_ = true;
++      return;
++    }
++    held_ = false;
+     views::Widget* const widget = host_->GetWidget();
+     if (!widget) {
+       return;
+@@ -493,6 +508,18 @@ class VerticalTabStripRegionView::SpaceTint
+         tint ? std::optional<SkColor>(active->ColorFor(dark)) : std::nullopt);
+   }
+ 
++  // The slide has ended: the colour it held back, if any. Returns whether the
++  // window re-themed for it.
++  bool ApplyHeld() {
++    views::Widget* const widget = host_->GetWidget();
++    if (!held_ || !widget) {
++      return false;
++    }
++    const std::optional<SkColor> before = widget->user_color_override();
++    Apply();
++    return widget->user_color_override() != before;
++  }
++
+   // spaces::SpaceModel::Observer:
+   void OnSpaceAdded(const spaces::SpaceId& id) override { Apply(); }
+   void OnSpaceRemoved(const spaces::SpaceId& id) override { Apply(); }
+@@ -505,7 +532,9 @@ class VerticalTabStripRegionView::SpaceTint
+ 
+  private:
+   const raw_ref<spaces::SpaceModel> model_;
+-  const raw_ref<views::View> host_;
++  const raw_ref<VerticalTabStripRegionView> host_;
++  // A colour Apply() held back while a Space slid in.
++  bool held_ = false;
+   base::ScopedObservation<spaces::SpaceModel, spaces::SpaceModel::Observer>
+       observation_{this};
+ };
+@@ -2639,7 +2668,8 @@ void VerticalTabStripRegionView::SlideInSpaceList(const spaces::SpaceId& from,
      }
    }
    // The Space's own rows -- its pins, tabs and folders -- live in the unpinned
@@ -185,7 +456,7 @@ index 90e6a8442ccb3..c52a5f8d2f76d 100644
    views::ScrollView* const list =
        tab_strip_view() ? tab_strip_view()->unpinned_tabs_scroll_view() : nullptr;
    spaces::SpaceModel* const model =
-@@ -2659,6 +2661,11 @@ void VerticalTabStripRegionView::SlideInSpaceList(const spaces::SpaceId& from,
+@@ -2659,6 +2689,11 @@ void VerticalTabStripRegionView::SlideInSpaceList(const spaces::SpaceId& from,
          0, list->contents()->height() - list->GetVisibleRect().height());
      const int wanted = std::clamp(offset, 0, end);
      list->ScrollToOffset(gfx::PointF(0, wanted));
@@ -197,7 +468,7 @@ index 90e6a8442ccb3..c52a5f8d2f76d 100644
      // Clamped to the size the list had at the compositor's last commit, as
      // after a switch from a shorter Space (the Mac, 2026-11-23): the offset
      // goes again once the new size is committed, unless the list was
-@@ -2684,6 +2691,9 @@ void VerticalTabStripRegionView::SlideInSpaceList(const spaces::SpaceId& from,
+@@ -2684,6 +2719,9 @@ void VerticalTabStripRegionView::SlideInSpaceList(const spaces::SpaceId& from,
                    return;
                  }
                  list->ScrollToOffset(gfx::PointF(0, wanted));
@@ -207,7 +478,7 @@ index 90e6a8442ccb3..c52a5f8d2f76d 100644
                },
                weak_factory_.GetWeakPtr(), to, wanted, got));
      }
-@@ -2726,8 +2736,10 @@ void VerticalTabStripRegionView::SlideInSpaceList(const spaces::SpaceId& from,
+@@ -2726,8 +2764,10 @@ void VerticalTabStripRegionView::SlideInSpaceList(const spaces::SpaceId& from,
    }
    // The Space's title row goes with its list, on every switch as after a
    // swipe (spaces B32, found 2026-11-22): the name had changed at once
@@ -220,7 +491,7 @@ index 90e6a8442ccb3..c52a5f8d2f76d 100644
    // With nothing of the Space left drawn to push out -- its list not drawn,
    // as while a sidebar panel covers the strip (Pn4) -- the new Space shows at
    // once. A slide would come in from a whole width out with nothing to join,
-@@ -2801,8 +2813,9 @@ void VerticalTabStripRegionView::SnapshotOutgoingSpace(
+@@ -2801,8 +2841,9 @@ void VerticalTabStripRegionView::SnapshotOutgoingSpace(
      const spaces::SpaceId& to) {
    TRACE_EVENT0("views", "Stedding::SnapshotOutgoingSpace");
    // A slide still running ends here, as the incoming list's does in
@@ -231,7 +502,7 @@ index 90e6a8442ccb3..c52a5f8d2f76d 100644
    views::ScrollView* const list =
        tab_strip_view() ? tab_strip_view()->unpinned_tabs_scroll_view()
                         : nullptr;
-@@ -2810,14 +2823,19 @@ void VerticalTabStripRegionView::SnapshotOutgoingSpace(
+@@ -2810,14 +2851,19 @@ void VerticalTabStripRegionView::SnapshotOutgoingSpace(
    if (list) {
      space_scroll_offsets_[from.ToString()] = list->GetVisibleRect().y();
    }
@@ -253,7 +524,62 @@ index 90e6a8442ccb3..c52a5f8d2f76d 100644
    for (views::View* const view : leaving) {
      if (!view->layer()) {
        view->SetPaintToLayer();
-@@ -2846,6 +2864,160 @@ void VerticalTabStripRegionView::DropOutgoingSpaceAfterSlide(int generation) {
+@@ -2827,6 +2873,17 @@ void VerticalTabStripRegionView::SnapshotOutgoingSpace(
+       outgoing_space_.push_back(std::make_unique<SpaceSlideSnapshot>(*view));
+     }
+   }
++  // spaces B32, B35 (BACKLOG S-628): the window re-themes once the Space is
++  // in, not while it slides: for the page the switch shows (here), and for
++  // the Space's tint (SpaceTint::Apply). Both come a turn after the slide's
++  // end (DropOutgoingSpace), together.
++  if (!outgoing_space_.empty()) {
++    if (stedding::PageThemeColorController* const page_colour =
++            stedding::PageThemeColorController::From(
++                browser_view()->browser())) {
++      page_colour->HoldRethemes();
++    }
++  }
+ }
+ 
+ void VerticalTabStripRegionView::DropOutgoingSpace() {
+@@ -2838,6 +2895,36 @@ void VerticalTabStripRegionView::DropOutgoingSpace() {
+     space_slide_clipped_ = false;
+     UpdateHiddenClip(/*animating=*/false);
+   }
++  // spaces B32, B35 (BACKLOG S-628): the window's colours held back while the
++  // Space slid in (SnapshotOutgoingSpace), a turn after the slide's last
++  // frame, and in one re-theme: the tint's re-themes the window with the
++  // page's colours as they are by then. A slide begun meanwhile holds them
++  // until its own end.
++  if (!dropped.empty()) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(
++                       [](base::WeakPtr<VerticalTabStripRegionView> region) {
++                         if (!region || !region->outgoing_space_.empty()) {
++                           return;
++                         }
++                         BrowserWindowInterface* const browser =
++                             region->browser_view()->browser();
++                         stedding::PageThemeColorController* const page_colour =
++                             stedding::PageThemeColorController::From(browser);
++                         const bool page_owed =
++                             page_colour && page_colour->EndRethemeHold();
++                         const bool tinted = region->space_tint_ &&
++                                             region->space_tint_->ApplyHeld();
++                         if (page_owed && !tinted) {
++                           if (BrowserWindowThemeObserver* const themes =
++                                   BrowserWindowThemeObserver::From(browser)) {
++                             themes->NotifyThemeChanged(
++                                 BrowserThemeChangeType::kWebAppTheme);
++                           }
++                         }
++                       },
++                       weak_factory_.GetWeakPtr()));
++  }
+ }
+ 
+ void VerticalTabStripRegionView::DropOutgoingSpaceAfterSlide(int generation) {
+@@ -2846,6 +2933,160 @@ void VerticalTabStripRegionView::DropOutgoingSpaceAfterSlide(int generation) {
    }
  }
  
@@ -414,7 +740,7 @@ index 90e6a8442ccb3..c52a5f8d2f76d 100644
  bool VerticalTabStripRegionView::SpaceSwipeHasNeighbour(bool forward) const {
    const spaces::SpaceModel* const model =
        spaces::SpaceModel::From(browser_view()->browser());
-@@ -2853,12 +3025,17 @@ bool VerticalTabStripRegionView::SpaceSwipeHasNeighbour(bool forward) const {
+@@ -2853,12 +3094,17 @@ bool VerticalTabStripRegionView::SpaceSwipeHasNeighbour(bool forward) const {
    return model && model->NeighbourSpace(forward);
  }
  
@@ -433,7 +759,7 @@ index 90e6a8442ccb3..c52a5f8d2f76d 100644
    if (views::View* const title = strip->GetSpaceTitleRow();
        title && title->GetVisible()) {
      views.push_back(title);
-@@ -2875,6 +3052,59 @@ std::vector<views::View*> VerticalTabStripRegionView::SpaceSwipeViews() {
+@@ -2875,6 +3121,59 @@ std::vector<views::View*> VerticalTabStripRegionView::SpaceSwipeViews() {
    return views;
  }
  
@@ -493,7 +819,7 @@ index 90e6a8442ccb3..c52a5f8d2f76d 100644
  void VerticalTabStripRegionView::OnSpaceSwipeProgress(float offset) {
    space_swipe_switching_ = false;
    // motion O9: at Instant the list does not follow the fingers either; the
-@@ -2883,35 +3113,70 @@ void VerticalTabStripRegionView::OnSpaceSwipeProgress(float offset) {
+@@ -2883,35 +3182,70 @@ void VerticalTabStripRegionView::OnSpaceSwipeProgress(float offset) {
            browser_view()->GetProfile()->GetPrefs())) {
      return;
    }
@@ -573,7 +899,7 @@ index 90e6a8442ccb3..c52a5f8d2f76d 100644
      // SlideInSpaceList runs inside the switch and brings the new Space in
      // from the side the fingers left.
      space_swipe_switching_ = stedding::ShouldAnimateSidebar(
-@@ -2940,6 +3205,23 @@ void VerticalTabStripRegionView::OnSpaceSwipeEnd(float offset, bool flick) {
+@@ -2940,6 +3274,23 @@ void VerticalTabStripRegionView::OnSpaceSwipeEnd(float offset, bool flick) {
      layer->SetTransform(gfx::Transform());
      layer->SetOpacity(1.0f);
    }
@@ -678,8 +1004,411 @@ index 8f702679318b4..69f7aa0ccb097 100644
  
    // SpaceModel::Observer:
    void OnActiveSpaceWillChange(const SpaceId& from,
+diff --git a/chrome/test/stedding/motion_frames_browsertest.cc b/chrome/test/stedding/motion_frames_browsertest.cc
+index aceab5779b44b..c4693e65e1106 100644
+--- a/chrome/test/stedding/motion_frames_browsertest.cc
++++ b/chrome/test/stedding/motion_frames_browsertest.cc
+@@ -18,19 +18,26 @@
+ #include <cstdlib>
+ #include <map>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <string_view>
++#include <tuple>
+ #include <utility>
+ #include <vector>
+ 
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/pending_task.h"
+ #include "base/run_loop.h"
+ #include "base/scoped_multi_source_observation.h"
++#include "base/scoped_observation.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/stringprintf.h"
++#include "base/task/current_thread.h"
++#include "base/task/task_observer.h"
+ #include "base/test/bind.h"
+ #include "base/dcheck_is_on.h"
+ #include "base/test/run_until.h"
+@@ -51,6 +58,7 @@
+ #include "chrome/browser/ui/animation/browser_animation_provider_internal.h"
+ #include "chrome/browser/ui/animation/browser_animation_types.h"
+ #include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/browser_tabstrip.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/omnibox/omnibox_controller.h"
+ #include "chrome/browser/ui/spaces/space.h"
+@@ -58,6 +66,7 @@
+ #include "chrome/browser/ui/stedding/motion.h"
+ #include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/stedding/theme/page_theme_color_controller.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+@@ -91,6 +100,7 @@
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "third_party/skia/include/core/SkRect.h"
+ #include "ui/base/window_open_disposition.h"
++#include "ui/color/color_provider_key.h"
+ #include "ui/compositor/canvas_painter.h"
+ #include "ui/compositor/compositor.h"
+ #include "ui/compositor/compositor_animation_observer.h"
+@@ -101,6 +111,8 @@
+ #include "ui/compositor/paint_context.h"
+ #include "ui/events/base_event_utils.h"
+ #include "ui/events/event.h"
++#include "ui/gfx/animation/animation.h"
++#include "ui/gfx/color_utils.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/rect.h"
+@@ -112,6 +124,7 @@
+ #include "ui/views/test/views_test_utils.h"
+ #include "ui/views/view.h"
+ #include "ui/views/widget/native_widget.h"
++#include "ui/views/widget/root_view.h"
+ #include "ui/views/widget/widget.h"
+ #include "ui/views/widget/widget_observer.h"
+ #include "url/gurl.h"
+@@ -134,10 +147,15 @@ constexpr const char* kViewLayouts[] = {"View::Layout(bounds_changed)",
+ constexpr char kRootLayout[] = "Widget::LayoutRootViewIfNecessary";
+ constexpr char kPaint[] = "View::Paint";
+ constexpr char kWindowMove[] = "Widget::OnNativeWidgetMove";
+-// A test's bracket around a call, and Stedding's own steps a breakdown names.
++// A test's bracket around a call, and the steps a breakdown names: Stedding's
++// own, and the change of tab on screen, the window's part of it within.
+ constexpr char kBracket[] = "SteddingMotionBracket";
+ constexpr const char* kSteddingSteps[] = {"Stedding::SnapshotOutgoingSpace",
+-                                          "Stedding::SlideInSpaceList"};
++                                          "Stedding::SlideInSpaceList",
++                                          "Stedding::SpaceTint",
++                                          "Stedding::PageColourRetheme",
++                                          "TabStripModel::ActivateTab",
++                                          "BrowserView::OnActiveTabChanged"};
+ 
+ // What the UI thread did for one main frame that committed.
+ struct FrameWork {
+@@ -498,6 +516,97 @@ class FrameMeter : public ui::CompositorAnimationObserver,
+   std::map<std::string, int> painted_;
+ };
+ 
++// Times the tasks the UI thread runs while it is watched -- the compositor's
++// frames among them, which the browser window's single-threaded compositor
++// draws on that thread -- and keeps the longest that began while `during`
++// held, with where it was posted from. A task inside another counts within
++// it.
++class TaskClock : public base::TaskObserver {
++ public:
++  explicit TaskClock(base::RepeatingCallback<bool()> during)
++      : during_(std::move(during)) {
++    base::CurrentThread::Get()->AddTaskObserver(this);
++  }
++  TaskClock(const TaskClock&) = delete;
++  TaskClock& operator=(const TaskClock&) = delete;
++  ~TaskClock() override {
++    base::CurrentThread::Get()->RemoveTaskObserver(this);
++  }
++
++  base::TimeDelta longest() const { return longest_; }
++  const std::string& longest_from() const { return longest_from_; }
++
++  // base::TaskObserver:
++  void WillProcessTask(const base::PendingTask& pending_task,
++                       bool was_blocked_or_low_priority) override {
++    starts_.emplace_back(base::TimeTicks::Now(), during_.Run());
++  }
++  void DidProcessTask(const base::PendingTask& pending_task) override {
++    if (starts_.empty()) {
++      return;
++    }
++    const auto [start, during] = starts_.back();
++    starts_.pop_back();
++    if (!starts_.empty() || !during) {
++      return;
++    }
++    const base::TimeDelta took = base::TimeTicks::Now() - start;
++    if (took > longest_) {
++      longest_ = took;
++      longest_from_ = pending_task.posted_from.ToString();
++    }
++  }
++
++ private:
++  base::RepeatingCallback<bool()> during_;
++  std::vector<std::pair<base::TimeTicks, bool>> starts_;
++  base::TimeDelta longest_;
++  std::string longest_from_ = "nowhere";
++};
++
++// Each time a window re-themes -- every view told the theme changed, and the
++// window's colours handed out again -- whether `during` held, and the colours
++// the window then wore: its user colour (the Space's tint, spaces B11) and
++// the supplier on its key (the address row's page colour, toolbar T7).
++class RethemeWatch : public views::WidgetObserver {
++ public:
++  struct Retheme {
++    bool during = false;
++    std::optional<SkColor> user_color;
++    raw_ptr<ui::ColorProviderKey::InitializerSupplier> supplier = nullptr;
++  };
++
++  RethemeWatch(views::Widget* widget, base::RepeatingCallback<bool()> during)
++      : during_(std::move(during)) {
++    observation_.Observe(widget);
++  }
++  RethemeWatch(const RethemeWatch&) = delete;
++  RethemeWatch& operator=(const RethemeWatch&) = delete;
++  ~RethemeWatch() override = default;
++
++  const std::vector<Retheme>& rethemes() const { return rethemes_; }
++  int During() const {
++    return static_cast<int>(
++        std::ranges::count(rethemes_, true, &Retheme::during));
++  }
++
++  // views::WidgetObserver:
++  void OnWidgetThemeChanged(views::Widget* widget) override {
++    const ui::ColorProviderKey key = widget->GetColorProviderKeyForTesting();
++    rethemes_.push_back(
++        {during_.Run(), key.user_color, key.app_controller.get()});
++  }
++  void OnWidgetDestroying(views::Widget* widget) override {
++    observation_.Reset();
++  }
++
++ private:
++  base::RepeatingCallback<bool()> during_;
++  std::vector<Retheme> rethemes_;
++  base::ScopedObservation<views::Widget, views::WidgetObserver> observation_{
++      this};
++};
++
+ // Counts the places each window it watches takes, its origin and its width: a
+ // move and a resize made together, which the window reports twice, count once.
+ // A change of height alone is not a place: it is the page's answer to an
+@@ -1391,6 +1500,214 @@ IN_PROC_BROWSER_TEST_F(MotionFramesTest, SpaceSwipe) {
+ }
+ #endif  // BUILDFLAG(IS_MAC)
+ 
++// spaces B15, B32, B35, B39 (BACKLOG S-628): the slide never stands still where
++// the Space on screen changes. On the Mac a two-finger swipe lifts halfway
++// across the list, which switches the Space there, and the new one settles from
++// where the fingers left it (B35); on Windows and Linux the sideways wheel
++// steps the Space with the keys' slide (B39, B32). Motion is on for the test
++// whatever the machine asks: the PC's remote session asks for reduced motion,
++// which leaves every slide out. The two Spaces have colours of their own and
++// each shows a page of its own colour, one dark and one light, so the switch
++// changes the window's tint (B11) and the address row's colour and its icons'
++// (toolbar T3, T7); each Space has 25 rows or more. From the switch to the new
++// Space's rest nothing the UI thread does -- the switch itself, or any one task
++// after it, the frames among them -- takes longer than two frames at 60 Hz, 33
++// ms. The switch's own work (the page shown, the rows swapped, the slide begun)
++// has to be done at that moment and costs a frame missed or two; a longer wait
++// reads as the slide stopping. And the window re-themes once the Space is at
++// rest, never while it slides in: a re-theme tells every view of the window,
++// every Space's rows among them, and every page the window holds, and then
++// paints the whole window again; the switch did that twice, for the tint and
++// for the row's colour, while the Space came in (the PC's release build, 51
++// tabs, on 2026-12-09: the switch 44 to 45 ms, 13 of them the tint's re-theme,
++// then the row's, 14 to 16 ms; with the fix the switch 28 to 29 ms and no task
++// over 7 ms while the Space slid in).
++IN_PROC_BROWSER_TEST_F(MotionFramesTest,
++                       TheSlideNeverStopsWhereTheSpaceChanges) {
++  gfx::Animation::SetPrefersReducedMotionForTesting(false);
++  base::ScopedClosureRunner system_motion(
++      base::BindOnce(&gfx::Animation::UpdatePrefersReducedMotion));
++  if (!Animates()) {
++    GTEST_SKIP() << "\"Animate the sidebar and overlays\" is off";
++  }
++  constexpr int kRowsPerSpace = 24;
++  constexpr SkColor kOneTint = SkColorSetRGB(0x3B, 0x82, 0xF6);
++  constexpr SkColor kTwoTint = SkColorSetRGB(0xE1, 0x1D, 0x48);
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  ASSERT_TRUE(model);
++  stedding::PageThemeColorController* const page_colour =
++      stedding::PageThemeColorController::From(browser());
++  ASSERT_TRUE(page_colour);
++  const spaces::SpaceId one = model->active_id();
++  model->SetSpaceColor(one, kOneTint);
++  // The Space's rows, and last its page, which it shows.
++  const auto fill = [&](std::string_view colour) {
++    for (int i = 0; i < kRowsPerSpace; ++i) {
++      chrome::AddTabAt(browser(), GURL("about:blank"), -1,
++                       /*foreground=*/false);
++    }
++    ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++        browser(),
++        GURL(base::StrCat({"data:text/html,<meta name=theme-color content=%23",
++                           colour, "><body style=margin:0;background:%23",
++                           colour, ">A page"})),
++        WindowOpenDisposition::kNewForegroundTab,
++        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  };
++  ASSERT_NO_FATAL_FAILURE(fill("1f3b5c"));
++  const spaces::SpaceId two = model->AddSpace("Two", kTwoTint)->id();
++  model->SetActiveSpace(two);
++  ASSERT_NO_FATAL_FAILURE(fill("f2e6cc"));
++
++  views::View* const list = strip()->unpinned_tabs_scroll_view();
++  ASSERT_TRUE(list);
++  // From the switch to the end of the new Space's slide.
++  bool switching = false;
++  const base::RepeatingCallback<bool()> sliding =
++      base::BindLambdaForTesting([&]() {
++        return switching ||
++               (list->layer() && list->layer()->GetAnimator()->is_animating());
++      });
++  // At rest in `id`, in its tint, its page's colour on the row.
++  const auto at_rest_in = [&](const spaces::SpaceId& id, SkColor tint,
++                              bool dark_page) {
++    return model->active_id() == id && !sliding.Run() &&
++           widget()->user_color_override() == std::optional<SkColor>(tint) &&
++           page_colour->color() &&
++           color_utils::IsDark(*page_colour->color()) == dark_page;
++  };
++  // Over and back, as the swipes before the one measured: the window has
++  // worn each Space's colours (the colour providers made and kept).
++  for (const auto& [id, tint, dark] :
++       {std::tuple(one, kOneTint, true), std::tuple(two, kTwoTint, false),
++        std::tuple(one, kOneTint, true)}) {
++    model->SetActiveSpace(id);
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      return at_rest_in(id, tint, dark);
++    })) << "the Space never came to rest in its colours";
++  }
++  {
++    FrameMeter still;
++    still.Start(compositor());
++    ASSERT_TRUE(RunFrames(still, 12));
++    still.Stop();
++  }
++
++  RethemeWatch rethemes(widget(), sliding);
++  TaskClock tasks(sliding);
++  FrameMeter meter;
++  meter.Start(compositor());
++  base::TimeDelta switch_time;
++#if BUILDFLAG(IS_MAC)
++  // The fingers go left, an event a frame, until the list is halfway out,
++  // and lift there.
++  gfx::Point at = region()->GetBoundsInScreen().CenterPoint();
++  views::View::ConvertPointFromScreen(widget()->GetRootView(), &at);
++  const gfx::PointF point(at);
++  const auto send = [&](float dx, ui::ScrollEventPhase phase) {
++    ui::ScrollEvent scroll(ui::EventType::kScroll, point, point,
++                           ui::EventTimeForNow(), ui::EF_NONE, dx, 0, dx, 0,
++                           /*finger_count=*/2, ui::EventMomentumPhase::NONE,
++                           phase);
++    widget()->OnScrollEvent(&scroll);
++  };
++  send(0, ui::ScrollEventPhase::kBegan);
++  int frames = meter.steps();
++  for (float moved = 0; moved < list->width() / 2.0f; moved += 10) {
++    send(-10, ui::ScrollEventPhase::kUpdate);
++    ASSERT_TRUE(base::test::RunUntil([&]() { return meter.steps() > frames; }));
++    frames = meter.steps();
++  }
++  ASSERT_EQ(one, model->active_id()) << "the Space changed before the lift";
++  switching = true;
++  {
++    TRACE_EVENT("views", kBracket);
++    base::ElapsedTimer lift;
++    send(0, ui::ScrollEventPhase::kEnd);
++    switch_time = lift.Elapsed();
++  }
++  switching = false;
++#else
++  switching = true;
++  {
++    TRACE_EVENT("views", kBracket);
++    base::ElapsedTimer step;
++    model->SwitchToNeighbour(/*forward=*/true);
++    switch_time = step.Elapsed();
++  }
++  switching = false;
++#endif
++  ASSERT_EQ(two, model->active_id()) << "the Space did not change";
++  ASSERT_TRUE(list->layer() && list->layer()->GetAnimator()->is_animating())
++      << "the new Space does not slide in";
++  ASSERT_TRUE(RunUntilSettled(meter, base::BindLambdaForTesting([&]() {
++                                return at_rest_in(two, kTwoTint,
++                                                  /*dark_page=*/false);
++                              })))
++      << "the Space never came to rest in its colours";
++  meter.Stop();
++  const std::vector<RethemeWatch::Retheme> seen = rethemes.rethemes();
++  const int while_sliding = rethemes.During();
++  const base::TimeDelta longest_task = tasks.longest();
++
++  // For the log: what one re-theme of this window costs, the part of it that
++  // is the walk down its views, and one to a colour it has never worn, whose
++  // colours are made first.
++  base::ElapsedTimer whole;
++  widget()->ThemeChanged();
++  const base::TimeDelta retheme = whole.Elapsed();
++  base::ElapsedTimer walk;
++  static_cast<views::internal::RootView*>(widget()->GetRootView())
++      ->ThemeChanged();
++  const base::TimeDelta view_walk = walk.Elapsed();
++  base::ElapsedTimer cold;
++  widget()->SetUserColorOverride(SkColorSetRGB(0x2E, 0x8B, 0x57));
++  const base::TimeDelta new_colour = cold.Elapsed();
++  widget()->SetUserColorOverride(kTwoTint);
++  const auto count_views = [](const views::View* view,
++                              const auto& self) -> size_t {
++    size_t count = 1;
++    for (const views::View* const child : view->children()) {
++      count += self(child, self);
++    }
++    return count;
++  };
++  LOG(INFO) << base::StringPrintf(
++      "[motion] the Space's change mid-slide: the switch %.2f ms, the "
++      "longest task while it slid %.2f ms (posted from %s); %zu re-themes, "
++      "%d while it slid; a re-theme of the window %.2f ms, its views' walk "
++      "%.2f ms, to a colour never worn %.2f ms; %zu views, %d tabs",
++      switch_time.InMillisecondsF(), longest_task.InMillisecondsF(),
++      tasks.longest_from().c_str(), seen.size(), while_sliding,
++      retheme.InMillisecondsF(), view_walk.InMillisecondsF(),
++      new_colour.InMillisecondsF(),
++      count_views(widget()->GetRootView(), count_views),
++      browser()->tab_strip_model()->count());
++  LOG(INFO) << "[motion] the switch: " << meter.BracketBreakdown();
++  Log(meter, "the Space's change mid-slide");
++
++  EXPECT_EQ(0, while_sliding) << "the window re-themed " << while_sliding
++                              << " times while the Space slid in";
++  // At rest the window wears the Space's tint, and the colours of its page's
++  // row (B11, T7): the re-theme after the slide brought both.
++  ASSERT_FALSE(seen.empty()) << "the window never re-themed for the Space";
++  EXPECT_EQ(std::optional<SkColor>(kTwoTint), seen.back().user_color);
++  EXPECT_EQ(page_colour->bar_supplier(), seen.back().supplier.get())
++      << "the window was not re-themed for the row's colour";
++#if !defined(ADDRESS_SANITIZER)
++  // A build with DCHECKs draws about twice as slowly (BACKLOG S-372).
++#if DCHECK_IS_ON()
++  constexpr base::TimeDelta kLongest = 4 * base::Hertz(60);
++#else
++  constexpr base::TimeDelta kLongest = 2 * base::Hertz(60);
++#endif
++  EXPECT_LE(switch_time, kLongest) << "the switch held the slide still";
++  EXPECT_LE(longest_task, kLongest)
++      << "a task posted from " << tasks.longest_from()
++      << " held the slide still";
++#endif
++}
++
+ // A folder collapsing and expanding (folders F3): its rows hide or show and
+ // the rows under it move into place.
+ IN_PROC_BROWSER_TEST_F(MotionFramesTest, FolderCollapseAndExpand) {
 diff --git a/chrome/test/stedding/space_switch_browsertest.cc b/chrome/test/stedding/space_switch_browsertest.cc
-index a8d848dad8b39..0d260a0f99414 100644
+index a8d848dad8b39..03eba5b797f42 100644
 --- a/chrome/test/stedding/space_switch_browsertest.cc
 +++ b/chrome/test/stedding/space_switch_browsertest.cc
 @@ -132,6 +132,8 @@
@@ -1214,3 +1943,31 @@ index a8d848dad8b39..0d260a0f99414 100644
  #endif  // BUILDFLAG(IS_MAC)
  
  // PLAN.md SPC-6, spaces B27: a chip drag moves that Space in the row and in
+@@ -3858,7 +4322,9 @@ IN_PROC_BROWSER_TEST_F(SpaceSwitchTest,
+   ASSERT_TRUE(strip);
+   views::LabelButton* const title = strip->GetSpaceTitleRow();
+   ASSERT_TRUE(title);
+-  // The title row's name and the tint, as this window draws them now.
++  // The title row's name and the tint, as this window draws them now. After
++  // a switch here the tint comes once the Space's slide has ended (spaces
++  // B32, BACKLOG S-628): such a check waits for it.
+   const auto shows = [&](const spaces::SpaceId& id) {
+     views::test::RunScheduledLayout(widget);
+     const spaces::Space* const space = here->GetSpace(id);
+@@ -3900,13 +4366,14 @@ IN_PROC_BROWSER_TEST_F(SpaceSwitchTest,
+     tabs::TabInterface* const played =
+         browser()->GetTabStripModel()->GetActiveTab();
+     ASSERT_EQ(play, here->FindSpaceForTab(played));
+-    ASSERT_TRUE(shows(play));
++    ASSERT_TRUE(base::test::RunUntil([&]() { return shows(play); }));
+     ASSERT_TRUE(there->RemoveSpace(play));
+     ASSERT_EQ(2u, here->size());
+     // Play was last: its neighbour is the Space before it, Work.
+     ASSERT_TRUE(here->GetSpace(here->active_id()));
+     EXPECT_EQ("Work", here->GetSpace(here->active_id())->name());
+-    EXPECT_TRUE(shows(here->active_id()));
++    EXPECT_TRUE(
++        base::test::RunUntil([&]() { return shows(here->active_id()); }));
+     EXPECT_EQ(here->active_id(), here->FindSpaceForTab(played))
+         << "Play's tab did not join the Space shown";
+     EXPECT_EQ(played, browser()->GetTabStripModel()->GetActiveTab())

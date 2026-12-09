@@ -1,0 +1,1794 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Wed, 9 Dec 2026 16:29:16 -0500
+Subject: feat: inactive tabs sleep under memory pressure and within a limit
+ (S-624)
+
+Under the system's memory pressure the least recently used inactive
+tabs are put to sleep, and the browser keeps its own total under a
+limit: Automatic is a quarter of the physical memory and never under
+4 GB, and Settings sets another or turns it off. Essentials, rows on
+screen and the tabs Stedding already keeps awake are passed over.
+
+Why: tabs R71-R74, settings T88 (docs/features/tabs.md, settings.md;
+BACKLOG S-624).
+Removable when: Chromium's own discarding keeps Stedding's sleep and
+caps the browser's total, which it does not.
+---
+ chrome/app/stedding_strings.grdp              |  16 +
+ chrome/browser/BUILD.gn                       |   2 +
+ chrome/browser/chrome_browser_main.cc         |   8 +
+ .../api/settings_private/prefs_util.cc        |   3 +
+ .../stedding_page/stedding_page.html.ts       |  18 +
+ .../browser/ui/spaces/sidebar_sync_parts.cc   |   6 +
+ .../spaces/sidebar_sync_settings_unittest.cc  |   5 +-
+ chrome/browser/ui/stedding/BUILD.gn           |  29 ++
+ chrome/browser/ui/stedding/memory_limits.cc   | 479 ++++++++++++++++++
+ chrome/browser/ui/stedding/memory_limits.h    | 207 ++++++++
+ .../ui/stedding/memory_limits_unittest.cc     | 276 ++++++++++
+ chrome/browser/ui/stedding/stedding_prefs.cc  |   2 +
+ chrome/browser/ui/stedding/stedding_prefs.h   |   7 +
+ .../ui/stedding/stedding_prefs_unittest.cc    |   3 +
+ .../ui/views/commandbar/command_bar_view.cc   |  10 +
+ .../commandbar/command_bar_view_unittest.cc   |  38 ++
+ chrome/browser/ui/webui/settings/BUILD.gn     |   2 +
+ .../settings/stedding_settings_strings.cc     |  39 ++
+ chrome/test/stedding/BUILD.gn                 |   4 +
+ .../stedding/memory_limits_browsertest.cc     | 284 +++++++++++
+ .../stedding/settings_spaces_browsertest.cc   |  42 ++
+ 21 files changed, 1479 insertions(+), 1 deletion(-)
+ create mode 100644 chrome/browser/ui/stedding/memory_limits.cc
+ create mode 100644 chrome/browser/ui/stedding/memory_limits.h
+ create mode 100644 chrome/browser/ui/stedding/memory_limits_unittest.cc
+ create mode 100644 chrome/test/stedding/memory_limits_browsertest.cc
+
+diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
+index 0533451963dd2..a264e86d5b952 100644
+--- a/chrome/app/stedding_strings.grdp
++++ b/chrome/app/stedding_strings.grdp
+@@ -1503,6 +1503,22 @@
+   <message name="IDS_STEDDING_SETTINGS_TABS_IDLE_SLEEP4H" desc="In Settings › Stedding, a choice of the setting “Put tabs to sleep after”.">
+     4 hours
+   </message>
++  <!-- tabs R72, settings T88 (BACKLOG S-624). -->
++  <message name="IDS_STEDDING_SETTINGS_MEMORY_LIMIT_LABEL" desc="In Settings › Stedding, the name of a setting: the most memory the browser may use before it puts tabs to sleep.">
++    Memory limit
++  </message>
++  <message name="IDS_STEDDING_SETTINGS_MEMORY_LIMIT_SUB_LABEL" desc="In Settings › Stedding, the line under the setting “Memory limit”, saying what it does.">
++    When Stedding uses more than this, the tabs you used longest ago go to sleep. Tabs on screen, playing, or holding what you typed stay awake.
++  </message>
++  <message name="IDS_STEDDING_SETTINGS_MEMORY_LIMIT_OFF" desc="In Settings › Stedding, a choice of the setting “Memory limit”: no limit.">
++    Off
++  </message>
++  <message name="IDS_STEDDING_SETTINGS_MEMORY_LIMIT_AUTOMATIC" desc="In Settings › Stedding, a choice of the setting “Memory limit”: a quarter of the computer's memory and at least 4 GB, whose size follows in parentheses.">
++    Automatic (<ph name="SIZE">$1<ex>16 GB</ex></ph>)
++  </message>
++  <message name="IDS_STEDDING_SETTINGS_MEMORY_LIMIT_SIZE" desc="In Settings › Stedding, a choice of the setting “Memory limit”, and the size an Automatic choice names: a number of gigabytes.">
++    <ph name="GIGABYTES">$1<ex>4</ex></ph> GB
++  </message>
+   <!-- tabs R45, settings T22 (BACKLOG S-110). -->
+   <message name="IDS_STEDDING_SETTINGS_STARTUP_LOAD_LABEL" desc="In Settings › Stedding, the name of a setting.">
+     On startup, load
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 8503066f41c12..d695c2548b256 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1599,6 +1599,8 @@ source_set("core") {
+       "//chrome/browser/ui/stedding:shortcuts",
+       # blocker Bk1, Bk11: started with the browser.
+       "//chrome/browser/ui/stedding/blocker",
++      # tabs R71-R74 (BACKLOG S-624): started with the browser.
++      "//chrome/browser/ui/stedding:memory_limits",
+       "//chrome/browser/ui/read_anything:impl",
+       "//chrome/browser/ui/tabs",
+       "//chrome/browser/ui/tabs:features",
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+index b572b4f076181..b73f268d6d963 100644
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -81,6 +81,7 @@
+ #include "chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h"
+ #include "chrome/browser/ui/profiles/profile_error_dialog.h"
+ #include "chrome/browser/ui/startup/bad_flags_prompt.h"
++#include "chrome/browser/ui/stedding/memory_limits.h"
+ #include "chrome/browser/ui/stedding/shortcut_service.h"
+ #include "chrome/browser/ui/webui/chrome_untrusted_web_ui_configs.h"
+ #include "chrome/browser/ui/webui/chrome_web_ui_configs.h"
+@@ -1769,6 +1770,10 @@ void ChromeBrowserMainParts::PreBrowserStart() {
+   // fetches nothing until the user turns it on.
+   stedding::StartBlocker(g_browser_process->local_state(),
+                          g_browser_process->shared_url_loader_factory());
++  // Stedding (docs/features/tabs.md R71-R74, BACKLOG S-624): the tabs used
++  // longest ago sleep under memory pressure, and while the browser's total
++  // is over its limit; the performance manager is there to measure it.
++  stedding::StartMemoryLimits(g_browser_process->local_state());
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -2293,6 +2298,9 @@ void ChromeBrowserMainParts::PostMainMessageLoopRun() {
+   // still there (docs/features/blocker.md, shortcuts.md).
+   stedding::StopBlocker();
+   stedding::shortcuts::StopWatchingShortcuts();
++  // Stedding (tabs R71-R74): before Local State and the memory coordinator
++  // go.
++  stedding::StopMemoryLimits();
+ 
+   // Start watching hangs up to the end of the process.
+   StartWatchingForProcessShutdownHangs();
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index 8155c6bc4f363..0349599950014 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -346,6 +346,9 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+       settings_api::PrefType::kNumber;
+   (*s_allowlist)[stedding::prefs::kSidebarTextSize] =
+       settings_api::PrefType::kNumber;
++  // tabs R72, settings T88 (BACKLOG S-624): browser-wide, in local state.
++  (*s_allowlist)[stedding::prefs::kTabsMemoryLimitGb] =
++      settings_api::PrefType::kNumber;
+   // updates Up1, Up10: browser-wide, in local state like the two above.
+   (*s_allowlist)[stedding::prefs::kUpdatesAutomatic] =
+       settings_api::PrefType::kBoolean;
+diff --git a/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts b/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
+index 8e5275d532961..e034f459cb01e 100644
+--- a/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
++++ b/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
+@@ -458,6 +458,24 @@ export function getHtml(this: SettingsSteddingPageElement) {
+         ]}">
+     </settings-dropdown-menu>
+   </div>
++  <div class="hr settings-box">
++    <div class="start" id="tabsMemoryLimitLabel">
++      <div class="label">$i18n{steddingMemoryLimitLabel}</div>
++      <div class="secondary">$i18n{steddingMemoryLimitSubLabel}</div>
++    </div>
++    <settings-dropdown-menu id="tabsMemoryLimit"
++        pref-key="stedding.tabs.memory_limit_gb"
++        label="$i18n{steddingMemoryLimitLabel}"
++        .menuOptions="${[
++          {value: 0, name: '$i18n{steddingMemoryLimitOff}'},
++          {value: -1, name: '$i18n{steddingMemoryLimitAutomatic}'},
++          {value: 2, name: '$i18n{steddingMemoryLimit2}'},
++          {value: 4, name: '$i18n{steddingMemoryLimit4}'},
++          {value: 8, name: '$i18n{steddingMemoryLimit8}'},
++          {value: 16, name: '$i18n{steddingMemoryLimit16}'},
++        ]}">
++    </settings-dropdown-menu>
++  </div>
+   <div class="hr settings-box">
+     <div class="start" id="startupLoadLabel">
+       <div class="label">$i18n{steddingStartupLoadLabel}</div>
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_parts.cc b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+index 2cb86360fd1c7..c9ad53c355233 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_parts.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+@@ -33,6 +33,10 @@ constexpr char kSidebarItself[] =
+     "the sidebar itself, which the sidebar part of the file carries";
+ constexpr char kSyncOwn[] = "sync's own: this computer's name, place or id";
+ constexpr char kMeasured[] = "a size measured against this computer's screen";
++// tabs R72 (BACKLOG S-624): Automatic is half of this computer's memory, and
++// a size suits the memory of the computer it was chosen on.
++constexpr char kThisComputersMemory[] =
++    "a share of this computer's memory, which another computer does not have";
+ constexpr char kMacOnly[] = "a Mac-only setting";
+ constexpr char kThisComputer[] =
+     "belongs to this computer: its own updates or keyboard";
+@@ -175,6 +179,8 @@ constexpr SettingRule kRules[] = {
+     {p::kBlockerLists, kB, kPlain, kInternal},
+     {p::kSidebarDensity, kB, kPlain, ""},
+     {p::kSidebarTextSize, kB, kPlain, ""},
++    // tabs R72, settings T88 (BACKLOG S-624).
++    {p::kTabsMemoryLimitGb, kB, kPlain, kThisComputersMemory},
+     {p::kWindowColour, kB, kPlain, ""},
+     {p::kWindowColourLight, kB, kPlain, ""},
+     {p::kWindowColourDark, kB, kPlain, ""},
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_settings_unittest.cc b/chrome/browser/ui/spaces/sidebar_sync_settings_unittest.cc
+index 71694f95f3a9b..3e5672ce110a5 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_settings_unittest.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_settings_unittest.cc
+@@ -181,7 +181,10 @@ TEST(SidebarSyncSettingsTest, EverySettingIsInOneList) {
+         stedding::prefs::kSidebarSyncInstallId,
+         stedding::prefs::kLittleWidth, stedding::prefs::kLittleHeight,
+         stedding::prefs::kToolbarFieldWidth, stedding::prefs::kSpaceRegistry,
+-        stedding::prefs::kPinStore}) {
++        stedding::prefs::kPinStore,
++        // tabs R72, settings T88 (BACKLOG S-624): a share of this computer's
++        // memory.
++        stedding::prefs::kTabsMemoryLimitGb}) {
+     EXPECT_FALSE(IsSyncedSetting(stays)) << stays;
+   }
+   for (const char* travels :
+diff --git a/chrome/browser/ui/stedding/BUILD.gn b/chrome/browser/ui/stedding/BUILD.gn
+index 2c664dbbf4b92..10172e458f6f3 100644
+--- a/chrome/browser/ui/stedding/BUILD.gn
++++ b/chrome/browser/ui/stedding/BUILD.gn
+@@ -215,6 +215,31 @@ source_set("sleep_tabs") {
+   ]
+ }
+ 
++# docs/features/tabs.md R71-R74 (BACKLOG S-624): the tabs used longest ago
++# sleep under memory pressure, and while the browser's total is over its
++# limit.
++source_set("memory_limits") {
++  public = [ "memory_limits.h" ]
++  sources = [ "memory_limits.cc" ]
++  public_deps = [
++    "//base",
++    "//components/performance_manager",
++    "//components/prefs",
++  ]
++  deps = [
++    ":empty_space",
++    ":prefs",
++    ":sleep_tabs",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/resource_coordinator",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/tabs:tab_strip",
++    "//components/split_tabs",
++    "//components/tabs:public",
++    "//content/public/browser",
++  ]
++}
++
+ # docs/features/tabs.md R45-R48 (BACKLOG S-110): which restored tabs load at
+ # launch, and the sleep of the others; the session restore calls it.
+ source_set("startup_load") {
+@@ -1272,6 +1297,8 @@ source_set("unit_tests") {
+     "local_pages_unittest.cc",
+     "make_app_unittest.cc",
+     "media_keys_unittest.cc",
++    # tabs R71-R74 (BACKLOG S-624).
++    "memory_limits_unittest.cc",
+     "menu_rules_unittest.cc",
+     # player Mp1, Mp12-Mp14 (BACKLOG S-95).
+     "mini_player_unittest.cc",
+@@ -1330,6 +1357,8 @@ source_set("unit_tests") {
+     ":local_pages",
+     ":make_app_rules",
+     ":media_keys",
++    # tabs R71-R74 (BACKLOG S-624).
++    ":memory_limits",
+     ":menu_rules",
+     # player Mp1, Mp12-Mp14 (BACKLOG S-95).
+     ":mini_player",
+diff --git a/chrome/browser/ui/stedding/memory_limits.cc b/chrome/browser/ui/stedding/memory_limits.cc
+new file mode 100644
+index 0000000000000..4a1050177d562
+--- /dev/null
++++ b/chrome/browser/ui/stedding/memory_limits.cc
+@@ -0,0 +1,479 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/stedding/memory_limits.h"
++
++#include <algorithm>
++#include <memory>
++#include <numeric>
++#include <utility>
++
++#include "base/containers/flat_set.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/memory_coordinator/memory_limit.h"
++#include "base/memory_coordinator/traits.h"
++#include "base/no_destructor.h"
++#include "base/system/sys_info.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/stedding/empty_space.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
++#include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "components/performance_manager/public/graph/page_node.h"
++#include "components/performance_manager/public/performance_manager.h"
++#include "components/performance_manager/public/resource_attribution/process_context.h"
++#include "components/performance_manager/public/resource_attribution/query_results.h"
++#include "components/performance_manager/public/resource_attribution/resource_contexts.h"
++#include "components/performance_manager/public/resource_attribution/resource_types.h"
++#include "components/prefs/pref_service.h"
++#include "components/split_tabs/split_tab_id.h"
++#include "components/tabs/public/split_tab_data.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
++
++namespace stedding {
++
++namespace {
++
++// tabs R71: what a step puts to sleep, in hundredths of the browser's total.
++constexpr int kModerateStepPercent = 5;
++constexpr int kCriticalStepPercent = 10;
++// tabs R71: the time between two steps.
++constexpr base::TimeDelta kModerateStepInterval = base::Seconds(10);
++constexpr base::TimeDelta kCriticalStepInterval = base::Seconds(2);
++
++// As Chromium's urgent discarding policy describes the same work: a discard
++// frees a process's hundreds of megabytes, loses what the page held, and ends
++// asynchronously.
++constexpr base::MemoryConsumerTraits kMemoryLimitsTraits(
++    base::MemoryConsumerTraits::EstimatedMemoryUsage::kLarge,
++    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kNone,
++    base::MemoryConsumerTraits::InformationRetention::kLossy,
++    base::MemoryConsumerTraits::ExecutionType::kAsynchronous,
++    base::MemoryConsumerTraits::IsStateful::kNo);
++
++std::unique_ptr<MemoryLimits>& Keeper() {
++  static base::NoDestructor<std::unique_ptr<MemoryLimits>> keeper;
++  return *keeper;
++}
++
++// The panes of `tab`'s split, or `tab` alone; as sleep_tabs.cc reads a row,
++// for a split the strip still holds.
++std::vector<tabs::TabInterface*> PanesOf(tabs::TabInterface* tab) {
++  BrowserWindowInterface* const browser = tab->GetBrowserWindowInterface();
++  TabStripModel* const strip = browser ? browser->GetTabStripModel() : nullptr;
++  if (!strip || !tab->IsSplit() || !strip->ContainsSplit(*tab->GetSplit())) {
++    return {tab};
++  }
++  return strip->GetSplitData(*tab->GetSplit())->ListTabs();
++}
++
++// What R6's gate does not ask and a memory sleep spares besides: a video
++// playing, with sound or without; a page an extension keeps from automatic
++// discards; the empty Space's page.
++bool PaneMaySleepForMemory(tabs::TabInterface* pane) {
++  content::WebContents* const contents = pane->GetContents();
++  if (pane->IsPinned() || IsEmptySpaceStandIn(pane) ||
++      contents->GetCurrentlyPlayingVideoCount() > 0) {
++    return false;
++  }
++  const resource_coordinator::TabLifecycleUnitExternal* const unit =
++      resource_coordinator::TabLifecycleUnitExternal::FromWebContents(contents);
++  return !unit || unit->IsAutoDiscardable();
++}
++
++// tabs R73: when the row was last on screen, as Chromium's discards read it:
++// the pane seen last.
++base::TimeTicks LastSeen(const std::vector<tabs::TabInterface*>& row) {
++  base::TimeTicks last;
++  for (tabs::TabInterface* const pane : row) {
++    content::WebContents* const contents = pane->GetContents();
++    if (!contents || contents->WasDiscarded()) {
++      continue;
++    }
++    if (const base::WeakPtr<performance_manager::PageNode> page =
++            performance_manager::PerformanceManager::
++                GetPrimaryPageNodeForWebContents(contents)) {
++      last = std::max(last, page->GetLastVisibilityChangeTime());
++    }
++  }
++  return last;
++}
++
++bool IsNormalWindowOfARealProfile(BrowserWindowInterface* browser) {
++  return browser &&
++         browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&
++         !browser->GetProfile()->IsOffTheRecord();
++}
++
++}  // namespace
++
++std::optional<base::ByteSize> MemoryLimitFor(int pref_value,
++                                             base::ByteSize physical) {
++  if (pref_value == kMemoryLimitOff) {
++    return std::nullopt;
++  }
++  if (pref_value > 0 &&
++      std::ranges::contains(prefs::kTabsMemoryLimitChoices, pref_value)) {
++    return base::GiB(static_cast<uint64_t>(pref_value));
++  }
++  // Automatic, and a value no build writes: a quarter of this computer's
++  // memory, at least 4 GB.
++  return std::max(physical / kMemoryLimitAutomaticDivisor,
++                  kMemoryLimitAutomaticFloor);
++}
++
++base::ByteSize OverLimitTarget(base::ByteSize total, base::ByteSize limit) {
++  if (total <= limit) {
++    return base::ByteSize();
++  }
++  const base::ByteSize refill = limit * kMemoryLimitRefillPercent / 100;
++  return (total - refill).AsByteSize();
++}
++
++base::ByteSize PressureStepTarget(MemoryPressure pressure,
++                                  base::ByteSize total) {
++  int percent = 0;
++  switch (pressure) {
++    case MemoryPressure::kNone:
++      return base::ByteSize();
++    case MemoryPressure::kModerate:
++      percent = kModerateStepPercent;
++      break;
++    case MemoryPressure::kCritical:
++      percent = kCriticalStepPercent;
++      break;
++  }
++  // Never zero: a step under pressure takes a row even before anything has
++  // been measured.
++  return std::max(total * percent / 100, base::ByteSize(1u));
++}
++
++base::TimeDelta PressureStepInterval(MemoryPressure pressure) {
++  switch (pressure) {
++    case MemoryPressure::kNone:
++      return base::TimeDelta();
++    case MemoryPressure::kModerate:
++      return kModerateStepInterval;
++    case MemoryPressure::kCritical:
++      return kCriticalStepInterval;
++  }
++  return base::TimeDelta();
++}
++
++MemoryPressure PressureForMemoryLimit(base::MemoryLimit limit) {
++  if (limit <= base::MemoryLimit::CriticalPressureThreshold()) {
++    return MemoryPressure::kCritical;
++  }
++  if (limit < base::MemoryLimit::NoPressureThreshold()) {
++    return MemoryPressure::kModerate;
++  }
++  return MemoryPressure::kNone;
++}
++
++bool ShouldMeasureMemory(bool has_limit, MemoryPressure pressure) {
++  return has_limit || pressure != MemoryPressure::kNone;
++}
++
++base::ByteSize PageFootprint(std::optional<base::ByteSize> measured) {
++  return measured.value_or(kUnmeasuredPageFootprint);
++}
++
++std::vector<size_t> ChooseRowsToSleep(const std::vector<MemoryRow>& rows,
++                                      base::ByteSize target) {
++  std::vector<size_t> out;
++  if (target.is_zero()) {
++    return out;
++  }
++  std::vector<size_t> order(rows.size());
++  std::iota(order.begin(), order.end(), 0u);
++  std::ranges::stable_sort(order, [&rows](size_t a, size_t b) {
++    return rows[a].last_seen < rows[b].last_seen;
++  });
++  base::ByteSize freed;
++  for (const size_t index : order) {
++    out.push_back(index);
++    freed += rows[index].footprint;
++    if (freed >= target) {
++      break;
++    }
++  }
++  return out;
++}
++
++bool MaySleepForMemory(tabs::TabInterface* tab) {
++  if (!tab || !IsNormalWindowOfARealProfile(tab->GetBrowserWindowInterface())) {
++    return false;
++  }
++  // On screen in its window, a pane in use, a pane kept awake (R70): R6's
++  // gate, which every sleep passes.
++  if (TabIsInUse(tab)) {
++    return false;
++  }
++  bool any_awake = false;
++  for (tabs::TabInterface* const pane : PanesOf(tab)) {
++    content::WebContents* const contents = pane->GetContents();
++    if (!contents) {
++      return false;
++    }
++    if (contents->WasDiscarded()) {
++      continue;
++    }
++    any_awake = true;
++    if (!PaneMaySleepForMemory(pane)) {
++      return false;
++    }
++  }
++  return any_awake;
++}
++
++std::vector<std::vector<tabs::TabInterface*>> RowsThatMaySleepForMemory() {
++  std::vector<std::vector<tabs::TabInterface*>> rows;
++  for (BrowserWindowInterface* const window : GetAllBrowserWindowInterfaces()) {
++    if (!IsNormalWindowOfARealProfile(window)) {
++      continue;
++    }
++    TabStripModel* const strip = window->GetTabStripModel();
++    base::flat_set<split_tabs::SplitTabId> splits;
++    for (int i = 0; i < strip->count(); ++i) {
++      tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
++      if (const std::optional<split_tabs::SplitTabId> split = tab->GetSplit()) {
++        if (!splits.insert(*split).second) {
++          continue;
++        }
++      }
++      if (MaySleepForMemory(tab)) {
++        rows.push_back(PanesOf(tab));
++      }
++    }
++  }
++  return rows;
++}
++
++MemoryLimits::MemoryLimits(PrefService* local_state)
++    : local_state_(local_state) {
++  pref_registrar_.Init(local_state_);
++  pref_registrar_.Add(prefs::kTabsMemoryLimitGb,
++                      base::BindRepeating(&MemoryLimits::OnLimitPrefChanged,
++                                          base::Unretained(this)));
++  registration_.emplace("SteddingMemoryLimits", kMemoryLimitsTraits, this);
++  OnLimitPrefChanged();
++  // The registration sets the limit without telling: a browser started under
++  // pressure starts its steps now.
++  OnUpdateMemoryLimit();
++}
++
++MemoryLimits::~MemoryLimits() = default;
++
++// static
++MemoryLimits* MemoryLimits::Get() {
++  return Keeper().get();
++}
++
++std::optional<base::ByteSize> MemoryLimits::limit() const {
++  return limit_for_testing_.has_value() ? limit_for_testing_ : limit_;
++}
++
++void MemoryLimits::SetLimitForTesting(std::optional<base::ByteSize> limit) {
++  limit_for_testing_ = limit;
++  UpdateMeasuring();
++}
++
++void MemoryLimits::SetPressureStepTargetForTesting(
++    std::optional<base::ByteSize> target) {
++  step_target_for_testing_ = target;
++  if (target.has_value()) {
++    step_timer_.Stop();
++  }
++}
++
++void MemoryLimits::MeasureNowForTesting() {
++  if (query_) {
++    query_->QueryOnce();
++  }
++}
++
++void MemoryLimits::PressureStepForTesting() {
++  PressureStep();
++}
++
++void MemoryLimits::OnResourceUsageUpdated(
++    const resource_attribution::QueryResultMap& results) {
++  base::ByteSize total;
++  std::vector<std::pair<resource_attribution::PageContext, base::ByteSize>>
++      pages;
++  for (const auto& [context, result] : results) {
++    if (!result.memory_summary_result.has_value()) {
++      continue;
++    }
++    const base::ByteSize footprint =
++        result.memory_summary_result->private_footprint;
++    if (resource_attribution::ContextIs<resource_attribution::ProcessContext>(
++            context)) {
++      total += footprint;
++    } else if (const std::optional<resource_attribution::PageContext> page =
++                   resource_attribution::AsOptionalContext<
++                       resource_attribution::PageContext>(context)) {
++      pages.emplace_back(*page, footprint);
++    }
++  }
++  if (total.is_zero()) {
++    return;
++  }
++  last_total_ = total;
++  last_pages_ =
++      base::flat_map<resource_attribution::PageContext, base::ByteSize>(
++          std::move(pages));
++
++  // tabs R72: over the limit, the rows seen longest ago sleep until the
++  // estimate of what is left is at 90% of it; then the total is read again,
++  // once the processes of the pages put to sleep have gone.
++  const std::optional<base::ByteSize> cap = limit();
++  if (!cap.has_value()) {
++    return;
++  }
++  const base::ByteSize target = OverLimitTarget(total, *cap);
++  if (!target.is_zero() && SleepRows(target)) {
++    recheck_timer_.Start(FROM_HERE, kMemoryRecheckDelay,
++                         base::BindOnce(
++                             [](MemoryLimits* self) {
++                               if (self->query_) {
++                                 self->query_->QueryOnce();
++                               }
++                             },
++                             base::Unretained(this)));
++  }
++}
++
++void MemoryLimits::OnReleaseMemory() {
++  // The steps of R71 are paced by their own timer from the moment the limit
++  // drops (OnUpdateMemoryLimit); a repeated request to release adds none.
++}
++
++void MemoryLimits::OnUpdateMemoryLimit() {
++  const MemoryPressure pressure = PressureForMemoryLimit(memory_limit());
++  if (pressure == pressure_) {
++    return;
++  }
++  pressure_ = pressure;
++  OnPressureChanged();
++}
++
++void MemoryLimits::OnPressureChanged() {
++  const bool started = UpdateMeasuring();
++  step_timer_.Stop();
++  if (pressure_ == MemoryPressure::kNone) {
++    return;
++  }
++  // Fresh figures for the steps that follow; the first goes by the last.
++  if (!started && query_) {
++    query_->QueryOnce();
++  }
++  PressureStep();
++  if (!step_target_for_testing_.has_value()) {
++    step_timer_.Start(FROM_HERE, PressureStepInterval(pressure_),
++                      base::BindRepeating(&MemoryLimits::PressureStep,
++                                          base::Unretained(this)));
++  }
++}
++
++void MemoryLimits::OnLimitPrefChanged() {
++  limit_ = MemoryLimitFor(local_state_->GetInteger(prefs::kTabsMemoryLimitGb),
++                          base::SysInfo::AmountOfTotalPhysicalMemory());
++  UpdateMeasuring();
++}
++
++bool MemoryLimits::UpdateMeasuring() {
++  const bool should = ShouldMeasureMemory(limit().has_value(), pressure_);
++  if (!should) {
++    query_observation_.Reset();
++    query_.reset();
++    recheck_timer_.Stop();
++    last_total_ = base::ByteSize();
++    last_pages_.clear();
++    return false;
++  }
++  if (query_) {
++    return false;
++  }
++  query_.emplace(
++      resource_attribution::QueryBuilder()
++          .AddAllContextsOfType<resource_attribution::ProcessContext>()
++          .AddAllContextsOfType<resource_attribution::PageContext>()
++          .AddResourceType(resource_attribution::ResourceType::kMemorySummary)
++          .CreateScopedQuery());
++  query_observation_.Observe(&*query_);
++  // A reading now, then one every interval. Asked before the repeating query
++  // starts: a one-off memory query due within two seconds of the query's own
++  // timer is dropped.
++  query_->QueryOnce();
++  query_->Start(kMemoryMeasureInterval);
++  return true;
++}
++
++void MemoryLimits::PressureStep() {
++  if (pressure_ == MemoryPressure::kNone) {
++    step_timer_.Stop();
++    return;
++  }
++  SleepRows(step_target_for_testing_.value_or(
++      PressureStepTarget(pressure_, last_total_)));
++}
++
++bool MemoryLimits::SleepRows(base::ByteSize target) {
++  const std::vector<std::vector<tabs::TabInterface*>> rows =
++      RowsThatMaySleepForMemory();
++  std::vector<MemoryRow> choice;
++  choice.reserve(rows.size());
++  for (const std::vector<tabs::TabInterface*>& row : rows) {
++    base::ByteSize footprint;
++    for (tabs::TabInterface* const pane : row) {
++      if (!pane->GetContents()->WasDiscarded()) {
++        footprint += PageFootprint(MeasuredFootprint(pane));
++      }
++    }
++    choice.push_back({.last_seen = LastSeen(row), .footprint = footprint});
++  }
++  const std::vector<size_t> chosen = ChooseRowsToSleep(choice, target);
++  if (chosen.empty()) {
++    return false;
++  }
++  std::vector<tabs::TabInterface*> panes;
++  for (const size_t index : chosen) {
++    panes.insert(panes.end(), rows[index].begin(), rows[index].end());
++  }
++  SleepTabList(panes);
++  return true;
++}
++
++std::optional<base::ByteSize> MemoryLimits::MeasuredFootprint(
++    tabs::TabInterface* tab) {
++  const std::optional<resource_attribution::PageContext> page =
++      resource_attribution::PageContext::FromWebContents(tab->GetContents());
++  if (!page.has_value()) {
++    return std::nullopt;
++  }
++  const auto it = last_pages_.find(*page);
++  if (it == last_pages_.end() || it->second.is_zero()) {
++    return std::nullopt;
++  }
++  return it->second;
++}
++
++void StartMemoryLimits(PrefService* local_state) {
++  if (!local_state || Keeper()) {
++    return;
++  }
++  Keeper() = std::make_unique<MemoryLimits>(local_state);
++}
++
++void StopMemoryLimits() {
++  Keeper().reset();
++}
++
++}  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/memory_limits.h b/chrome/browser/ui/stedding/memory_limits.h
+new file mode 100644
+index 0000000000000..c0c2922c2d57c
+--- /dev/null
++++ b/chrome/browser/ui/stedding/memory_limits.h
+@@ -0,0 +1,207 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_STEDDING_MEMORY_LIMITS_H_
++#define CHROME_BROWSER_UI_STEDDING_MEMORY_LIMITS_H_
++
++#include <cstddef>
++#include <optional>
++#include <vector>
++
++#include "base/byte_size.h"
++#include "base/containers/flat_map.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory_coordinator/memory_consumer.h"
++#include "base/scoped_observation.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "components/performance_manager/public/resource_attribution/page_context.h"
++#include "components/performance_manager/public/resource_attribution/queries.h"
++#include "components/prefs/pref_change_registrar.h"
++
++class PrefService;
++
++namespace tabs {
++class TabInterface;
++}
++
++// Memory limits (docs/features/tabs.md R71-R74, BACKLOG S-624): Stedding
++// puts the tabs used longest ago to sleep while the system's memory runs
++// short, and while the browser's own total is over its limit. The sleep is
++// Stedding's own (sleep_tabs.h): the tab keeps its row and its id, and loads
++// again when it is selected.
++namespace stedding {
++
++// The memory pressure the system reports, as Chromium's signal has it.
++enum class MemoryPressure {
++  kNone,
++  kModerate,
++  kCritical,
++};
++
++// settings T88: the values of prefs::kTabsMemoryLimitGb that are not a size;
++// the sizes it offers are the rest of prefs::kTabsMemoryLimitChoices.
++inline constexpr int kMemoryLimitAutomatic = -1;
++inline constexpr int kMemoryLimitOff = 0;
++
++// tabs R72: the share of the limit a sleep brings the total down to, so the
++// next measurement does not start again at once.
++inline constexpr int kMemoryLimitRefillPercent = 90;
++
++// tabs R72, settings T88 (decided 2026-12-09): Automatic is a quarter of the
++// computer's memory, so a browser at its limit leaves the rest to the system
++// and the other apps, and never less than kMemoryLimitAutomaticFloor.
++inline constexpr int kMemoryLimitAutomaticDivisor = 4;
++inline constexpr base::ByteSize kMemoryLimitAutomaticFloor = base::GiB(4);
++
++// tabs R73: what a page not yet measured counts for, the figure Chromium's own
++// discards use (page_discarding_helper.cc).
++inline constexpr base::ByteSize kUnmeasuredPageFootprint = base::MiB(80);
++
++// tabs R74: how often the total is measured, and how soon after a step the
++// limit made it is measured again.
++inline constexpr base::TimeDelta kMemoryMeasureInterval = base::Seconds(30);
++inline constexpr base::TimeDelta kMemoryRecheckDelay = base::Seconds(5);
++
++// tabs R72: the limit `pref_value` names on a computer with `physical`
++// memory. Nullopt for Off; that many gigabytes for a size Settings offers;
++// for Automatic, and for a value no build writes, a quarter of `physical`, at
++// least 4 GB.
++std::optional<base::ByteSize> MemoryLimitFor(int pref_value,
++                                             base::ByteSize physical);
++
++// tabs R72: what has to sleep to bring `total` to kMemoryLimitRefillPercent of
++// `limit`; zero while `total` is at the limit or under it.
++base::ByteSize OverLimitTarget(base::ByteSize total, base::ByteSize limit);
++
++// tabs R71: what one step under `pressure` puts to sleep: 5% of `total` when
++// moderate, 10% when critical, and never less than one byte, so a step always
++// takes a row; zero without pressure.
++base::ByteSize PressureStepTarget(MemoryPressure pressure,
++                                  base::ByteSize total);
++
++// tabs R71: the time between two steps: 10 seconds when moderate, 2 seconds
++// when critical; zero without pressure.
++base::TimeDelta PressureStepInterval(MemoryPressure pressure);
++
++// tabs R71: the pressure a MemoryConsumer's limit stands for. Chromium's
++// memory coordinator lowers the limit to 50% at moderate pressure and to 0%
++// at critical (base::MemoryLimit).
++MemoryPressure PressureForMemoryLimit(base::MemoryLimit limit);
++
++// tabs R74: whether anything is to be measured: with a limit, or under
++// pressure. Off and calm, nothing is.
++bool ShouldMeasureMemory(bool has_limit, MemoryPressure pressure);
++
++// tabs R73: a page's memory at the last measurement, or
++// kUnmeasuredPageFootprint for one not measured yet.
++base::ByteSize PageFootprint(std::optional<base::ByteSize> measured);
++
++// tabs R73: a row a memory sleep may take, as the choice sees it: when it was
++// last on screen and what it holds.
++struct MemoryRow {
++  base::TimeTicks last_seen;
++  base::ByteSize footprint;
++};
++
++// tabs R71-R73: the indexes of `rows` to put to sleep, the one seen longest
++// ago first, until their footprints add up to `target`. At least one row when
++// `target` is not zero and there is a row; none for a zero target.
++std::vector<size_t> ChooseRowsToSleep(const std::vector<MemoryRow>& rows,
++                                      base::ByteSize target);
++
++// tabs R73: whether `tab`'s row may sleep for memory: a tab of a normal
++// window of a profile that is not private, awake, not an essential, off
++// screen, not in use to R6's gate (sleep_tabs.h TabIsInUse), with no video
++// playing, auto-discardable, and not the empty Space's page; for a split,
++// both panes. Off screen here means not on screen in any window.
++bool MaySleepForMemory(tabs::TabInterface* tab);
++
++// tabs R73: every row of every window that MaySleepForMemory() allows, a
++// split once, as its two panes.
++std::vector<std::vector<tabs::TabInterface*>> RowsThatMaySleepForMemory();
++
++// tabs R71-R74: the browser's one keeper of its memory. It hears the memory
++// pressure signal as a base::MemoryConsumer, measures the total through
++// resource_attribution while there is a limit or pressure, and puts rows to
++// sleep through SleepTabList().
++class MemoryLimits : public base::MemoryConsumer,
++                     public resource_attribution::QueryResultObserver {
++ public:
++  explicit MemoryLimits(PrefService* local_state);
++  MemoryLimits(const MemoryLimits&) = delete;
++  MemoryLimits& operator=(const MemoryLimits&) = delete;
++  ~MemoryLimits() override;
++
++  // The keeper StartMemoryLimits() made, or null.
++  static MemoryLimits* Get();
++
++  MemoryPressure pressure() const { return pressure_; }
++  // The limit in force: the preference's, or a test's.
++  std::optional<base::ByteSize> limit() const;
++  // The total at the last measurement; zero before the first.
++  base::ByteSize last_total() const { return last_total_; }
++  bool measuring() const { return query_.has_value(); }
++  bool pressure_step_scheduled() const { return step_timer_.IsRunning(); }
++
++  // Tests: a limit in place of the preference's (nullopt: the preference's
++  // again); a step target in place of R71's share (nullopt: the share), and
++  // no repeating steps while it is set, so a test runs each step itself; a
++  // measurement now; one pressure step now.
++  void SetLimitForTesting(std::optional<base::ByteSize> limit);
++  void SetPressureStepTargetForTesting(std::optional<base::ByteSize> target);
++  void MeasureNowForTesting();
++  void PressureStepForTesting();
++
++  // resource_attribution::QueryResultObserver:
++  void OnResourceUsageUpdated(
++      const resource_attribution::QueryResultMap& results) override;
++
++ private:
++  // base::MemoryConsumer:
++  void OnReleaseMemory() override;
++  void OnUpdateMemoryLimit() override;
++
++  void OnPressureChanged();
++  void OnLimitPrefChanged();
++  // Starts or stops the measurement as ShouldMeasureMemory() says. Returns
++  // whether it started now, with a first reading asked for.
++  bool UpdateMeasuring();
++  // One step of R71.
++  void PressureStep();
++  // Puts rows to sleep until their estimate adds up to `target`. Returns
++  // whether any slept.
++  bool SleepRows(base::ByteSize target);
++  // The footprint the last measurement gave `tab`'s page.
++  std::optional<base::ByteSize> MeasuredFootprint(tabs::TabInterface* tab);
++
++  const raw_ptr<PrefService> local_state_;
++  PrefChangeRegistrar pref_registrar_;
++  std::optional<base::ByteSize> limit_;
++  std::optional<base::ByteSize> limit_for_testing_;
++  std::optional<base::ByteSize> step_target_for_testing_;
++
++  MemoryPressure pressure_ = MemoryPressure::kNone;
++  base::RepeatingTimer step_timer_;
++
++  std::optional<resource_attribution::ScopedResourceUsageQuery> query_;
++  base::ScopedObservation<resource_attribution::ScopedResourceUsageQuery,
++                          resource_attribution::QueryResultObserver>
++      query_observation_{this};
++  base::OneShotTimer recheck_timer_;
++  base::ByteSize last_total_;
++  base::flat_map<resource_attribution::PageContext, base::ByteSize> last_pages_;
++
++  std::optional<base::MemoryConsumerRegistration> registration_;
++};
++
++// Made once the browser's local state and the performance manager are there
++// (ChromeBrowserMainParts::PreMainMessageLoopRun), and let go of before the
++// main loop ends.
++void StartMemoryLimits(PrefService* local_state);
++void StopMemoryLimits();
++
++}  // namespace stedding
++
++#endif  // CHROME_BROWSER_UI_STEDDING_MEMORY_LIMITS_H_
+diff --git a/chrome/browser/ui/stedding/memory_limits_unittest.cc b/chrome/browser/ui/stedding/memory_limits_unittest.cc
+new file mode 100644
+index 0000000000000..8e63ec5389018
+--- /dev/null
++++ b/chrome/browser/ui/stedding/memory_limits_unittest.cc
+@@ -0,0 +1,276 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// docs/features/tabs.md R71-R74 (BACKLOG S-624): which rows a memory sleep
++// takes and in what order, the limit's arithmetic, the steps under pressure,
++// and when anything is measured. The window test enters where the keeper
++// does, RowsThatMaySleepForMemory(), on a window's real tab strip.
++
++#include "chrome/browser/ui/stedding/memory_limits.h"
++
++#include <algorithm>
++#include <memory>
++#include <optional>
++#include <set>
++#include <vector>
++
++#include "base/byte_size.h"
++#include "base/memory_coordinator/memory_limit.h"
++#include "base/test/task_environment.h"
++#include "base/time/time.h"
++#include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
++#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
++#include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/tabs/split_tab_metrics.h"
++#include "chrome/browser/ui/tabs/tab_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/test/base/browser_with_test_window_test.h"
++#include "components/split_tabs/split_tab_visual_data.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/web_contents_tester.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "url/gurl.h"
++
++namespace stedding {
++namespace {
++
++base::TimeTicks Seen(int seconds) {
++  return base::TimeTicks() + base::Seconds(seconds);
++}
++
++// tabs R73: the row seen longest ago goes first, whatever the order the
++// window lists them in; rows seen at the same moment keep the window's order.
++TEST(MemoryLimitsTest, TheOldestRowsSleepFirst) {
++  const std::vector<MemoryRow> rows = {
++      {.last_seen = Seen(30), .footprint = base::MiB(100)},
++      {.last_seen = Seen(10), .footprint = base::MiB(100)},
++      {.last_seen = Seen(20), .footprint = base::MiB(100)},
++      {.last_seen = Seen(10), .footprint = base::MiB(100)},
++  };
++  EXPECT_EQ((std::vector<size_t>{1u}), ChooseRowsToSleep(rows, base::MiB(100)));
++  EXPECT_EQ((std::vector<size_t>{1u, 3u, 2u}),
++            ChooseRowsToSleep(rows, base::MiB(250)));
++  EXPECT_EQ((std::vector<size_t>{1u, 3u, 2u, 0u}),
++            ChooseRowsToSleep(rows, base::GiB(10)))
++      << "a target past every row takes every row, and no more";
++}
++
++// tabs R71, R72: rows sleep until their footprints add up to the target, at
++// least one for any target, none for none.
++TEST(MemoryLimitsTest, SleepsUntilTheEstimateMeetsTheTarget) {
++  const std::vector<MemoryRow> rows = {
++      {.last_seen = Seen(1), .footprint = base::MiB(50)},
++      {.last_seen = Seen(2), .footprint = base::MiB(300)},
++      {.last_seen = Seen(3), .footprint = base::MiB(20)},
++  };
++  EXPECT_TRUE(ChooseRowsToSleep(rows, base::ByteSize()).empty())
++      << "nothing to free, nothing sleeps";
++  EXPECT_EQ((std::vector<size_t>{0u}), ChooseRowsToSleep(rows, base::MiB(1)))
++      << "a step always takes a row";
++  EXPECT_EQ((std::vector<size_t>{0u}), ChooseRowsToSleep(rows, base::MiB(50)));
++  EXPECT_EQ((std::vector<size_t>{0u, 1u}),
++            ChooseRowsToSleep(rows, base::MiB(51)));
++  EXPECT_EQ((std::vector<size_t>{0u, 1u}),
++            ChooseRowsToSleep(rows, base::MiB(350)));
++  EXPECT_TRUE(ChooseRowsToSleep({}, base::GiB(1)).empty())
++      << "no row, nothing to take";
++}
++
++// tabs R73: a page not yet measured counts as Chromium's own discards count
++// one; a measured one as measured.
++TEST(MemoryLimitsTest, AnUnmeasuredPageCountsAsEightyMebibytes) {
++  EXPECT_EQ(base::MiB(80), kUnmeasuredPageFootprint);
++  EXPECT_EQ(base::MiB(80), PageFootprint(std::nullopt));
++  EXPECT_EQ(base::MiB(7), PageFootprint(base::MiB(7)));
++  // Two unmeasured rows meet a 100 MiB target together, not one alone.
++  const std::vector<MemoryRow> rows = {
++      {.last_seen = Seen(1), .footprint = PageFootprint(std::nullopt)},
++      {.last_seen = Seen(2), .footprint = PageFootprint(std::nullopt)},
++      {.last_seen = Seen(3), .footprint = PageFootprint(std::nullopt)},
++  };
++  EXPECT_EQ((std::vector<size_t>{0u, 1u}),
++            ChooseRowsToSleep(rows, base::MiB(100)));
++}
++
++// tabs R72, settings T88: Automatic is a quarter of the computer's memory and
++// never less than 4 GB, as is a value no build writes; a size is that many
++// gigabytes; Off is no limit.
++TEST(MemoryLimitsTest, TheLimitIsAQuarterOfTheMemoryOrTheChosenSize) {
++  const base::ByteSize physical = base::GiB(64);
++  EXPECT_EQ(base::GiB(16), MemoryLimitFor(kMemoryLimitAutomatic, physical));
++  EXPECT_EQ(base::GiB(9), MemoryLimitFor(kMemoryLimitAutomatic, base::GiB(36)));
++  EXPECT_EQ(base::GiB(8), MemoryLimitFor(kMemoryLimitAutomatic, base::GiB(32)));
++  EXPECT_EQ(base::GiB(4), MemoryLimitFor(kMemoryLimitAutomatic, base::GiB(16)));
++  EXPECT_EQ(base::GiB(4), MemoryLimitFor(kMemoryLimitAutomatic, base::GiB(8)))
++      << "never less than 4 GB";
++  EXPECT_EQ(base::GiB(4), MemoryLimitFor(kMemoryLimitAutomatic, base::GiB(4)));
++  EXPECT_EQ(std::nullopt, MemoryLimitFor(kMemoryLimitOff, physical));
++  for (const int gigabytes : {2, 4, 8, 16}) {
++    EXPECT_EQ(base::GiB(static_cast<uint64_t>(gigabytes)),
++              MemoryLimitFor(gigabytes, physical))
++        << gigabytes;
++  }
++  EXPECT_EQ(base::GiB(16), MemoryLimitFor(3, physical))
++      << "a size Settings does not offer reads as Automatic";
++  EXPECT_EQ(base::GiB(16), MemoryLimitFor(-7, physical));
++  // The choices Settings and the command bar offer are Off, Automatic and the
++  // four sizes, and Automatic is the preference's default.
++  EXPECT_EQ((std::vector<int>{0, -1, 2, 4, 8, 16}),
++            std::vector<int>(std::begin(prefs::kTabsMemoryLimitChoices),
++                             std::end(prefs::kTabsMemoryLimitChoices)));
++}
++
++// tabs R72: over the limit, enough sleeps to bring the total to 90% of it;
++// at the limit or under it, nothing.
++TEST(MemoryLimitsTest, OverTheLimitSleepsDownToNinetyPercent) {
++  const base::ByteSize limit = base::GiB(10);
++  EXPECT_TRUE(OverLimitTarget(base::GiB(5), limit).is_zero());
++  EXPECT_TRUE(OverLimitTarget(limit, limit).is_zero());
++  EXPECT_EQ(base::GiB(3), OverLimitTarget(base::GiB(12), limit));
++  EXPECT_EQ(base::GiB(1) + base::MiB(1),
++            OverLimitTarget(base::GiB(10) + base::MiB(1), limit))
++      << "a megabyte over frees down to 9 GiB, not to the limit";
++}
++
++// tabs R71: a step under moderate pressure takes 5% of the total, under
++// critical 10%, and always at least a row; steps come every 10 seconds and
++// every 2; without pressure there are none.
++TEST(MemoryLimitsTest, PressureTakesAShareOfTheTotalEachStep) {
++  const base::ByteSize total = base::GiB(10);
++  EXPECT_EQ(total * 5 / 100,
++            PressureStepTarget(MemoryPressure::kModerate, total));
++  EXPECT_EQ(total / 10, PressureStepTarget(MemoryPressure::kCritical, total));
++  EXPECT_TRUE(PressureStepTarget(MemoryPressure::kNone, total).is_zero());
++  EXPECT_FALSE(
++      PressureStepTarget(MemoryPressure::kModerate, base::ByteSize()).is_zero())
++      << "before the first measurement a step still takes a row";
++  EXPECT_EQ(base::Seconds(10), PressureStepInterval(MemoryPressure::kModerate));
++  EXPECT_EQ(base::Seconds(2), PressureStepInterval(MemoryPressure::kCritical));
++  EXPECT_TRUE(PressureStepInterval(MemoryPressure::kNone).is_zero());
++}
++
++// tabs R71: Chromium's memory coordinator lowers every consumer's limit to
++// 50% at moderate pressure and to 0% at critical.
++TEST(MemoryLimitsTest, TheCoordinatorsLimitNamesThePressure) {
++  EXPECT_EQ(MemoryPressure::kNone,
++            PressureForMemoryLimit(base::MemoryLimit::NoPressureThreshold()));
++  EXPECT_EQ(MemoryPressure::kNone,
++            PressureForMemoryLimit(base::MemoryLimit::FromPercent(150)));
++  EXPECT_EQ(
++      MemoryPressure::kModerate,
++      PressureForMemoryLimit(base::MemoryLimit::ModeratePressureThreshold()));
++  EXPECT_EQ(MemoryPressure::kModerate,
++            PressureForMemoryLimit(base::MemoryLimit::FromPercent(75)));
++  EXPECT_EQ(
++      MemoryPressure::kCritical,
++      PressureForMemoryLimit(base::MemoryLimit::CriticalPressureThreshold()));
++}
++
++// tabs R74: the total is measured while there is a limit or pressure, and
++// not at all with the limit Off and no pressure.
++TEST(MemoryLimitsTest, MeasuresOnlyWhileThereIsSomethingToKeep) {
++  EXPECT_FALSE(ShouldMeasureMemory(false, MemoryPressure::kNone));
++  EXPECT_TRUE(ShouldMeasureMemory(true, MemoryPressure::kNone));
++  EXPECT_TRUE(ShouldMeasureMemory(false, MemoryPressure::kModerate));
++  EXPECT_TRUE(ShouldMeasureMemory(false, MemoryPressure::kCritical));
++  EXPECT_EQ(base::Seconds(30), kMemoryMeasureInterval);
++  EXPECT_EQ(base::Seconds(5), kMemoryRecheckDelay);
++}
++
++class MemoryLimitsWindowTest : public BrowserWithTestWindowTest {
++ protected:
++  TabStripModel& tabs() { return *browser()->GetTabStripModel(); }
++
++  // A foreground tab at the end of the strip, a test page.
++  tabs::TabInterface* OpenTab() {
++    std::unique_ptr<content::WebContents> contents =
++        content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
++    content::WebContentsTester::For(contents.get())
++        ->NavigateAndCommit(GURL("https://example.com/"));
++    tabs().AppendTab(
++        std::make_unique<tabs::TabModel>(std::move(contents), &tabs()),
++        /*foreground=*/true);
++    return tabs().GetActiveTab();
++  }
++
++  static content::WebContentsTester* Page(tabs::TabInterface* tab) {
++    return content::WebContentsTester::For(tab->GetContents());
++  }
++
++  static resource_coordinator::TabLifecycleUnitExternal* UnitOf(
++      tabs::TabInterface* tab) {
++    return resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
++        tab->GetContents());
++  }
++
++  // The candidates, each row as the set of its panes.
++  static std::set<std::set<tabs::TabInterface*>> Candidates() {
++    std::set<std::set<tabs::TabInterface*>> out;
++    for (const std::vector<tabs::TabInterface*>& row :
++         RowsThatMaySleepForMemory()) {
++      out.insert(std::set<tabs::TabInterface*>(row.begin(), row.end()));
++    }
++    return out;
++  }
++};
++
++// tabs R73: only a row off screen and not in use is a candidate, a split as
++// one row of both panes. The tab on screen, a tab playing sound or a video, a
++// tab kept awake, one an extension keeps from automatic discards, an
++// essential and a tab already asleep are not.
++TEST_F(MemoryLimitsWindowTest, OnlyRowsOffScreenAndNotInUseAreCandidates) {
++  tabs::TabInterface* const plain = OpenTab();
++  tabs::TabInterface* const left = OpenTab();
++  tabs::TabInterface* const right = OpenTab();
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(left));
++  tabs().AddToNewSplit({tabs().GetIndexOfTab(right)},
++                       split_tabs::SplitTabVisualData(),
++                       split_tabs::SplitTabCreatedSource::kToolbarButton);
++  ASSERT_TRUE(left->IsSplit());
++  tabs::TabInterface* const sound = OpenTab();
++  Page(sound)->SetIsCurrentlyAudible(true);
++  tabs::TabInterface* const video = OpenTab();
++  Page(video)->SetCurrentlyPlayingVideoCount(1);
++  tabs::TabInterface* const kept = OpenTab();
++  SetKeepAwake(kept, KeepAwake::kFor1Hour);
++  tabs::TabInterface* const held = OpenTab();
++  ASSERT_TRUE(UnitOf(held));
++  UnitOf(held)->SetAutoDiscardable(false);
++  tabs::TabInterface* const essential = OpenTab();
++  tabs::TabInterface* const asleep = OpenTab();
++  tabs::TabInterface* const screen = OpenTab();
++  tabs().SetTabPinned(tabs().GetIndexOfTab(essential), true);
++  ASSERT_TRUE(essential->IsPinned());
++  ASSERT_TRUE(UnitOf(asleep));
++  UnitOf(asleep)->DiscardTab(mojom::LifecycleUnitDiscardReason::EXTERNAL);
++  ASSERT_TRUE(asleep->GetContents()->WasDiscarded());
++  ASSERT_EQ(screen, tabs().GetActiveTab());
++
++  EXPECT_EQ((std::set<std::set<tabs::TabInterface*>>{{plain}, {left, right}}),
++            Candidates());
++  EXPECT_TRUE(MaySleepForMemory(plain));
++  EXPECT_TRUE(MaySleepForMemory(right)) << "a split answers for both panes";
++  for (tabs::TabInterface* const tab :
++       {sound, video, kept, held, essential, asleep, screen}) {
++    EXPECT_FALSE(MaySleepForMemory(tab)) << tabs().GetIndexOfTab(tab);
++  }
++
++  // The split on screen: neither pane is a candidate.
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(right));
++  EXPECT_EQ((std::set<std::set<tabs::TabInterface*>>{{plain}, {screen}}),
++            Candidates());
++  EXPECT_FALSE(MaySleepForMemory(left));
++
++  // The video stops and the keep-awake ends: both are candidates again.
++  Page(video)->SetCurrentlyPlayingVideoCount(0);
++  SetKeepAwake(kept, KeepAwake::kOff);
++  EXPECT_TRUE(MaySleepForMemory(video));
++  EXPECT_TRUE(MaySleepForMemory(kept));
++  Page(sound)->SetIsCurrentlyAudible(false);
++}
++
++}  // namespace
++}  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/stedding_prefs.cc b/chrome/browser/ui/stedding/stedding_prefs.cc
+index a2d63a53190c2..6c74b25ee5d8a 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs.cc
++++ b/chrome/browser/ui/stedding/stedding_prefs.cc
+@@ -191,6 +191,8 @@ void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
+   registry->RegisterDictionaryPref(kBlockerLists);
+   registry->RegisterIntegerPref(kSidebarDensity, 0);
+   registry->RegisterIntegerPref(kSidebarTextSize, 0);
++  // tabs R72 (BACKLOG S-624): Automatic, half of this computer's memory.
++  registry->RegisterIntegerPref(kTabsMemoryLimitGb, -1);
+   // settings T41-T43: Stedding's own look until the user changes it; the
+   // custom colours start as Stedding's own, slate-300 and deep blue.
+   registry->RegisterIntegerPref(kWindowColour, 0);
+diff --git a/chrome/browser/ui/stedding/stedding_prefs.h b/chrome/browser/ui/stedding/stedding_prefs.h
+index a7f6d010f0562..2a5b34903ade9 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs.h
++++ b/chrome/browser/ui/stedding/stedding_prefs.h
+@@ -273,6 +273,13 @@ inline constexpr int kTabsIdleSleepMinutesChoices[] = {0, 5, 30, 240};
+ inline constexpr char kStartupLoad[] = "stedding.tabs.startup_load";
+ inline constexpr int kStartupLoadChoices[] = {0, 1, 2};
+ 
++// tabs R72, settings T88 (BACKLOG S-624): the cap on the browser's total
++// memory, in gigabytes; -1 Automatic (the default), half of this computer's
++// memory; 0 Off. Browser-wide, in local state, and kept on this computer: the
++// whole browser has one total, and another computer has other memory.
++inline constexpr char kTabsMemoryLimitGb[] = "stedding.tabs.memory_limit_gb";
++inline constexpr int kTabsMemoryLimitChoices[] = {0, -1, 2, 4, 8, 16};
++
+ // Short context menus: Stedding's verbs first, Chromium's sync, Google and AI
+ // rows gone (docs/features/menus.md M1, M4).
+ inline constexpr char kMenusShort[] = "stedding.menus.short";
+diff --git a/chrome/browser/ui/stedding/stedding_prefs_unittest.cc b/chrome/browser/ui/stedding/stedding_prefs_unittest.cc
+index dbf06ffb18f1e..37e72f8227e0f 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs_unittest.cc
++++ b/chrome/browser/ui/stedding/stedding_prefs_unittest.cc
+@@ -201,6 +201,9 @@ TEST(SteddingPrefsTest, TheBrowserWidePreferencesRegisterWithTheirDefaults) {
+   EXPECT_EQ(0x21263A, local_state.GetInteger(kWindowColourDark));
+   EXPECT_EQ(2, local_state.GetInteger(kSpaceTintStrength));
+   EXPECT_EQ(2, local_state.GetInteger(kTabHighlight));
++  // tabs R72, settings T88 (BACKLOG S-624): the memory limit is Automatic,
++  // half of the computer's memory, until the user picks.
++  EXPECT_EQ(-1, local_state.GetInteger(kTabsMemoryLimitGb));
+ }
+ 
+ }  // namespace
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view.cc b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+index 53ac68706efd0..50ade59e3c503 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+@@ -1219,6 +1219,16 @@ void CommandBarView::BuildActions() {
+           {stedding::prefs::kTabHighlight,
+            u"Tab highlight",
+            {{1, u"Subtle"}, {2, u"Normal"}, {3, u"Strong"}}},
++          // commandbar K52, tabs R72 (BACKLOG S-624): the browser's memory
++          // limit, browser-wide as the look is, in Settings' order.
++          {stedding::prefs::kTabsMemoryLimitGb,
++           u"Memory limit",
++           {{0, u"Off"},
++            {-1, u"Automatic"},
++            {2, u"2 GB"},
++            {4, u"4 GB"},
++            {8, u"8 GB"},
++            {16, u"16 GB"}}},
+       };
+       for (const LookPref& pref : kLooks) {
+         if (!local->FindPreference(pref.key)) {
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+index 6df6734f1b6e5..a04123111e069 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+@@ -1767,6 +1767,44 @@ TEST_F(CommandBarViewTest, APreferenceRowCyclesItsValue) {
+   }
+ }
+ 
++// commandbar K52, tabs R72, settings T88 (BACKLOG S-624): the memory limit is
++// browser-wide, Automatic by default, and its row cycles local state's values
++// in the order Settings offers them.
++TEST_F(CommandBarViewTest, TheMemoryLimitRowCyclesLocalState) {
++  AddTab(browser(), GURL("https://example.com/"));
++  PrefService* const local = g_browser_process->local_state();
++  ASSERT_TRUE(local);
++  ASSERT_TRUE(local->FindPreference(stedding::prefs::kTabsMemoryLimitGb));
++  const struct {
++    int value;
++    const char16_t* title;
++  } kSteps[] = {
++      {-1, u"Memory limit: Automatic \u25B8"},
++      {2, u"Memory limit: 2 GB \u25B8"},
++      {4, u"Memory limit: 4 GB \u25B8"},
++      {8, u"Memory limit: 8 GB \u25B8"},
++      {16, u"Memory limit: 16 GB \u25B8"},
++      {0, u"Memory limit: Off \u25B8"},
++      {-1, u"Memory limit: Automatic \u25B8"},
++  };
++  auto bar = std::make_unique<CommandBarView>(browser());
++  bar->SetModeForTesting(CommandBarView::Mode::kActions);
++  bar->ContentsChanged(bar->field_for_testing(), u"memory limit");
++  bool first = true;
++  for (const auto& step : kSteps) {
++    SCOPED_TRACE(step.value);
++    if (!first) {
++      EXPECT_TRUE(Enter(*bar));
++    }
++    first = false;
++    EXPECT_EQ(step.value,
++              local->GetInteger(stedding::prefs::kTabsMemoryLimitGb));
++    ASSERT_EQ(1u, bar->row_count_for_testing());
++    EXPECT_EQ(std::u16string(step.title), bar->row_title_for_testing(0));
++  }
++  local->ClearPref(stedding::prefs::kTabsMemoryLimitGb);
++}
++
+ // settings T41-T43 (GitHub issue 45): the window's look is browser-wide, and
+ // its rows cycle local state's values in the order Settings offers them.
+ TEST_F(CommandBarViewTest, TheLookRowsCycleLocalState) {
+diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
+index 3052f9fc05c24..f82c045832d2b 100644
+--- a/chrome/browser/ui/webui/settings/BUILD.gn
++++ b/chrome/browser/ui/webui/settings/BUILD.gn
+@@ -232,6 +232,8 @@ source_set("impl") {
+     "//chrome/browser/ui/stedding:shortcuts",
+     "//chrome/browser/ui/stedding:prefs",
+     "//chrome/browser/ui/stedding:dark_pages",
++    # tabs R72, settings T88 (BACKLOG S-624): the Automatic limit's size.
++    "//chrome/browser/ui/stedding:memory_limits",
+     "//chrome/browser/ui/live_folders",
+     # blocker Bk9: the lists' state and the sites where blocking is off.
+     "//base:i18n",
+diff --git a/chrome/browser/ui/webui/settings/stedding_settings_strings.cc b/chrome/browser/ui/webui/settings/stedding_settings_strings.cc
+index 65656cbe662db..b8d3e907d7f31 100644
+--- a/chrome/browser/ui/webui/settings/stedding_settings_strings.cc
++++ b/chrome/browser/ui/webui/settings/stedding_settings_strings.cc
+@@ -4,9 +4,20 @@
+ 
+ #include "chrome/browser/ui/webui/settings/stedding_settings_strings.h"
+ 
++#include <algorithm>
++#include <optional>
++#include <string>
++
++#include "base/byte_size.h"
++#include "base/numerics/safe_conversions.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/system/sys_info.h"
+ #include "chrome/browser/ui/stedding/find_words.h"
++#include "chrome/browser/ui/stedding/memory_limits.h"
++#include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "content/public/browser/web_ui_data_source.h"
++#include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/webui/web_ui_util.h"
+ 
+ namespace stedding {
+@@ -402,6 +413,11 @@ void AddSettingsStrings(content::WebUIDataSource& source) {
+        IDS_STEDDING_SETTINGS_TABS_IDLE_SLEEP_SUB_LABEL},
+       {"steddingTabsIdleSleep30m", IDS_STEDDING_SETTINGS_TABS_IDLE_SLEEP30M},
+       {"steddingTabsIdleSleep4h", IDS_STEDDING_SETTINGS_TABS_IDLE_SLEEP4H},
++      // tabs R72, settings T88 (BACKLOG S-624); the sizes follow the table.
++      {"steddingMemoryLimitLabel", IDS_STEDDING_SETTINGS_MEMORY_LIMIT_LABEL},
++      {"steddingMemoryLimitSubLabel",
++       IDS_STEDDING_SETTINGS_MEMORY_LIMIT_SUB_LABEL},
++      {"steddingMemoryLimitOff", IDS_STEDDING_SETTINGS_MEMORY_LIMIT_OFF},
+       {"steddingStartupLoadLabel", IDS_STEDDING_SETTINGS_STARTUP_LOAD_LABEL},
+       {"steddingStartupLoadSubLabel",
+        IDS_STEDDING_SETTINGS_STARTUP_LOAD_SUB_LABEL},
+@@ -587,6 +603,29 @@ void AddSettingsStrings(content::WebUIDataSource& source) {
+       {"steddingLiveFolderMake", IDS_STEDDING_SETTINGS_LIVE_FOLDER_MAKE},
+   };
+   source.AddLocalizedStrings(kStrings);
++  // tabs R72, settings T88 (BACKLOG S-624): "4 GB" for each size, and
++  // Automatic naming its own, a quarter of this computer's memory and at
++  // least 4 GB, in whole gigabytes.
++  for (const int gigabytes : prefs::kTabsMemoryLimitChoices) {
++    if (gigabytes > 0) {
++      source.AddString("steddingMemoryLimit" + base::NumberToString(gigabytes),
++                       l10n_util::GetStringFUTF16(
++                           IDS_STEDDING_SETTINGS_MEMORY_LIMIT_SIZE,
++                           base::NumberToString16(gigabytes)));
++    }
++  }
++  const std::optional<base::ByteSize> automatic =
++      MemoryLimitFor(kMemoryLimitAutomatic,
++                     base::SysInfo::AmountOfTotalPhysicalMemory());
++  const int automatic_gigabytes = std::max(
++      1, base::ClampRound(automatic.value_or(base::ByteSize()).InGiBF()));
++  source.AddString(
++      "steddingMemoryLimitAutomatic",
++      l10n_util::GetStringFUTF16(
++          IDS_STEDDING_SETTINGS_MEMORY_LIMIT_AUTOMATIC,
++          l10n_util::GetStringFUTF16(
++              IDS_STEDDING_SETTINGS_MEMORY_LIMIT_SIZE,
++              base::NumberToString16(automatic_gigabytes))));
+   // settings T58: the words of another browser, as search hints. They are
+   // search terms, not text on the page (find_words.cc).
+   for (const FindWords& place : FindWordsTable()) {
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 964ef9a3e041f..85c2749fc6304 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -116,6 +116,8 @@ test("stedding_browser_tests") {
+     "make_app_browsertest.cc",
+     "make_app_quiet_browsertest.cc",
+     "media_keys_browsertest.cc",
++    # tabs R71-R74 (BACKLOG S-624): memory pressure and the memory limit.
++    "memory_limits_browsertest.cc",
+     "mini_player_browsertest.cc",
+     # player Mp1, Mp12-Mp16 (BACKLOG S-95): the video in the sidebar's card.
+     "mini_player_card_browsertest.cc",
+@@ -371,6 +373,8 @@ test("stedding_browser_tests") {
+     # shortcuts Z5-Z22 (BACKLOG S-91).
+     "//chrome/browser/ui/stedding:shortcuts",
+     "//chrome/browser/ui/stedding:sleep_tabs",
++    # tabs R71-R74 (BACKLOG S-624).
++    "//chrome/browser/ui/stedding:memory_limits",
+     # tabs R66: the page of a Space with no row awake.
+     "//chrome/browser/ui/stedding:empty_space",
+     "//chrome/browser/ui/stedding:startup_load",
+diff --git a/chrome/test/stedding/memory_limits_browsertest.cc b/chrome/test/stedding/memory_limits_browsertest.cc
+new file mode 100644
+index 0000000000000..62367e350accb
+--- /dev/null
++++ b/chrome/test/stedding/memory_limits_browsertest.cc
+@@ -0,0 +1,284 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Memory limits (docs/features/tabs.md R71-R74, BACKLOG S-624), through the
++// browser's own keeper, the real memory pressure signal's path (Chromium's
++// memory coordinator) and the real tab lifecycle unit. Under moderate
++// pressure the tab on screen longest ago sleeps first, and what is in use,
++// on screen or an essential stays awake; the steps stop when the pressure
++// ends. Over an artificially low limit every row the rules allow sleeps, and
++// nothing else. With the limit Off nothing is measured.
++
++#include "chrome/browser/ui/stedding/memory_limits.h"
++
++#include <algorithm>
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "base/byte_size.h"
++#include "base/memory/memory_pressure_level.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory_coordinator/scoped_memory_pressure_level_override.h"
++#include "base/system/sys_info.h"
++#include "base/test/run_until.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
++#include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/tabs/split_tab_metrics.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/performance_manager/public/resource_attribution/queries.h"
++#include "components/prefs/pref_service.h"
++#include "components/split_tabs/split_tab_visual_data.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "ui/base/window_open_disposition.h"
++
++namespace {
++
++using stedding::MemoryLimits;
++using stedding::MemoryPressure;
++
++// What makes a page able to ask "Leave site?": a beforeunload handler, run
++// with a user gesture (tabs R6).
++constexpr char kAsksBeforeLeaving[] =
++    "window.stay = e => { e.preventDefault(); e.returnValue = ''; };"
++    "window.addEventListener('beforeunload', window.stay);";
++constexpr char kStopsAsking[] =
++    "window.removeEventListener('beforeunload', window.stay);";
++constexpr char kPlaysATone[] =
++    "window.context = new AudioContext();"
++    "const tone = window.context.createOscillator();"
++    "tone.connect(window.context.destination); tone.start();"
++    "window.context.resume();";
++
++class MemoryLimitsTestBase
++    : public VerticalTabsBrowserTestMixin<InProcessBrowserTest> {
++ protected:
++  void SetUpOnMainThread() override {
++    VerticalTabsBrowserTestMixin::SetUpOnMainThread();
++    ASSERT_TRUE(embedded_test_server()->Start());
++    ASSERT_TRUE(keeper()) << "the browser keeps no memory limits";
++  }
++
++  void TearDownOnMainThread() override {
++    if (keeper()) {
++      keeper()->SetLimitForTesting(std::nullopt);
++      keeper()->SetPressureStepTargetForTesting(std::nullopt);
++    }
++    VerticalTabsBrowserTestMixin::TearDownOnMainThread();
++  }
++
++  static MemoryLimits* keeper() { return MemoryLimits::Get(); }
++  TabStripModel* tabs() { return browser()->GetTabStripModel(); }
++  int Index(tabs::TabInterface* tab) { return tabs()->GetIndexOfTab(tab); }
++
++  // A new tab on screen showing `path`, loaded; the tab before it leaves the
++  // screen, so the order the pages were last seen in is the order they were
++  // opened in.
++  tabs::TabInterface* Open(const std::string& path) {
++    EXPECT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++        browser(), embedded_test_server()->GetURL(path),
++        WindowOpenDisposition::kNewForegroundTab,
++        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++    return tabs()->GetActiveTab();
++  }
++
++  // `path` in the tab the window opened with, so no page is older than it.
++  tabs::TabInterface* Here(const std::string& path) {
++    EXPECT_TRUE(ui_test_utils::NavigateToURL(
++        browser(), embedded_test_server()->GetURL(path)));
++    EXPECT_EQ(1, tabs()->count());
++    return tabs()->GetActiveTab();
++  }
++
++  // A sleep unloads the page in the same contents (tabs R69).
++  static bool Asleep(tabs::TabInterface* tab) {
++    return tab->GetContents()->WasDiscarded();
++  }
++
++  // Pages each in use in a way R6's gate or R73 keeps awake, and an
++  // essential, opened in that order after whatever came before.
++  struct InUse {
++    raw_ptr<tabs::TabInterface> sound = nullptr;
++    raw_ptr<tabs::TabInterface> asks = nullptr;
++    raw_ptr<tabs::TabInterface> kept = nullptr;
++    raw_ptr<tabs::TabInterface> essential = nullptr;
++  };
++  InUse OpenPagesInUse() {
++    InUse in_use;
++    in_use.sound = Open("/title2.html");
++    EXPECT_TRUE(content::ExecJs(in_use.sound->GetContents(), kPlaysATone));
++    EXPECT_TRUE(base::test::RunUntil(
++        [&]() { return in_use.sound->GetContents()->IsCurrentlyAudible(); }));
++    in_use.asks = Open("/title3.html");
++    EXPECT_TRUE(
++        content::ExecJs(in_use.asks->GetContents(), kAsksBeforeLeaving));
++    in_use.kept = Open("/title1.html");
++    stedding::SetKeepAwake(in_use.kept, stedding::KeepAwake::kFor1Hour);
++    in_use.essential = Open("/title2.html");
++    return in_use;
++  }
++
++  // Pins the essential once every page has been opened: pinning moves it to
++  // the top, and the order of opening is what the tests rely on.
++  void MakeEssential(tabs::TabInterface* tab) {
++    tabs()->SetTabPinned(Index(tab), true);
++    ASSERT_TRUE(tab->IsPinned());
++  }
++
++  void ExpectAwake(const InUse& in_use, tabs::TabInterface* screen) {
++    EXPECT_FALSE(Asleep(in_use.sound)) << "it plays a sound";
++    EXPECT_FALSE(Asleep(in_use.asks)) << "it could ask \"Leave site?\"";
++    EXPECT_FALSE(Asleep(in_use.kept)) << "it is kept awake (R70)";
++    EXPECT_FALSE(Asleep(in_use.essential)) << "an essential";
++    EXPECT_FALSE(Asleep(screen)) << "on screen";
++  }
++
++  void StopUsing(const InUse& in_use) {
++    EXPECT_TRUE(content::ExecJs(in_use.asks->GetContents(), kStopsAsking));
++    stedding::SetKeepAwake(in_use.kept, stedding::KeepAwake::kOff);
++  }
++};
++
++using MemoryPressureSleepTest = MemoryLimitsTestBase;
++
++// tabs R71, R73: moderate memory pressure, which Chromium's own discards do
++// not answer, puts the row on screen longest ago to sleep at once; each step
++// after takes the next row allowed, passing over a page playing sound, one
++// that could ask "Leave site?", one kept awake, an essential and the tab on
++// screen. When the pressure ends, the steps stop.
++IN_PROC_BROWSER_TEST_F(MemoryPressureSleepTest,
++                       ModeratePressureSleepsTheOldestFirstUntilItEases) {
++  tabs::TabInterface* const oldest = Here("/title1.html");
++  const InUse in_use = OpenPagesInUse();
++  tabs::TabInterface* const middle = Open("/title3.html");
++  tabs::TabInterface* const newer = Open("/title1.html");
++  tabs::TabInterface* const screen = Open("/title2.html");
++  MakeEssential(in_use.essential);
++  // The real signal stays out of the test while the override holds.
++  base::ScopedMemoryPressureLevelOverride pressure;
++  pressure.SetLevel(base::MEMORY_PRESSURE_LEVEL_NONE);
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return keeper()->pressure() == MemoryPressure::kNone; }));
++  // One row a step, and the steps run by hand.
++  keeper()->SetPressureStepTargetForTesting(base::ByteSize(1u));
++
++  {
++    SCOPED_TRACE("the first step, at once, takes the row seen longest ago");
++    pressure.SetLevel(base::MEMORY_PRESSURE_LEVEL_MODERATE);
++    ASSERT_TRUE(base::test::RunUntil(
++        [&]() { return keeper()->pressure() == MemoryPressure::kModerate; }));
++    EXPECT_TRUE(base::test::RunUntil([&]() { return Asleep(oldest); }));
++    EXPECT_FALSE(Asleep(middle));
++    EXPECT_FALSE(Asleep(newer));
++    ExpectAwake(in_use, screen);
++  }
++  {
++    SCOPED_TRACE("the next step passes over what is in use");
++    keeper()->PressureStepForTesting();
++    EXPECT_TRUE(Asleep(middle));
++    EXPECT_FALSE(Asleep(newer));
++    keeper()->PressureStepForTesting();
++    EXPECT_TRUE(Asleep(newer));
++    keeper()->PressureStepForTesting();
++    ExpectAwake(in_use, screen);
++  }
++  {
++    SCOPED_TRACE("the pressure ends, and so do the steps");
++    pressure.SetLevel(base::MEMORY_PRESSURE_LEVEL_NONE);
++    ASSERT_TRUE(base::test::RunUntil(
++        [&]() { return keeper()->pressure() == MemoryPressure::kNone; }));
++    EXPECT_FALSE(keeper()->pressure_step_scheduled());
++  }
++  {
++    SCOPED_TRACE("without the test's own steps, they come on a timer");
++    keeper()->SetPressureStepTargetForTesting(std::nullopt);
++    pressure.SetLevel(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
++    ASSERT_TRUE(base::test::RunUntil(
++        [&]() { return keeper()->pressure() == MemoryPressure::kCritical; }));
++    EXPECT_TRUE(keeper()->pressure_step_scheduled());
++    EXPECT_TRUE(keeper()->measuring());
++    ExpectAwake(in_use, screen);
++    pressure.SetLevel(base::MEMORY_PRESSURE_LEVEL_NONE);
++    ASSERT_TRUE(base::test::RunUntil(
++        [&]() { return keeper()->pressure() == MemoryPressure::kNone; }));
++    EXPECT_FALSE(keeper()->pressure_step_scheduled());
++  }
++  StopUsing(in_use);
++}
++
++using MemoryLimitSleepTest = MemoryLimitsTestBase;
++
++// tabs R72, R73: over the limit -- set here far below what any browser
++// holds -- the rows the rules allow sleep, a split with both panes, and the
++// rest stay awake.
++IN_PROC_BROWSER_TEST_F(MemoryLimitSleepTest,
++                       OverTheLimitTheRowsAllowedSleepAndTheRestStay) {
++  resource_attribution::ScopedResourceUsageQuery::
++      ScopedDisableMemoryQueryDelayForTesting no_delay;
++  base::ScopedMemoryPressureLevelOverride pressure;
++  pressure.SetLevel(base::MEMORY_PRESSURE_LEVEL_NONE);
++  tabs::TabInterface* const first = Here("/title1.html");
++  tabs::TabInterface* const left = Open("/title2.html");
++  tabs::TabInterface* const right = Open("/title3.html");
++  tabs()->ActivateTabAt(Index(left));
++  tabs()->AddToNewSplit({Index(right)}, split_tabs::SplitTabVisualData(),
++                        split_tabs::SplitTabCreatedSource::kTabContextMenu);
++  ASSERT_TRUE(left->IsSplit());
++  const InUse in_use = OpenPagesInUse();
++  tabs::TabInterface* const last = Open("/title3.html");
++  tabs::TabInterface* const screen = Open("/title1.html");
++  MakeEssential(in_use.essential);
++  for (tabs::TabInterface* const tab : {first, left, right, last}) {
++    ASSERT_FALSE(Asleep(tab));
++  }
++
++  keeper()->SetLimitForTesting(base::MiB(1));
++  keeper()->MeasureNowForTesting();
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return Asleep(first) && Asleep(left) && Asleep(right) && Asleep(last);
++  })) << "the rows allowed did not all sleep";
++  EXPECT_GT(keeper()->last_total(), base::MiB(1)) << "nothing was measured";
++  ExpectAwake(in_use, screen);
++  StopUsing(in_use);
++}
++
++// tabs R74: with the limit Off and no pressure nothing is measured; a size
++// or Automatic measures again, and the limit follows the preference.
++IN_PROC_BROWSER_TEST_F(MemoryLimitSleepTest, TheLimitOffMeasuresNothing) {
++  base::ScopedMemoryPressureLevelOverride pressure;
++  pressure.SetLevel(base::MEMORY_PRESSURE_LEVEL_NONE);
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return keeper()->pressure() == MemoryPressure::kNone; }));
++  PrefService* const local = g_browser_process->local_state();
++  EXPECT_EQ(stedding::kMemoryLimitAutomatic,
++            local->GetInteger(stedding::prefs::kTabsMemoryLimitGb));
++  // tabs R72: Automatic is a quarter of this computer's memory, at least 4 GB.
++  const base::ByteSize automatic =
++      std::max(base::SysInfo::AmountOfTotalPhysicalMemory() / 4, base::GiB(4));
++  EXPECT_EQ(automatic, keeper()->limit());
++  EXPECT_TRUE(keeper()->measuring()) << "Automatic measures";
++
++  local->SetInteger(stedding::prefs::kTabsMemoryLimitGb,
++                    stedding::kMemoryLimitOff);
++  EXPECT_EQ(std::nullopt, keeper()->limit());
++  EXPECT_FALSE(keeper()->measuring());
++
++  local->SetInteger(stedding::prefs::kTabsMemoryLimitGb, 4);
++  EXPECT_EQ(base::GiB(4), keeper()->limit());
++  EXPECT_TRUE(keeper()->measuring());
++
++  local->ClearPref(stedding::prefs::kTabsMemoryLimitGb);
++  EXPECT_EQ(automatic, keeper()->limit());
++}
++
++}  // namespace
+diff --git a/chrome/test/stedding/settings_spaces_browsertest.cc b/chrome/test/stedding/settings_spaces_browsertest.cc
+index 4d1f566e27e09..0b4e057cf0796 100644
+--- a/chrome/test/stedding/settings_spaces_browsertest.cc
++++ b/chrome/test/stedding/settings_spaces_browsertest.cc
+@@ -639,6 +639,48 @@ IN_PROC_BROWSER_TEST_F(SettingsSpacesTest, ThePageBindsEveryControl) {
+     }));
+     EXPECT_EQ("0|0,5,30,240", menu);
+   }
++  {
++    // tabs R72, settings T88 (BACKLOG S-624): Automatic by default, from
++    // local state, then Off and the four sizes; Automatic names a quarter of
++    // this computer's memory, at least 4 GB.
++    SCOPED_TRACE("memory limit: Automatic, Off and 2 to 16 GB");
++    std::string menu;
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      menu = content::EvalJs(
++                 page, content::JsReplace(kMenu,
++                                          "stedding.tabs.memory_limit_gb",
++                                          base::Value()))
++                 .ExtractString();
++      return !menu.empty();
++    }));
++    EXPECT_EQ("-1|0,-1,2,4,8,16", menu);
++    const std::string automatic =
++        content::EvalJs(page, R"(
++          (() => {
++            const find = root => {
++              for (const element of root.querySelectorAll('*')) {
++                if (element.id === 'tabsMemoryLimit') {
++                  return element;
++                }
++                if (element.shadowRoot) {
++                  const found = find(element.shadowRoot);
++                  if (found) {
++                    return found;
++                  }
++                }
++              }
++              return null;
++            };
++            const menu = find(document);
++            const option = menu && menu.shadowRoot &&
++                menu.shadowRoot.querySelector('option[value="-1"]');
++            return option ? option.textContent.trim() : '';
++          })())")
++            .ExtractString();
++    EXPECT_TRUE(automatic.starts_with("Automatic (") &&
++                automatic.ends_with(" GB)"))
++        << automatic;
++  }
+   {
+     // tabs R45, settings T22 (BACKLOG S-110): the selected tab only by
+     // default, and the three choices.

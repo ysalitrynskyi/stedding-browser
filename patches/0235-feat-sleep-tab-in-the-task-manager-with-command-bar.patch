@@ -1,0 +1,832 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Wed, 9 Dec 2026 16:29:20 -0500
+Subject: feat: Sleep Tab in the Task Manager, with command bar rows (S-625)
+
+The Task Manager gains a button before End Task that puts the tabs of
+the selected rows to sleep, as the tab menu's Sleep Tab does. The command bar has a Task Manager row and a
+memory limit row.
+
+Why: tabs R75, commandbar K51, K52 (docs/features/tabs.md,
+commandbar.md; BACKLOG S-625).
+Removable when: Chromium's Task Manager can discard a tab itself.
+---
+ chrome/browser/ui/stedding/sleep_tabs.cc      |  99 ++++++--
+ chrome/browser/ui/stedding/sleep_tabs.h       |  15 ++
+ .../ui/stedding/sleep_tabs_unittest.cc        |  60 +++++
+ .../task_manager/task_manager_table_model.cc  |   7 +
+ .../task_manager/task_manager_table_model.h   |   6 +
+ chrome/browser/ui/views/BUILD.gn              |   4 +
+ .../ui/views/commandbar/command_bar_view.cc   |  15 ++
+ .../commandbar/command_bar_view_unittest.cc   |  20 ++
+ chrome/browser/ui/views/task_manager_view.cc  |  71 ++++++
+ chrome/browser/ui/views/task_manager_view.h   |  17 ++
+ chrome/test/stedding/BUILD.gn                 |   5 +
+ .../task_manager_sleep_browsertest.cc         | 231 ++++++++++++++++++
+ 12 files changed, 525 insertions(+), 25 deletions(-)
+ create mode 100644 chrome/test/stedding/task_manager_sleep_browsertest.cc
+
+diff --git a/chrome/browser/ui/stedding/sleep_tabs.cc b/chrome/browser/ui/stedding/sleep_tabs.cc
+index 8a67cfc2dad15..91eef214b58fc 100644
+--- a/chrome/browser/ui/stedding/sleep_tabs.cc
++++ b/chrome/browser/ui/stedding/sleep_tabs.cc
+@@ -347,6 +347,41 @@ void ActivateANeighbour(BrowserWindowInterface* browser,
+   }
+ }
+ 
++// SleepTabs() and SleepChosenTabs(): `doomed` of one window to sleep, the row
++// a close would show on screen first. `asked_for_the_row`: the user asked
++// for these rows (Sleep Tab, the Task Manager), so a keep-awake ends.
++void SleepDoomed(BrowserWindowInterface* browser,
++                 const std::vector<tabs::TabInterface*>& doomed,
++                 bool asked_for_the_row) {
++  if (doomed.empty()) {
++    return;
++  }
++  ActivateANeighbour(browser, doomed);
++  // tabs R70: Sleep Tab on a row kept awake puts it to sleep all the same,
++  // and so ends its keep-awake, on both panes of a split. Only a row that
++  // sleeps now: one the gate keeps awake for another reason stays kept.
++  if (asked_for_the_row) {
++    for (tabs::TabInterface* const each : doomed) {
++      for (tabs::TabInterface* const pane : RowOf(each)) {
++        SetKeepAwake(pane, KeepAwake::kOff);
++      }
++    }
++  }
++  // tabs R33 (GitHub issue 85): what the user puts to sleep leaves its
++  // Space's history, as a closed tab does. Left in it, a close of another
++  // row showed it again, and it woke. A row the gate keeps awake (R6) stays.
++  if (g_on_put_away) {
++    std::vector<tabs::TabInterface*> sleeping;
++    for (tabs::TabInterface* const each : doomed) {
++      if (MaySleep(each, /*may_be_on_screen=*/false)) {
++        sleeping.push_back(each);
++      }
++    }
++    g_on_put_away(sleeping);
++  }
++  SleepTabList(doomed);
++}
++
+ }  // namespace
+ 
+ std::vector<tabs::TabInterface*> TabsToSleep(BrowserWindowInterface* browser,
+@@ -387,7 +422,9 @@ std::vector<tabs::TabInterface*> TabsToSleep(BrowserWindowInterface* browser,
+       scope == SleepScope::kThisTab && tabs->IsTabSelected(index);
+   for (int i = 0; i < tabs->count(); ++i) {
+     tabs::TabInterface* const each = tabs->GetTabAtIndex(i);
+-    if (each->IsPinned() || tabs->IsTabHidden(i)) {
++    // tabs R75: the Task Manager names a tab of any Space or folder.
++    if (each->IsPinned() ||
++        (scope != SleepScope::kThisRow && tabs->IsTabHidden(i))) {
+       continue;
+     }
+     if (scope == SleepScope::kOthersInSpace) {
+@@ -426,35 +463,47 @@ bool PageHasUnsavedWork(tabs::TabInterface* tab) {
+ void SleepTabs(BrowserWindowInterface* browser,
+                tabs::TabInterface* tab,
+                SleepScope scope) {
+-  const std::vector<tabs::TabInterface*> doomed =
+-      TabsToSleep(browser, tab, scope);
+-  if (doomed.empty()) {
+-    return;
+-  }
+-  ActivateANeighbour(browser, doomed);
+-  // tabs R70: Sleep Tab on a row kept awake puts it to sleep all the same,
+-  // and so ends its keep-awake, on both panes of a split. Only a row that
+-  // sleeps now: one the gate keeps awake for another reason stays kept.
+-  if (scope == SleepScope::kThisTab) {
+-    for (tabs::TabInterface* const each : doomed) {
+-      for (tabs::TabInterface* const pane : RowOf(each)) {
+-        SetKeepAwake(pane, KeepAwake::kOff);
++  SleepDoomed(browser, TabsToSleep(browser, tab, scope),
++              /*asked_for_the_row=*/scope == SleepScope::kThisTab ||
++                  scope == SleepScope::kThisRow);
++}
++
++std::vector<tabs::TabInterface*> ChosenTabsToSleep(
++    const std::vector<tabs::TabInterface*>& chosen) {
++  std::vector<tabs::TabInterface*> out;
++  for (tabs::TabInterface* const tab : chosen) {
++    BrowserWindowInterface* const browser =
++        tab ? tab->GetBrowserWindowInterface() : nullptr;
++    if (!browser ||
++        browser->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL) {
++      continue;
++    }
++    for (tabs::TabInterface* const each :
++         TabsToSleep(browser, tab, SleepScope::kThisRow)) {
++      if (!std::ranges::contains(out, each)) {
++        out.push_back(each);
+       }
+     }
+   }
+-  // tabs R33 (GitHub issue 85): what the user puts to sleep leaves its
+-  // Space's history, as a closed tab does. Left in it, a close of another
+-  // row showed it again, and it woke. A row the gate keeps awake (R6) stays.
+-  if (g_on_put_away) {
+-    std::vector<tabs::TabInterface*> sleeping;
+-    for (tabs::TabInterface* const each : doomed) {
+-      if (MaySleep(each, /*may_be_on_screen=*/false)) {
+-        sleeping.push_back(each);
+-      }
++  return out;
++}
++
++void SleepChosenTabs(const std::vector<tabs::TabInterface*>& chosen) {
++  std::vector<std::pair<BrowserWindowInterface*,
++                        std::vector<tabs::TabInterface*>>>
++      by_window;
++  for (tabs::TabInterface* const tab : ChosenTabsToSleep(chosen)) {
++    BrowserWindowInterface* const browser = tab->GetBrowserWindowInterface();
++    auto it = std::ranges::find(by_window, browser,
++                                [](const auto& each) { return each.first; });
++    if (it == by_window.end()) {
++      it = by_window.insert(by_window.end(), {browser, {}});
+     }
+-    g_on_put_away(sleeping);
++    it->second.push_back(tab);
++  }
++  for (const auto& [browser, doomed] : by_window) {
++    SleepDoomed(browser, doomed, /*asked_for_the_row=*/true);
+   }
+-  SleepTabList(doomed);
+ }
+ 
+ void SetRowAfterSleep(RowAfterSleep row_after_sleep) {
+diff --git a/chrome/browser/ui/stedding/sleep_tabs.h b/chrome/browser/ui/stedding/sleep_tabs.h
+index 75fdce465124d..32e8c03d43afe 100644
+--- a/chrome/browser/ui/stedding/sleep_tabs.h
++++ b/chrome/browser/ui/stedding/sleep_tabs.h
+@@ -37,6 +37,10 @@ enum class SleepScope {
+   // tabs R44 (BACKLOG S-111): every row of every Space in every normal
+   // window of the tab's profile, but each window's row on screen.
+   kOthersEverywhere,
++  // tabs R75 (BACKLOG S-625): the tab's row alone, as kThisTab takes it, but
++  // whatever the window's selection, and in any Space or folder: the Task
++  // Manager's Sleep Tab, where the user chose the tab, not a row.
++  kThisRow,
+ };
+ 
+ // The tabs `scope` would put to sleep for `tab`: never an essential
+@@ -74,6 +78,17 @@ void SleepTabs(BrowserWindowInterface* browser,
+                tabs::TabInterface* tab,
+                SleepScope scope);
+ 
++// tabs R75 (BACKLOG S-625): the tabs SleepChosenTabs() would put to sleep,
++// each once: for each of `chosen`, TabsToSleep() with kThisRow in its own
++// window, a normal one.
++std::vector<tabs::TabInterface*> ChosenTabsToSleep(
++    const std::vector<tabs::TabInterface*>& chosen);
++
++// tabs R75: puts ChosenTabsToSleep() to sleep as SleepTabs() does, window by
++// window, every row of a window at once, so the row shown in place of the
++// one on screen is none of them.
++void SleepChosenTabs(const std::vector<tabs::TabInterface*>& chosen);
++
+ // tabs R5, R33 (BACKLOG S-112): the row to show when the row on screen goes
+ // to sleep with `doomed`, the row a close would show. spaces::SpaceModel
+ // answers: it sits above this target, so it sets this when a window's model
+diff --git a/chrome/browser/ui/stedding/sleep_tabs_unittest.cc b/chrome/browser/ui/stedding/sleep_tabs_unittest.cc
+index 31765b6e0f0a3..9474e27213efd 100644
+--- a/chrome/browser/ui/stedding/sleep_tabs_unittest.cc
++++ b/chrome/browser/ui/stedding/sleep_tabs_unittest.cc
+@@ -11,6 +11,7 @@
+ 
+ #include <algorithm>
+ #include <map>
++#include <set>
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -47,6 +48,7 @@
+ #include "third_party/blink/public/common/mediastream/media_stream_request.h"
+ #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
+ #include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/models/list_selection_model.h"
+ #include "url/gurl.h"
+ 
+ namespace stedding {
+@@ -468,5 +470,63 @@ TEST_F(SleepTabsTest, AKeepAwakeLeavesAnExtensionsFlagAsItWas) {
+   EXPECT_FALSE(unit->IsAutoDiscardable()) << "the extension's own setting";
+ }
+ 
++// tabs R75 (BACKLOG S-625): the Task Manager's Sleep Tab takes the tabs it
++// names, each once, a split with both panes, a tab of another Space too, but
++// not the window's other selected rows, an essential or a row in use; the
++// row on screen gives the screen to another awake row first.
++TEST_F(SleepTabsTest, TheTaskManagersSleepTakesTheChosenRowsAlone) {
++  tabs::TabInterface* const selected = OpenTab();
++  tabs::TabInterface* const chosen = OpenTab();
++  tabs::TabInterface* const left = OpenTab();
++  tabs::TabInterface* const right = OpenTab();
++  Split(right, left);
++  ASSERT_TRUE(left->IsSplit());
++  tabs::TabInterface* const elsewhere = OpenTab();
++  tabs::TabInterface* const essential = OpenTab();
++  tabs::TabInterface* const sound = OpenTab();
++  tabs::TabInterface* const screen = OpenTab();
++  tabs().SetTabPinned(tabs().GetIndexOfTab(essential), true);
++  Page(sound)->SetIsCurrentlyAudible(true);
++  const spaces::SpaceId work =
++      space_model().AddSpace("Work", SK_ColorBLUE)->id();
++  space_model().SetSpaceForTab(elsewhere, work);
++  Activate(screen);
++  // The sidebar's selection: the row on screen and `selected`. Sleep Tab on
++  // the row on screen would take both.
++  const size_t selected_index =
++      static_cast<size_t>(tabs().GetIndexOfTab(selected));
++  const size_t screen_index = static_cast<size_t>(tabs().GetIndexOfTab(screen));
++  ui::ListSelectionModel selection;
++  selection.AddIndexToSelection(selected_index);
++  selection.AddIndexToSelection(screen_index);
++  selection.set_active(screen_index);
++  selection.set_anchor(screen_index);
++  tabs().SetSelectionFromModel(selection);
++  ASSERT_TRUE(tabs().IsTabSelected(tabs().GetIndexOfTab(selected)));
++  ASSERT_TRUE(tabs().IsTabSelected(tabs().GetIndexOfTab(screen)));
++  ASSERT_EQ(screen, tabs().GetActiveTab());
++
++  const std::vector<tabs::TabInterface*> taken = ChosenTabsToSleep(
++      {chosen, chosen, left, elsewhere, essential, sound, screen});
++  EXPECT_EQ(
++      (std::set<tabs::TabInterface*>{chosen, left, right, elsewhere, screen}),
++      std::set<tabs::TabInterface*>(taken.begin(), taken.end()));
++  EXPECT_EQ(5u, taken.size()) << "each tab once";
++
++  SleepChosenTabs({chosen, left, elsewhere, essential, sound, screen});
++
++  for (tabs::TabInterface* const tab :
++       {chosen, left, right, elsewhere, screen}) {
++    EXPECT_TRUE(Asleep(tab)) << tabs().GetIndexOfTab(tab);
++  }
++  EXPECT_FALSE(Asleep(selected)) << "selected in the sidebar, not chosen";
++  EXPECT_FALSE(Asleep(essential));
++  EXPECT_FALSE(Asleep(sound)) << "in use";
++  ASSERT_TRUE(tabs().GetActiveTab());
++  EXPECT_NE(screen, tabs().GetActiveTab());
++  EXPECT_FALSE(Asleep(tabs().GetActiveTab()));
++  Page(sound)->SetIsCurrentlyAudible(false);
++}
++
+ }  // namespace
+ }  // namespace stedding
+diff --git a/chrome/browser/ui/task_manager/task_manager_table_model.cc b/chrome/browser/ui/task_manager/task_manager_table_model.cc
+index 5912688be0812..ec358c2b6d26f 100644
+--- a/chrome/browser/ui/task_manager/task_manager_table_model.cc
++++ b/chrome/browser/ui/task_manager/task_manager_table_model.cc
+@@ -1067,6 +1067,13 @@ bool TaskManagerTableModel::IsTaskKillable(size_t row_index) const {
+   return observed_task_manager()->IsTaskKillable(tasks_[row_index]);
+ }
+ 
++SessionID TaskManagerTableModel::GetTabIdForRow(size_t row_index) const {
++  if (row_index >= tasks_.size()) {
++    return SessionID::InvalidValue();
++  }
++  return observed_task_manager()->GetTabId(tasks_[row_index]);
++}
++
+ void TaskManagerTableModel::RetrieveSavedColumnsSettingsAndUpdateTable(
+     bool default_sorted_column_to_cpu) {
+   if (!g_browser_process->local_state()) {
+diff --git a/chrome/browser/ui/task_manager/task_manager_table_model.h b/chrome/browser/ui/task_manager/task_manager_table_model.h
+index 4f5d7e5c211c4..8196b22144c1b 100644
+--- a/chrome/browser/ui/task_manager/task_manager_table_model.h
++++ b/chrome/browser/ui/task_manager/task_manager_table_model.h
+@@ -19,6 +19,7 @@
+ #include "base/values.h"
+ #include "chrome/browser/task_manager/providers/task.h"
+ #include "chrome/browser/task_manager/task_manager_observer.h"
++#include "components/sessions/core/session_id.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/models/table_model.h"
+ #include "ui/gfx/image/image_skia.h"
+@@ -149,6 +150,11 @@ class TaskManagerTableModel : public TaskManagerObserver,
+   // Checks if the task at |row_index| is killable.
+   bool IsTaskKillable(size_t row_index) const;
+ 
++  // Stedding (docs/features/tabs.md R75, BACKLOG S-625): the id of the tab
++  // the row at |row_index| belongs to, a frame of it in another process too,
++  // for the Sleep Tab button; an invalid id for a row of no tab.
++  SessionID GetTabIdForRow(size_t row_index) const;
++
+   // Restores the saved columns settings from a previous session into
+   // |columns_settings_| and updates the table view.
+   void RetrieveSavedColumnsSettingsAndUpdateTable(
+diff --git a/chrome/browser/ui/views/BUILD.gn b/chrome/browser/ui/views/BUILD.gn
+index 6d6a41e540ce4..fc3eb96632fc5 100644
+--- a/chrome/browser/ui/views/BUILD.gn
++++ b/chrome/browser/ui/views/BUILD.gn
+@@ -1485,9 +1485,13 @@ source_set("task_manager_view") {
+     "//chrome/browser/task_manager/common",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/color:color_headers",
++    # tabs R75 (BACKLOG S-625): the Sleep Tab button.
++    "//chrome/browser/ui/stedding:sleep_tabs",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/common:constants",
+     "//components/prefs",
++    "//components/sessions",
++    "//components/tabs:public",
+     "//ui/accessibility",
+     "//ui/base",
+     "//ui/compositor",
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view.cc b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+index 50ade59e3c503..15942ea3119d8 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+@@ -1525,6 +1525,21 @@ void CommandBarView::BuildActions() {
+         command(row.id, row.title);
+       }
+     }
++    // commandbar K51, tabs R75 (BACKLOG S-625): Chromium's Task Manager,
++    // where a tab's memory shows and Sleep Tab puts it to sleep; with its
++    // chord, Shift+Esc where Chromium has one, and found by "memory" too.
++    if (commands && commands->IsCommandEnabled(IDC_TASK_MANAGER_SHORTCUT)) {
++      Action task_manager;
++      task_manager.title = u"Task Manager";
++      task_manager.chord = ChordFor(IDC_TASK_MANAGER_SHORTCUT);
++      task_manager.keywords = u"memory processes";
++      task_manager.run = base::BindRepeating(
++          [](chrome::BrowserCommandController* controller) {
++            controller->ExecuteCommand(IDC_TASK_MANAGER_SHORTCUT);
++          },
++          base::Unretained(commands));
++      actions_.push_back(std::move(task_manager));
++    }
+   }
+   if (normal_window) {
+     // web apps Wa1-Wa3: the page made an app of its own, or a page that is
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+index a04123111e069..b7db53bfb41f1 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+@@ -1805,6 +1805,26 @@ TEST_F(CommandBarViewTest, TheMemoryLimitRowCyclesLocalState) {
+   local->ClearPref(stedding::prefs::kTabsMemoryLimitGb);
+ }
+ 
++// commandbar K51, tabs R75 (BACKLOG S-625): the Task Manager is a row of
++// actions mode, found by its name and by "memory" and "processes" from a
++// word's start.
++TEST_F(CommandBarViewTest, TheTaskManagerRowIsListedAndFoundByMemory) {
++  AddTab(browser(), GURL("https://example.com/"));
++  for (const char16_t* query :
++       {u"task manager", u"manager", u"memory", u"proc"}) {
++    SCOPED_TRACE(base::UTF16ToUTF8(query));
++    auto bar = std::make_unique<CommandBarView>(browser());
++    bar->SetModeForTesting(CommandBarView::Mode::kActions);
++    bar->ContentsChanged(bar->field_for_testing(), query);
++    EXPECT_TRUE(HasTitle(*bar, u"Task Manager"));
++  }
++  auto bar = std::make_unique<CommandBarView>(browser());
++  bar->SetModeForTesting(CommandBarView::Mode::kActions);
++  bar->ContentsChanged(bar->field_for_testing(), u"emory");
++  EXPECT_FALSE(HasTitle(*bar, u"Task Manager"))
++      << "a keyword matches from a word's start only";
++}
++
+ // settings T41-T43 (GitHub issue 45): the window's look is browser-wide, and
+ // its rows cycle local state's values in the order Settings offers them.
+ TEST_F(CommandBarViewTest, TheLookRowsCycleLocalState) {
+diff --git a/chrome/browser/ui/views/task_manager_view.cc b/chrome/browser/ui/views/task_manager_view.cc
+index ffd471276b71f..93ce2798cc4f4 100644
+--- a/chrome/browser/ui/views/task_manager_view.cc
++++ b/chrome/browser/ui/views/task_manager_view.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <stddef.h>
+ 
++#include <algorithm>
+ #include <ranges>
+ #include <string_view>
+ 
+@@ -18,6 +19,8 @@
+ #include "chrome/browser/task_manager/common/task_manager_features.h"
+ #include "chrome/browser/task_manager/task_manager_prefs.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/task_manager/task_manager_columns.h"
+@@ -26,6 +29,8 @@
+ #include "chrome/grit/branded_strings.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/prefs/pref_service.h"
++#include "components/sessions/content/session_tab_helper.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "ui/accessibility/platform/ax_platform.h"
+ #include "ui/base/base_window.h"
+ #include "ui/base/l10n/l10n_util.h"
+@@ -79,6 +84,29 @@ namespace {
+ 
+ TaskManagerView* g_task_manager_view = nullptr;
+ 
++// Stedding (docs/features/tabs.md R75, BACKLOG S-625): the tab whose session
++// id is `id`, in any window; the Task Manager names a tab by that id.
++tabs::TabInterface* TabWithId(SessionID id) {
++  if (!id.is_valid()) {
++    return nullptr;
++  }
++  for (BrowserWindowInterface* const window :
++       GetAllBrowserWindowInterfaces()) {
++    TabStripModel* const strip = window->GetTabStripModel();
++    if (!strip) {
++      continue;
++    }
++    for (int i = 0; i < strip->count(); ++i) {
++      tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
++      if (tab->GetContents() &&
++          sessions::SessionTabHelper::IdForTab(tab->GetContents()) == id) {
++        return tab;
++      }
++    }
++  }
++  return nullptr;
++}
++
+ base::span<const TaskManagerView::FilterTab> GetTabDefinitions() {
+   static const auto kTabDefinitions =
+       std::to_array<TaskManagerView::FilterTab>({
+@@ -290,6 +318,8 @@ bool TaskManagerView::IsDialogButtonEnabled(
+ }
+ 
+ void TaskManagerView::WindowClosing() {
++  // Stedding (tabs R75): the button row goes with the window.
++  sleep_button_ = nullptr;
+   // Now that the window is closed, we can allow a new one to be opened.
+   // (WindowClosing comes in asynchronously from the call to Close() and we
+   // may have already opened a new instance).
+@@ -308,6 +338,8 @@ void TaskManagerView::GetGroupRange(size_t model_index,
+ 
+ void TaskManagerView::OnSelectionChanged() {
+   DialogModelChanged();
++  // Stedding (tabs R75): the Sleep Tab button follows the selection.
++  UpdateSleepButton();
+ }
+ 
+ void TaskManagerView::OnDoubleClick() {
+@@ -594,6 +626,15 @@ void TaskManagerView::Init() {
+                  l10n_util::GetStringUTF16(IDS_TASK_MANAGER_KILL_V2));
+   SetAcceptCallbackWithClose(
+       base::BindRepeating(&TaskManagerView::OnAccept, base::Unretained(this)));
++  // Stedding (docs/features/tabs.md R75, BACKLOG S-625): before End Task, a
++  // button that puts the selected rows' tabs to sleep, as the tab menu's
++  // Sleep Tab does, and keeps them; greyed until a selected row is of a tab
++  // it would take.
++  sleep_button_ = SetExtraView(std::make_unique<views::MdTextButton>(
++      base::BindRepeating(&TaskManagerView::SleepSelectedTabs,
++                          base::Unretained(this)),
++      l10n_util::GetPluralStringFUTF16(IDS_STEDDING_TAB_CXMENU_SLEEP_TAB, 1)));
++  sleep_button_->SetEnabled(false);
+ 
+   const auto* provider = ChromeLayoutProvider::Get();
+   const float corner_radius =
+@@ -773,6 +814,36 @@ void TaskManagerView::AnnounceTaskEnded(bool any_task_ended) {
+                      : IDS_TASK_MANAGER_TASK_KILL_FAIL_ACCESSIBILITY_MESSAGE));
+ }
+ 
++std::vector<tabs::TabInterface*> TaskManagerView::SelectedTabs() const {
++  std::vector<tabs::TabInterface*> out;
++  for (const size_t row : tab_table_->selection_model().selected_indices()) {
++    tabs::TabInterface* const tab =
++        TabWithId(table_model_->GetTabIdForRow(row));
++    if (tab && !std::ranges::contains(out, tab)) {
++      out.push_back(tab);
++    }
++  }
++  return out;
++}
++
++void TaskManagerView::UpdateSleepButton() {
++  if (!sleep_button_ || !tab_table_) {
++    return;
++  }
++  const size_t count = stedding::ChosenTabsToSleep(SelectedTabs()).size();
++  sleep_button_->SetText(l10n_util::GetPluralStringFUTF16(
++      IDS_STEDDING_TAB_CXMENU_SLEEP_TAB,
++      static_cast<int>(std::max<size_t>(count, 1u))));
++  sleep_button_->SetEnabled(count > 0);
++}
++
++void TaskManagerView::SleepSelectedTabs() {
++  stedding::SleepChosenTabs(SelectedTabs());
++  // A tab asleep has no process: its rows leave the list as the Task
++  // Manager next refreshes, and the selection with them.
++  UpdateSleepButton();
++}
++
+ bool TaskManagerView::IsEndProcessButtonEnabled() const {
+   const ui::ListSelectionModel::SelectedIndices& selections(
+       tab_table_->selection_model().selected_indices());
+diff --git a/chrome/browser/ui/views/task_manager_view.h b/chrome/browser/ui/views/task_manager_view.h
+index 082449c102bfb..1867427984e5c 100644
+--- a/chrome/browser/ui/views/task_manager_view.h
++++ b/chrome/browser/ui/views/task_manager_view.h
+@@ -26,7 +26,12 @@
+ class BrowserWindowInterface;
+ class ChromeLayoutProvider;
+ 
++namespace tabs {
++class TabInterface;
++}  // namespace tabs
++
+ namespace views {
++class MdTextButton;
+ class MenuRunner;
+ class TabbedPaneTabStrip;
+ class TableView;
+@@ -114,6 +119,8 @@ class TaskManagerView : public TableViewDelegate,
+   void SearchBarOnInputChanged(std::u16string_view text) override;
+ 
+   views::TableView* tab_table_for_testing() { return tab_table_; }
++  // Stedding (docs/features/tabs.md R75, BACKLOG S-625).
++  views::MdTextButton* sleep_button_for_testing() { return sleep_button_; }
+ 
+   static TaskManagerView* GetInstanceForTests();
+ 
+@@ -169,6 +176,13 @@ class TaskManagerView : public TableViewDelegate,
+   void SaveCategoryToLocalState(DisplayCategory category);
+ 
+   void EndSelectedProcess();
++  // Stedding (docs/features/tabs.md R75, BACKLOG S-625): the Sleep Tab
++  // button, before End Task. The tabs of the selected rows, each once, a
++  // frame's row in another process naming its tab; the button's label and
++  // state for them; and their sleep, as the tab menu's Sleep Tab sleeps.
++  std::vector<tabs::TabInterface*> SelectedTabs() const;
++  void UpdateSleepButton();
++  void SleepSelectedTabs();
+   void AnnounceTaskEnded(bool any_task_ended);
+   bool IsEndProcessButtonEnabled() const;
+ 
+@@ -203,6 +217,9 @@ class TaskManagerView : public TableViewDelegate,
+ 
+   // True when the Task Manager window should be shown on top of other windows.
+   bool is_always_on_top_;
++
++  // Stedding (tabs R75): owned by the dialog's button row.
++  raw_ptr<views::MdTextButton> sleep_button_ = nullptr;
+ };
+ 
+ }  // namespace task_manager
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 85c2749fc6304..2f60a32ee2a83 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -176,6 +176,8 @@ test("stedding_browser_tests") {
+     # spaces B53 (BACKLOG S-609): the Spaces with the tabs along the top.
+     "strip_spaces_browsertest.cc",
+     "tab_drop_browsertest.cc",
++    # tabs R75 (BACKLOG S-625): the Task Manager's Sleep Tab.
++    "task_manager_sleep_browsertest.cc",
+     # BACKLOG S-398: tidy names.
+     "tidy_names_browsertest.cc",
+     # translate Tr7: the WebUI toolbar draws Translate's neutral glyph.
+@@ -375,6 +377,9 @@ test("stedding_browser_tests") {
+     "//chrome/browser/ui/stedding:sleep_tabs",
+     # tabs R71-R74 (BACKLOG S-624).
+     "//chrome/browser/ui/stedding:memory_limits",
++    # tabs R75 (BACKLOG S-625).
++    "//chrome/browser/ui/task_manager",
++    "//chrome/browser/ui/views:task_manager_view",
+     # tabs R66: the page of a Space with no row awake.
+     "//chrome/browser/ui/stedding:empty_space",
+     "//chrome/browser/ui/stedding:startup_load",
+diff --git a/chrome/test/stedding/task_manager_sleep_browsertest.cc b/chrome/test/stedding/task_manager_sleep_browsertest.cc
+new file mode 100644
+index 0000000000000..69f1696370400
+--- /dev/null
++++ b/chrome/test/stedding/task_manager_sleep_browsertest.cc
+@@ -0,0 +1,231 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// The Task Manager's Sleep Tab (docs/features/tabs.md R75, BACKLOG S-625),
++// in Chromium's real Task Manager over a real window: the button sleeps the
++// tabs of the rows selected there and no other, counts a tab once however
++// many of its rows are selected, and is greyed on an essential's row.
++
++#include <optional>
++#include <string>
++
++#include "base/memory/raw_ptr.h"
++#include "base/test/run_until.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/dialogs/browser_dialogs.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/task_manager/task_manager_table_model.h"
++#include "chrome/browser/ui/views/task_manager_view.h"
++#include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/sessions/content/session_tab_helper.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "content/public/test/test_utils.h"
++#include "net/dns/mock_host_resolver.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "ui/base/models/list_selection_model.h"
++#include "ui/base/window_open_disposition.h"
++#include "ui/events/base_event_utils.h"
++#include "ui/events/event.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/types/event_type.h"
++#include "ui/gfx/geometry/point_f.h"
++#include "ui/views/controls/button/md_text_button.h"
++#include "ui/views/controls/table/table_view.h"
++#include "ui/views/test/button_test_api.h"
++
++namespace {
++
++using task_manager::TaskManagerTableModel;
++using task_manager::TaskManagerView;
++
++class TaskManagerSleepTest
++    : public VerticalTabsBrowserTestMixin<InProcessBrowserTest> {
++ protected:
++  void SetUpOnMainThread() override {
++    VerticalTabsBrowserTestMixin::SetUpOnMainThread();
++    host_resolver()->AddRule("*", "127.0.0.1");
++    ASSERT_TRUE(embedded_test_server()->Start());
++  }
++
++  void TearDownOnMainThread() override {
++    model_ = nullptr;
++    view_ = nullptr;
++    chrome::HideTaskManager();
++    content::RunAllPendingInMessageLoop();
++    VerticalTabsBrowserTestMixin::TearDownOnMainThread();
++  }
++
++  TabStripModel* tabs() { return browser()->GetTabStripModel(); }
++  int Index(tabs::TabInterface* tab) { return tabs()->GetIndexOfTab(tab); }
++
++  // `host`'s page in the tab the window opened with.
++  tabs::TabInterface* Here(const std::string& host) {
++    EXPECT_TRUE(ui_test_utils::NavigateToURL(
++        browser(), embedded_test_server()->GetURL(host, "/title1.html")));
++    return tabs()->GetActiveTab();
++  }
++
++  // `host`'s page in a new tab on screen, loaded. Each tab its own site, so
++  // each has a process, and a row of its own, in the Task Manager.
++  tabs::TabInterface* Open(const std::string& host) {
++    EXPECT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++        browser(), embedded_test_server()->GetURL(host, "/title2.html"),
++        WindowOpenDisposition::kNewForegroundTab,
++        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++    return tabs()->GetActiveTab();
++  }
++
++  static bool Asleep(tabs::TabInterface* tab) {
++    return tab->GetContents()->WasDiscarded();
++  }
++
++  std::optional<size_t> RowOf(tabs::TabInterface* tab) {
++    return model_->GetRowForWebContents(tab->GetContents());
++  }
++
++  // The row of a frame of `tab` in a process of its own: a row of the tab's
++  // that is not its page's.
++  std::optional<size_t> FrameRowOf(tabs::TabInterface* tab) {
++    const SessionID id =
++        sessions::SessionTabHelper::IdForTab(tab->GetContents());
++    const std::optional<size_t> page = RowOf(tab);
++    for (size_t row = 0; row < model_->RowCount(); ++row) {
++      if (row != page && model_->GetTabIdForRow(row) == id) {
++        return row;
++      }
++    }
++    return std::nullopt;
++  }
++
++  views::TableView* table() { return view_->tab_table_for_testing(); }
++  views::MdTextButton* sleep_button() {
++    return view_->sleep_button_for_testing();
++  }
++
++  // A click on the row, with Cmd on the Mac and Ctrl elsewhere when `add`:
++  // the table's own way of adding a row to its selection.
++  void ClickRow(size_t model_row, bool add) {
++    const int height = table()->GetRowHeight();
++    const gfx::PointF point(
++        10, static_cast<int>(table()->ModelToView(model_row)) * height +
++                height / 2);
++    ui::MouseEvent press(
++        ui::EventType::kMousePressed, point, point, ui::EventTimeForNow(),
++        ui::EF_LEFT_MOUSE_BUTTON | (add ? ui::EF_PLATFORM_ACCELERATOR : 0),
++        ui::EF_LEFT_MOUSE_BUTTON);
++    press.SetClickCount(1);
++    table()->OnMousePressed(press);
++  }
++
++  void PressSleep() {
++    ui::MouseEvent click(ui::EventType::kMousePressed, gfx::PointF(),
++                         gfx::PointF(), ui::EventTimeForNow(),
++                         ui::EF_LEFT_MOUSE_BUTTON, ui::EF_LEFT_MOUSE_BUTTON);
++    views::test::ButtonTestApi(sleep_button()).NotifyClick(click);
++  }
++
++  void ShowTaskManager() {
++    model_ = chrome::ShowTaskManager(browser());
++    ASSERT_TRUE(model_);
++    view_ = TaskManagerView::GetInstanceForTests();
++    ASSERT_TRUE(view_);
++    ASSERT_TRUE(sleep_button()) << "the Task Manager has no Sleep Tab button";
++  }
++
++  raw_ptr<TaskManagerTableModel> model_ = nullptr;
++  raw_ptr<TaskManagerView> view_ = nullptr;
++};
++
++// tabs R75 (BACKLOG S-625): Sleep Tab in the Task Manager puts to sleep the
++// tab of the row selected there, not the rows the sidebar has selected; on
++// an essential's row it is greyed; a tab's page row and the row of its frame
++// in another process are one tab, and with another tab's row two.
++IN_PROC_BROWSER_TEST_F(TaskManagerSleepTest,
++                       TheButtonSleepsOnlyTheSelectedTabsSleepTabWouldTake) {
++  tabs::TabInterface* const essential = Here("a.test");
++  tabs::TabInterface* const framed = Open("b.test");
++  ASSERT_TRUE(content::ExecJs(
++      framed->GetContents(),
++      content::JsReplace(
++          "const frame = document.createElement('iframe');"
++          "frame.src = $1;"
++          "document.body.appendChild(frame);",
++          embedded_test_server()->GetURL("c.test", "/title1.html"))));
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    content::RenderFrameHost* const main =
++        framed->GetContents()->GetPrimaryMainFrame();
++    content::RenderFrameHost* const child = content::ChildFrameAt(main, 0);
++    return child && child->GetLastCommittedURL().host() == "c.test" &&
++           child->GetProcess() != main->GetProcess();
++  })) << "no frame of another site in its own process";
++  tabs::TabInterface* const first = Open("d.test");
++  tabs::TabInterface* const second = Open("e.test");
++  tabs::TabInterface* const screen = Open("f.test");
++  tabs()->SetTabPinned(Index(essential), true);
++  ASSERT_TRUE(essential->IsPinned());
++  // The sidebar's selection: `first` beside the row on screen.
++  ui::ListSelectionModel selection;
++  selection.AddIndexToSelection(static_cast<size_t>(Index(first)));
++  selection.AddIndexToSelection(static_cast<size_t>(Index(screen)));
++  selection.set_active(static_cast<size_t>(Index(screen)));
++  selection.set_anchor(static_cast<size_t>(Index(screen)));
++  tabs()->SetSelectionFromModel(selection);
++  ASSERT_TRUE(tabs()->IsTabSelected(Index(first)));
++  ASSERT_EQ(screen, tabs()->GetActiveTab());
++
++  ShowTaskManager();
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return RowOf(essential) && RowOf(framed) && FrameRowOf(framed) &&
++           RowOf(first) && RowOf(second) && RowOf(screen);
++  })) << "the Task Manager does not list every tab";
++
++  {
++    SCOPED_TRACE("one row: its tab sleeps, and the sidebar's selection not");
++    table()->Select(*RowOf(second));
++    EXPECT_TRUE(sleep_button()->GetEnabled());
++    EXPECT_EQ(u"Sleep Tab", sleep_button()->GetText());
++    PressSleep();
++    EXPECT_TRUE(base::test::RunUntil([&]() { return Asleep(second); }));
++    EXPECT_FALSE(Asleep(first)) << "selected in the sidebar, not here";
++    EXPECT_FALSE(Asleep(screen));
++    EXPECT_FALSE(Asleep(framed));
++    EXPECT_FALSE(Asleep(essential));
++  }
++  {
++    SCOPED_TRACE("an essential's row: greyed");
++    ASSERT_TRUE(base::test::RunUntil([&]() { return !RowOf(second); }))
++        << "a tab asleep has no row";
++    table()->Select(*RowOf(essential));
++    EXPECT_FALSE(sleep_button()->GetEnabled());
++  }
++  {
++    SCOPED_TRACE("a page's row and its frame's row are one tab");
++    ClickRow(*RowOf(framed), /*add=*/false);
++    ClickRow(*FrameRowOf(framed), /*add=*/true);
++    ASSERT_TRUE(table()->selection_model().IsSelected(*RowOf(framed)));
++    ASSERT_TRUE(table()->selection_model().IsSelected(*FrameRowOf(framed)));
++    EXPECT_TRUE(sleep_button()->GetEnabled());
++    EXPECT_EQ(u"Sleep Tab", sleep_button()->GetText());
++    ClickRow(*RowOf(first), /*add=*/true);
++    EXPECT_EQ(u"Sleep 2 Tabs", sleep_button()->GetText());
++    ClickRow(*RowOf(essential), /*add=*/true);
++    EXPECT_EQ(u"Sleep 2 Tabs", sleep_button()->GetText())
++        << "an essential is not counted";
++    PressSleep();
++    EXPECT_TRUE(base::test::RunUntil(
++        [&]() { return Asleep(framed) && Asleep(first); }));
++    EXPECT_FALSE(Asleep(essential));
++    EXPECT_FALSE(Asleep(screen));
++    EXPECT_EQ(screen, tabs()->GetActiveTab());
++  }
++}
++
++}  // namespace

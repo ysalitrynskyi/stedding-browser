@@ -137,8 +137,9 @@ repair, and Stedding has to be closed first.
 ## First start
 
 The first window opens a welcome screen, with **Get started** and **Skip setup**, then
-seven steps, each of which can be skipped. The names along the top are Search, Import,
-Appearance, Behaviour, Privacy, Default browser and Keys.
+eight steps, nine on the Mac, each of which can be skipped. The names along the top are
+Search, Import, Layout, Full screen (on the Mac), Appearance, Behaviour, Privacy, Default
+browser and Keys. Clicking only Next changes nothing.
 
 1. Choose a search engine. If you skip that step, or finish without picking
    one, a fresh profile keeps DuckDuckGo and records it as the choice.
@@ -154,18 +155,30 @@ Appearance, Behaviour, Privacy, Default browser and Keys.
    Windows, each with only what it can bring; and a bookmarks HTML file on
    either platform. Settings → Stedding → Sync and import → **Import from
    another browser** opens this step again.
-3. The colour scheme (system, light or dark), a Space colour, and the sidebar
+3. Layout, each choice beside a picture of the window it makes: the tabs in a
+   sidebar on the left (the default) or the right, or along the top; the
+   address over the page (the default), in the sidebar, or only when you point
+   at the window's top while the sidebar is closed; the closed sidebar shrunk
+   to icons (the default) or hidden; and the rows' height.
+4. On the Mac, full screen: macOS's own (the default), or the address row
+   beside the camera on a screen with a camera housing. The step says what the
+   second costs: the address is not centred, and the window covers the screen
+   on its desktop rather than getting a desktop of its own.
+5. The colour scheme (system, light or dark), a Space colour, and the sidebar
    text size. A fresh profile uses 14 until you pick another.
-4. How Stedding behaves. Idle tabs stay until you choose a time to archive
-   them. The closed sidebar shrinks to icons, or hides. A Space stays awake
-   after you leave it until you choose a time. A link from a pinned tab to
-   another site opens in a peek on a click until you choose otherwise.
-5. Privacy. What Stedding already does (third-party cookies blocked, Chromium's
+6. How Stedding behaves. Idle tabs stay until you choose a time to archive
+   them. A Space stays awake after you leave it until you choose a time. A
+   link from a pinned tab to another site opens in a peek on a click until you
+   choose otherwise.
+7. Privacy. What Stedding already does (third-party cookies blocked, Chromium's
    own advertising features off), and three switches: asking sites not to sell
    or share your data (on), blocking ads and trackers (off) and removing
    tracking from links you open (off).
-6. Set Stedding as the default browser, if you want.
-7. The keys worth knowing.
+8. Set Stedding as the default browser, if you want.
+9. The keys worth knowing.
+
+Off the Mac there is no full-screen step, so the steps from Appearance on are one
+number lower.
 
 Each choice can be changed later in Settings.
 

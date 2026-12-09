@@ -249,6 +249,13 @@ still open is a BACKLOG row naming its id.
     test VM is made on the PC for S-619. A beta, v0.7.9-beta.1, goes out before 0.7.9 to try
     the phased rollout and the pause (S-611, S-613) on a real copy.
 
+44. Decided on 2026-12-09: the address row always shows a colour taken from the page, never
+    the window's own ground for want of a read: a page whose top changes after its load is read
+    again without the person scrolling, and an edge of several colours still gives the row a
+    colour from that edge (S-621). The row beside the camera in Mac full screen takes the page's
+    colour too (S-622). That full screen stays Stedding's own window over the whole screen,
+    since macOS's own full screen keeps the row beside the camera for the menu bar (toolbar
+    T55).
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

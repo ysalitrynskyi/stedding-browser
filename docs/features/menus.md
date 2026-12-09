@@ -1,6 +1,6 @@
 # Feature: Menus
 
-Status: **M1–M15 built.** M15 is tested on Linux only so far (BACKLOG S-598).
+Status: **M1–M16 built; M17 built, not yet run (BACKLOG S-601).** M15 is tested on Linux only so far (BACKLOG S-598).
 Owner: `docs/PRODUCT.md`, `docs/PRIVACY.md`.
 
 The tab, page and app menus lead with what this browser does, every chord drawn: that set is "Short context menus" (`stedding.menus.short`, on by default). Off, Chromium's rows come back.
@@ -25,6 +25,7 @@ The tab, page and app menus lead with what this browser does, every chord drawn:
 | M14 | A link's page menu has "Open Link in Space" ("Open link in Space" off the Mac) after Open Link in Split View, in a window with more than one Space: a row for each other Space, in switcher order and named as the switcher names it, a Space on a session other than Shared marked as Move to Space marks it (sessions S32). A row opens the link in a new tab of the window, filed in that Space and made in its jar, so its first request carries that Space's cookies, and the window goes to that Space. The Space named wins over a route (routing D2). Not in a popup, an app, a private window or a peek over the page (GitHub issue 75; decided 2026-11-04; BACKLOG S-411). | browser: `SpaceJarTest.OpenLinkInSpaceCarriesThatSpacesJar`, `SessionMenusMacTest.TheMacsOwnMenusDrawTheSessionsDisc` | built |
 | M15 | A tab group's header menu has Move to Space after Move Group to New Window, in a window with another Space: it opens a menu of the other Spaces, in switcher order and named as the switcher names them, a Space on a session other than Shared marked as Move to Space marks it (sessions S32). A row moves the group there whole and the window follows (spaces B52). With no other Space the row is not there (BACKLOG S-598). | browser: `GroupMenuTest.MoveToSpaceOnTheHeaderTakesTheGroup`, `GroupRestoreTest.AGroupInTwoSpacesComesBackAsSaved` | built |
 | M16 | The Mac’s Spaces menu has "Go to Agents" after Previous Space, with ⌃⌘A (agents Ag6; BACKLOG S-600). It is enabled while the window has AI agents’ tabs and opens the agents’ view; in the view it reads "Back to <Space>" and goes back to the Space’s tab last on screen. | browser: `AgentCommandsTest.TheKeyAndTheBarOpenAndClose` (the command); the menu row: live, Mac | built |
+| M17 | An AI agent's tab group's header menu has Move to Session after Move to Space (agents Ag23; BACKLOG S-601), in a window with sessions to offer: Its Space’s Session, Shared, each session the profile has with its disc in the session's colour (sessions S32), and New Session…, which asks for the name; the session the group's tabs all live in is checked. While a move waits for the group to pause, the menu's first rows are "Moves to “<session>” when it pauses", which does nothing, Move Now, which asks first, and Cancel Move (agents Ag24). A user's group, a Blank Window and a private window have no such row. | browser: `AgentSessionJarTest.TheGroupsMenuOffersMoveToSession`, `AgentSessionJarTest.MoveNowEndsTheStepAndCancelLeavesIt` | built · not yet run |
 
 ## Notes
 

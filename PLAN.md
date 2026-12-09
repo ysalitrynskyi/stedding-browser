@@ -271,7 +271,7 @@ still open is a BACKLOG row naming its id.
     extension running several tasks, each in a group of its own, beside other agents (sessions,
     Move to Session, the agents' place, pins, the banner).
 47. Decided on 2026-12-09, for 0.7.9, after byearc.com's comparison (which counts Arc's features
-    a browser has): a split holds up to four panes, as Arc's did (S-630); and a basic Boosts
+    a browser has): a split holds up to four panes, as Arc's did (S-632); and a basic Boosts
     is built after all, ending ADR 0012's deferral for that part: a page element zapped
     (hidden) for good on its site, and a site's own CSS, both kept on this computer and listed
     in Settings, with no scripts (S-631). Easels stay deferred.

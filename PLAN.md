@@ -263,6 +263,13 @@ still open is a BACKLOG row naming its id.
     and close buttons in the top corners, with no wash over the video (S-95's Mp1, option D);
     a separator may carry a label, at its start in the rows' muted colour with the line after
     it (S-286, option A).
+46. Decided on 2026-12-09: Chromium's "started debugging this browser" banner stays for every
+    extension unless the person marks one quiet, from the banner's own "Don't show for" button or
+    a per-agent switch in Settings › Stedding › Spaces; an extension marked quiet drives pages
+    without the banner while its groups' headers and the agents' tray show that it is driving,
+    with Cancel there (S-629). Everything agents touch holds with many groups at once: one agent
+    extension running several tasks, each in a group of its own, beside other agents (sessions,
+    Move to Session, the agents' place, pins, the banner).
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

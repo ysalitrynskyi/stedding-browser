@@ -23,17 +23,48 @@ Removable when: fold it into the patch that made the circle, once the Mac's
 series matches this one; T62 and T63 belong in the patch that reads the
 page's top edge (toolbar T31).
 ---
- .../theme/page_theme_color_controller.cc      | 177 ++++++--
- .../ui/stedding/theme/page_top_color.cc       |  68 ++-
- .../ui/stedding/theme/page_top_color.h        |  36 +-
- .../stedding/theme/page_top_color_unittest.cc |  63 +++
+ chrome/browser/ui/stedding/address_row.cc     |   9 +-
+ .../theme/page_theme_color_controller.cc      | 320 ++++++++--
+ .../theme/page_theme_color_controller.h       |  50 +-
+ .../ui/stedding/theme/page_top_color.cc       | 163 ++++-
+ .../ui/stedding/theme/page_top_color.h        |  49 +-
+ .../stedding/theme/page_top_color_unittest.cc | 124 ++++
+ .../views/frame/stedding_window_background.h  |   4 +-
  .../toolbar/stedding_lit_toolbar_button.cc    |  16 +-
  .../toolbar/stedding_lit_toolbar_button.h     |   4 +-
- .../test/stedding/address_band_browsertest.cc | 417 +++++++++++++++++-
- 7 files changed, 716 insertions(+), 65 deletions(-)
+ .../test/stedding/address_band_browsertest.cc | 582 ++++++++++++++++--
+ .../test/stedding/camera_row_browsertest.mm   | 113 +++-
+ 11 files changed, 1258 insertions(+), 176 deletions(-)
 
+diff --git a/chrome/browser/ui/stedding/address_row.cc b/chrome/browser/ui/stedding/address_row.cc
+index 0951fa7d9b9df..320b5c00517a8 100644
+--- a/chrome/browser/ui/stedding/address_row.cc
++++ b/chrome/browser/ui/stedding/address_row.cc
+@@ -11,7 +11,6 @@
+ #include "chrome/browser/ui/stedding/address_row_rules.h"
+ #include "chrome/browser/ui/stedding/local_pages.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+-#include "chrome/browser/ui/stedding/theme/page_theme_color_controller.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "components/prefs/pref_service.h"
+@@ -116,11 +115,9 @@ void AddressRow::SetCameraRow(std::optional<CameraRow> row) {
+     return;
+   }
+   camera_row_ = row;
+-  // T56: the row beside the camera is on the window's colour.
+-  if (PageThemeColorController* const colours =
+-          PageThemeColorController::From(&*browser_)) {
+-    colours->SetBarSuppressed(camera_row_.has_value());
+-  }
++  // T56 (BACKLOG S-622, PLAN.md decision 44): the row beside the camera takes
++  // the page's colour as the row does anywhere; it had been kept on the
++  // window's colour. The window repaints it as it lays the row out again.
+   // The sidebar gives the address back first (T57), so the one layout that
+   // follows has the row whole.
+   camera_row_changed_.Notify();
 diff --git a/chrome/browser/ui/stedding/theme/page_theme_color_controller.cc b/chrome/browser/ui/stedding/theme/page_theme_color_controller.cc
-index edef56d0f6542..22259892a531d 100644
+index edef56d0f6542..41208c944a4db 100644
 --- a/chrome/browser/ui/stedding/theme/page_theme_color_controller.cc
 +++ b/chrome/browser/ui/stedding/theme/page_theme_color_controller.cc
 @@ -7,6 +7,7 @@
@@ -44,22 +75,27 @@ index edef56d0f6542..22259892a531d 100644
  
  #include "base/functional/bind.h"
  #include "base/no_destructor.h"
-@@ -23,6 +24,7 @@
+@@ -21,8 +22,10 @@
+ #include "components/tabs/public/split_tab_data.h"
+ #include "components/tabs/public/tab_interface.h"
  #include "components/viz/common/frame_sinks/copy_output_result.h"
++#include "content/public/browser/navigation_handle.h"
  #include "content/public/browser/page.h"
  #include "content/public/browser/page_user_data.h"
 +#include "content/public/browser/render_frame_host.h"
  #include "content/public/browser/visibility.h"
  #include "content/public/browser/web_contents.h"
  #include "third_party/blink/public/common/web_preferences/web_preferences.h"
-@@ -43,6 +45,17 @@ class PageTopSample : public content::PageUserData<PageTopSample> {
+@@ -43,6 +46,19 @@ class PageTopSample : public content::PageUserData<PageTopSample> {
    // The edge's colour, or nothing when the edge is not one colour.
    std::optional<SkColor> color;
  
 +  // T63: the edge as read when it is not one colour, to tell whether the
-+  // page's declared colour shows along it. Empty when the edge is one colour
-+  // or the read found nothing painted.
++  // page's declared colour shows along it, and its colour as a whole
++  // (WholeEdgeColor), which the row takes where the declared colour does not
++  // show (BACKLOG S-621). Empty and nothing when the edge is one colour.
 +  std::vector<SkColor> edge;
++  std::optional<SkColor> whole;
 +
 +  // T62: the page's declared colour and background when the edge was last
 +  // read. A page that changes either has changed its look, and its next
@@ -70,7 +106,7 @@ index edef56d0f6542..22259892a531d 100644
   private:
    explicit PageTopSample(content::Page& page) : PageUserData(page) {}
  
-@@ -57,6 +70,10 @@ PAGE_USER_DATA_KEY_IMPL(PageTopSample);
+@@ -57,6 +73,10 @@ PAGE_USER_DATA_KEY_IMPL(PageTopSample);
  // and through a scroll and its momentum (a header that scrolls away leaves
  // the page's body at the top).
  constexpr base::TimeDelta kSampleAfterShown = base::Milliseconds(60);
@@ -81,37 +117,71 @@ index edef56d0f6542..22259892a531d 100644
  constexpr base::TimeDelta kSampleAfterPaint = base::Milliseconds(150);
  constexpr base::TimeDelta kSampleAfterStyle = base::Milliseconds(100);
  constexpr base::TimeDelta kSampleAfterLoad = base::Milliseconds(300);
-@@ -74,8 +91,13 @@ constexpr base::TimeDelta kSampleTimeout = base::Seconds(1);
+@@ -70,10 +90,25 @@ constexpr base::TimeDelta kSampleScroll = base::Milliseconds(250);
+ constexpr base::TimeDelta kSampleScrollMid = base::Milliseconds(700);
+ constexpr base::TimeDelta kSampleScrollEnd = base::Milliseconds(1600);
+ constexpr base::TimeDelta kSampleTimeout = base::Seconds(1);
++// T31 (BACKLOG S-621, PLAN.md decision 44): a page on screen is read on a
++// steady beat as well, so a top that changes later with no input and no
++// event -- a header drawn seconds after the load, a banner sliding in, a
++// page's own timer -- reaches the row without a scroll. Every second for ten
++// seconds after a read was last asked for (shown, painted, loaded, restyled,
++// navigated, touched), when a page is most likely to change its top and the
++// row should follow within a second; then every three seconds, for as long
++// as the page stays on screen. Each read is one copy of a strip 2 DIP tall,
++// a quarter of the page's width in pixels, and the frame that copy draws.
++constexpr base::TimeDelta kWatchSoon = base::Seconds(1);
++constexpr base::TimeDelta kWatchSoonFor = base::Seconds(10);
++constexpr base::TimeDelta kWatchSteady = base::Seconds(3);
+ 
  // T31, T3, Dk8: the colour of the row over `contents` -- its top edge's
  // when the edge was read as one colour, else its declared theme colour, else
  // its background -- and in `edge_read` whether the edge has been read at all.
-+// T63: an edge read that is not one colour and does not show the declared
-+// colour leaves the row the window's own, and says so in `ruled_out`: that
-+// nothing is a finding, not a page still too new to have a colour.
++// T63 (BACKLOG S-621): over an edge read that is not one colour, the
++// declared colour where that edge shows it, else the edge's colour as a
++// whole. A page that paints and declares nothing has no colour (T4).
  std::optional<SkColor> PageColourOf(content::WebContents& contents,
--                                    bool& edge_read) {
-+                                    bool& edge_read,
-+                                    bool& ruled_out) {
-+  ruled_out = false;
+                                     bool& edge_read) {
    const PageTopSample* const sample =
-       PageTopSample::GetForPage(contents.GetPrimaryPage());
-   edge_read = sample;
-@@ -95,7 +117,13 @@ std::optional<SkColor> PageColourOf(content::WebContents& contents,
-     return std::nullopt;
+@@ -91,11 +126,19 @@ std::optional<SkColor> PageColourOf(content::WebContents& contents,
+   } else {
+     page = contents.GetBackgroundColor();
    }
+-  if (!page || SkColorGetA(*page) == SK_AlphaTRANSPARENT) {
+-    return std::nullopt;
+-  }
    // The bar is an opaque surface.
 -  return SkColorSetA(*page, SK_AlphaOPAQUE);
-+  const SkColor opaque = SkColorSetA(*page, SK_AlphaOPAQUE);
-+  if (sample && !sample->edge.empty() &&
-+      !EdgeShowsColor(sample->edge, opaque)) {
-+    ruled_out = true;
-+    return std::nullopt;
++  const std::optional<SkColor> declared =
++      page && SkColorGetA(*page) != SK_AlphaTRANSPARENT
++          ? std::optional<SkColor>(SkColorSetA(*page, SK_AlphaOPAQUE))
++          : std::nullopt;
++  // The row had been the window's own over such an edge, dropping a colour
++  // it had for the page (start.me's dark photograph under a declared blue),
++  // and it is never that for want of a colour the page shows (decision 44).
++  if (sample && sample->whole &&
++      !(declared && EdgeShowsColor(sample->edge, *declared))) {
++    return sample->whole;
 +  }
-+  return opaque;
++  return declared;
  }
  
  // toolbar T20: one of 16 levels per channel, the nearest -- 0x00, 0x11 ...
-@@ -141,6 +169,14 @@ class PageThemeColorController::PartnerObserver
+@@ -137,13 +180,34 @@ class PageThemeColorController::PartnerObserver
+     Changed({kSampleAfterPaint});
+   }
+   void DidStopLoading() override { Changed({kSampleAfterLoad, kSampleLate}); }
++  void DidFinishNavigation(
++      content::NavigationHandle* navigation_handle) override {
++    // T31 (BACKLOG S-621): read after the page changes its own address, as
++    // the active page is (PageThemeColorController::DidFinishNavigation).
++    if (navigation_handle->IsInPrimaryMainFrame() &&
++        navigation_handle->IsSameDocument() &&
++        navigation_handle->HasCommitted()) {
++      owner_->ScheduleTopSamples({kSampleAfterLoad, kSampleLate});
++    }
++  }
+   void DidGetUserInteraction(const blink::WebInputEvent& event) override {
      owner_->ScheduleTopSamples(
          {kSampleScroll, kSampleScrollMid, kSampleScrollEnd});
    }
@@ -121,30 +191,45 @@ index edef56d0f6542..22259892a531d 100644
 +    if (visibility == content::Visibility::VISIBLE &&
 +        web_contents()->CompletedFirstVisuallyNonEmptyPaint()) {
 +      owner_->ScheduleTopSamples({kSampleAfterShown, kSampleBackOnScreen});
++    } else {
++      owner_->StartWatch();
 +    }
 +  }
    void WebContentsDestroyed() override {
      Observe(nullptr);
      owner_->RefreshPartner();
-@@ -195,12 +231,14 @@ PageThemeColorController::bar_supplier() const {
++    owner_->StartWatch();
+   }
+ 
+  private:
+@@ -181,6 +245,8 @@ PageThemeColorController::PageThemeColorController(
+                           base::Unretained(this)));
+   Refresh();
+   UpdatePartner();
++  // T31 (BACKLOG S-621): a page already on screen has its steady reads.
++  StartWatch();
+ }
+ 
+ PageThemeColorController::~PageThemeColorController() {
+@@ -195,12 +261,11 @@ PageThemeColorController::bar_supplier() const {
    // window's ground, and the icons and text read on it too: white icons over
    // a dark page sat on the pale ground beside it, and with the active page
    // the one without a colour the row kept the theme's icons over the other's
 -  // dark part.
+-  if (bar_suppressed_) {
+-    return nullptr;
+-  }
+-  const bool two_parts = RowHasTwoParts();
+-  if (!color_ && !(two_parts && partner_color_)) {
 +  // dark part. Stacked, the row is the upper pane's colour alone, which may
 +  // be the pane that is not active, so the icons read on both panes there
 +  // too, a pane with no colour counting as the ground.
-   if (bar_suppressed_) {
-     return nullptr;
-   }
--  const bool two_parts = RowHasTwoParts();
--  if (!color_ && !(two_parts && partner_color_)) {
 +  const bool split = ActiveTabIsSplit();
 +  if (!color_ && !(split && partner_color_)) {
      return nullptr;
    }
    // Quantised to 16 levels per channel, which bounds how many providers one
-@@ -218,7 +256,7 @@ PageThemeColorController::bar_supplier() const {
+@@ -218,7 +283,7 @@ PageThemeColorController::bar_supplier() const {
    // ground, one keyed by the coloured part, the ground being the provider's.
    std::optional<SkColor> foreground;
    std::optional<SkColor> beside_ground;
@@ -153,7 +238,7 @@ index edef56d0f6542..22259892a531d 100644
      beside_ground = bar ? *bar : BarKey(*partner_color_);
    } else if (partner_color_) {
      const SkColor shared = SplitRowForeground(*bar, BarKey(*partner_color_));
-@@ -259,17 +297,13 @@ PageThemeColorController::bar_supplier() const {
+@@ -259,17 +324,13 @@ PageThemeColorController::bar_supplier() const {
    return supplier.get();
  }
  
@@ -176,7 +261,32 @@ index edef56d0f6542..22259892a531d 100644
  }
  
  content::WebContents* PageThemeColorController::partner() const {
-@@ -360,7 +394,7 @@ void PageThemeColorController::OnSplitTabChanged(
+@@ -290,14 +351,6 @@ std::optional<SkColor> PageThemeColorController::ColorOf(
+   return std::nullopt;
+ }
+ 
+-void PageThemeColorController::SetBarSuppressed(bool suppressed) {
+-  if (bar_suppressed_ == suppressed) {
+-    return;
+-  }
+-  bar_suppressed_ = suppressed;
+-  PostNotify();
+-}
+-
+ base::CallbackListSubscription PageThemeColorController::AddChangedCallback(
+     base::RepeatingClosure callback) {
+   return changed_callbacks_.Add(std::move(callback));
+@@ -353,6 +406,9 @@ void PageThemeColorController::FollowTab(tabs::TabInterface* tab) {
+       contents && contents->CompletedFirstVisuallyNonEmptyPaint()) {
+     ScheduleTopSamples({kSampleAfterShown});
+   }
++  // T31: the steady reads follow the page shown, and wait for its first
++  // paint.
++  StartWatch();
+ }
+ 
+ void PageThemeColorController::OnSplitTabChanged(
+@@ -360,7 +416,7 @@ void PageThemeColorController::OnSplitTabChanged(
    // A split made or ended around the active tab, or a pane given another
    // tab. A new ratio needs nothing here: the window repaints the row when
    // the panes move (SteddingWindowBackground). A new layout makes the row
@@ -185,7 +295,30 @@ index edef56d0f6542..22259892a531d 100644
    UpdatePartner();
    if (change.type == SplitTabChange::Type::kVisualsChanged &&
        change.GetVisualsChange()->reason() ==
-@@ -404,6 +438,19 @@ void PageThemeColorController::DidGetUserInteraction(
+@@ -397,6 +453,22 @@ void PageThemeColorController::DidStopLoading() {
+   ScheduleTopSamples({kSampleAfterLoad, kSampleLate});
+ }
+ 
++void PageThemeColorController::DidFinishNavigation(
++    content::NavigationHandle* navigation_handle) {
++  // T31 (BACKLOG S-621): a page that changes its own address --
++  // history.pushState, a link within a single-page app, an anchor -- keeps
++  // its document and draws its next view as a load would. It is read as
++  // after a load. A page done loading reports a load's start and end for
++  // the change (DidStopLoading), but one still loading something, a frame
++  // that never finishes as an advertisement's can, reports neither, and the
++  // row kept the view before until a scroll.
++  if (navigation_handle->IsInPrimaryMainFrame() &&
++      navigation_handle->IsSameDocument() &&
++      navigation_handle->HasCommitted()) {
++    ScheduleTopSamples({kSampleAfterLoad, kSampleLate});
++  }
++}
++
+ void PageThemeColorController::DidGetUserInteraction(
+     const blink::WebInputEvent& event) {
+   // The start of a scroll, a click or a key: what is at the top of the page
+@@ -404,6 +476,22 @@ void PageThemeColorController::DidGetUserInteraction(
    ScheduleTopSamples({kSampleScroll, kSampleScrollMid, kSampleScrollEnd});
  }
  
@@ -195,73 +328,121 @@ index edef56d0f6542..22259892a531d 100644
 +  // minimised, hidden or covered, is dropped (SampleTopOf), the reads after
 +  // its load among them, and the page may have drawn its header meanwhile.
 +  // Back on screen it is read as a tab just shown is. A page that has not
-+  // painted yet is read after its first paint.
++  // painted yet is read after its first paint. Off the screen the steady
++  // reads stop (BACKLOG S-621): nothing is read while nothing shows.
 +  if (visibility == content::Visibility::VISIBLE &&
 +      web_contents()->CompletedFirstVisuallyNonEmptyPaint()) {
 +    ScheduleTopSamples({kSampleAfterShown, kSampleBackOnScreen});
++  } else {
++    StartWatch();
 +  }
 +}
 +
  // static
  SkColor PageThemeColorController::RowColorForThemeColor(SkColor theme_color,
                                                          bool page_darkened) {
-@@ -442,6 +489,12 @@ void PageThemeColorController::OnDarkPagesChanged() {
+@@ -442,6 +530,17 @@ void PageThemeColorController::OnDarkPagesChanged() {
      if (sample && sample->color) {
        sample->color =
            ThemeColorUnderDarkPages(*sample->color, DarkPagesApplyTo(contents));
 +    } else if (sample && !sample->edge.empty()) {
 +      // T63: an edge of several colours is carried the same way, so the
-+      // declared colour, darkened too, is still weighed against it.
++      // declared colour, darkened too, is still weighed against it, and so
++      // is its colour as a whole (BACKLOG S-621).
 +      for (SkColor& colour : sample->edge) {
 +        colour = ThemeColorUnderDarkPages(colour, DarkPagesApplyTo(contents));
++      }
++      if (sample->whole) {
++        sample->whole = ThemeColorUnderDarkPages(*sample->whole,
++                                                 DarkPagesApplyTo(contents));
 +      }
      } else {
        forget_sample(contents->GetPrimaryPage());
      }
-@@ -511,7 +564,8 @@ void PageThemeColorController::Refresh() {
-     // so a white page gets a white bar and a dark page a dark one even
-     // without a <meta name="theme-color"> (T3).
-     bool sample = false;
--    color = PageColourOf(*contents, sample);
-+    bool ruled_out = false;
-+    color = PageColourOf(*contents, sample, ruled_out);
-     // A reload: the new Page starts with no colour of its own, and it reports
-     // one only when it differs from the last colour the WebContents sent
-     // (WebContentsImpl::OnBackgroundColorChanged keeps that on the
-@@ -527,8 +581,9 @@ void PageThemeColorController::Refresh() {
-     // Page with no colour of its own keeps the row's even once the load has
+@@ -499,6 +598,7 @@ void PageThemeColorController::WebContentsDestroyed() {
+   sample_due_.clear();
+   sample_timer_.Stop();
+   Refresh();
++  StartWatch();
+ }
+ 
+ void PageThemeColorController::Refresh() {
+@@ -528,8 +628,10 @@ void PageThemeColorController::Refresh() {
      // stopped: the end of a reload re-read a Page that had not been told its
      // unchanged white, and the row went to the window's ground (toolbar
--    // T21, 2026-10-18).
+     // T21, 2026-10-18).
 -    if (color_ && shown_contents_.get() == contents &&
-+    // T21, 2026-10-18). An edge read that rules the declared colour out
-+    // (T63) is not such a gap: the row leaves the colour it had.
-+    if (color_ && shown_contents_.get() == contents && !ruled_out &&
-         (!color || (contents->IsLoading() && !sample))) {
+-        (!color || (contents->IsLoading() && !sample))) {
++    if (contents == no_colour_for_testing_.get()) {
++      color.reset();
++    } else if (color_ && shown_contents_.get() == contents &&
++               (!color || (contents->IsLoading() && !sample))) {
        return;
      }
-@@ -582,9 +637,11 @@ void PageThemeColorController::RefreshPartner() {
-   std::optional<SkColor> color;
-   if (contents) {
+   }
+@@ -584,8 +686,10 @@ void PageThemeColorController::RefreshPartner() {
      bool sample = false;
--    color = PageColourOf(*contents, sample);
--    // The rule the active page's colour keeps through a reload (T21).
+     color = PageColourOf(*contents, sample);
+     // The rule the active page's colour keeps through a reload (T21).
 -    if (partner_color_ && partner_shown_.get() == contents &&
-+    bool ruled_out = false;
-+    color = PageColourOf(*contents, sample, ruled_out);
-+    // The rule the active page's colour keeps through a reload (T21), and
-+    // its exception (T63).
-+    if (partner_color_ && partner_shown_.get() == contents && !ruled_out &&
-         (!color || (contents->IsLoading() && !sample))) {
+-        (!color || (contents->IsLoading() && !sample))) {
++    if (contents == no_colour_for_testing_.get()) {
++      color.reset();
++    } else if (partner_color_ && partner_shown_.get() == contents &&
++               (!color || (contents->IsLoading() && !sample))) {
        return;
      }
-@@ -601,6 +658,25 @@ void PageThemeColorController::RefreshPartner() {
+   }
+@@ -601,6 +705,68 @@ void PageThemeColorController::RefreshPartner() {
  
  void PageThemeColorController::ScheduleTopSamples(
      std::initializer_list<base::TimeDelta> delays) {
 +  // T31: a read asked for afresh has tries of its own at the page's surface.
 +  surface_retries_ = 0;
 +  QueueTopSamples(delays);
++  // BACKLOG S-621: and the page is read every kWatchSoon again for a while.
++  watch_since_ = base::TimeTicks::Now();
++  StartWatch();
++}
++
++bool PageThemeColorController::ShouldWatch() const {
++  // On screen -- its window shown, not minimised or covered -- and painted.
++  const auto on_screen = [](content::WebContents* contents) {
++    return contents &&
++           contents->GetVisibility() == content::Visibility::VISIBLE &&
++           contents->CompletedFirstVisuallyNonEmptyPaint();
++  };
++  return !steady_reads_off_for_testing_ &&
++         (on_screen(web_contents()) || on_screen(partner()));
++}
++
++void PageThemeColorController::StartWatch() {
++  if (!ShouldWatch()) {
++    watch_timer_.Stop();
++    return;
++  }
++  const base::TimeTicks now = base::TimeTicks::Now();
++  const base::TimeDelta delay =
++      now - watch_since_ < kWatchSoonFor ? kWatchSoon : kWatchSteady;
++  // A beat already due sooner stays as it is.
++  if (watch_timer_.IsRunning() &&
++      watch_timer_.desired_run_time() <= now + delay) {
++    return;
++  }
++  watch_timer_.Start(FROM_HERE, delay, this,
++                     &PageThemeColorController::OnWatchTimer);
++}
++
++void PageThemeColorController::OnWatchTimer() {
++  // T31 (BACKLOG S-621): not while a read is out or due, which reads the
++  // page anyway; and not while copies keep failing, their tries spent (a
++  // surface the page never fills): such a page is left until a read is
++  // asked for again (ScheduleTopSamples), as it was before these reads.
++  if (!sample_in_flight_ && !partner_sample_in_flight_ && sample_due_.empty() &&
++      surface_retries_ < kSurfaceRetries) {
++    SampleTop();
++  }
++  StartWatch();
 +}
 +
 +void PageThemeColorController::RetryTopSample() {
@@ -281,7 +462,7 @@ index edef56d0f6542..22259892a531d 100644
    if (!web_contents()) {
      return;
    }
-@@ -639,11 +715,8 @@ void PageThemeColorController::SampleTop() {
+@@ -639,11 +805,8 @@ void PageThemeColorController::SampleTop() {
    // again shortly. The read was dropped, and with no other read due the row
    // kept the page's declared colour over a header of another (the PC's
    // AddressSanitizer build, 2026-10-22: both panes of a split, 2 runs in 5).
@@ -295,7 +476,7 @@ index edef56d0f6542..22259892a531d 100644
    }
  }
  
-@@ -677,6 +750,7 @@ bool PageThemeColorController::SampleTopOf(content::WebContents* contents,
+@@ -677,6 +840,7 @@ bool PageThemeColorController::SampleTopOf(content::WebContents* contents,
      return false;
    }
    in_flight = true;
@@ -303,7 +484,7 @@ index edef56d0f6542..22259892a531d 100644
    // The result may come back on another sequence; the controller and the
    // page live on this one.
    view->CopyFromSurface(
-@@ -726,25 +800,58 @@ void PageThemeColorController::TakeTopRead(
+@@ -726,25 +890,76 @@ void PageThemeColorController::TakeTopRead(
      content::WebContents* const shown =
          in_flight == &sample_in_flight_ ? web_contents() : partner();
      if (SampleTopOf(shown, *in_flight)) {
@@ -329,6 +510,16 @@ index edef56d0f6542..22259892a531d 100644
    // Dk8: begun before a dark-pages change, the read is the page as it was.
 -  if (generation != top_read_generation_ || !page || !result.has_value()) {
 +  if (generation != top_read_generation_ || !page || failed) {
++    return;
++  }
++  std::vector<SkColor> edge = TopEdgeSamples(result.value().bitmap);
++  // T21, T31 (BACKLOG S-621): a read that found nothing painted -- a frame
++  // before the page drew, as a reload's can be -- says nothing about the
++  // edge. What an earlier read of the page found stands, and with none the
++  // page's declared colour: it had taken the place of an earlier read, and
++  // the row fell back from the edge's colour to the declared one until the
++  // next read. The steady reads read the page again soon.
++  if (edge.empty()) {
      return;
    }
    PageTopSample* const sample = PageTopSample::GetOrCreateForPage(*page);
@@ -336,8 +527,10 @@ index edef56d0f6542..22259892a531d 100644
      return;
    }
 -  sample->color = UniformTopEdgeColor(result.value().bitmap);
-+  std::vector<SkColor> edge = TopEdgeSamples(result.value().bitmap);
 +  const std::optional<SkColor> read = UniformEdgeColor(edge);
++  // T63 (BACKLOG S-621): an edge of several colours, its colour as a whole.
++  const std::optional<SkColor> whole =
++      read ? std::nullopt : WholeEdgeColor(edge);
 +  content::WebContents* const owner =
 +      content::WebContents::FromRenderFrameHost(&page->GetMainDocument());
 +  const std::optional<SkColor> theme_color =
@@ -352,16 +545,22 @@ index edef56d0f6542..22259892a531d 100644
 +  // background meanwhile, as one switching to its own dark theme does, is
 +  // read as it is. So is a page whose new edge is its own background or its
 +  // declared colour, one that has turned grey (a read can come back after the
-+  // page changed and still show it as it was).
++  // page changed and still show it as it was). The edge's colour is its one
++  // colour, or its colour as a whole when it has several (BACKLOG S-621):
++  // a header of several colours under the layer is dimmed as one.
++  const std::optional<SkColor> was =
++      sample->color ? sample->color : sample->whole;
++  const std::optional<SkColor> now = read ? read : whole;
 +  const auto is = [&](const std::optional<SkColor>& declared) {
-+    return declared && PageColorsMatch(*read, *declared);
++    return declared && PageColorsMatch(*now, *declared);
 +  };
 +  const bool dimmed_by_itself =
-+      sample->color && read && sample->theme_color == theme_color &&
-+      sample->background == background && !is(background) &&
-+      !is(theme_color) && IsDimmedEdge(*sample->color, *read);
++      was && now && sample->theme_color == theme_color &&
++      sample->background == background && !is(background) && !is(theme_color) &&
++      IsDimmedEdge(*was, *now);
 +  if (!dimmed_by_itself) {
 +    sample->color = read;
++    sample->whole = whole;
 +    // T63: kept only while the edge is not one colour.
 +    sample->edge = read ? std::vector<SkColor>() : std::move(edge);
 +  }
@@ -370,8 +569,138 @@ index edef56d0f6542..22259892a531d 100644
    content::WebContents* const contents = web_contents();
    if (contents && &contents->GetPrimaryPage() == page.get()) {
      Refresh();
+@@ -804,4 +1019,17 @@ void PageThemeColorController::HoldTopReadsForTesting(
+   hold_top_reads_for_testing_ = std::move(hold);
+ }
+ 
++void PageThemeColorController::SetSteadyReadsForTesting(bool on) {
++  steady_reads_off_for_testing_ = !on;
++  StartWatch();
++}
++
++void PageThemeColorController::SetPageWithNoColourForTesting(
++    content::WebContents* contents) {
++  no_colour_for_testing_ =
++      contents ? contents->GetWeakPtr() : base::WeakPtr<content::WebContents>();
++  Refresh();
++  RefreshPartner();
++}
++
+ }  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/theme/page_theme_color_controller.h b/chrome/browser/ui/stedding/theme/page_theme_color_controller.h
+index 8bdbb706f02bc..78c927e925a77 100644
+--- a/chrome/browser/ui/stedding/theme/page_theme_color_controller.h
++++ b/chrome/browser/ui/stedding/theme/page_theme_color_controller.h
+@@ -36,7 +36,9 @@ class DarkPagesWatcher;
+ // the page card, can take the page's own colour the way Arc's does
+ // (docs/features/toolbar.md): the colour the page is drawn in along its top
+ // edge when that edge is one colour (T31), else its <meta name="theme-color">,
+-// else its document background (T3). One per normal window: the Space model
++// else its document background (T3), each over an edge of several colours
++// only where that edge shows it, and the edge's colour as a whole where it
++// does not (T63). One per normal window: the Space model
+ // owns it, and BrowserWindowFeatures owns it for a private or Guest window,
+ // which has no Space model (private V9). SteddingWindowBackground reads it
+ // while painting.
+@@ -56,18 +58,14 @@ class PageThemeColorController : public TabStripModelObserver,
+   ~PageThemeColorController() override;
+ 
+   // The active page's colour, opaque, or nothing when the page has none (or
+-  // has not painted yet).
+-  // Nothing while the row is beside the camera (SetBarSuppressed).
+-  std::optional<SkColor> color() const {
+-    return bar_suppressed_ ? std::nullopt : color_;
+-  }
++  // has not painted yet). The row beside the camera takes it too (toolbar
++  // T56, BACKLOG S-622).
++  std::optional<SkColor> color() const { return color_; }
+ 
+   // toolbar T41: in a split, the other pane's page, and its colour by the
+   // same rules; null and nothing outside a split.
+   content::WebContents* partner() const;
+-  std::optional<SkColor> partner_color() const {
+-    return bar_suppressed_ ? std::nullopt : partner_color_;
+-  }
++  std::optional<SkColor> partner_color() const { return partner_color_; }
+ 
+   // The colour of the row over `contents`: color() for the active page,
+   // partner_color() for the other pane of its split, nothing for any other.
+@@ -79,13 +77,6 @@ class PageThemeColorController : public TabStripModelObserver,
+   // providers are cached by the supplier's address.
+   ui::ColorProviderKey::InitializerSupplier* bar_supplier() const;
+ 
+-  // toolbar T56 (BACKLOG S-392): the row beside the camera sits on the
+-  // window's colour, so while it does the window reads as one whose page has
+-  // no colour: no bar is painted and the toolbar keeps its own icons. The
+-  // page's colour is still followed, for when the row comes back.
+-  void SetBarSuppressed(bool suppressed);
+-  bool bar_suppressed() const { return bar_suppressed_; }
+-
+   // Runs whenever color() changes.
+   base::CallbackListSubscription AddChangedCallback(
+       base::RepeatingClosure callback);
+@@ -108,6 +99,8 @@ class PageThemeColorController : public TabStripModelObserver,
+   void PrimaryPageChanged(content::Page& page) override;
+   void DidFirstVisuallyNonEmptyPaint() override;
+   void DidStopLoading() override;
++  void DidFinishNavigation(
++      content::NavigationHandle* navigation_handle) override;
+   void DidGetUserInteraction(const blink::WebInputEvent& event) override;
+   void OnVisibilityChanged(content::Visibility visibility) override;
+   void WebContentsDestroyed() override;
+@@ -134,6 +127,16 @@ class PageThemeColorController : public TabStripModelObserver,
+   }
+   // How many copies of a page's top edge have been asked for.
+   int top_copies_for_testing() const { return top_copies_for_testing_; }
++  // T31 (BACKLOG S-621): `on` false stops the steady reads of a page on
++  // screen (StartWatch), so a test sees only the reads an event asks for;
++  // true starts them again.
++  void SetSteadyReadsForTesting(bool on);
++  // toolbar T4, T16: takes every page `contents` shows as giving the row no
++  // colour, as a page that paints nothing along its top and declares nothing
++  // does, until called with another or with null. Every page that paints
++  // gives the row a colour (T63, PLAN.md decision 44), and a test of the row
++  // on the window's ground needs one that does not.
++  void SetPageWithNoColourForTesting(content::WebContents* contents);
+ 
+   // dark-pages Dk8: the colour the row takes from a page's declared theme
+   // colour. While dark pages darkens the page, a theme colour Blink would
+@@ -178,6 +181,14 @@ class PageThemeColorController : public TabStripModelObserver,
+   void RetryTopSample();
+   // ScheduleTopSamples, leaving the count of tries as it is.
+   void QueueTopSamples(std::initializer_list<base::TimeDelta> delays);
++  // T31 (BACKLOG S-621): the steady reads. While a page this row shows is on
++  // screen and has painted, its top edge is read every kWatchSoon until
++  // kWatchSoonFor after a read was last asked for, then every kWatchSteady;
++  // none while neither pane is on screen. Starts, moves up or stops the beat
++  // as that calls for.
++  void StartWatch();
++  bool ShouldWatch() const;
++  void OnWatchTimer();
+   void OnSampleTimer();
+   void SampleTop();
+   // Reads `contents`' top edge, or, while a copy of that pane is in
+@@ -205,12 +216,17 @@ class PageThemeColorController : public TabStripModelObserver,
+   base::WeakPtr<content::WebContents> shown_contents_;
+   base::flat_set<base::TimeTicks> sample_due_;
+   base::OneShotTimer sample_timer_;
++  // T31 (BACKLOG S-621): the steady reads (StartWatch), and when a read was
++  // last asked for, which sets their pace.
++  base::OneShotTimer watch_timer_;
++  base::TimeTicks watch_since_;
++  bool steady_reads_off_for_testing_ = false;
++  base::WeakPtr<content::WebContents> no_colour_for_testing_;
+   bool sample_in_flight_ = false;
+   // T41: the split's other pane, its colour and the tab that colour is
+   // (the T21 rule, per pane).
+   std::unique_ptr<PartnerObserver> partner_observer_;
+   std::optional<SkColor> partner_color_;
+-  bool bar_suppressed_ = false;
+   base::WeakPtr<content::WebContents> partner_shown_;
+   bool partner_sample_in_flight_ = false;
+   // T31: a read of the active page, or of the other pane, fell due while a
 diff --git a/chrome/browser/ui/stedding/theme/page_top_color.cc b/chrome/browser/ui/stedding/theme/page_top_color.cc
-index e08eac3daa86d..533007a93b2e4 100644
+index e08eac3daa86d..f9fd865de88f6 100644
 --- a/chrome/browser/ui/stedding/theme/page_top_color.cc
 +++ b/chrome/browser/ui/stedding/theme/page_top_color.cc
 @@ -5,6 +5,9 @@
@@ -384,8 +713,51 @@ index e08eac3daa86d..533007a93b2e4 100644
  #include <cstdlib>
  #include <vector>
  
-@@ -32,10 +35,10 @@ U8CPU Median(std::vector<U8CPU> values) {
+@@ -30,12 +33,53 @@ U8CPU Median(std::vector<U8CPU> values) {
+   return *middle;
+ }
  
++// The per-channel median of `samples`, which must not be empty.
++SkColor MedianColor(const std::vector<SkColor>& samples) {
++  std::vector<U8CPU> reds, greens, blues;
++  reds.reserve(samples.size());
++  greens.reserve(samples.size());
++  blues.reserve(samples.size());
++  for (const SkColor sample : samples) {
++    reds.push_back(SkColorGetR(sample));
++    greens.push_back(SkColorGetG(sample));
++    blues.push_back(SkColorGetB(sample));
++  }
++  return SkColorSetRGB(Median(std::move(reds)), Median(std::move(greens)),
++                       Median(std::move(blues)));
++}
++
++// The mean of the samples within kPageTopChannelTolerance of `centre`, and in
++// `near` how many they are; `centre` itself when there are none.
++SkColor MeanNear(const std::vector<SkColor>& samples,
++                 SkColor centre,
++                 int& near) {
++  near = 0;
++  int red = 0;
++  int green = 0;
++  int blue = 0;
++  for (const SkColor sample : samples) {
++    if (ChannelDistance(sample, centre) > kPageTopChannelTolerance) {
++      continue;
++    }
++    ++near;
++    red += SkColorGetR(sample);
++    green += SkColorGetG(sample);
++    blue += SkColorGetB(sample);
++  }
++  if (near == 0) {
++    return SkColorSetA(centre, SK_AlphaOPAQUE);
++  }
++  return SkColorSetRGB(static_cast<U8CPU>((red + near / 2) / near),
++                       static_cast<U8CPU>((green + near / 2) / near),
++                       static_cast<U8CPU>((blue + near / 2) / near));
++}
++
  }  // namespace
  
 -std::optional<SkColor> UniformTopEdgeColor(const SkBitmap& strip) {
@@ -397,7 +769,7 @@ index e08eac3daa86d..533007a93b2e4 100644
    }
    // The readback is in the colour space of the surface it was copied from,
    // on a Mac the display's (Display P3 on its own screen), while the row is
-@@ -48,7 +51,7 @@ std::optional<SkColor> UniformTopEdgeColor(const SkBitmap& strip) {
+@@ -48,7 +92,7 @@ std::optional<SkColor> UniformTopEdgeColor(const SkBitmap& strip) {
      if (!srgb.tryAllocPixels(
              strip.info().makeColorSpace(SkColorSpace::MakeSRGB())) ||
          !strip.readPixels(srgb.pixmap())) {
@@ -406,7 +778,7 @@ index e08eac3daa86d..533007a93b2e4 100644
      }
      edge = &srgb;
    }
-@@ -62,14 +65,22 @@ std::optional<SkColor> UniformTopEdgeColor(const SkBitmap& strip) {
+@@ -62,44 +106,107 @@ std::optional<SkColor> UniformTopEdgeColor(const SkBitmap& strip) {
      }
    }
    if (transparent * 2 > edge->width()) {
@@ -419,24 +791,78 @@ index e08eac3daa86d..533007a93b2e4 100644
    for (int x = 0; x < edge->width(); ++x) {
 -    const SkColor sample = SkColorSetA(edge->getColor(x, 0), SK_AlphaOPAQUE);
 -    samples.push_back(sample);
+-    reds.push_back(SkColorGetR(sample));
+-    greens.push_back(SkColorGetG(sample));
+-    blues.push_back(SkColorGetB(sample));
 +    samples.push_back(SkColorSetA(edge->getColor(x, 0), SK_AlphaOPAQUE));
-+  }
+   }
+-  const SkColor median = SkColorSetRGB(Median(std::move(reds)),
+-                                       Median(std::move(greens)),
+-                                       Median(std::move(blues)));
+-  int near = 0;
+-  int red = 0;
+-  int green = 0;
+-  int blue = 0;
+-  for (const SkColor sample : samples) {
+-    if (ChannelDistance(sample, median) > kPageTopChannelTolerance) {
+-      continue;
+-    }
+-    ++near;
+-    red += SkColorGetR(sample);
+-    green += SkColorGetG(sample);
+-    blue += SkColorGetB(sample);
 +  return samples;
 +}
 +
 +std::optional<SkColor> UniformEdgeColor(const std::vector<SkColor>& samples) {
 +  if (samples.empty()) {
 +    return std::nullopt;
+   }
++  int near = 0;
++  const SkColor mean = MeanNear(samples, MedianColor(samples), near);
+   if (near * 10 < static_cast<int>(samples.size()) * 9) {
+     return std::nullopt;
+   }
+-  return SkColorSetRGB(static_cast<U8CPU>((red + near / 2) / near),
+-                       static_cast<U8CPU>((green + near / 2) / near),
+-                       static_cast<U8CPU>((blue + near / 2) / near));
++  return mean;
++}
++
++std::optional<SkColor> WholeEdgeColor(const std::vector<SkColor>& samples) {
++  if (samples.empty()) {
++    return std::nullopt;
 +  }
-+  std::vector<U8CPU> reds, greens, blues;
-+  for (const SkColor sample : samples) {
-     reds.push_back(SkColorGetR(sample));
-     greens.push_back(SkColorGetG(sample));
-     blues.push_back(SkColorGetB(sample));
-@@ -98,8 +109,51 @@ std::optional<SkColor> UniformTopEdgeColor(const SkBitmap& strip) {
-                        static_cast<U8CPU>((blue + near / 2) / near));
- }
- 
++  const SkColor median = MedianColor(samples);
++  const size_t count = samples.size();
++  const size_t candidates =
++      std::min(count, static_cast<size_t>(kPageTopWholeCandidates));
++  // The best candidate so far: how many samples are near it, and how far it
++  // is from the median.
++  std::optional<SkColor> best;
++  int best_near = 0;
++  int best_from_median = 0;
++  for (size_t i = 0; i < candidates; ++i) {
++    // Spread evenly, the first at the edge's start.
++    const SkColor candidate = samples[i * count / candidates];
++    int near = 0;
++    for (const SkColor sample : samples) {
++      if (ChannelDistance(sample, candidate) <= kPageTopChannelTolerance) {
++        ++near;
++      }
++    }
++    const int from_median = ChannelDistance(candidate, median);
++    if (!best || near > best_near ||
++        (near == best_near && from_median < best_from_median)) {
++      best = candidate;
++      best_near = near;
++      best_from_median = from_median;
++    }
++  }
++  int near = 0;
++  return MeanNear(samples, *best, near);
++}
++
 +std::optional<SkColor> UniformTopEdgeColor(const SkBitmap& strip) {
 +  return UniformEdgeColor(TopEdgeSamples(strip));
 +}
@@ -450,8 +876,8 @@ index e08eac3daa86d..533007a93b2e4 100644
 +  });
 +  return near * kPageTopDeclaredShare >=
 +         static_cast<std::ptrdiff_t>(samples.size());
-+}
-+
+ }
+ 
  bool PageColorsMatch(SkColor a, SkColor b) {
    return ChannelDistance(a, b) <= 2;
  }
@@ -486,7 +912,7 @@ index e08eac3daa86d..533007a93b2e4 100644
 +
  }  // namespace stedding
 diff --git a/chrome/browser/ui/stedding/theme/page_top_color.h b/chrome/browser/ui/stedding/theme/page_top_color.h
-index 244666b48c0a4..5a0af74ef9413 100644
+index 244666b48c0a4..7ab62ddd1af6d 100644
 --- a/chrome/browser/ui/stedding/theme/page_top_color.h
 +++ b/chrome/browser/ui/stedding/theme/page_top_color.h
 @@ -6,6 +6,7 @@
@@ -497,7 +923,7 @@ index 244666b48c0a4..5a0af74ef9413 100644
  
  #include "third_party/skia/include/core/SkColor.h"
  
-@@ -32,16 +33,47 @@ inline constexpr int kPageTopMinSamples = 8;
+@@ -32,16 +33,60 @@ inline constexpr int kPageTopMinSamples = 8;
  // from the median, and the edge is one colour when nine samples in ten are.
  inline constexpr int kPageTopChannelTolerance = 10;
  
@@ -521,9 +947,22 @@ index 244666b48c0a4..5a0af74ef9413 100644
 +// not one colour: within kPageTopChannelTolerance of at least one sample in
 +// kPageTopDeclaredShare. A page's declared colour can show
 +// nowhere the row meets the page: start.me declares a bright blue, #0093d5,
-+// over a start page whose top is a dark photograph (found 2026-11-14).
++// over a start page whose top is a dark photograph (found 2026-11-14). Such
++// an edge gives the row its colour as a whole (WholeEdgeColor).
 +inline constexpr int kPageTopDeclaredShare = 3;
 +bool EdgeShowsColor(const std::vector<SkColor>& samples, SkColor colour);
++
++// toolbar T63 (BACKLOG S-621): the colour of an edge read as `samples` that
++// is not one colour, taken as a whole: the colour most of the edge shows.
++// Each of kPageTopWholeCandidates samples spread evenly along the edge (every
++// sample, when there are fewer) counts the samples within
++// kPageTopChannelTolerance of it; the one with the most, among equals the
++// one nearest the per-channel median, gives the mean of its near samples.
++// A colour the edge shows where the row meets it, and the middle of a
++// gradient; a per-channel median alone can be a colour the edge never shows
++// (red, green and blue stripes give black). Nothing for no samples. Opaque.
++inline constexpr int kPageTopWholeCandidates = 64;
++std::optional<SkColor> WholeEdgeColor(const std::vector<SkColor>& samples);
 +
  // Whether two row colours are close enough that changing from one to the
  // other is not worth re-theming the window: every channel within two.
@@ -548,7 +987,7 @@ index 244666b48c0a4..5a0af74ef9413 100644
  
  #endif  // CHROME_BROWSER_UI_STEDDING_THEME_PAGE_TOP_COLOR_H_
 diff --git a/chrome/browser/ui/stedding/theme/page_top_color_unittest.cc b/chrome/browser/ui/stedding/theme/page_top_color_unittest.cc
-index 008f9ad9df0dd..37a7546383daf 100644
+index 008f9ad9df0dd..75977887b9c1d 100644
 --- a/chrome/browser/ui/stedding/theme/page_top_color_unittest.cc
 +++ b/chrome/browser/ui/stedding/theme/page_top_color_unittest.cc
 @@ -6,6 +6,7 @@
@@ -559,7 +998,7 @@ index 008f9ad9df0dd..37a7546383daf 100644
  
  #include "testing/gtest/include/gtest/gtest.h"
  #include "third_party/skia/include/core/SkBitmap.h"
-@@ -103,6 +104,68 @@ TEST(PageTopColorTest, UniformEdge) {
+@@ -103,6 +104,129 @@ TEST(PageTopColorTest, UniformEdge) {
        << SkColorGetB(*edge);
  }
  
@@ -594,7 +1033,9 @@ index 008f9ad9df0dd..37a7546383daf 100644
 +// toolbar T63: a page's declared colour colours the row over an edge of
 +// several colours only when it shows along a third of that edge or more. A
 +// header of a logo on white still takes its white; a dark photograph under a
-+// bright declared blue (start.me's #0093d5) takes none.
++// bright declared blue (start.me's #0093d5) does not take the blue, and gives
++// the row its own colour as a whole instead
++// (AnEdgeOfSeveralColoursHasAColourAsAWhole).
 +TEST(PageTopColorTest, ADeclaredColourMustShowAlongTheEdge) {
 +  constexpr SkColor kStartBlue = SkColorSetRGB(0x00, 0x93, 0xd5);
 +  SkBitmap photo = Strip(240, SkColorSetRGB(40, 42, 46));
@@ -625,9 +1066,83 @@ index 008f9ad9df0dd..37a7546383daf 100644
 +      << "a strip not painted yet";
 +}
 +
++// toolbar T63 (BACKLOG S-621, PLAN.md decision 44): an edge of several
++// colours still gives the row a colour from that edge, the colour most of it
++// shows: the largest block of a header, the dark of a dark photograph, the
++// middle of a gradient. It had given none when the page's declared colour
++// was not on the edge, and the row stayed on the window's ground.
++TEST(PageTopColorTest, AnEdgeOfSeveralColoursHasAColourAsAWhole) {
++  constexpr SkColor kDark = SkColorSetRGB(0x20, 0x22, 0x26);
++  constexpr SkColor kBrown = SkColorSetRGB(0x70, 0x58, 0x48);
++  constexpr SkColor kGrey = SkColorSetRGB(0xa0, 0xa4, 0xa8);
++  constexpr SkColor kStartBlue = SkColorSetRGB(0x00, 0x93, 0xd5);
++
++  SkBitmap blocks = Strip(240, kDark);
++  Paint(blocks, 120, 192, kBrown);  // 30%
++  Paint(blocks, 192, 240, kGrey);   // 20%
++  const std::vector<SkColor> header = TopEdgeSamples(blocks);
++  ASSERT_FALSE(UniformEdgeColor(header));
++  ASSERT_FALSE(EdgeShowsColor(header, kStartBlue));
++  EXPECT_EQ(kDark, WholeEdgeColor(header)) << "the largest block, half of it";
++
++  // Red, green and blue in thirds, the green a little wider: a per-channel
++  // median would be black, which the edge never shows.
++  SkBitmap stripes = Strip(240, SK_ColorRED);
++  Paint(stripes, 78, 162, SK_ColorGREEN);
++  Paint(stripes, 162, 240, SK_ColorBLUE);
++  EXPECT_EQ(SK_ColorGREEN, WholeEdgeColor(TopEdgeSamples(stripes)))
++      << "a colour the edge shows";
++
++  // The dark photograph of ADeclaredColourMustShowAlongTheEdge.
++  SkBitmap photo = Strip(240, SkColorSetRGB(40, 42, 46));
++  for (int x = 0; x < 240; x += 2) {
++    Paint(photo, x, x + 1, SkColorSetRGB(40 + x / 4, 44 + x / 5, 52 + x / 6));
++  }
++  const std::vector<SkColor> dark = TopEdgeSamples(photo);
++  ASSERT_FALSE(UniformEdgeColor(dark));
++  const std::optional<SkColor> whole = WholeEdgeColor(dark);
++  ASSERT_TRUE(whole);
++  EXPECT_TRUE(EdgeShowsColor(dark, *whole))
++      << "the photograph's colour shows along a third of it or more";
++  EXPECT_FALSE(EdgeShowsColor(dark, kStartBlue));
++
++  // A grey gradient: every stretch of it is as large as the next, and the
++  // middle one is taken.
++  SkBitmap gradient = Strip(256, SK_ColorBLACK);
++  for (int x = 0; x < 256; ++x) {
++    Paint(gradient, x, x + 1, SkColorSetRGB(x, x, x));
++  }
++  const std::optional<SkColor> middle =
++      WholeEdgeColor(TopEdgeSamples(gradient));
++  ASSERT_TRUE(middle);
++  EXPECT_TRUE(PageColorsMatch(SkColorSetRGB(128, 128, 128), *middle))
++      << "read " << SkColorGetR(*middle) << "," << SkColorGetG(*middle) << ","
++      << SkColorGetB(*middle);
++
++  EXPECT_EQ(SK_ColorWHITE,
++            WholeEdgeColor(TopEdgeSamples(Strip(100, SK_ColorWHITE))))
++      << "an edge of one colour is that colour as a whole too";
++  EXPECT_FALSE(WholeEdgeColor({})) << "no read, no colour";
++}
++
  // A sample a step away from the last is not a new colour for the window.
  TEST(PageTopColorTest, ColoursTwoStepsApartMatch) {
    EXPECT_TRUE(PageColorsMatch(SkColorSetRGB(10, 20, 30),
+diff --git a/chrome/browser/ui/views/frame/stedding_window_background.h b/chrome/browser/ui/views/frame/stedding_window_background.h
+index 408ebec35a2bb..8483f425d706b 100644
+--- a/chrome/browser/ui/views/frame/stedding_window_background.h
++++ b/chrome/browser/ui/views/frame/stedding_window_background.h
+@@ -72,8 +72,8 @@ gfx::RectF PageBarSurface(BrowserView* browser_view);
+ // the card: outside a split, the active page's colour, whatever `index`
+ // (PaintPageBar, or PaintOverlayPageBar in macOS full screen); in a split,
+ // the colour of the row's part over that pane (T41). No for a page with no
+-// colour (T3, T63) and for the row beside the camera (T56): the row then
+-// sits on the window's ground.
++// colour (T4): the row then sits on the window's ground. The row beside the
++// camera (T56) is in the page's colour like any other (BACKLOG S-622).
+ bool PageBarColouredOver(BrowserView* browser_view, size_t index);
+ 
+ class SteddingWindowBackground : public views::Background,
 diff --git a/chrome/browser/ui/views/toolbar/stedding_lit_toolbar_button.cc b/chrome/browser/ui/views/toolbar/stedding_lit_toolbar_button.cc
 index 0170153b317ee..c57c1f1ebd54f 100644
 --- a/chrome/browser/ui/views/toolbar/stedding_lit_toolbar_button.cc
@@ -701,7 +1216,7 @@ index fd3c67b3088ef..e771e28cf7c48 100644
  
   protected:
 diff --git a/chrome/test/stedding/address_band_browsertest.cc b/chrome/test/stedding/address_band_browsertest.cc
-index 5a8e4f7ceae0e..567ebce004c52 100644
+index 5a8e4f7ceae0e..56ef27b3dbae5 100644
 --- a/chrome/test/stedding/address_band_browsertest.cc
 +++ b/chrome/test/stedding/address_band_browsertest.cc
 @@ -45,6 +45,9 @@
@@ -773,7 +1288,155 @@ index 5a8e4f7ceae0e..567ebce004c52 100644
  #include "ui/views/view_utils.h"
  #include "ui/views/widget/native_widget.h"
  #include "ui/views/widget/widget.h"
-@@ -1641,10 +1654,17 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest, TheAddressAndTheRowFollowThePage) {
+@@ -650,16 +663,15 @@ IN_PROC_BROWSER_TEST_F(AddressBandTest, TheRowTakesThePageAndLeavesWithIt) {
+   }();
+ }
+ 
+-// toolbar T63: a page that gives the row no colour. It declares a bright
+-// blue over a top edge of several colours with no blue in it, as start.me
+-// does.
++// toolbar T4, T16: a page for the row on the window's ground. Every page
++// that paints gives the row a colour (T63, PLAN.md decision 44), and the
++// start.me page these tests had for one -- a declared blue over a top edge
++// of several colours with no blue in it -- now gives the edge's own; so the
++// controller takes this page's tab as one whose pages give no colour
++// (PageThemeColorController::SetPageWithNoColourForTesting) until the tab
++// shows a page that should colour the row again.
+ GURL PageWithNoRowColour() {
+-  return GURL(
+-      "data:text/html,<meta name=theme-color content='%230093d5'>"
+-      "<body style='margin:0;background:%230093d5'>"
+-      "<div style='height:120px;background:linear-gradient(90deg,"
+-      "%23202226,%23705848 30%25,%23303438 60%25,%23a0a4a8)'></div>"
+-      "<p>A photograph's top under a declared blue</p></body>");
++  return GURL("data:text/html,<p>A page that gives the row no colour</p>");
+ }
+ 
+ // toolbar T16 (GitHub issue 118): the page's corners, `top` at the top and
+@@ -708,7 +720,7 @@ GURL PageWithNoRowColour() {
+          << color_utils::SkColorToRgbaString(colour);
+ }
+ 
+-// toolbar T16, T19, T61, T63 (GitHub issue 118): the page starts square,
++// toolbar T4, T16, T19, T61 (GitHub issue 118): the page starts square,
+ // joined to the row, only under a row the window paints in the page's
+ // colour. A page with no colour leaves the row on the window's ground, and
+ // the page under it keeps its rounded top corners, the top right one under
+@@ -724,31 +736,26 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest,
+   const float rounded =
+       static_cast<float>(stedding::kContentsCornerRadius.Get());
+   stedding::SetDarkPagesOn(browser()->GetProfile(), false);
+-  int reads = 0;
+-  row()->HoldTopReadsForTesting(
+-      base::BindLambdaForTesting([&](base::OnceClosure take) {
+-        std::move(take).Run();
+-        ++reads;
+-      }));
+-  // Counted until the test ends, however it ends.
+-  const base::ScopedClosureRunner stop_counting(
+-      base::BindLambdaForTesting([&]() {
+-        row()->HoldTopReadsForTesting(
+-            base::RepeatingCallback<void(base::OnceClosure)>());
+-      }));
++  // Every page colours the row again once the test ends, however it ends.
++  const base::ScopedClosureRunner colour_again(base::BindLambdaForTesting(
++      [&]() { row()->SetPageWithNoColourForTesting(nullptr); }));
+   const auto page_view = [&]() {
+     return view()->multi_contents_view()->GetActiveContentsContainerView();
+   };
+-  // Until the row has no colour, the page's edge read.
++  // Until the row has no colour.
+   const auto to_a_page_with_no_colour = [&]() {
+-    const int before = reads;
+     ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), PageWithNoRowColour()));
+-    ASSERT_TRUE(base::test::RunUntil([&]() {
+-      return reads >= before + 2 && !row()->color();
+-    })) << "the row is "
++    row()->SetPageWithNoColourForTesting(page());
++    ASSERT_TRUE(base::test::RunUntil([&]() { return !row()->color(); }))
++        << "the row is "
+         << (row()->color() ? color_utils::SkColorToRgbaString(*row()->color())
+                            : std::string("no colour"));
+   };
++  const auto to_the_coloured_page = [&]() {
++    row()->SetPageWithNoColourForTesting(nullptr);
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), coloured));
++    ASSERT_TRUE(WaitForTheRow(kPage));
++  };
+   BookmarkBarController* const bookmark_bar =
+       BookmarkBarController::From(browser());
+   ASSERT_TRUE(bookmark_bar);
+@@ -768,8 +775,7 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest,
+ 
+   [&] {
+     SCOPED_TRACE("the row in the page's colour");
+-    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), coloured));
+-    ASSERT_TRUE(WaitForTheRow(kPage));
++    ASSERT_NO_FATAL_FAILURE(to_the_coloured_page());
+     EXPECT_TRUE(PaneIsCut(view(), page_view(), 0.f))
+         << "the page is rounded under a row in its colour";
+     EXPECT_TRUE(RowMeetsThePage(view(), page_view(), *row()->color()));
+@@ -799,8 +805,7 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest,
+     ASSERT_FALSE(row()->color());
+     EXPECT_TRUE(PaneIsCut(view(), page_view(), rounded))
+         << "the page is cut square under the bar on the window's ground";
+-    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), coloured));
+-    ASSERT_TRUE(WaitForTheRow(kPage));
++    ASSERT_NO_FATAL_FAILURE(to_the_coloured_page());
+     EXPECT_TRUE(PaneIsCut(view(), page_view(), 0.f))
+         << "the page is rounded under the bar in its colour";
+     EXPECT_TRUE(RowMeetsThePage(view(), page_view(), *row()->color()));
+@@ -822,32 +827,23 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest,
+   const float rounded =
+       static_cast<float>(stedding::kContentsCornerRadius.Get());
+   stedding::SetDarkPagesOn(browser()->GetProfile(), false);
+-  int reads = 0;
+-  row()->HoldTopReadsForTesting(
+-      base::BindLambdaForTesting([&](base::OnceClosure take) {
+-        std::move(take).Run();
+-        ++reads;
+-      }));
+-  // Counted until the test ends, however it ends.
+-  const base::ScopedClosureRunner stop_counting(
+-      base::BindLambdaForTesting([&]() {
+-        row()->HoldTopReadsForTesting(
+-            base::RepeatingCallback<void(base::OnceClosure)>());
+-      }));
++  // Every page colours the row again once the test ends, however it ends.
++  const base::ScopedClosureRunner colour_again(base::BindLambdaForTesting(
++      [&]() { row()->SetPageWithNoColourForTesting(nullptr); }));
+   const auto page_view = [&]() {
+     return view()->multi_contents_view()->GetActiveContentsContainerView();
+   };
+   const auto to_a_page_with_no_colour = [&]() {
+-    const int before = reads;
+     ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), PageWithNoRowColour()));
+-    ASSERT_TRUE(base::test::RunUntil([&]() {
+-      return reads >= before + 2 && !row()->color();
+-    })) << "the row is "
++    row()->SetPageWithNoColourForTesting(page());
++    ASSERT_TRUE(base::test::RunUntil([&]() { return !row()->color(); }))
++        << "the row is "
+         << (row()->color() ? color_utils::SkColorToRgbaString(*row()->color())
+                            : std::string("no colour"));
+   };
+   // The row is hidden: its colour is the controller's, not the field's.
+   const auto to_the_coloured_page = [&]() {
++    row()->SetPageWithNoColourForTesting(nullptr);
+     ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), coloured));
+     ASSERT_TRUE(base::test::RunUntil([&]() {
+       return row()->color() &&
+@@ -935,6 +931,9 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest, EachPaneJoinsOnlyARowInItsColour) {
+       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+   content::WebContents* const with_colour = tabs->GetWebContentsAt(0);
+   content::WebContents* const without = tabs->GetWebContentsAt(1);
++  row()->SetPageWithNoColourForTesting(without);
++  const base::ScopedClosureRunner colour_again(base::BindLambdaForTesting(
++      [&]() { row()->SetPageWithNoColourForTesting(nullptr); }));
+   tabs->ActivateTabAt(0);
+   const split_tabs::SplitTabId split =
+       tabs->AddToNewSplit({1}, split_tabs::SplitTabVisualData(),
+@@ -1641,10 +1640,17 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest, TheAddressAndTheRowFollowThePage) {
  // colour back.
  IN_PROC_BROWSER_TEST_F(PageColourRowTest, TheRowFollowsADarkenedPage) {
    constexpr SkColor kThemeColour = SkColorSetRGB(0xe8, 0xf0, 0xfe);
@@ -793,7 +1456,7 @@ index 5a8e4f7ceae0e..567ebce004c52 100644
        "</div><p>Striped header</p></body>");
    Profile* const profile = browser()->GetProfile();
    for (const ThemeService::BrowserColorScheme scheme :
-@@ -1676,6 +1696,158 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest, TheRowFollowsADarkenedPage) {
+@@ -1676,6 +1682,243 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest, TheRowFollowsADarkenedPage) {
    }
  }
  
@@ -896,14 +1559,19 @@ index 5a8e4f7ceae0e..567ebce004c52 100644
 +  EXPECT_TRUE(WaitForTheRow(kGrey)) << "the grey page was taken for a dimming";
 +}
 +
-+// toolbar T63: over a top edge of several colours, the page's declared colour
-+// colours the row only where it shows along that edge. start.me declares a
-+// bright blue, #0093d5, over a start page whose top is a dark photograph: the
-+// row stayed that blue, a colour the page never shows (found
-+// 2026-11-14). A declared white that is a good part of a mixed edge is still
-+// taken.
++// toolbar T63 (BACKLOG S-487, S-621; PLAN.md decision 44): over a top edge
++// of several colours, the page's declared colour colours the row only where
++// it shows along that edge, and where it does not the row takes the edge's
++// own colour, the colour most of it shows. start.me declares a bright blue,
++// #0093d5, over a start page whose top is a dark photograph: the row stayed
++// that blue, a colour the page never shows (found 2026-11-14), and from then
++// on was the window's own there, no colour of the page's at all (reported
++// on the Mac, 0.7.8, 2026-12-09). Here the top is half a dark grey, with a
++// brown and a light grey beside it. A declared white that is a good part of
++// a mixed edge is still taken.
 +IN_PROC_BROWSER_TEST_F(PageColourRowTest,
-+                       ADeclaredColourTheEdgeDoesNotShowLeavesTheRow) {
++                       ADeclaredColourTheEdgeDoesNotShowGivesWayToTheEdge) {
++  constexpr SkColor kDark = SkColorSetRGB(0x20, 0x22, 0x26);
 +  stedding::SetDarkPagesOn(browser()->GetProfile(), false);
 +  int reads = 0;
 +  row()->HoldTopReadsForTesting(
@@ -915,22 +1583,23 @@ index 5a8e4f7ceae0e..567ebce004c52 100644
 +      browser(),
 +      GURL("data:text/html,<meta name=theme-color content='%230093d5'>"
 +           "<body style='margin:0;background:%230093d5'>"
-+           "<div style='height:120px;background:linear-gradient(90deg,"
-+           "%23202226,%23705848 30%25,%23303438 60%25,%23a0a4a8)'></div>"
-+           "<p>A photograph's top under a declared blue</p></body>")));
-+  EXPECT_TRUE(base::test::RunUntil([&]() {
-+    return reads >= 2 && row() && !row()->color();
-+  })) << "the row is "
-+      << (row() && row()->color()
-+              ? color_utils::SkColorToRgbaString(*row()->color())
-+              : std::string("no colour"))
-+      << " over an edge that shows no blue";
++           "<div style='display:flex;height:120px'>"
++           "<div style='flex:5;background:%23202226'></div>"
++           "<div style='flex:3;background:%23705848'></div>"
++           "<div style='flex:2;background:%23a0a4a8'></div></div>"
++           "<p>A dark top of several colours under a declared blue</p>"
++           "</body>")));
++  EXPECT_TRUE(WaitForTheRow(kDark))
++      << "over an edge that shows no blue, the edge's own dark grey";
 +  const int before = reads;
 +  content::SimulateMouseClickAt(page(), 0, blink::WebMouseEvent::Button::kLeft,
 +                                gfx::Point(200, 200));
 +  ASSERT_TRUE(base::test::RunUntil([&]() { return reads >= before + 2; }))
 +      << "the edge was not read after the click";
-+  EXPECT_FALSE(row()->color()) << "the declared blue came back";
++  ASSERT_TRUE(row()->color()) << "the row went to the window's ground";
++  EXPECT_TRUE(stedding::PageColorsMatch(*row()->color(), kDark))
++      << "the row left the edge's colour for "
++      << color_utils::SkColorToRgbaString(*row()->color());
 +
 +  const int before_white = reads;
 +  ASSERT_TRUE(ui_test_utils::NavigateToURL(
@@ -949,10 +1618,89 @@ index 5a8e4f7ceae0e..567ebce004c52 100644
 +      base::RepeatingCallback<void(base::OnceClosure)>());
 +}
 +
++// toolbar T31 (BACKLOG S-621, PLAN.md decision 44): a page that changes its
++// top on its own, seconds after its load, with no input and nothing else
++// that asks for a read -- its declared colour and its background stay as
++// they were -- has the change read on the steady beat while it is on
++// screen. The edge was read only at set moments, the last 1.5 s after the
++// load, and the row kept the colour from before until a scroll up and down
++// (reported on the Mac, 0.7.8, 2026-12-09).
++IN_PROC_BROWSER_TEST_F(PageColourRowTest,
++                       ATopThatChangesLaterIsReadWithoutInput) {
++  constexpr SkColor kBefore = SkColorSetRGB(0x33, 0x44, 0x55);
++  constexpr SkColor kAfter = SkColorSetRGB(0x55, 0x22, 0x66);
++  stedding::SetDarkPagesOn(browser()->GetProfile(), false);
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(),
++      GURL("data:text/html,<body style='margin:0'><div id=header "
++           "style='height:80px;background:%23334455'></div><p>A header</p>"
++           "</body>")));
++  ASSERT_TRUE(WaitForTheRow(kBefore)) << "the header was read";
++  // Past the late read the load asked for, 1.5 s after it ended.
++  {
++    base::RunLoop late;
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE, late.QuitClosure(), base::Milliseconds(1600));
++    late.Run();
++  }
++  // The page's own timer, two seconds on; a script run without a gesture,
++  // as no input reaches the page.
++  ASSERT_TRUE(content::ExecJs(
++      page(),
++      "setTimeout(() => { document.getElementById('header').style.background"
++      " = '#552266'; }, 2000);",
++      content::EXECUTE_SCRIPT_NO_USER_GESTURE));
++  EXPECT_TRUE(WaitForTheRow(kAfter))
++      << "the header the page drew later was not read";
++}
++
++// toolbar T31 (BACKLOG S-621): a page that changes its own address without a
++// load -- history.pushState, as a single-page app's links do -- and draws its
++// next view has its top read again, with no input. A page done loading
++// reports a load's start and end for it, which ask for reads; one still
++// loading something -- here a frame that never finishes, as an
++// advertisement's can be -- reports neither, and the row kept the view
++// before. The steady reads are off, so only the address change's own reads
++// can find the new header.
++IN_PROC_BROWSER_TEST_F(PageColourRowTest,
++                       AnAddressThePageChangesItselfIsReadAgain) {
++  constexpr SkColor kBefore = SkColorSetRGB(0x33, 0x44, 0x55);
++  constexpr SkColor kAfter = SkColorSetRGB(0x55, 0x22, 0x66);
++  stedding::SetDarkPagesOn(browser()->GetProfile(), false);
++  row()->SetSteadyReadsForTesting(false);
++  const base::ScopedClosureRunner steady_again(base::BindLambdaForTesting(
++      [&]() { row()->SetSteadyReadsForTesting(true); }));
++  const std::string hung =
++      embedded_test_server()->GetURL("slow.test", "/hung").spec();
++  ui_test_utils::NavigateToURLWithDisposition(
++      browser(),
++      GURL("data:text/html,<body style='margin:0'><div id=header "
++           "style='height:80px;background:%23334455'></div><p>A view</p>"
++           "<iframe src='" +
++           hung +
++           "'></iframe><script>function next() {"
++           "history.pushState({}, '', '%23next');"
++           "requestAnimationFrame(() => {"
++           "document.getElementById('header').style.background = "
++           "'%23552266'; }); }</script></body>"),
++      WindowOpenDisposition::kCurrentTab, ui_test_utils::BROWSER_TEST_NO_WAIT);
++  ASSERT_TRUE(WaitForTheRow(kBefore)) << "the header was read";
++  ASSERT_TRUE(page()->IsLoading())
++      << "the premise: the page is still loading its frame";
++  ASSERT_TRUE(content::ExecJs(page(), "next();",
++                              content::EXECUTE_SCRIPT_NO_USER_GESTURE));
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return page()->GetLastCommittedURL().ref() == "next";
++  })) << "the address did not change";
++  ASSERT_TRUE(page()->IsLoading());
++  EXPECT_TRUE(WaitForTheRow(kAfter))
++      << "the page's next view, after its address changed, was not read";
++}
++
  // dark-pages Dk8: a tab in the background when the switch changes keeps no
  // edge read of its page as it was. Its top edge, a pale orange, was read
  // while it was shown; the switch is turned on in another tab; shown again,
-@@ -2797,9 +2969,8 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest, TheLitCircleSitsInsideTheRow) {
+@@ -2797,9 +3040,8 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest, TheLitCircleSitsInsideTheRow) {
    views::View* const back = view()->toolbar_button_provider()->GetBackButton();
    ASSERT_TRUE(back);
    // A neighbour's hover circle: its ink drop's highlight path.
@@ -964,7 +1712,7 @@ index 5a8e4f7ceae0e..567ebce004c52 100644
  
    for (const auto scheme : {ThemeService::BrowserColorScheme::kLight,
                              ThemeService::BrowserColorScheme::kDark}) {
-@@ -2827,13 +2998,13 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest, TheLitCircleSitsInsideTheRow) {
+@@ -2827,13 +3069,13 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest, TheLitCircleSitsInsideTheRow) {
        const auto check = [&](stedding::LitToolbarButton* button,
                               std::string_view name) {
          SCOPED_TRACE(name);
@@ -983,7 +1731,7 @@ index 5a8e4f7ceae0e..567ebce004c52 100644
          EXPECT_LT(circle.width(), hover.width())
              << "as large as a neighbour's hover circle";
          EXPECT_GE(on_screen.y() - toolbar.y(), 5)
-@@ -2845,7 +3016,8 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest, TheLitCircleSitsInsideTheRow) {
+@@ -2845,7 +3087,8 @@ IN_PROC_BROWSER_TEST_F(PageColourRowTest, TheLitCircleSitsInsideTheRow) {
          // The icon's box, the only child the button lays out with no text.
          for (const views::View* const child : button->children()) {
            if (child->GetVisible() && !child->bounds().IsEmpty()) {
@@ -993,7 +1741,7 @@ index 5a8e4f7ceae0e..567ebce004c52 100644
                  << "the icon is off the circle's middle";
            }
          }
-@@ -2920,4 +3092,227 @@ IN_PROC_BROWSER_TEST_F(AddressBandTest, TheAddressKeepsItsPlaceWhenEdited) {
+@@ -2920,4 +3163,227 @@ IN_PROC_BROWSER_TEST_F(AddressBandTest, TheAddressKeepsItsPlaceWhenEdited) {
        << "the address is not gathered on the middle after the edit";
  }
  
@@ -1221,3 +1969,175 @@ index 5a8e4f7ceae0e..567ebce004c52 100644
 +}
 +
  }  // namespace
+diff --git a/chrome/test/stedding/camera_row_browsertest.mm b/chrome/test/stedding/camera_row_browsertest.mm
+index e8f3fabc7ae93..13107b9bf7b23 100644
+--- a/chrome/test/stedding/camera_row_browsertest.mm
++++ b/chrome/test/stedding/camera_row_browsertest.mm
+@@ -14,16 +14,20 @@
+ #include <algorithm>
+ #include <optional>
+ #include <string>
++#include <utility>
+ 
+ #include "base/command_line.h"
+ #include "base/test/run_until.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/stedding/address_row.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/theme/page_theme_color_controller.h"
++#include "chrome/browser/ui/stedding/theme/page_top_color.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/contents_container_view.h"
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #import "chrome/browser/ui/views/frame/stedding_camera_row_mac.h"
+ #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+@@ -36,17 +40,27 @@
+ #include "chrome/common/chrome_switches.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
++#include "chrome/test/stedding/sidebar_test_util.h"
+ #include "components/prefs/pref_service.h"
+ #include "content/public/test/browser_test.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/mojom/window_show_state.mojom.h"
+ #include "ui/base/test/scoped_fake_nswindow_fullscreen.h"
++#include "ui/color/color_provider.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/color_utils.h"
++#include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/geometry/vector2d.h"
+ #include "ui/gfx/mac/coordinate_conversion.h"
++#include "ui/views/background.h"
+ #include "ui/views/test/views_test_utils.h"
+ #include "ui/views/view.h"
+ #include "ui/views/widget/native_widget_private.h"
+ #include "ui/views/widget/widget.h"
++#include "url/gurl.h"
+ 
+ namespace {
+ 
+@@ -154,8 +168,9 @@ IN_PROC_BROWSER_TEST_F(CameraRowTest, WithTheSwitchOffFullScreenIsMacOSs) {
+ 
+ // T56: the row is the row beside the camera: the safe area's height at the
+ // window's top, Back, Forward and Reload left of the housing, the field from
+-// just past it, nothing of the row under it, on the window's colour, and the
+-// card a gutter under the row.
++// just past it, nothing of the row under it, and the card right under the
++// row, as under the row anywhere (T1). The card had started a gutter under
++// it while the row was on the window's colour (BACKLOG S-622).
+ IN_PROC_BROWSER_TEST_F(CameraRowTest, TheRowSitsBesideTheCamera) {
+   SetSwitch(true);
+   chrome::ToggleFullscreenMode(browser());
+@@ -195,17 +210,101 @@ IN_PROC_BROWSER_TEST_F(CameraRowTest, TheRowSitsBesideTheCamera) {
+         << " is under the housing";
+   }
+   const gfx::Rect card = InWindow(browser_view()->multi_contents_view());
+-  EXPECT_GE(card.y(), 32) << card.ToString();
+-  EXPECT_LE(card.y(), 32 + 12) << card.ToString();
++  EXPECT_EQ(row.bottom(), card.y()) << card.ToString();
++
++  chrome::ToggleFullscreenMode(browser());
++  Layout();
++  EXPECT_FALSE(camera_row());
++}
++
++// T56, T7, T16 (BACKLOG S-622, PLAN.md decision 44): beside the camera the
++// row takes the page's colour as the row does anywhere. The window paints it
++// in that colour on both sides of the housing and behind it, the icons and
++// the field's box follow it, and the page starts square under it. The row
++// there had stayed on the window's colour, with the window's icons, whatever
++// the page (reported on the Mac, 0.7.8, 2026-12-09).
++IN_PROC_BROWSER_TEST_F(CameraRowTest,
++                       TheRowBesideTheCameraTakesThePagesColour) {
++  // A colour the row's supplier keeps as it is (each channel one of 0x00,
++  // 0x11 ... 0xFF).
++  constexpr SkColor kPage = SkColorSetRGB(0x11, 0x22, 0x33);
++  views::Widget* const widget = browser_view()->GetWidget();
++  // The row takes its colour from what the page paints, and a window covered
++  // by another paints nothing.
++  stedding::test::KeepAboveOtherWindows(widget);
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(),
++      GURL("data:text/html,<style>html{background:%23112233}</style>")));
++  SetSwitch(true);
++  chrome::ToggleFullscreenMode(browser());
++  Layout();
++  ASSERT_TRUE(camera_row());
++  ASSERT_TRUE(browser_view()->IsToolbarVisible());
+   const stedding::PageThemeColorController* const colours =
+       stedding::PageThemeColorController::From(browser());
+   ASSERT_TRUE(colours);
+-  EXPECT_TRUE(colours->bar_suppressed());
+-  EXPECT_FALSE(colours->color());
++  const SkColor contrast = color_utils::GetColorWithMaxContrast(kPage);
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    Layout();
++    return colours->color() &&
++           stedding::PageColorsMatch(*colours->color(), kPage) &&
++           widget->GetColorProvider()->GetColor(kColorToolbarButtonIcon) ==
++               contrast;
++  })) << "the row beside the camera is "
++      << (colours->color() ? color_utils::SkColorToRgbaString(*colours->color())
++                           : std::string("on the window's colour"));
++
++  // T7: the field's box is the icons' colour at the sidebar field's
++  // strengths (at rest or under the pointer), over the page's colour.
++  LocationBarView* const field = browser_view()->toolbar()->location_bar_view();
++  const SkColor box = field->GetBackgroundColorForTesting();
++  EXPECT_EQ(SkColorSetA(contrast, SK_AlphaOPAQUE),
++            SkColorSetA(box, SK_AlphaOPAQUE))
++      << color_utils::SkColorToRgbaString(box);
++  EXPECT_GE(SkColorGetA(box), 0x16u) << color_utils::SkColorToRgbaString(box);
++  EXPECT_LE(SkColorGetA(box), 0x24u) << color_utils::SkColorToRgbaString(box);
++
++  // What the window paints along the row's middle: the page's colour left of
++  // the housing, behind it and right of it.
++  gfx::RectF row(browser_view()->toolbar()->GetLocalBounds());
++  views::View::ConvertRectToTarget(browser_view()->toolbar(), browser_view(),
++                                   &row);
++  gfx::Point housing_left(housing_.left, 0);
++  gfx::Point housing_right(housing_.right, 0);
++  views::View::ConvertPointToTarget(widget->GetRootView(), browser_view(),
++                                    &housing_left);
++  views::View::ConvertPointToTarget(widget->GetRootView(), browser_view(),
++                                    &housing_right);
++  gfx::Canvas canvas(browser_view()->size(), 1.0f, /*is_opaque=*/true);
++  browser_view()->background()->Paint(&canvas, browser_view());
++  const int y = static_cast<int>(row.CenterPoint().y());
++  for (const auto& [where, x] :
++       {std::pair<const char*, int>("left of the housing",
++                                    housing_left.x() - 16),
++        std::pair<const char*, int>("behind the housing",
++                                    (housing_left.x() + housing_right.x()) / 2),
++        std::pair<const char*, int>("right of the housing",
++                                    housing_right.x() + 16)}) {
++    ASSERT_GT(x, row.x()) << where;
++    ASSERT_LT(x, row.right()) << where;
++    EXPECT_EQ(*colours->color(), canvas.GetBitmap().getColor(x, y))
++        << where << " (x " << x << ") the window paints "
++        << color_utils::SkColorToRgbaString(canvas.GetBitmap().getColor(x, y));
++  }
++
++  // T16: the row is the card's top, the page square under it.
++  ContentsContainerView* const pane =
++      browser_view()->multi_contents_view()->GetActiveContentsContainerView();
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    Layout();
++    return pane->GetRoundedCorners().upper_left() == 0.f &&
++           pane->GetRoundedCorners().upper_right() == 0.f;
++  })) << "the page's corners are "
++      << pane->GetRoundedCorners().ToString();
+ 
+   chrome::ToggleFullscreenMode(browser());
+   Layout();
+-  EXPECT_FALSE(colours->bar_suppressed());
++  EXPECT_FALSE(camera_row());
+ }
+ 
+ // T57: beside the camera the row always shows; the address in the sidebar

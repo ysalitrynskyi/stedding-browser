@@ -76,6 +76,8 @@ Comfortable, the measured size, is 44 DIP rows with an 18 DIP favicon. Two brows
 
 Density and text size are local state. The cache is process-wide, filled at startup and on every change by a `SidebarDensity` observer, which invalidates each window’s layout. Closed form, page flush, the side and the library panels are profile preferences.
 
+The playing card above the archive line (player Mp3) grows upward by a video’s box while it holds a video in picture in picture (player Mp1, Mp15): the tab list above gives way, and the foot below does not move. The box is at most a third of the sidebar’s column, so a short window keeps its list.
+
 The sidebar on the right (Y34–Y43) is a flag in the layout: `VerticalTabStripRegionView::IsAtTrailingEdge` says the strip takes the window’s trailing edge, and code uses `IsOnRight` for the handle, the reveal edge, the drop arrow, the keyboard resize, the hover card’s side and Windows’ caption colours. Reading direction stays with `base::i18n::IsRTL`: the Space switcher’s slide, the swipe between Spaces, the down arrow over a pinned row, and the rows.
 
 Not mirrored: the window ground’s diagonal gradient, the shadow of a rail expanded on hover, and macOS’s glass frame (`features::kGlassFrame`, off by default), which stays on the left.

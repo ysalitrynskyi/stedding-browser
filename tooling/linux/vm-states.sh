@@ -5,6 +5,9 @@
 # private, welcome, newtab; a chrome:// address on the command line opens a new tab instead). The visual review of a Linux build reads these beside the
 # Mac's and Windows' captures. Usage: vm-states.sh [name...]
 export DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+# The desktop is named as the session's own programs see it: over ssh nothing names it, and a
+# fault that only GNOME's and XFCE's GTK frame met went unseen (GitHub issue 156, BACKLOG S-608).
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-ubuntu:GNOME}" XDG_SESSION_TYPE=x11
 mkdir -p ~/states
 URLS=(https://example.com/ https://en.wikipedia.org/wiki/Web_browser https://github.com/)
 FEAT="SteddingArcStyleWindow:extra_spaces/2/pin_tabs/1/folder_tabs/3"

@@ -59,7 +59,7 @@ Removable when: never; part of Stedding's own sync.
  .../sidebar_sync_extensions_unittest.cc       |  221 ++++
  chrome/browser/ui/spaces/sidebar_sync_file.cc |   83 +-
  chrome/browser/ui/spaces/sidebar_sync_file.h  |   18 +-
- .../browser/ui/spaces/sidebar_sync_ledger.cc  |  226 +++-
+ .../browser/ui/spaces/sidebar_sync_ledger.cc  |  241 +++-
  .../browser/ui/spaces/sidebar_sync_ledger.h   |   32 +-
  .../browser/ui/spaces/sidebar_sync_parts.cc   |  532 +++++++++
  chrome/browser/ui/spaces/sidebar_sync_parts.h |  220 ++++
@@ -89,7 +89,7 @@ Removable when: never; part of Stedding's own sync.
  components/infobars/core/infobar_delegate.h   |    3 +
  .../browser/api/management/management_api.cc  |   36 +
  .../browser/api/management/management_api.h   |    9 +
- 39 files changed, 6426 insertions(+), 137 deletions(-)
+ 39 files changed, 6441 insertions(+), 137 deletions(-)
  create mode 100644 chrome/browser/ui/spaces/sidebar_sync_extensions.cc
  create mode 100644 chrome/browser/ui/spaces/sidebar_sync_extensions.h
  create mode 100644 chrome/browser/ui/spaces/sidebar_sync_extensions_unittest.cc
@@ -1361,10 +1361,10 @@ index 1dda4cb91de5e..ac845132a2603 100644
  // Sf30: whether `path` is a file a cloud provider has not downloaded
  // (iCloud Drive's dataless files on the Mac, OneDrive's placeholders on
 diff --git a/chrome/browser/ui/spaces/sidebar_sync_ledger.cc b/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
-index 150f380cc3054..acbd361e07977 100644
+index 150f380cc3054..399d71995b730 100644
 --- a/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
 +++ b/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
-@@ -11,6 +11,7 @@
+@@ -11,13 +11,16 @@
  #include <string_view>
  #include <utility>
  
@@ -1372,7 +1372,16 @@ index 150f380cc3054..acbd361e07977 100644
  #include "base/files/file_enumerator.h"
  #include "base/files/file_util.h"
  #include "base/files/important_file_writer.h"
-@@ -47,6 +48,29 @@ std::optional<int64_t> WholeNumber(const base::DictValue& dict,
+ #include "base/json/json_reader.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
++#include "base/synchronization/lock.h"
+ 
+ namespace spaces::sidebar_sync {
+ 
+@@ -47,6 +50,29 @@ std::optional<int64_t> WholeNumber(const base::DictValue& dict,
    return value ? WholeNumber(*value) : std::nullopt;
  }
  
@@ -1402,7 +1411,7 @@ index 150f380cc3054..acbd361e07977 100644
  base::ListValue StringsToList(const std::set<std::string>& strings) {
    base::ListValue list;
    for (const std::string& value : strings) {
-@@ -198,6 +222,7 @@ base::DictValue LedgerToValue(const Ledger& ledger) {
+@@ -198,6 +224,7 @@ base::DictValue LedgerToValue(const Ledger& ledger) {
    sync.Set("hlc", static_cast<double>(ledger.hlc));
    sync.Set("joined_ms", static_cast<double>(ledger.joined_ms));
    sync.Set("seq", static_cast<double>(ledger.seq));
@@ -1410,7 +1419,7 @@ index 150f380cc3054..acbd361e07977 100644
  
    base::DictValue local;
    base::ListValue recent;
-@@ -235,6 +260,18 @@ base::DictValue LedgerToValue(const Ledger& ledger) {
+@@ -235,6 +262,18 @@ base::DictValue LedgerToValue(const Ledger& ledger) {
    local.Set("isolation_kept", std::move(kept));
    local.Set("dismissed_files", StringsToList(ledger.dismissed_files));
    local.Set("folder_behind", ledger.folder_behind);
@@ -1429,7 +1438,7 @@ index 150f380cc3054..acbd361e07977 100644
    base::ListValue journal;
    for (const JournalEntry& entry : ledger.journal) {
      journal.Append(JournalToValue(entry));
-@@ -311,6 +348,27 @@ std::optional<Ledger> LedgerFromValue(const base::DictValue& value) {
+@@ -311,6 +350,27 @@ std::optional<Ledger> LedgerFromValue(const base::DictValue& value) {
    }
    ledger.dismissed_files = StringsFrom(*local, "dismissed_files");
    ledger.folder_behind = local->FindBool("folder_behind").value_or(false);
@@ -1457,7 +1466,7 @@ index 150f380cc3054..acbd361e07977 100644
    if (const base::ListValue* const journal = local->FindList("journal")) {
      for (const base::Value& entry : *journal) {
        if (const base::DictValue* const dict = entry.GetIfDict()) {
-@@ -350,9 +408,62 @@ void DeleteLedger(const base::FilePath& profile_dir) {
+@@ -350,9 +410,75 @@ void DeleteLedger(const base::FilePath& profile_dir) {
    base::DeletePathRecursively(LedgerDir(profile_dir));
  }
  
@@ -1468,6 +1477,18 @@ index 150f380cc3054..acbd361e07977 100644
 +
 +// How many names in one second a backup tries before it gives up.
 +constexpr int kBackupNameTries = 100;
++
++// Stedding (docs/features/sidebar-file.md Sf9, BACKLOG S-497): one backup at
++// a time in the browser. A writer that counted the backups before another
++// writer's rotation deleted the oldest could claim a deleted name again, one
++// already handed back for a backup that is gone, so two backups came back
++// with one path (SidebarSyncLedgerTest.TwoWritersInOneSecondNeverShareAName
++// on Windows, 2026-12-09). The claim, the write and the rotation now happen
++// with no other writer between them.
++base::Lock& BackupsLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
 +
 +// Stedding (docs/features/sidebar-file.md Sf9, Sf35, BACKLOG S-497): the
 +// name of the `nth` backup made in the UTC second `time`:
@@ -1520,10 +1541,11 @@ index 150f380cc3054..acbd361e07977 100644
 +                                  base::Time now,
 +                                  size_t keep,
 +                                  std::vector<base::FilePath>& written) {
++  base::AutoLock one_at_a_time(BackupsLock());
    const base::FilePath dir =
        LedgerDir(profile_dir).AppendASCII(kBackupsFolder);
    if (!base::CreateDirectory(dir)) {
-@@ -360,21 +471,87 @@ base::FilePath WriteBackup(const base::FilePath& profile_dir,
+@@ -360,21 +486,87 @@ base::FilePath WriteBackup(const base::FilePath& profile_dir,
    }
    base::Time::Exploded exploded;
    now.UTCExplode(&exploded);
@@ -1620,7 +1642,7 @@ index 150f380cc3054..acbd361e07977 100644
  std::vector<base::FilePath> ListBackups(const base::FilePath& profile_dir) {
    std::vector<base::FilePath> backups;
    base::FileEnumerator files(
-@@ -389,26 +566,11 @@ std::vector<base::FilePath> ListBackups(const base::FilePath& profile_dir) {
+@@ -389,26 +581,11 @@ std::vector<base::FilePath> ListBackups(const base::FilePath& profile_dir) {
      }
    }
    // Newest first. The names sort by time, but a backup made in the same
@@ -6291,7 +6313,7 @@ index a415180c95bd1..471136f913b06 100644
  };
  
 diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
-index e2acdb380a395..2cd3b53cfd34b 100644
+index 5a4c5650729cd..29f8285384dae 100644
 --- a/chrome/test/stedding/BUILD.gn
 +++ b/chrome/test/stedding/BUILD.gn
 @@ -79,7 +79,9 @@ test("stedding_browser_tests") {

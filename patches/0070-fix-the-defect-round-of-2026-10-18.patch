@@ -53,10 +53,12 @@ crash a non-official build would take.
 Removable when: never as a whole; the next rebase folds each fix into the patch
 that owns its code (patches/README.md, the round-patch exception).
 ---
+ .../extensions/api/tabs/windows_api.cc        |   15 +
  .../browser/global_keyboard_shortcuts_mac.mm  |    6 +
  .../browser/resources/stedding_welcome/app.ts |    2 +-
  chrome/browser/sessions/session_restore.cc    |   11 +
- chrome/browser/ui/browser_commands.cc         |   72 +-
+ chrome/browser/ui/browser_commands.cc         |   90 +-
+ chrome/browser/ui/browser_commands.h          |    9 +
  .../public/create_browser_window.h            |    6 +
  chrome/browser/ui/cocoa/accelerators_cocoa.mm |    8 +-
  .../session_service_browser_helper.cc         |   12 +
@@ -77,6 +79,8 @@ that owns its code (patches/README.md, the round-patch exception).
  chrome/browser/ui/stedding/tab_menu_verbs.cc  |    6 +-
  chrome/browser/ui/stedding/tab_numbers.cc     |   20 +-
  chrome/browser/ui/stedding/tab_numbers.h      |    8 +-
+ .../desktop_tab_drag_impl/BUILD.gn            |    4 +
+ .../tab_drag_window_adapter_impl.cc           |    8 +
  chrome/browser/ui/tabs/tab_strip_model.cc     |   50 +-
  chrome/browser/ui/tabs/tab_strip_model.h      |    6 +
  .../ui/tabs/tab_strip_model_unittest.cc       |   94 ++
@@ -107,7 +111,7 @@ that owns its code (patches/README.md, the round-patch exception).
  .../stedding_shortcuts_handler_unittest.cc    |   22 +-
  .../ui/webui/stedding_welcome/BUILD.gn        |    1 +
  .../stedding_welcome_handler.cc               |   85 +-
- chrome/test/stedding/BUILD.gn                 |   16 +
+ chrome/test/stedding/BUILD.gn                 |   23 +
  .../test/stedding/clear_space_browsertest.cc  |   27 +
  .../test/stedding/folder_tabs_browsertest.cc  |  169 +++
  chrome/test/stedding/import_browsertest.cc    |  147 +++
@@ -124,8 +128,48 @@ that owns its code (patches/README.md, the round-patch exception).
  chrome/test/stedding/welcome_browsertest.cc   |  177 ++-
  components/tabs/impl/tab_strip_collection.cc  |   80 +-
  components/tabs/public/tab_strip_collection.h |   32 +-
- 71 files changed, 5092 insertions(+), 351 deletions(-)
+ 75 files changed, 5153 insertions(+), 351 deletions(-)
 
+diff --git a/chrome/browser/extensions/api/tabs/windows_api.cc b/chrome/browser/extensions/api/tabs/windows_api.cc
+index 06739fb17452e..1848dc165637e 100644
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -574,6 +574,14 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
+       create_data_ &&
+       create_data_->state == windows::WindowState::kLockedFullscreen;
+   WindowController* source_window = nullptr;
++#if !BUILDFLAG(IS_ANDROID)
++  // Stedding (docs/features/windows.md G4, G6, BACKLOG S-615): the window
++  // opened for createData.tabId shows the tab's Space, as the window Move Tab
++  // to New Window opens does, so a tab leaving a Blank Window opens a Blank
++  // Window. It had the profile's Spaces and showed the first, and the tab
++  // left the Blank Window's Spaces for it.
++  std::string initial_space;
++#endif
+   if (create_data_ && create_data_->tab_id) {
+     // Find the tab.
+     content::WebContents* web_contents = nullptr;
+@@ -590,6 +598,10 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
+     if (!tab_validation.has_value()) {
+       return RespondNow(Error(std::move(tab_validation.error())));
+     }
++#if !BUILDFLAG(IS_ANDROID)
++    initial_space = chrome::InitialSpaceForTabLeaving(
++        source_window->GetBrowserWindowInterface(), web_contents);
++#endif
+   }
+ 
+   if (is_locked_fullscreen) {
+@@ -654,6 +666,9 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
+   }
+   BrowserWindowCreateParams create_params(window_type, *window_profile,
+                                           user_gesture());
++#if !BUILDFLAG(IS_ANDROID)
++  create_params.stedding_initial_space = std::move(initial_space);
++#endif
+ 
+   bool initialized_type = false;
+ #if !BUILDFLAG(IS_ANDROID)
 diff --git a/chrome/browser/global_keyboard_shortcuts_mac.mm b/chrome/browser/global_keyboard_shortcuts_mac.mm
 index 4a43fc01edbcc..c5064f64ec8e7 100644
 --- a/chrome/browser/global_keyboard_shortcuts_mac.mm
@@ -179,7 +223,7 @@ index 4af401b6a125e..6928dc39f09e5 100644
                             browser == browser_to_activate, restored_tabs,
                             &new_group_ids, did_show_browser);
 diff --git a/chrome/browser/ui/browser_commands.cc b/chrome/browser/ui/browser_commands.cc
-index 3c5052a86bc8e..74633c4e2684c 100644
+index 3c5052a86bc8e..8a8fbb72e48ab 100644
 --- a/chrome/browser/ui/browser_commands.cc
 +++ b/chrome/browser/ui/browser_commands.cc
 @@ -109,10 +109,12 @@
@@ -298,6 +342,51 @@ index 3c5052a86bc8e..74633c4e2684c 100644
  }
  
  void DuplicateTab(BrowserWindowInterface* browser) {
+@@ -1725,6 +1701,24 @@ void MoveTabsToNewWindow(BrowserWindowInterface* browser,
+   MoveTabsToWindowImpl(browser, new_browser, tab_indices);
+ }
+ 
++std::string InitialSpaceForTabLeaving(BrowserWindowInterface* source,
++                                      WebContents* contents) {
++  // Stedding (docs/features/windows.md G6, BACKLOG S-615): a tab an
++  // extension moves may be in a Space its window is not showing; the window
++  // opened for it shows the tab's Space, so the tab is filed there and keeps
++  // that Space's jar.
++  const spaces::SpaceModel* const model = spaces::SpaceModel::From(source);
++  const tabs::TabInterface* const tab =
++      contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
++  if (model && tab) {
++    if (const std::optional<spaces::SpaceId> space =
++            model->FindSpaceForTab(tab)) {
++      return space->ToString();
++    }
++  }
++  return spaces::SpaceModel::InitialSpaceForWindowFrom(source);
++}
++
+ bool CanCloseTabsToRight(const BrowserWindowInterface* browser) {
+   tabs::TabInterface* active_tab = browser->GetTabStripModel()->GetActiveTab();
+   return browser->GetTabStripModel()->IsContextMenuCommandEnabled(
+diff --git a/chrome/browser/ui/browser_commands.h b/chrome/browser/ui/browser_commands.h
+index 207aec625e761..b54e312cbe7a3 100644
+--- a/chrome/browser/ui/browser_commands.h
++++ b/chrome/browser/ui/browser_commands.h
+@@ -186,6 +186,15 @@ void MoveTabsToNewWindow(BrowserWindowInterface* browser,
+                          const std::vector<int>& tab_indices);
+ void MoveGroupToNewWindow(BrowserWindowInterface* browser,
+                           tab_groups::TabGroupId group);
++// Stedding (docs/features/windows.md G4, G6, BACKLOG S-615): the Space a
++// window opened for `contents`, a tab leaving `source` for it, shows first,
++// as BrowserWindowCreateParams' `stedding_initial_space` carries it: the
++// tab's own Space, else the one `source` shows. A Blank Window's Space is
++// that window's alone, so a tab leaving one opens a Blank Window. Empty when
++// `source` has no Spaces. For code that cannot reach the Space model, such
++// as an extension's windows.create.
++std::string InitialSpaceForTabLeaving(BrowserWindowInterface* source,
++                                      content::WebContents* contents);
+ bool CanCloseTabsToRight(const BrowserWindowInterface* browser);
+ bool CanCloseOtherTabs(const BrowserWindowInterface* browser);
+ content::WebContents* DuplicateTabAt(BrowserWindowInterface* browser,
 diff --git a/chrome/browser/ui/browser_window/public/create_browser_window.h b/chrome/browser/ui/browser_window/public/create_browser_window.h
 index c964b9296d7ca..8d49f293db842 100644
 --- a/chrome/browser/ui/browser_window/public/create_browser_window.h
@@ -2098,6 +2187,47 @@ index 1f64d195c937e..db99361c09dd0 100644
  std::vector<tabs::TabInterface*> NumberedTabs(TabStripModel* tabs);
  
  }  // namespace stedding
+diff --git a/chrome/browser/ui/tabs/tab_drag_api/desktop_tab_drag_impl/BUILD.gn b/chrome/browser/ui/tabs/tab_drag_api/desktop_tab_drag_impl/BUILD.gn
+index cdbe592a24c3d..afd9e5679d46a 100644
+--- a/chrome/browser/ui/tabs/tab_drag_api/desktop_tab_drag_impl/BUILD.gn
++++ b/chrome/browser/ui/tabs/tab_drag_api/desktop_tab_drag_impl/BUILD.gn
+@@ -18,6 +18,10 @@ source_set("desktop_tab_drag_impl") {
+     "//chrome/browser:global_features",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/browser_window:create_browser_window",
++
++    # Stedding (docs/features/windows.md G4, G6, BACKLOG S-615): the Space
++    # the window DetachToNewWindow opens shows first.
++    "//chrome/browser/ui/spaces",
+     "//chrome/browser/ui/tabs:tab_model",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//components/browser_apis/tab_drag",
+diff --git a/chrome/browser/ui/tabs/tab_drag_api/desktop_tab_drag_impl/tab_drag_window_adapter_impl.cc b/chrome/browser/ui/tabs/tab_drag_api/desktop_tab_drag_impl/tab_drag_window_adapter_impl.cc
+index 51527ff278c64..1bb35d3b899b9 100644
+--- a/chrome/browser/ui/tabs/tab_drag_api/desktop_tab_drag_impl/tab_drag_window_adapter_impl.cc
++++ b/chrome/browser/ui/tabs/tab_drag_api/desktop_tab_drag_impl/tab_drag_window_adapter_impl.cc
+@@ -11,6 +11,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -141,6 +142,13 @@ TabDragWindowAdapterImpl::DetachToNewWindow(
+   params.initial_bounds = initial_bounds;
+   params.initial_show_state = ui::mojom::WindowShowState::kDefault;
+   params.initial_workspace = std::string();
++  // Stedding (docs/features/windows.md G4, G6, BACKLOG S-615): the tabs land
++  // in a window showing the Space they come from, as tabs torn off by the tab
++  // strip's own drag do (TabDragController::CreateBrowserForDrag). A Blank
++  // Window's Space is that window's alone, so tabs leaving one open a Blank
++  // Window. This window had the profile's Spaces and showed the first.
++  params.stedding_initial_space =
++      spaces::SpaceModel::InitialSpaceForWindowFrom(browser_window_);
+ 
+   BrowserWindowInterface* new_window = CreateBrowserWindow(std::move(params));
+   if (!new_window) {
 diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
 index 831ec55e6f909..088562ee0024f 100644
 --- a/chrome/browser/ui/tabs/tab_strip_model.cc
@@ -4279,7 +4409,7 @@ index 344ce2dce7e24..2971cf2632194 100644
    // The dialog that hosts this page closes on this event.
    FireWebUIListener("welcome-finished");
 diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
-index 35a72570933fd..bc73f8b1b2f70 100644
+index 35a72570933fd..3256f9725ff07 100644
 --- a/chrome/test/stedding/BUILD.gn
 +++ b/chrome/test/stedding/BUILD.gn
 @@ -71,11 +71,13 @@ test("stedding_browser_tests") {
@@ -4304,7 +4434,21 @@ index 35a72570933fd..bc73f8b1b2f70 100644
      "//chrome/browser/ui/stedding:thanks_pages",
      "//chrome/browser/ui/stedding:version",
      "//chrome/browser/ui/views/stedding:update_pill",
-@@ -139,6 +142,7 @@ test("stedding_browser_tests") {
+@@ -119,6 +122,13 @@ test("stedding_browser_tests") {
+     # sessions S31 (BACKLOG S-296): a payment app installed for a test.
+     "//chrome/test/payments:test_support",
+     "//chrome/test:test_support_ui",
++    # windows G4, G6 (BACKLOG S-615): the tab-drag API's window registry,
++    # and the error DetachToNewWindow returns.
++    "//chrome/browser:global_features",
++    "//components/browser_apis/tab_drag/adapters",
++    "//components/browser_apis/tab_drag/sessions",
++    "//components/browser_apis/tab_strip/types",
++    "//mojo/public/mojom/base",
+     "//chrome/test/base:browser_tests_runner",
+     "//chrome/test/base:ui_test_utils",
+     "//components/history/core/browser",
+@@ -139,6 +149,7 @@ test("stedding_browser_tests") {
      "//components/signin/public/identity_manager",
      "//components/sessions",
      "//components/split_tabs",
@@ -4312,7 +4456,7 @@ index 35a72570933fd..bc73f8b1b2f70 100644
      "//components/tabs:public",
      "//components/webui/chrome_urls",
      "//content/test:test_support",
-@@ -166,6 +170,15 @@ test("stedding_browser_tests") {
+@@ -166,6 +177,15 @@ test("stedding_browser_tests") {
    ]
  
    data_deps = [ "//chrome:browser_tests_pak" ]
@@ -4328,7 +4472,7 @@ index 35a72570933fd..bc73f8b1b2f70 100644
    if (is_mac) {
      sources += [
        "shortcut_file_mac_browsertest.mm",
-@@ -184,5 +197,8 @@ test("stedding_browser_tests") {
+@@ -184,5 +204,8 @@ test("stedding_browser_tests") {
        "//chrome",
        "//chrome:chrome_framework",
      ]

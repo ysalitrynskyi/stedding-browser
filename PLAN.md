@@ -274,7 +274,7 @@ still open is a BACKLOG row naming its id.
     a browser has): a split holds up to four panes, as Arc's did (S-632); and a basic Boosts
     is built after all, ending ADR 0012's deferral for that part: a page element zapped
     (hidden) for good on its site, and a site's own CSS, both kept on this computer and listed
-    in Settings, with no scripts (S-631). Easels stay deferred.
+    in Settings, with no scripts (S-633). Easels stay deferred.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

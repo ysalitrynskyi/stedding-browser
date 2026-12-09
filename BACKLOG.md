@@ -53,19 +53,18 @@ while it is in use; its suites, acceptance and captures wait for a time it is fr
 Mac half (`docs/release-notes/v0.7.8.md`, "Known limits") and the rows under "Checks still owed"
 that are the Mac's.
 
-Proposed cut, for the owner to confirm: 0.7.9 goes out once steps 1 and 2 have passed the gate,
-with whatever of steps 3 to 6 is done by then; the rest moves to 0.7.10 in the same order. Steps
-3 to 6 are too large to finish first: their sizes are TBD, and decision 21 holds a release until
-everything in it has passed.
+Decided on 2026-12-09 (`PLAN.md` decision 43): 0.7.9 waits for all six steps, with no cut, and a
+beta, v0.7.9-beta.1, goes out first to try S-611's phased rollout and S-613's pause on a real copy.
+Mp1 takes its plan's answers; Arc's two-window check is driven on the Mac the next time it is
+free, before 2026-12-22; a Windows 10 test VM is made on the PC for S-619.
 
-What only the owner can give, for 0.7.9: Arc's two-window check (S-572), by 2026-12-22, on the
-Mac or by the owner; Mp1's four answers (S-95); the looks from renders for S-601, S-286's label
-and Mp1's hover controls; a yes to download a Windows 10 image for S-619's reproduction; the word
-for a beta release, on which S-611's phased rollout and S-613's pause are tried; the cut above;
-S-617 (issue 159) and S-620 (issue 161). Not tied to 0.7.9: S-48, Arc's passwords on a profile
-that has some, also before 2026-12-22; a new Developer ID certificate before 2027-02-01 (S-444),
-without which no Mac release can be signed; the steps for S-490; S-458 on the PC's own 4K display
-at 150%; and the decisions in S-238, S-241, S-57, S-100, S-101, S-320, S-465, S-494 and S-581.
+What only the owner can give, for 0.7.9: a time the Mac is free, before 2026-12-22, for Arc's
+two-window check (S-572); the looks from renders for S-601, S-286's label and Mp1's hover
+controls; S-617 (issue 159) and S-620 (issue 161). Not tied to 0.7.9: S-48, Arc's passwords on a
+profile that has some, also before 2026-12-22; a new Developer ID certificate before 2027-02-01
+(S-444), without which no Mac release can be signed; the steps for S-490; S-458 on the PC's own
+4K display at 150%; and the decisions in S-238, S-241, S-57, S-100, S-101, S-320, S-465, S-494
+and S-581.
 
 Decided on 2026-11-13: more of what people leaving Arc expect, not only fixes. Each feature is
 built to the quality bar, and each visual choice is shown to the owner as rendered options

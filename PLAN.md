@@ -240,6 +240,14 @@ still open is a BACKLOG row naming its id.
     158's "keep a tab awake for a while" joins 0.7.8 (S-616). While the Mac is in use, its half
     of the gate is what needs no screen: the build, the unit suites, signing, notarization and
     the feed; the Mac's browser suites and acceptance run at the next time the Mac is free.
+43. Decided on 2026-12-09: 0.7.9 waits for every step of its plan (BACKLOG, "The next
+    release"), with no cut. S-95's Mp1 takes its plan's answers: with the sidebar closed the
+    video goes to Chromium's picture-in-picture window; there is one player for the app and the
+    card is not dragged (Mp4's drag inside the card is dropped); a minimized window keeps its
+    video in the card; the hover controls' look is picked from renders. Arc's two-window check
+    for S-572 is driven on the Mac the next time it is free, before 2026-12-22. A Windows 10
+    test VM is made on the PC for S-619. A beta, v0.7.9-beta.1, goes out before 0.7.9 to try
+    the phased rollout and the pause (S-611, S-613) on a real copy.
 
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 

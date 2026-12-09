@@ -9,6 +9,10 @@ history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its d
 
 | Id | Item | Closed by |
 |---|---|---|
+| S-587 | Essentials up to 5 and up to 6 on a row | Shipped in 0.7.6, closed 2026-12-09 (patch 0119; sidebar Y33, settings T39): checked on all three platforms before that release. |
+| S-588 | Hide the sidebar's playing card without stopping what plays | Shipped in 0.7.6, closed 2026-12-09 (patch 0182; player Mp11): checked on all three platforms before that release. |
+| S-591 | The row beside the camera sits under an ordinary title bar | Shipped in 0.7.8, closed 2026-12-09 (patch 0120; toolbar T55, T56, T59): the 11 `CameraRowTest` tests pass on the Mac in a real full screen, a test copy showed the row in the top line and ⇧⌘W closing the window; a page's own full screen is covered by its test. |
+| S-583 | With a peek over a page, Cmd-T (Ctrl+T) and the New Tab row did nothing (GitHub issue 153) | Shipped in 0.7.5, closed 2026-12-09 (patch 0119; peek P20): `PeekOverPageTest.TheCommandBarClosesThePeekAndShows`. |
 | S-604 | ARM64 builds that update themselves (GitHub issue 69) | Shipped in 0.7.8, closed 2026-12-07 (ADR 0041; updates Up29, patch 0224): the ARM64 Windows installer in its feed, the arm64 and aarch64 packages in the apt and dnf repositories, the AppImage, the tarball and the Flatpak for both architectures, checked on GitHub's ARM runners before release, and offered in the site's download section. |
 | S-596 | A pinned tab dragged onto another pinned tab made no split (GitHub issue 155) | Shipped in 0.7.8, closed 2026-12-07 (splits J5, patch 0226): a pin dropped on a pin makes a pinned split in the target's place, and Separate gives both pins back. |
 | S-610 | A release for one platform | Shipped in 0.7.7, closed 2026-12-06 (ADR 0042 point 1): `tooling/publish-release --linux-only` released 0.7.7 for Linux alone, its notes naming the platform, the README naming each platform's newest version, and the site offering Linux's 0.7.7 beside the Mac's and Windows' 0.7.6. |

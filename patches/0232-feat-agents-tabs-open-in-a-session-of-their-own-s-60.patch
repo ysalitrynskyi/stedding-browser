@@ -1,0 +1,2728 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Wed, 9 Dec 2026 08:44:54 -0500
+Subject: feat: agents' tabs open in a session of their own (S-601, part one)
+
+One rule now decides every tab's jar (SpaceModel::JarOfTab): a user's tab
+as before, and an AI agent's tab in the session chosen for agents, all of
+them or one, by default the Space's own. The choice rides on the tab and
+is saved with it; a tab an agent's extension opens, or a page its tab
+opens, is made in that session before its first request, and a blank tab
+carries the session to its first page. A tab the person takes out leaves
+it. Moving a group to another session, the group's menu and Settings come
+next.
+
+Why: agents Ag20, Ag22, sessions S54 (docs/features/agents.md,
+sessions.md; BACKLOG S-601; PLAN.md decision 41).
+Removable when: never; Chromium has no notion of an agent's session.
+---
+ .../browser/extensions/api/tabs/tabs_api.cc   |   7 +
+ .../extensions/api/tabs/windows_api.cc        |   9 +
+ chrome/browser/ui/archive/archived_tabs.cc    |   7 +-
+ .../browser/ui/navigator/browser_navigator.cc |  11 +-
+ chrome/browser/ui/spaces/BUILD.gn             |   2 +
+ .../ui/spaces/agent_session_unittest.cc       | 631 ++++++++++++++++++
+ chrome/browser/ui/spaces/new_tab_space.cc     |  52 +-
+ chrome/browser/ui/spaces/new_tab_space.h      |  25 +-
+ .../browser/ui/spaces/sidebar_sync_parts.cc   |  12 +-
+ .../spaces/space_jar_navigation_throttle.cc   |  11 +-
+ chrome/browser/ui/spaces/space_model.cc       | 231 ++++++-
+ chrome/browser/ui/spaces/space_model.h        |  49 +-
+ .../ui/spaces/space_storage_partition.cc      | 152 ++++-
+ .../ui/spaces/space_storage_partition.h       |  79 +++
+ chrome/browser/ui/stedding/agent_marks.cc     |  41 ++
+ chrome/browser/ui/stedding/agent_marks.h      |  44 ++
+ chrome/browser/ui/stedding/agent_tabs.cc      |  55 +-
+ chrome/browser/ui/stedding/agent_tabs.h       |  30 +-
+ chrome/browser/ui/stedding/stedding_prefs.cc  |   8 +-
+ chrome/browser/ui/stedding/stedding_prefs.h   |  21 +-
+ .../ui/stedding/stedding_prefs_unittest.cc    |   6 +
+ chrome/test/stedding/BUILD.gn                 |  10 +-
+ .../stedding/agent_session_browsertest.cc     | 478 +++++++++++++
+ 23 files changed, 1901 insertions(+), 70 deletions(-)
+ create mode 100644 chrome/browser/ui/spaces/agent_session_unittest.cc
+ create mode 100644 chrome/test/stedding/agent_session_browsertest.cc
+
+diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
+index 56ab87de64c8d..d8450724c6391 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -1244,8 +1244,15 @@ void TabsCreateFunction::OpenTabInBrowser(BrowserWindowInterface& browser,
+   options.index = index_;
+   options.split_with_tab_id = split_with_tab_id_;
+ 
++  // Stedding (docs/features/agents.md Ag20, BACKLOG S-601): the tab is made
++  // in the session chosen for the agent, before its first request.
++  std::optional<stedding::ScopedTabsOpenedByExtension> opened_by_extension;
++  if (extension()) {
++    opened_by_extension.emplace(extension_id());
++  }
+   base::expected<content::WebContents*, std::string> result =
+       OpenTabHelper::OpenTab(validated_url_, browser, *this, options);
++  opened_by_extension.reset();
+   if (!result.has_value()) {
+     Respond(Error(result.error()));
+     return;
+diff --git a/chrome/browser/extensions/api/tabs/windows_api.cc b/chrome/browser/extensions/api/tabs/windows_api.cc
+index 81b9021f9ea63..5bcebe91f8b48 100644
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -788,6 +788,14 @@ ExtensionFunction::ResponseValue WindowsCreateFunction::OnBrowserWindowCreated(
+     return navigate_params;
+   };
+ 
++  // Stedding (docs/features/agents.md Ag20, BACKLOG S-601): every tab this
++  // call makes -- its addresses, or the new tab of an empty window -- is made
++  // in the session chosen for the agent, before its first request.
++  std::optional<stedding::ScopedTabsOpenedByExtension> opened_by_extension;
++  if (extension()) {
++    opened_by_extension.emplace(extension_id());
++  }
++
+   bool navigated = false;
+ #if !BUILDFLAG(IS_ANDROID)
+   if (isolated_web_app_url_info_) {
+@@ -890,6 +898,7 @@ ExtensionFunction::ResponseValue WindowsCreateFunction::OnBrowserWindowCreated(
+     chrome::NewTab(new_window, NewTabTypes::kNoUserAction);
+   }
+ #endif
++  opened_by_extension.reset();
+ 
+   // Stedding (docs/features/agents.md Ag1): the tabs this call opened are the
+   // extension's own, for a group it may make of them; a tab it moved here
+diff --git a/chrome/browser/ui/archive/archived_tabs.cc b/chrome/browser/ui/archive/archived_tabs.cc
+index 8cf02a1247612..1c916b9a6e2b4 100644
+--- a/chrome/browser/ui/archive/archived_tabs.cc
++++ b/chrome/browser/ui/archive/archived_tabs.cc
+@@ -1134,8 +1134,11 @@ bool RestoreArchivedTab(BrowserWindowInterface* browser,
+     }
+     // SetSpaceForTab posts its own move to the Space's jar, which would come
+     // after the tab is shown (PLAN.md WEB-F19). A tab restored into the Space
+-    // it was closed in is already there, and this does nothing.
+-    spaces::RebindTabToSpaceJar(&strip, tab, model->registry(), *target);
++    // it was closed in is already there, and this does nothing. Stedding
++    // (docs/features/agents.md Ag20, BACKLOG S-601): an agent's tab saved in
++    // a session chosen for it came back in that session, and stays there.
++    spaces::RebindTabToSpaceJar(&strip, tab, model->registry(),
++                                model->JarOfTab(tab, *target));
+     RefileInFolder(strip, *model, *target, tab, folders);
+   }
+   // Shown once: the tab, then its Space, which then has nothing to settle
+diff --git a/chrome/browser/ui/navigator/browser_navigator.cc b/chrome/browser/ui/navigator/browser_navigator.cc
+index 0387e8db3a0a5..aaaaa8c131131 100644
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -645,10 +645,19 @@ std::unique_ptr<content::WebContents> CreateTargetContents(
+       space_choice->keeps_jar = model->SpaceIsIsolated(space_choice->space) &&
+                                 spaces::PageBelongsInSpaceJar(url);
+     }
++    // Stedding (docs/features/agents.md Ag20, BACKLOG S-601): a link an
++    // agent's tab sends to a new tab stays in the session chosen for that
++    // agent. Only a page's own: the tab on screen is the source of every new
++    // tab, the user's too.
++    if (space_choice && !worker_partition && !space_choice->essential &&
++        space_choice->agent_session.empty() && params.is_renderer_initiated) {
++      space_choice->agent_session =
++          spaces::AgentSessionOfSource(params.browser, params.source_contents);
++    }
+     if (space_choice && !space_choice->keeps_jar) {
+       initial_site_instance_for_new_contents = spaces::SiteInstanceForSpaceTab(
+           params.browser->GetProfile(), url, model->registry(),
+-          space_choice->space, space_choice->essential);
++          space_choice->jar(), space_choice->essential);
+     } else if (space_choice && shared_jar_worker) {
+       // The shared jar, as a new tab of a window without Spaces gets it.
+       initial_site_instance_for_new_contents =
+diff --git a/chrome/browser/ui/spaces/BUILD.gn b/chrome/browser/ui/spaces/BUILD.gn
+index a18216ca28c7b..4e28d0727ba66 100644
+--- a/chrome/browser/ui/spaces/BUILD.gn
++++ b/chrome/browser/ui/spaces/BUILD.gn
+@@ -366,6 +366,8 @@ source_set("unit_tests") {
+     "arc_sidebar_importer_unittest.cc",
+     "bookmarks_to_pins_unittest.cc",
+     "agent_place_unittest.cc",
++    # agents Ag20, Ag22 (BACKLOG S-601): the session chosen for agents' tabs.
++    "agent_session_unittest.cc",
+     "folder_commands_unittest.cc",
+     "group_spaces_unittest.cc",
+     "pin_home_import_unittest.cc",
+diff --git a/chrome/browser/ui/spaces/agent_session_unittest.cc b/chrome/browser/ui/spaces/agent_session_unittest.cc
+new file mode 100644
+index 0000000000000..d3a2afb27820a
+--- /dev/null
++++ b/chrome/browser/ui/spaces/agent_session_unittest.cc
+@@ -0,0 +1,631 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// docs/features/agents.md Ag20, Ag22 (BACKLOG S-601): the session chosen for
++// AI agents' tabs. A tab an agent's extension opens is made in that session
++// before its first request, a page one of its tabs opens stays there, and one
++// rule, SpaceModel::JarOfTab, keeps it there through every jar decision a
++// Space makes, until the user takes the tab.
++
++#include <algorithm>
++#include <map>
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/check.h"
++#include "base/run_loop.h"
++#include "base/test/bind.h"
++#include "base/test/run_until.h"
++#include "base/values.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/navigator/browser_navigator.h"
++#include "chrome/browser/ui/navigator/browser_navigator_params.h"
++#include "chrome/browser/ui/spaces/new_tab_space.h"
++#include "chrome/browser/ui/spaces/space.h"
++#include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/spaces/space_registry.h"
++#include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/spaces/tab_space_restore_data.h"
++#include "chrome/browser/ui/stedding/agent_marks.h"
++#include "chrome/browser/ui/stedding/agent_tabs.h"
++#include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/tabs/tab_enums.h"
++#include "chrome/browser/ui/tabs/tab_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/test/base/browser_with_test_window_test.h"
++#include "components/prefs/pref_service.h"
++#include "components/prefs/scoped_user_pref_update.h"
++#include "components/sessions/content/session_tab_helper.h"
++#include "components/sessions/core/session_id.h"
++#include "components/tab_groups/tab_group_id.h"
++#include "components/tabs/public/folder_tab_collection.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/security_principal.h"
++#include "content/public/browser/site_instance.h"
++#include "content/public/browser/storage_partition_config.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/web_contents_tester.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/page_transition_types.h"
++#include "ui/base/window_open_disposition.h"
++#include "url/gurl.h"
++
++namespace spaces {
++namespace {
++
++constexpr SkColor kBlue = SkColorSetRGB(0x00, 0x00, 0xFF);
++constexpr char kAgent[] = "abcdefghijklmnopabcdefghijklmnop";
++constexpr char kOtherAgent[] = "bcdefghijklmnopabcdefghijklmnopa";
++constexpr char kUnknown[] = "ponmlkjihgfedcbaponmlkjihgfedcba";
++
++class AgentSessionTest : public BrowserWithTestWindowTest {
++ protected:
++  void SetUp() override {
++    BrowserWithTestWindowTest::SetUp();
++    // As AgentPlaceTest: the saved tab groups' service loads first, so it
++    // never takes a group back to what it had saved mid-test.
++    tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile());
++    task_environment()->RunUntilIdle();
++  }
++
++  TabStripModel& tabs() { return *browser()->tab_strip_model(); }
++  SpaceModel& model() {
++    SpaceModel* const model = SpaceModel::From(browser());
++    CHECK(model) << "a normal window must own a SpaceModel";
++    return *model;
++  }
++  PrefService& prefs() { return *profile()->GetPrefs(); }
++
++  // The extension made an agents' group here before (Ag1, Ag21's list).
++  void Know(const char* extension) {
++    ScopedDictPrefUpdate(&prefs(), stedding::prefs::kSpacesAgentsSeen)
++        ->Set(extension, "Agent");
++  }
++  void ChooseForAllAgents(const std::string& session) {
++    prefs().SetString(stedding::prefs::kSpacesAgentsSession, session);
++  }
++  void ChooseForAgent(const char* extension, const std::string& session) {
++    ScopedDictPrefUpdate(&prefs(), stedding::prefs::kSpacesAgentsSessionByAgent)
++        ->Set(extension, session);
++  }
++
++  // A tab `extension` opens, as chrome.tabs.create makes it: inside the
++  // extension's scope, then noted as its own. Its first page is not yet
++  // committed unless `commit`.
++  tabs::TabInterface* OpenAs(const char* extension,
++                             const GURL& url,
++                             bool commit = true) {
++    content::WebContents* contents = nullptr;
++    {
++      stedding::ScopedTabsOpenedByExtension opened(extension);
++      NavigateParams params(browser(), url, ui::PAGE_TRANSITION_LINK);
++      params.disposition = WindowOpenDisposition::kNewBackgroundTab;
++      Navigate(&params);
++      contents = params.navigated_or_inserted_contents;
++    }
++    CHECK(contents);
++    stedding::NoteOpenedByExtension(contents, extension);
++    if (commit) {
++      CommitPendingLoad(&contents->GetController());
++    }
++    tabs::TabInterface* const tab =
++        tabs::TabInterface::MaybeGetFromContents(contents);
++    CHECK(tab);
++    return tab;
++  }
++
++  // The user's own tab, in the foreground.
++  tabs::TabInterface* OpenTab(const GURL& url) {
++    AddTab(browser(), url);
++    return tabs().GetActiveTab();
++  }
++
++  int IndexOf(const tabs::TabInterface* tab) {
++    return tabs().GetIndexOfTab(tab);
++  }
++
++  // The agent groups `members`, as chrome.tabs.group does (Ag1).
++  tab_groups::TabGroupId Group(const std::vector<tabs::TabInterface*>& members,
++                               const char* extension = kAgent) {
++    std::vector<int> indices;
++    std::vector<content::WebContents*> contents;
++    for (tabs::TabInterface* const tab : members) {
++      indices.push_back(IndexOf(tab));
++      contents.push_back(tab->GetContents());
++    }
++    std::ranges::sort(indices);
++    const tab_groups::TabGroupId group = tabs().AddToNewGroup(indices);
++    stedding::OnExtensionMadeGroup(contents, extension, "Agent");
++    Settle();
++    return group;
++  }
++
++  // The jar `tab`'s pages are in now: a session's id, or empty for the
++  // profile's shared jar.
++  static std::string JarNow(const tabs::TabInterface* tab) {
++    const content::StoragePartitionConfig config =
++        StoragePartitionConfigForWebContents(tab->GetContents());
++    return IsSpaceStoragePartition(config) ? config.partition_name()
++                                           : std::string();
++  }
++
++  // Whether the first web page `tab` opens is made in `session`'s jar as it
++  // starts: the navigation's check (SpaceJarNavigationThrottle) finds that
++  // page needs another jar than the tab's contents are in, and the jar the
++  // rule gives the tab is the session's.
++  testing::AssertionResult FirstWebPageGoesTo(tabs::TabInterface* tab,
++                                              const std::string& session) {
++    const TabJar jar = model().JarOfTab(tab);
++    if (!NeedsOtherJar(tab->GetContents(), GURL("https://first.test/"),
++                       model().registry(), jar, /*essential=*/false)) {
++      return testing::AssertionFailure()
++             << "its first web page loads in the jar its contents are in";
++    }
++    const std::optional<content::StoragePartitionConfig> config =
++        StoragePartitionConfigForJar(profile(), model().registry(), jar);
++    const std::string name = config ? config->partition_name() : "";
++    if (name != session) {
++      return testing::AssertionFailure()
++             << "it goes to the jar \"" << name << "\"";
++    }
++    return testing::AssertionSuccess();
++  }
++
++  static SessionID IdOf(const tabs::TabInterface* tab) {
++    return sessions::SessionTabHelper::IdForTab(tab->GetContents());
++  }
++
++  std::string JarOfSpace(const SpaceId& id) {
++    return model().registry()->Find(id)->profile_id;
++  }
++
++  // A Space with a session of its own, on screen.
++  SpaceId IsolatedSpaceOnScreen(const std::string& name) {
++    const SpaceId id = model().AddSpace(name, kBlue)->id();
++    model().SetSpaceIsolated(id, true);
++    model().SetActiveSpace(id);
++    Settle();
++    return id;
++  }
++
++  void Settle() { base::RunLoop().RunUntilIdle(); }
++};
++
++// Ag20: with nothing chosen, an agent's tab opens in the Space it opens in,
++// in that Space's session, as before.
++TEST_F(AgentSessionTest, TheSpaceTheyOpenInIsTheDefault) {
++  const SpaceId work = IsolatedSpaceOnScreen("Work");
++  Know(kAgent);
++
++  tabs::TabInterface* const tab = OpenAs(kAgent, GURL("https://a.test/"));
++  Group({tab});
++
++  EXPECT_EQ(JarOfSpace(work), JarNow(tab));
++  EXPECT_EQ("", model().JarOfTab(tab).session);
++  EXPECT_EQ("", stedding::AgentSessionOf(tab->GetContents()));
++}
++
++// Ag20: a tab a known agent's extension opens is made in the session chosen
++// for agents before anything loads in it, and the window files it without
++// giving it new contents.
++TEST_F(AgentSessionTest, AnAgentsNewTabOpensInItsSession) {
++  const SpaceId work = IsolatedSpaceOnScreen("Work");
++  const std::string agents = model().MakeSession("Agents");
++  ASSERT_FALSE(agents.empty());
++  Know(kAgent);
++  ChooseForAllAgents(agents);
++
++  tabs::TabInterface* const tab =
++      OpenAs(kAgent, GURL("https://a.test/"), /*commit=*/false);
++  content::WebContents* const made = tab->GetContents();
++  EXPECT_EQ(agents, JarNow(tab)) << "made in the Space's jar, or the shared";
++  EXPECT_TRUE(made->GetController().GetLastCommittedEntry() == nullptr ||
++              made->GetController().GetLastCommittedEntry()->IsInitialEntry())
++      << "the jar was chosen after a page committed";
++
++  CommitPendingLoad(&made->GetController());
++  Settle();
++  EXPECT_EQ(made, tab->GetContents()) << "the filing gave it new contents";
++  EXPECT_EQ(work, model().SpaceForTab(tab));
++  EXPECT_EQ(agents, model().JarOfTab(tab).session);
++  EXPECT_EQ(agents, stedding::AgentSessionOf(tab->GetContents()));
++}
++
++// Ag20: each agent's own choice wins over the one for all agents, "the Space
++// they open in" too; an agent with none goes as for all.
++TEST_F(AgentSessionTest, EachAgentsChoiceWinsOverAllAgents) {
++  const std::string all = model().MakeSession("All agents");
++  const std::string own = model().MakeSession("Research");
++  constexpr char kThird[] = "cdefghijklmnopabcdefghijklmnopab";
++  for (const char* extension : {kAgent, kOtherAgent, kThird}) {
++    Know(extension);
++  }
++  ChooseForAllAgents(all);
++  ChooseForAgent(kAgent, own);
++  ChooseForAgent(kOtherAgent, "");
++
++  EXPECT_EQ(own, JarNow(OpenAs(kAgent, GURL("https://a.test/"))));
++  EXPECT_EQ("", JarNow(OpenAs(kOtherAgent, GURL("https://b.test/"))))
++      << "its own choice is the Space it opens in, a shared one";
++  EXPECT_EQ(all, JarNow(OpenAs(kThird, GURL("https://c.test/"))));
++}
++
++// Ag20, Ag21: an extension that has made no agents' group here, and one the
++// user marked "not an agent", open their tabs in their Space's session.
++TEST_F(AgentSessionTest, AnUnknownExtensionsTabStaysInItsSpace) {
++  const SpaceId work = IsolatedSpaceOnScreen("Work");
++  ChooseForAllAgents(model().MakeSession("Agents"));
++  Know(kOtherAgent);
++  base::ListValue marked;
++  marked.Append(kOtherAgent);
++  prefs().SetList(stedding::prefs::kSpacesNotAgents, std::move(marked));
++
++  tabs::TabInterface* const unknown = OpenAs(kUnknown, GURL("https://a.test/"));
++  tabs::TabInterface* const not_agent =
++      OpenAs(kOtherAgent, GURL("https://b.test/"));
++  EXPECT_EQ(JarOfSpace(work), JarNow(unknown));
++  EXPECT_EQ(JarOfSpace(work), JarNow(not_agent));
++  EXPECT_EQ("", stedding::AgentSessionOf(unknown->GetContents()));
++  EXPECT_EQ("", stedding::AgentSessionOf(not_agent->GetContents()));
++}
++
++// Ag20: "Shared" takes an agent's tabs out of the jar of the Space with a
++// session of its own they open in.
++TEST_F(AgentSessionTest, SharedTakesAgentsTabsOutOfAnIsolatedSpacesJar) {
++  const SpaceId work = IsolatedSpaceOnScreen("Work");
++  Know(kAgent);
++  ChooseForAllAgents(stedding::kAgentSessionShared);
++
++  tabs::TabInterface* const tab = OpenAs(kAgent, GURL("https://a.test/"));
++  Group({tab});
++  EXPECT_EQ(work, model().SpaceForTab(tab));
++  EXPECT_EQ("", JarNow(tab)) << "made in Work's jar";
++  EXPECT_EQ(stedding::kAgentSessionShared, model().JarOfTab(tab).session);
++}
++
++// Ag22, sessions S40: a change of the session of the Space an agent's tab
++// opened in leaves the tab in the session chosen for it: same contents, no
++// reload, and the question before the change does not count it.
++TEST_F(AgentSessionTest, ASpaceJarChangeLeavesAnAgentsTabInItsSession) {
++  const SpaceId work = IsolatedSpaceOnScreen("Work");
++  const std::string agents = model().MakeSession("Agents");
++  Know(kAgent);
++  ChooseForAllAgents(agents);
++  tabs::TabInterface* const tab = OpenAs(kAgent, GURL("https://a.test/"));
++  Group({tab});
++  tabs::TabInterface* const users = OpenTab(GURL("https://mine.test/"));
++  ASSERT_EQ(work, model().SpaceForTab(users));
++  content::WebContents* const contents = tab->GetContents();
++
++  EXPECT_EQ(1, model().CountPagesAJarChangeReloads(work))
++      << "the agent's tab was counted among the pages that reload";
++  model().SetSpaceSession(work, model().MakeSession("Other"));
++  Settle();
++  EXPECT_EQ(contents, tab->GetContents()) << "the agent's tab was reloaded";
++  EXPECT_EQ(agents, JarNow(tab));
++  model().SetSpaceIsolated(work, false);
++  Settle();
++  EXPECT_EQ(contents, tab->GetContents());
++  EXPECT_EQ(agents, JarNow(tab));
++}
++
++// Ag11, Ag22: a tab the user takes out of the place, with Move to Space,
++// leaves the agents' session for the jar of the Space it goes to, keeping its
++// id; the agent's extension sees it leave its group.
++TEST_F(AgentSessionTest, ATabTakenOutLeavesTheAgentsSession) {
++  const std::string agents = model().MakeSession("Agents");
++  Know(kAgent);
++  ChooseForAllAgents(agents);
++  tabs::TabInterface* const tab = OpenAs(kAgent, GURL("https://a.test/"));
++  Group({tab});
++  ASSERT_TRUE(model().IsAgentTab(tab));
++  const SessionID id = IdOf(tab);
++  ASSERT_TRUE(id.is_valid());
++  const SpaceId work = model().AddSpace("Work", kBlue)->id();
++  model().SetSpaceIsolated(work, true);
++
++  model().MoveTabsToSpace({tab}, work);
++  Settle();
++  EXPECT_FALSE(model().IsAgentTab(tab));
++  EXPECT_EQ(JarOfSpace(work), JarNow(tab));
++  EXPECT_EQ("", stedding::AgentSessionOf(tab->GetContents()));
++  EXPECT_EQ(id, IdOf(tab)) << "the tab's id changed";
++}
++
++// Ag20: an extension seen as an agent for the first time opened its first
++// group's tabs before it was one, in their Space's jar. When it groups them, a
++// web page still on its way is made again in the agents' session, keeping the
++// tab's id and group. A blank page takes the session for its first web page
++// and keeps its contents: content gives a page with no site of its own the
++// shared jar, whatever jar its contents were made for, so new contents would
++// be in it too. A tab with a page keeps its contents and its jar.
++TEST_F(AgentSessionTest, TheFirstGroupsFreshTabsJoinTheSessionAtOnce) {
++  const std::string agents = model().MakeSession("Agents");
++  ChooseForAllAgents(agents);
++  tabs::TabInterface* const blank = OpenAs(kAgent, GURL("about:blank"));
++  tabs::TabInterface* const loading =
++      OpenAs(kAgent, GURL("https://b.test/"), /*commit=*/false);
++  tabs::TabInterface* const page = OpenAs(kAgent, GURL("https://a.test/"));
++  ASSERT_EQ("", JarNow(loading)) << "not yet an agent, so in its Space's jar";
++  content::WebContents* const blank_contents = blank->GetContents();
++  content::WebContents* const loading_contents = loading->GetContents();
++  content::WebContents* const page_contents = page->GetContents();
++  const SessionID loading_id = IdOf(loading);
++  ASSERT_TRUE(loading_id.is_valid());
++
++  const tab_groups::TabGroupId group = Group({blank, loading, page});
++  EXPECT_NE(loading_contents, loading->GetContents());
++  EXPECT_EQ(agents, JarNow(loading)) << "the page on its way stayed behind";
++  EXPECT_EQ(loading_id, IdOf(loading)) << "the extension lost its tab";
++  EXPECT_EQ(group, loading->GetGroup());
++  EXPECT_TRUE(model().IsAgentTab(loading));
++
++  EXPECT_EQ(blank_contents, blank->GetContents())
++      << "new contents for a blank page, which no jar holds";
++  EXPECT_EQ(agents, model().JarOfTab(blank).session);
++  EXPECT_TRUE(FirstWebPageGoesTo(blank, agents));
++
++  EXPECT_EQ(page_contents, page->GetContents())
++      << "a page the agent may be on was given new contents";
++  EXPECT_EQ("", JarNow(page));
++  EXPECT_EQ("", model().JarOfTab(page).session);
++}
++
++// Ag22: a tab with no page of its own joining an agents' group whose tabs live
++// in one session takes it, as the agent's own would have. A blank page, which
++// no jar holds, keeps its contents and takes the session for its first web
++// page.
++TEST_F(AgentSessionTest, AFreshTabJoiningTheGroupTakesItsSession) {
++  const std::string agents = model().MakeSession("Agents");
++  Know(kAgent);
++  ChooseForAllAgents(agents);
++  tabs::TabInterface* const a = OpenAs(kAgent, GURL("https://a.test/"));
++  const tab_groups::TabGroupId group = Group({a});
++  tabs::TabInterface* const blank = OpenTab(GURL("about:blank"));
++  content::WebContents* const contents = blank->GetContents();
++
++  tabs().AddToExistingGroup({IndexOf(blank)}, group, /*add_to_end=*/true);
++  Settle();
++  EXPECT_TRUE(model().IsAgentTab(blank));
++  EXPECT_EQ(group, blank->GetGroup());
++  EXPECT_EQ(contents, blank->GetContents());
++  EXPECT_EQ(agents, stedding::AgentSessionOf(contents));
++  EXPECT_EQ(agents, model().JarOfTab(blank).session);
++  EXPECT_TRUE(FirstWebPageGoesTo(blank, agents));
++}
++
++// Ag9, Ag22: a tab with a page joining the group keeps its contents and its
++// jar.
++TEST_F(AgentSessionTest, ATabWithAPageJoiningKeepsItsJar) {
++  const std::string agents = model().MakeSession("Agents");
++  Know(kAgent);
++  ChooseForAllAgents(agents);
++  tabs::TabInterface* const a = OpenAs(kAgent, GURL("https://a.test/"));
++  const tab_groups::TabGroupId group = Group({a});
++  tabs::TabInterface* const users = OpenTab(GURL("https://mine.test/"));
++  content::WebContents* const contents = users->GetContents();
++
++  model().JoinAgentGroup({users}, group);
++  Settle();
++  EXPECT_TRUE(model().IsAgentTab(users));
++  EXPECT_EQ(contents, users->GetContents());
++  EXPECT_EQ("", JarNow(users));
++}
++
++// Ag22, sessions S11: a page an agent's tab opens with no opener -- a
++// target=_blank link, a noopener popup -- is made again in that tab's session
++// before it loads, and carries the session from then on.
++TEST_F(AgentSessionTest, APageAnAgentsTabOpensStaysInItsSession) {
++  const std::string agents = model().MakeSession("Agents");
++  Know(kAgent);
++  ChooseForAllAgents(agents);
++  tabs::TabInterface* const source = OpenAs(kAgent, GURL("https://a.test/"));
++  Group({source});
++  const GURL url("https://opened.test/");
++
++  std::unique_ptr<content::WebContents> opened = PlaceOpenedContents(
++      browser(), source->GetContents(),
++      content::WebContentsTester::CreateTestWebContents(profile(), nullptr),
++      url, WindowOpenDisposition::kNewForegroundTab);
++  ASSERT_TRUE(opened);
++  const content::StoragePartitionConfig config =
++      StoragePartitionConfigForWebContents(opened.get());
++  EXPECT_TRUE(IsSpaceStoragePartition(config)) << config;
++  EXPECT_EQ(agents, config.partition_name());
++  EXPECT_EQ(agents, stedding::AgentSessionOf(opened.get()));
++
++  // A user's tab's page is not.
++  tabs::TabInterface* const users = OpenTab(GURL("https://mine.test/"));
++  std::unique_ptr<content::WebContents> mine = PlaceOpenedContents(
++      browser(), users->GetContents(),
++      content::WebContentsTester::CreateTestWebContents(profile(), nullptr),
++      url, WindowOpenDisposition::kNewForegroundTab);
++  ASSERT_TRUE(mine);
++  EXPECT_FALSE(IsSpaceStoragePartition(
++      StoragePartitionConfigForWebContents(mine.get())));
++  EXPECT_EQ("", stedding::AgentSessionOf(mine.get()));
++}
++
++// Ag10, Ag22: copies of a folder's tabs given to a group whose tabs live in
++// the agents' session are made in it before they load; the folder's own tabs
++// stay where they are.
++TEST_F(AgentSessionTest, AFoldersCopiesOpenInTheGroupsSession) {
++  const std::string agents = model().MakeSession("Agents");
++  Know(kAgent);
++  ChooseForAllAgents(agents);
++  tabs::TabInterface* const a = OpenAs(kAgent, GURL("https://a.test/"));
++  const tab_groups::TabGroupId group = Group({a});
++  tabs::TabInterface* const one = OpenTab(GURL("https://one.test/"));
++  tabs::TabInterface* const two = OpenTab(GURL("https://two.test/"));
++  std::vector<int> indices = {IndexOf(one), IndexOf(two)};
++  std::ranges::sort(indices);
++  tabs::FolderTabCollection* const folder = tabs().AddToNewFolder(indices);
++  ASSERT_TRUE(folder);
++
++  model().GiveFolderCopiesToAgentGroup(folder, group);
++  Settle();
++  std::vector<tabs::TabInterface*> copies;
++  for (int i = 0; i < tabs().count(); ++i) {
++    tabs::TabInterface* const tab = tabs().GetTabAtIndex(i);
++    if (tab != a && tab->GetGroup() == group) {
++      copies.push_back(tab);
++    }
++  }
++  ASSERT_EQ(2u, copies.size());
++  for (tabs::TabInterface* const copy : copies) {
++    EXPECT_TRUE(model().IsAgentTab(copy));
++    EXPECT_EQ(agents, JarNow(copy));
++    EXPECT_FALSE(copy->GetContents()->WasDiscarded()) << "a copy went asleep";
++  }
++  EXPECT_EQ("", JarNow(one));
++  EXPECT_EQ("", JarNow(two));
++}
++
++// Ag14, Ag22: the session is among the tab's saved data, which the session
++// writes again for a restored tab and the archive keeps for a reopened one;
++// the user's tab has none.
++TEST_F(AgentSessionTest, TheSessionIsSavedWithTheTabsOtherData) {
++  const std::string agents = model().MakeSession("Agents");
++  Know(kAgent);
++  ChooseForAllAgents(agents);
++  tabs::TabInterface* const users = OpenTab(GURL("https://mine.test/"));
++  tabs::TabInterface* const tab = OpenAs(kAgent, GURL("https://a.test/"));
++  Group({tab});
++  const auto saved = [&](const tabs::TabInterface* each) {
++    for (const auto& [key, value] :
++         model().SessionExtraDataForTab(each, model().active_id())) {
++      if (key == stedding::kSessionAgentSessionKey) {
++        return std::optional<std::string>(value);
++      }
++    }
++    return std::optional<std::string>();
++  };
++  EXPECT_EQ(agents, saved(tab));
++  EXPECT_EQ(std::nullopt, saved(users));
++}
++
++// Ag14, Ag22: a restored tab, or one reopened, comes back in the session it
++// was saved in, which its Space's session does not decide; the window reads
++// the same session from the contents.
++TEST_F(AgentSessionTest, ARestoredTabComesBackInItsSession) {
++  const SpaceId work = model().AddSpace("Work", kBlue)->id();
++  model().SetSpaceIsolated(work, true);
++  const std::string agents = model().MakeSession("Agents");
++  const GURL url("https://restored.test/");
++  const std::map<std::string, std::string> saved = {
++      {kSessionTabSpaceKey, work.ToString()},
++      {stedding::kSessionAgentKey, kAgent},
++      {stedding::kSessionAgentSessionKey, agents}};
++
++  const scoped_refptr<content::SiteInstance> site = SiteInstanceForRestoredTab(
++      profile(), url, model().registry(), saved, /*essential=*/false);
++  ASSERT_TRUE(site);
++  EXPECT_EQ(agents, site->GetSecurityPrincipal()
++                        .GetStoragePartitionConfig()
++                        .partition_name());
++  EXPECT_EQ(agents, StoragePartitionConfigForRestoredTab(
++                        profile(), url, model().registry(), saved,
++                        /*essential=*/false)
++                        .partition_name());
++
++  // As the restore makes it: contents in that jar, the session on them.
++  content::WebContents::CreateParams params(profile(), site);
++  std::unique_ptr<content::WebContents> contents =
++      content::WebContents::Create(params);
++  stedding::RestoreAgentMarkFromExtraData(contents.get(), saved);
++  EXPECT_EQ(agents, stedding::AgentSessionOf(contents.get()));
++  EXPECT_TRUE(stedding::IsAgentContents(contents.get()));
++  tabs().AppendTab(
++      std::make_unique<tabs::TabModel>(std::move(contents), &tabs()),
++      /*foreground=*/false);
++  tabs::TabInterface* const tab = tabs().GetTabAtIndex(tabs().count() - 1);
++  content::WebContents* const restored = tab->GetContents();
++  Settle();
++  EXPECT_EQ(agents, model().JarOfTab(tab).session);
++  EXPECT_EQ(restored, tab->GetContents())
++      << "the restored tab was moved to its Space's jar";
++}
++
++// Ag22: a session the profile no longer has sends the tab back to its
++// Space's jar, at restore and at the window's next decision.
++TEST_F(AgentSessionTest, ASessionNoLongerKnownSendsTheTabToItsSpace) {
++  const SpaceId work = IsolatedSpaceOnScreen("Work");
++  const std::string agents = model().MakeSession("Agents");
++  Know(kAgent);
++  ChooseForAllAgents(agents);
++  tabs::TabInterface* const tab = OpenAs(kAgent, GURL("https://a.test/"));
++  Group({tab});
++  ASSERT_EQ(agents, JarNow(tab));
++
++  // Not chosen any more, then deleted (sessions S45).
++  ChooseForAllAgents("");
++  bool wiped = false;
++  ASSERT_TRUE(model().DeleteUnusedSession(
++      agents, base::BindLambdaForTesting([&wiped]() { wiped = true; })));
++  Settle();
++  EXPECT_EQ("", model().JarOfTab(tab).session);
++  EXPECT_EQ(JarOfSpace(work),
++            StoragePartitionConfigForJar(profile(), model().registry(),
++                                         model().JarOfTab(tab))
++                ->partition_name());
++  const std::map<std::string, std::string> saved = {
++      {kSessionTabSpaceKey, work.ToString()},
++      {stedding::kSessionAgentSessionKey, agents}};
++  EXPECT_EQ(JarOfSpace(work),
++            StoragePartitionConfigForRestoredTab(
++                profile(), GURL("https://a.test/"), model().registry(), saved,
++                /*essential=*/false)
++                .partition_name());
++
++  // The wipe waits for the tab, and the test for the wipe: one still running
++  // at the end holds the jar's files open, and Windows cannot delete the
++  // test's profile.
++  tabs().CloseWebContentsAt(IndexOf(tab), TabCloseTypes::CLOSE_NONE);
++  EXPECT_TRUE(base::test::RunUntil([&wiped]() { return wiped; }));
++}
++
++// Ag22, sessions S18: a Blank Window has no registry, so no session for
++// agents: an agent's tab there opens in the shared jar.
++TEST_F(AgentSessionTest, ABlankWindowHasNoAgentsSession) {
++  const std::string agents = model().MakeSession("Agents");
++  Know(kAgent);
++  ChooseForAllAgents(agents);
++  SpaceModel::SetNextWindowBlank();
++  std::unique_ptr<BrowserWindowInterface> blank =
++      CreateBrowser(profile(), Browser::TYPE_NORMAL, /*hosted_app=*/false);
++  SpaceModel* const blank_model = SpaceModel::From(blank.get());
++  ASSERT_TRUE(blank_model);
++  ASSERT_FALSE(blank_model->follows_registry());
++
++  content::WebContents* contents = nullptr;
++  {
++    stedding::ScopedTabsOpenedByExtension opened(kAgent);
++    NavigateParams params(blank.get(), GURL("https://a.test/"),
++                          ui::PAGE_TRANSITION_LINK);
++    params.disposition = WindowOpenDisposition::kNewBackgroundTab;
++    Navigate(&params);
++    contents = params.navigated_or_inserted_contents;
++  }
++  ASSERT_TRUE(contents);
++  EXPECT_FALSE(
++      IsSpaceStoragePartition(StoragePartitionConfigForWebContents(contents)));
++  EXPECT_EQ("", stedding::AgentSessionOf(contents));
++  tabs::TabInterface* const tab =
++      tabs::TabInterface::MaybeGetFromContents(contents);
++  ASSERT_TRUE(tab);
++  EXPECT_EQ("", blank_model->JarOfTab(tab).session);
++  blank->GetTabStripModel()->CloseAllTabs();
++}
++
++}  // namespace
++}  // namespace spaces
+diff --git a/chrome/browser/ui/spaces/new_tab_space.cc b/chrome/browser/ui/spaces/new_tab_space.cc
+index e1681f1055e8d..bf634c5ba5d42 100644
+--- a/chrome/browser/ui/spaces/new_tab_space.cc
++++ b/chrome/browser/ui/spaces/new_tab_space.cc
+@@ -12,6 +12,7 @@
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_router.h"
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/stedding/agent_marks.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/navigation_controller.h"
+@@ -89,8 +90,38 @@ bool IsSharedEssentialSource(content::WebContents* source) {
+   return model && model->IsSharedEssential(tab);
+ }
+ 
++// agents Ag20 (BACKLOG S-601): the session a tab about to be made in
++// `window`'s `model` takes: the one chosen for the agent whose extension makes
++// it, else, for a page an agent's tab opened, that tab's.
++std::string AgentSessionForNewTab(SpaceModel& model,
++                                  BrowserWindowInterface* window,
++                                  content::WebContents* source,
++                                  bool opened_by_page) {
++  if (const std::string_view extension =
++          stedding::ScopedTabsOpenedByExtension::Current();
++      !extension.empty()) {
++    return model.AgentSessionChosenFor(extension);
++  }
++  return opened_by_page ? AgentSessionOfSource(window, source) : std::string();
++}
++
+ }  // namespace
+ 
++std::string AgentSessionOfSource(BrowserWindowInterface* window,
++                                 content::WebContents* source) {
++  SpaceModel* const model = window ? SpaceModel::From(window) : nullptr;
++  tabs::TabInterface* const tab =
++      source ? tabs::TabInterface::MaybeGetFromContents(source) : nullptr;
++  if (!model || !tab || tab->IsPinned()) {
++    return std::string();
++  }
++  // The source may be a tab of another window; this window's registry is the
++  // profile's too, unless this is a Blank Window, which has none.
++  const std::string session = stedding::AgentSessionOf(source);
++  return IsKnownAgentSession(model->registry(), session) ? session
++                                                         : std::string();
++}
++
+ std::optional<NewTabSpaceChoice> ChooseSpaceForNewTab(
+     BrowserWindowInterface* window,
+     content::WebContents* source,
+@@ -121,6 +152,13 @@ std::optional<NewTabSpaceChoice> ChooseSpaceForNewTab(
+       // Space's cookies to an address a page outside that session chose.
+       .keeps_jar =
+           !essential && opened_by_page && IsSharedEssentialSource(source)};
++  // agents Ag20 (BACKLOG S-601): before the contents exist, so their first
++  // request carries the cookies of the session chosen for the agent. A route
++  // below files the tab in another Space, and leaves it that session.
++  if (!essential) {
++    choice.agent_session =
++        AgentSessionForNewTab(*model, window, source, opened_by_page);
++  }
+   if (essential || !may_route) {
+     return choice;
+   }
+@@ -142,7 +180,13 @@ std::optional<NewTabSpaceChoice> ChooseSpaceForNewTab(
+ NewTabSpace::NewTabSpace(content::WebContents* contents,
+                          NewTabSpaceChoice choice)
+     : content::WebContentsUserData<NewTabSpace>(*contents),
+-      choice_(std::move(choice)) {}
++      choice_(std::move(choice)) {
++  // agents Ag20: on the contents from their making, before any jar decision
++  // reads them -- the window's filing, the first navigation's check.
++  if (!choice_.agent_session.empty()) {
++    stedding::SetAgentSessionOnContents(contents, choice_.agent_session);
++  }
++}
+ 
+ NewTabSpace::~NewTabSpace() = default;
+ 
+@@ -207,11 +251,13 @@ std::unique_ptr<content::WebContents> PlaceOpenedContents(
+   SpaceModel* const model = SpaceModel::From(window);
+   // A page a shared essential opens is in the essential's jar as content
+   // made it: the profile's shared one, or its opener's.
++  // agents Ag20: a page an agent's tab opens is made again in that tab's
++  // session, which is its opener's jar, not the Space's.
+   if (may_remake && !choice->keeps_jar &&
+-      NeedsOtherJar(contents.get(), url, model->registry(), choice->space,
++      NeedsOtherJar(contents.get(), url, model->registry(), choice->jar(),
+                     /*essential=*/false)) {
+     remake(SiteInstanceForSpaceTab(context, url, model->registry(),
+-                                   choice->space, /*essential=*/false));
++                                   choice->jar(), /*essential=*/false));
+   }
+   NewTabSpace::CreateForWebContents(contents.get(), std::move(*choice));
+   return contents;
+diff --git a/chrome/browser/ui/spaces/new_tab_space.h b/chrome/browser/ui/spaces/new_tab_space.h
+index 35a21288a8e39..8af217d2008f1 100644
+--- a/chrome/browser/ui/spaces/new_tab_space.h
++++ b/chrome/browser/ui/spaces/new_tab_space.h
+@@ -7,10 +7,12 @@
+ 
+ #include <memory>
+ #include <optional>
++#include <string>
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "chrome/browser/ui/spaces/space_id.h"
++#include "chrome/browser/ui/spaces/space_storage_partition.h"
+ #include "content/public/browser/storage_partition_config.h"
+ #include "content/public/browser/web_contents_user_data.h"
+ #include "ui/base/window_open_disposition.h"
+@@ -44,6 +46,15 @@ struct NewTabSpaceChoice {
+   // page moves it to its Space's jar (SpaceJarNavigationThrottle), as a page
+   // left with unsaved changes moves (S21; BACKLOG S-338).
+   bool keeps_jar = false;
++  // Stedding (docs/features/agents.md Ag20, BACKLOG S-601): the session
++  // chosen for the agent whose extension opens the tab, or of the agent's tab
++  // whose page opens it, in agent_marks.h's words; empty for `space`'s jar.
++  // The contents are made in it, and carry it from then on (NewTabSpace), so
++  // every later decision of the tab's jar reads it.
++  std::string agent_session;
++
++  // The jar the contents are made in, unless `keeps_jar`.
++  TabJar jar() const { return TabJar{space, agent_session}; }
+ };
+ 
+ // Chooses the Space for a tab about to be made in `window` to open `url`,
+@@ -62,7 +73,10 @@ struct NewTabSpaceChoice {
+ // names a Space for it (`keeps_jar`). A `search` (a search address the
+ // browser made, PAGE_TRANSITION_GENERATED) follows site, host and exact rules
+ // only, as one in a fresh tab does (routing D11), and is no link from another
+-// app. Nullopt in a window without Spaces.
++// app. Nullopt in a window without Spaces. Agents Ag20: a tab made while an
++// extension's ScopedTabsOpenedByExtension is alive takes the session chosen
++// for that agent, and one a page opened (`opened_by_page`) the session of
++// `source`, an agent's tab; an essential takes none.
+ std::optional<NewTabSpaceChoice> ChooseSpaceForNewTab(
+     BrowserWindowInterface* window,
+     content::WebContents* source,
+@@ -72,8 +86,15 @@ std::optional<NewTabSpaceChoice> ChooseSpaceForNewTab(
+     bool opened_by_page,
+     bool search);
+ 
++// Agents Ag20 (BACKLOG S-601): the session chosen for `source`, an agent's
++// tab, which a page it opens in a new tab takes; empty when it has none that
++// `window` knows, and for an essential.
++std::string AgentSessionOfSource(BrowserWindowInterface* window,
++                                 content::WebContents* source);
++
+ // The choice, carried by the contents made for it until the window that
+-// first files the tab takes it.
++// first files the tab takes it. The session chosen for an agent (Ag20) is put
++// on the contents with it, and stays there.
+ class NewTabSpace : public content::WebContentsUserData<NewTabSpace> {
+  public:
+   NewTabSpace(const NewTabSpace&) = delete;
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_parts.cc b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+index 7e83153a360c4..2cb86360fd1c7 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_parts.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+@@ -36,6 +36,10 @@ constexpr char kMeasured[] = "a size measured against this computer's screen";
+ constexpr char kMacOnly[] = "a Mac-only setting";
+ constexpr char kThisComputer[] =
+     "belongs to this computer: its own updates or keyboard";
++// agents Ag20 (BACKLOG S-601): another computer has no such jar, or one
++// with other sign-ins under the same name.
++constexpr char kJarOfThisComputer[] =
++    "names a session's jar, which lives on this computer";
+ // live-folders Lf9 (ADR 0036): another computer, without the token, would
+ // hold a list that never changes.
+ constexpr char kLiveFolder[] =
+@@ -98,6 +102,10 @@ constexpr SettingRule kRules[] = {
+     // setting; which extensions have made groups here is this computer's.
+     {p::kSpacesNotAgents, kP, kPlain, ""},
+     {p::kSpacesAgentsSeen, kP, kPlain, kInternal},
++    // agents Ag20 (BACKLOG S-601): the session agents' tabs open in, for
++    // all of them and for each.
++    {p::kSpacesAgentsSession, kP, kPlain, kJarOfThisComputer},
++    {p::kSpacesAgentsSessionByAgent, kP, kPlain, kJarOfThisComputer},
+     {p::kTabsIdleSleepMinutes, kP, kPlain, ""},
+     {p::kStartupLoad, kP, kPlain, ""},
+     {p::kSidebarHoverDelayMs, kP, kPlain, ""},
+@@ -125,6 +133,8 @@ constexpr SettingRule kRules[] = {
+     {p::kCameraRowFullscreen, kP, kPlain, kMacOnly},
+     {p::kPlayerPopOut, kP, kPlain, ""},
+     {p::kPlayerAudioStrip, kP, kPlain, ""},
++    // player Mp12, settings T86 (BACKLOG S-95).
++    {p::kPlayerInSidebar, kP, kPlain, ""},
+     {p::kTabsTidyTitles, kP, kPlain, ""},
+     {p::kDownloadsTidyNames, kP, kPlain, ""},
+     {p::kArcImportedIds, kP, kPlain, kInternal},
+@@ -133,8 +143,6 @@ constexpr SettingRule kRules[] = {
+     {p::kArcImportedFolders, kP, kPlain, kInternal},
+     {p::kArcImportedHistoryThrough, kP, kPlain, kInternal},
+     {p::kSidebarSyncFolder, kP, kPlain, kSyncOwn},
+-    // player Mp12, settings T86 (BACKLOG S-95).
+-    {p::kPlayerInSidebar, kP, kPlain, ""},
+     {p::kSidebarSyncInstallId, kP, kPlain, kSyncOwn},
+     {p::kSidebarSyncDeviceName, kP, kPlain, kSyncOwn},
+     {p::kSidebarSyncPlace, kP, kPlain, kSyncOwn},
+diff --git a/chrome/browser/ui/spaces/space_jar_navigation_throttle.cc b/chrome/browser/ui/spaces/space_jar_navigation_throttle.cc
+index b5bae50c22d66..f502f7b2b7301 100644
+--- a/chrome/browser/ui/spaces/space_jar_navigation_throttle.cc
++++ b/chrome/browser/ui/spaces/space_jar_navigation_throttle.cc
+@@ -109,7 +109,8 @@ SpaceJarNavigationThrottle::WillStartRequest() {
+                        StoragePartitionConfigForWebContents(contents);
+     if (!in_the_tabs_jar ||
+         (space && NeedsOtherJar(contents, handle->GetURL(), model->registry(),
+-                                *space, model->IsSharedEssential(tab)))) {
++                                model->JarOfTab(tab, *space),
++                                model->IsSharedEssential(tab)))) {
+       return CANCEL_AND_IGNORE;
+     }
+     return PROCEED;
+@@ -117,9 +118,13 @@ SpaceJarNavigationThrottle::WillStartRequest() {
+   // spaces B6: a Space's own essential follows its Space's jar; a shared one
+   // stays in the shared jar. A tab made in another jar for the page it opens
+   // -- a page a shared essential opened, a service worker's window -- loads
+-  // that page there (sessions S11, S30; BACKLOG S-338).
++  // that page there (sessions S11, S30; BACKLOG S-338). Stedding
++  // (docs/features/agents.md Ag20, BACKLOG S-601): an agent's tab with a
++  // session chosen for it is judged by that session's jar, not its Space's,
++  // so the agent's next page never gives it new contents.
+   if (!space || model->KeepsJarItWasMadeIn(tab) ||
+-      !NeedsOtherJar(contents, handle->GetURL(), model->registry(), *space,
++      !NeedsOtherJar(contents, handle->GetURL(), model->registry(),
++                     model->JarOfTab(tab, *space),
+                      model->IsSharedEssential(tab))) {
+     return PROCEED;
+   }
+diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
+index 7d1c964165ab8..b34e597ac31cd 100644
+--- a/chrome/browser/ui/spaces/space_model.cc
++++ b/chrome/browser/ui/spaces/space_model.cc
+@@ -81,6 +81,7 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/back_forward_cache.h"
+ #include "content/public/browser/browser_context.h"
++#include "content/public/browser/devtools_agent_host.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/reload_type.h"
+@@ -3291,6 +3292,11 @@ SpaceModel::SessionExtraDataForTab(const tabs::TabInterface* tab,
+       !agent.empty()) {
+     data.emplace_back(stedding::kSessionAgentKey, agent);
+   }
++  // agents Ag20 (BACKLOG S-601): the session chosen for the tab, which the
++  // restore makes it in again.
++  if (const std::string session = AgentSessionOfTab(tab); !session.empty()) {
++    data.emplace_back(stedding::kSessionAgentSessionKey, session);
++  }
+   return data;
+ }
+ 
+@@ -3551,9 +3557,10 @@ void SpaceModel::JoinItsGroupsSpace(tabs::TabHandle handle,
+   // group's Space is on another session: filing it there would load it again
+   // in new contents, under a tab id the extension that grouped it no longer
+   // knows (sessions S9). The group then shows in both Spaces, as before.
++  // agents Ag20: an agent's tab in a session chosen for it changes no jar.
+   content::WebContents* const contents = tab->GetContents();
+   if (contents && NeedsOtherJar(contents, contents->GetVisibleURL(), registry_,
+-                                space, IsSharedEssential(tab))) {
++                                JarOfTab(tab, space), IsSharedEssential(tab))) {
+     return;
+   }
+   tabs::TabInterface* const active = tab_strip_model_->GetActiveTab();
+@@ -4087,15 +4094,21 @@ void SpaceModel::RouteFreshTab(tabs::TabInterface* tab,
+   if (!target || *target == SpaceForTab(tab) || tab->IsSplit() ||
+       in_a_folder) {
+     // No route: the address still loads in the tab's own Space's jar, which
+-    // a new tab page is not in (PLAN.md CMD-8).
+-    MoveFreshTabToSpaceJar(tab_strip_model_, tab, registry_, SpaceForTab(tab),
++    // a new tab page is not in (PLAN.md CMD-8), or in the session chosen for
++    // it (agents Ag20): a tab an agent's extension opened and never grouped.
++    MoveFreshTabToSpaceJar(tab_strip_model_, tab, registry_, JarOfTab(tab),
+                            url);
+     return;
+   }
++  // agents Ag11, Ag20: the user's route takes a tab an agent's extension
++  // opened out of the session chosen for agents, before it loads, as Move to
++  // Space below would a turn later, after its first request.
++  ReleaseAgentSession(tab);
+   // A fresh tab has no page to lose: new contents in the named Space's jar
+   // take its place before the address loads, so the first request carries
+   // that jar's cookies (PLAN.md CMD-8). Moving it then rebinds nothing.
+-  MoveFreshTabToSpaceJar(tab_strip_model_, tab, registry_, *target, url);
++  MoveFreshTabToSpaceJar(tab_strip_model_, tab, registry_,
++                         JarOfTab(tab, *target), url);
+   const SpaceId from = SpaceForTab(tab);
+   // spaces B51 (BACKLOG S-598): as Move to Space files it, so a fresh tab of
+   // a group leaves the group, or takes it whole when it is all of the group.
+@@ -4381,6 +4394,10 @@ void SpaceModel::TakeFromAgents(const std::vector<tabs::TabInterface*>& tabs) {
+       continue;
+     }
+     for (tabs::TabInterface* const tab : SplitPeers(each)) {
++      // agents Ag20 (BACKLOG S-601): a tab the user takes leaves the session
++      // chosen for agents for its Space's, an agents' tab and a tab the
++      // agent's extension opened and never grouped alike.
++      ReleaseAgentSession(tab);
+       if (!tab->IsPinned() && stedding::IsAgentContents(tab->GetContents()) &&
+           !std::ranges::contains(taken, tab)) {
+         taken.push_back(tab);
+@@ -4442,10 +4459,11 @@ void SpaceModel::PostGiveFiledAgentTabsToUser() {
+               }
+             }
+             // An essential or a folder's tab is in no group (ADR 0013), so
+-            // only the mark goes.
++            // only the mark goes, and a session chosen for it (Ag20).
+             for (tabs::TabInterface* const tab : filed) {
+               stedding::SetAgent(tab->GetBrowserWindowInterface(), tab,
+                                  std::string());
++              model->ReleaseAgentSession(tab);
+             }
+             if (!filed.empty()) {
+               model->RefreshAgentTabs();
+@@ -4539,6 +4557,24 @@ void SpaceModel::SettleGroupsAgentMark(const tab_groups::TabGroupId& group) {
+   if (changed) {
+     RefreshAgentTabs();
+   }
++  // agents Ag20 (BACKLOG S-601): a tab with no page of its own yet joining an
++  // agents' group whose tabs all live in one session chosen for them takes
++  // that session, as a tab the agent opened would have; a tab with a page
++  // keeps its jar (Ag9), and so does any tab joining a group of two sessions.
++  if (groups_mark && !mark.empty()) {
++    std::vector<tabs::TabInterface*> others;
++    for (tabs::TabInterface* const tab : collection->GetTabsRecursive()) {
++      if (!std::ranges::contains(joiners, tab)) {
++        others.push_back(tab);
++      }
++    }
++    if (const std::string session = SharedAgentSessionOf(others);
++        !session.empty()) {
++      for (tabs::TabInterface* const tab : joiners) {
++        MoveFreshAgentTabToSession(tab, session);
++      }
++    }
++  }
+ }
+ 
+ void SpaceModel::JoinAgentGroup(const std::vector<tabs::TabInterface*>& tabs,
+@@ -4626,6 +4662,9 @@ void SpaceModel::GiveFolderCopiesToAgentGroup(
+     return;
+   }
+   const std::string agent = stedding::AgentOf(members.front()->GetContents());
++  // agents Ag20 (BACKLOG S-601): the copies of a group whose tabs live in one
++  // session chosen for them are made in it before they load.
++  const std::string session = SharedAgentSessionOf(members);
+   for (tabs::TabInterface* const original : folder->GetTabsRecursive()) {
+     content::WebContents* const contents = original->GetContents();
+     if (!contents) {
+@@ -4650,8 +4689,14 @@ void SpaceModel::GiveFolderCopiesToAgentGroup(
+       SetSpaceForTab(tab, *space);
+     }
+     stedding::SetAgent(tab->GetBrowserWindowInterface(), tab, agent);
+-    // Loaded in the background, as an agent's own tabs are (Ag17).
+-    copied->GetController().LoadIfNecessary();
++    // Loaded in the background, as an agent's own tabs are (Ag17), in the
++    // group's session, whose new contents load it (Ag20); the copy's own are
++    // gone then.
++    if (!session.empty() && session != AgentSessionOfTab(tab)) {
++      MoveAgentTabsToSession({tab}, session);
++    } else {
++      copied->GetController().LoadIfNecessary();
++    }
+   }
+   RefreshAgentTabs();
+ }
+@@ -4688,6 +4733,12 @@ void SpaceModel::OnContentsMarkedAgent(content::WebContents* contents) {
+   stedding::SetAgent(browser, tab, stedding::AgentOf(contents));
+   if (SpaceModel* const model = SpaceModel::From(browser)) {
+     model->RefreshAgentTabs();
++    // agents Ag20 (BACKLOG S-601): an extension seen as an agent for the
++    // first time opened these tabs before it was one, in their Space's jar.
++    // Those with no page of their own yet go to the session chosen for it
++    // now; a tab with a page stays where it is.
++    model->MoveFreshAgentTabToSession(
++        tab, model->AgentSessionChosenFor(stedding::AgentOf(contents)));
+   }
+ }
+ 
+@@ -5109,12 +5160,14 @@ void SpaceModel::MaybeRebindTabJar(tabs::TabInterface* tab) {
+                            HasNoPageOfItsOwnYet(contents)) {
+                          return;
+                        }
+-                       const SpaceId id = model->SpaceForTab(tab);
+-                       if (!NeedsOtherJar(contents,
+-                                          contents ? contents->GetVisibleURL()
+-                                                   : GURL(),
+-                                          model->registry_, id,
+-                                          model->IsSharedEssential(tab))) {
++                       // agents Ag20: the session chosen for an agent's tab,
++                       // else its Space's jar.
++                       const TabJar jar = model->JarOfTab(tab);
++                       if (!NeedsOtherJar(
++                               contents,
++                               contents ? contents->GetVisibleURL() : GURL(),
++                               model->registry_, jar,
++                               model->IsSharedEssential(tab))) {
+                          return;
+                        }
+                        // PLAN.md SPC-9: a page holding changes the user has
+@@ -5142,7 +5195,7 @@ void SpaceModel::MaybeRebindTabJar(tabs::TabInterface* tab) {
+                        const base::AutoReset<std::optional<tabs::TabHandle>>
+                            rebinding(&model->rebinding_, handle);
+                        RebindTabToSpaceJar(model->tab_strip_model_, tab,
+-                                           model->registry_, id);
++                                           model->registry_, jar);
+                      },
+                      weak_factory_.GetWeakPtr(), handle));
+ }
+@@ -5157,9 +5210,10 @@ void SpaceModel::RebindLeftTab(
+   }
+   const base::AutoReset<std::optional<tabs::TabHandle>> rebinding(
+       &rebinding_, tab->GetHandle());
+-  const SpaceId id = SpaceForTab(tab);
++  // agents Ag20: the session chosen for an agent's tab, else its Space's.
++  const TabJar jar = JarOfTab(tab);
+   if (load) {
+-    RebindTabToSpaceJarForNavigation(tab_strip_model_, tab, registry_, id,
++    RebindTabToSpaceJarForNavigation(tab_strip_model_, tab, registry_, jar,
+                                      std::move(load));
+     return;
+   }
+@@ -5170,12 +5224,149 @@ void SpaceModel::RebindLeftTab(
+   // nothing moved, and the step, cancelled for its jar, was never taken: Back
+   // did nothing.
+   if (history_offset != 0) {
+-    RebindTabToSpaceJarForHistoryStep(tab_strip_model_, tab, registry_, id,
++    RebindTabToSpaceJarForHistoryStep(tab_strip_model_, tab, registry_, jar,
+                                       history_offset);
+     return;
+   }
+   // A reload: the page comes back in the new jar with its history.
+-  RebindTabToSpaceJar(tab_strip_model_, tab, registry_, id);
++  RebindTabToSpaceJar(tab_strip_model_, tab, registry_, jar);
++}
++
++TabJar SpaceModel::JarOfTab(tabs::TabInterface* tab) {
++  return JarOfTab(tab, SpaceForTab(tab));
++}
++
++TabJar SpaceModel::JarOfTab(const tabs::TabInterface* tab,
++                            const SpaceId& space) const {
++  return TabJar{space, AgentSessionOfTab(tab)};
++}
++
++std::string SpaceModel::AgentSessionOfTab(const tabs::TabInterface* tab) const {
++  // An essential is the user's, in the shared jar or its Space's (spaces
++  // B6), whatever opened it.
++  if (!tab || tab->IsPinned()) {
++    return std::string();
++  }
++  std::string session = stedding::AgentSessionOf(tab->GetContents());
++  return IsKnownAgentSession(registry_, session) ? session : std::string();
++}
++
++void SpaceModel::MoveAgentTabsToSession(
++    const std::vector<tabs::TabInterface*>& tabs,
++    const std::string& session) {
++  if (!tab_strip_model_ || !registry_ ||
++      (!session.empty() && !IsKnownAgentSession(registry_, session))) {
++    return;
++  }
++  // The tab on screen last, as MoveGroupToSpace files a group's: each move
++  // before it loads off screen, and the page in view changes once.
++  std::vector<tabs::TabHandle> order;
++  tabs::TabInterface* const active = tab_strip_model_->GetActiveTab();
++  for (tabs::TabInterface* const tab : tabs) {
++    if (tab && tab != active) {
++      order.push_back(tab->GetHandle());
++    }
++  }
++  if (active && std::ranges::contains(tabs, active)) {
++    order.push_back(active->GetHandle());
++  }
++  for (const tabs::TabHandle& handle : order) {
++    tabs::TabInterface* const tab = handle.Get();
++    if (!tab || tab_strip_model_->GetIndexOfTab(tab) == TabStripModel::kNoTab) {
++      continue;
++    }
++    stedding::SetAgentSession(tab->GetBrowserWindowInterface(), tab, session);
++    // The replace notification that follows must not ask for another rebind
++    // (SettleReplacedContents).
++    const base::AutoReset<std::optional<tabs::TabHandle>> rebinding(&rebinding_,
++                                                                    handle);
++    MoveTabToJar(tab_strip_model_, tab, registry_, JarOfTab(tab),
++                 /*keep_awake=*/true);
++  }
++}
++
++void SpaceModel::ReleaseAgentSession(tabs::TabInterface* tab) {
++  if (!tab || stedding::AgentSessionOf(tab->GetContents()).empty()) {
++    return;
++  }
++  stedding::SetAgentSession(tab->GetBrowserWindowInterface(), tab,
++                            std::string());
++  MaybeRebindTabJar(tab);
++}
++
++void SpaceModel::MoveFreshAgentTabToSession(tabs::TabInterface* tab,
++                                            std::string session) {
++  if (!tab || session.empty() || !tab_strip_model_ ||
++      !stedding::AgentSessionOf(tab->GetContents()).empty()) {
++    return;
++  }
++  // A turn later: this runs inside the extension's chrome.tabs.group and the
++  // strip's notifications, which still hold the tab's contents.
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](base::WeakPtr<SpaceModel> model, tabs::TabHandle handle,
++             std::string session) {
++            tabs::TabInterface* const tab = handle.Get();
++            if (!model || !model->tab_strip_model_ || !tab ||
++                model->tab_strip_model_->GetIndexOfTab(tab) ==
++                    TabStripModel::kNoTab ||
++                !stedding::IsAgentContents(tab->GetContents())) {
++              return;
++            }
++            content::WebContents* const contents = tab->GetContents();
++            // Read again, now: new contents for a page the agent is on, or
++            // under a debugger it attached, would cut off its step. A tab a
++            // page opened waits for that page in its opener's jar
++            // (sessions S53), and one made for its first page in another jar
++            // keeps it (S11, S30).
++            if (!contents || !stedding::AgentSessionOf(contents).empty() ||
++                !IsFreshTabUrl(contents->GetLastCommittedURL()) ||
++                content::DevToolsAgentHost::IsDebuggerAttached(contents) ||
++                (contents->HasOpener() && HasNoPageOfItsOwnYet(contents)) ||
++                model->KeepsJarItWasMadeIn(tab)) {
++              return;
++            }
++            // A page that is no web page -- a blank page, a new tab page --
++            // has no jar to move to: content gives a page with no site of
++            // its own the profile's shared jar, whatever jar its contents
++            // were made for, and new contents would be in it too. The tab
++            // takes the session as its choice, and its first web page is
++            // made in the session as it starts, before its request
++            // (SpaceJarNavigationThrottle). A web page on its way is made
++            // again in the session now.
++            const GURL& shown = contents->GetVisibleURL();
++            if (shown.is_empty() || shown.IsAboutBlank() ||
++                !PageBelongsInSpaceJar(shown)) {
++              stedding::SetAgentSession(tab->GetBrowserWindowInterface(), tab,
++                                        session);
++              return;
++            }
++            model->MoveAgentTabsToSession({tab}, session);
++          },
++          weak_factory_.GetWeakPtr(), tab->GetHandle(), std::move(session)));
++}
++
++std::string SpaceModel::SharedAgentSessionOf(
++    const std::vector<tabs::TabInterface*>& tabs) const {
++  std::optional<std::string> shared;
++  for (const tabs::TabInterface* const tab : tabs) {
++    const std::string session = AgentSessionOfTab(tab);
++    if (session.empty() || (shared && *shared != session)) {
++      return std::string();
++    }
++    shared = session;
++  }
++  return shared.value_or(std::string());
++}
++
++std::string SpaceModel::AgentSessionChosenFor(
++    std::string_view extension_id) const {
++  const std::string session =
++      profile_ && !profile_->IsOffTheRecord()
++          ? stedding::AgentSessionFor(profile_->GetPrefs(), extension_id)
++          : std::string();
++  return IsKnownAgentSession(registry_, session) ? session : std::string();
+ }
+ 
+ int SpaceModel::CountPagesAJarChangeReloads(const SpaceId& id) const {
+@@ -5188,9 +5379,11 @@ int SpaceModel::CountPagesAJarChangeReloads(const SpaceId& id) const {
+     for (int i = 0; i < tabs->count(); ++i) {
+       tabs::TabInterface* const tab = tabs->GetTabAtIndex(i);
+       content::WebContents* const contents = tab->GetContents();
+-      // A new-tab page reloads too, but holds nothing to tell anyone.
++      // A new-tab page reloads too, but holds nothing to tell anyone. An
++      // agent's tab in a session chosen for it stays there (agents Ag20).
+       if (!model.IsSharedEssential(tab) && contents &&
+           !contents->WasDiscarded() && model.FindSpaceForTab(tab) == id &&
++          model.AgentSessionOfTab(tab).empty() &&
+           PageBelongsInSpaceJar(contents->GetVisibleURL()) &&
+           !IsFreshTabUrl(contents->GetVisibleURL())) {
+         ++pages;
+diff --git a/chrome/browser/ui/spaces/space_model.h b/chrome/browser/ui/spaces/space_model.h
+index 3e22d4332473a..4524f60a82053 100644
+--- a/chrome/browser/ui/spaces/space_model.h
++++ b/chrome/browser/ui/spaces/space_model.h
+@@ -58,6 +58,9 @@ class PageThemeColorController;
+ }  // namespace stedding
+ 
+ namespace spaces {
++
++struct TabJar;
++
+ // The key Spaces are written under in the session's per-window extra data.
+ inline constexpr char kSessionSpacesKey[] = "stedding.spaces";
+ 
+@@ -670,6 +673,35 @@ class SpaceModel : public TabStripModelObserver,
+       std::unique_ptr<content::NavigationController::LoadURLParams> load,
+       int history_offset);
+ 
++  // Stedding (docs/features/agents.md Ag20, BACKLOG S-601), sessions S9: the
++  // one rule for where `tab`'s web pages live. An agent's tab with a session
++  // chosen for it lives in that session, while the registry knows it; every
++  // other tab in its Space's jar, SpaceForTab(tab) or `space`, as before.
++  // Every decision of a tab's jar asks this, so nothing but a choice of the
++  // session ever moves an agent's tab between jars.
++  TabJar JarOfTab(tabs::TabInterface* tab);
++  TabJar JarOfTab(const tabs::TabInterface* tab, const SpaceId& space) const;
++  // Ag20: the session chosen for `tab` that it lives in, empty when it lives
++  // in its Space's: always for an essential, for a session the registry no
++  // longer knows, and in a window without a registry (a Blank Window).
++  std::string AgentSessionOfTab(const tabs::TabInterface* tab) const;
++  // Ag20: the session Settings chose for the new tabs of the extension
++  // `extension_id` (stedding::AgentSessionFor), when this window's registry
++  // knows it; empty in a private window and a Blank Window.
++  std::string AgentSessionChosenFor(std::string_view extension_id) const;
++  // Ag20: puts `tabs` in `session` (agent_marks.h's words; empty is each
++  // tab's own Space's), saved with the window's session, and gives each new
++  // contents in that jar now, the tab on screen last: an awake tab loads its
++  // page again there once, off screen too, a sleeping one stays asleep, and
++  // each keeps its id, group, order, Space and mark (tabs R69), so the
++  // extension sees its tab load again and never leave. A tab in that jar
++  // already keeps its contents. Nothing without a registry, or for a session
++  // it does not know. It cuts off whatever the agent was doing in a page:
++  // callers move only tabs with no page of their own yet, or a group the
++  // user asked to move.
++  void MoveAgentTabsToSession(const std::vector<tabs::TabInterface*>& tabs,
++                              const std::string& session);
++
+   // splits J4: the tabs a verb on `tab` takes -- its split's panes, or
+   // itself alone.
+   std::vector<tabs::TabInterface*> SplitPeers(tabs::TabInterface* tab) const;
+@@ -1073,8 +1105,23 @@ class SpaceModel : public TabStripModelObserver,
+       const std::vector<tabs::TabInterface*>& leaving) const;
+   // Tells the observers a turn later, once however often it is asked in one.
+   void PostAgentsViewChanged();
+-  // agents Ag11: `tabs` that are agents' tabs become the user's.
++  // agents Ag11: `tabs` that are agents' tabs become the user's, and every
++  // one of them leaves a session chosen for agents (Ag20).
+   void TakeFromAgents(const std::vector<tabs::TabInterface*>& tabs);
++  // agents Ag11, Ag20: `tab`, which the user took, leaves the session chosen
++  // for it for its Space's jar.
++  void ReleaseAgentSession(tabs::TabInterface* tab);
++  // agents Ag20: a turn later, `tab`, an agent's tab with no session chosen
++  // for it, takes `session` while it still has no page of its own -- nothing
++  // committed, a blank page or a new tab page -- and no debugger attached. A
++  // web page on its way gets new contents in the session, which then cut off
++  // nothing; a blank page or a new tab page, which no jar holds, takes the
++  // session for its first web page. A tab with a page keeps its jar.
++  void MoveFreshAgentTabToSession(tabs::TabInterface* tab, std::string session);
++  // agents Ag20: the session chosen for every one of `tabs` when they share
++  // one; empty when any lives in its Space's, or they differ.
++  std::string SharedAgentSessionOf(
++      const std::vector<tabs::TabInterface*>& tabs) const;
+   // agents Ag1: `tab`, joining `group`, takes the mark of the group's other
+   // tabs -- an agents' group's, or the user's -- so a group is all an
+   // agent's or all the user's. A tab that leaves a group keeps its mark
+diff --git a/chrome/browser/ui/spaces/space_storage_partition.cc b/chrome/browser/ui/spaces/space_storage_partition.cc
+index 5ba3815bb3687..d0285e3988d9d 100644
+--- a/chrome/browser/ui/spaces/space_storage_partition.cc
++++ b/chrome/browser/ui/spaces/space_storage_partition.cc
+@@ -24,6 +24,7 @@
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_registry.h"
+ #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
++#include "chrome/browser/ui/stedding/agent_marks.h"
+ #include "chrome/browser/ui/stedding/agent_tabs.h"
+ #include "chrome/browser/ui/stedding/tab_names.h"
+ #include "chrome/browser/ui/stedding/tab_separators.h"
+@@ -168,6 +169,33 @@ std::optional<content::StoragePartitionConfig> StoragePartitionConfigForSpace(
+       browser_context, entry->profile_id, /*in_memory=*/false);
+ }
+ 
++bool IsKnownAgentSession(const SpaceRegistry* registry,
++                         std::string_view session) {
++  if (!registry || session.empty()) {
++    return false;
++  }
++  // A session no Space uses any more is still one while its row is kept
++  // (sessions S43); one gone altogether -- deleted, or never on this
++  // computer -- sends the tab back to its Space's jar.
++  return session == stedding::kAgentSessionShared ||
++         registry->NamesJar(session) || registry->HasSessionRow(session);
++}
++
++std::optional<content::StoragePartitionConfig> StoragePartitionConfigForJar(
++    content::BrowserContext* browser_context,
++    const SpaceRegistry* registry,
++    const TabJar& jar) {
++  if (!IsKnownAgentSession(registry, jar.session)) {
++    return StoragePartitionConfigForSpace(browser_context, registry, jar.space);
++  }
++  // A session agents use is a jar as a Space's is, on disk, whether or not
++  // a Space has it on now (sessions S7).
++  return jar.session == stedding::kAgentSessionShared
++             ? std::nullopt
++             : StoragePartitionConfigForProfileId(browser_context, jar.session,
++                                                  /*in_memory=*/false);
++}
++
+ bool IsSpaceStoragePartition(const content::StoragePartitionConfig& config) {
+   return config.partition_domain() == kSpacePartitionDomain &&
+          !config.partition_name().empty();
+@@ -189,12 +217,22 @@ scoped_refptr<content::SiteInstance> SiteInstanceForSpaceTab(
+     const SpaceRegistry* registry,
+     const SpaceId& id,
+     bool essential) {
++  return SiteInstanceForSpaceTab(browser_context, url, registry, TabJar{id},
++                                 essential);
++}
++
++scoped_refptr<content::SiteInstance> SiteInstanceForSpaceTab(
++    content::BrowserContext* browser_context,
++    const GURL& url,
++    const SpaceRegistry* registry,
++    const TabJar& jar,
++    bool essential) {
+   if (!browser_context) {
+     return nullptr;
+   }
+   if (!essential && PageBelongsInSpaceJar(url)) {
+     if (std::optional<content::StoragePartitionConfig> config =
+-            StoragePartitionConfigForSpace(browser_context, registry, id)) {
++            StoragePartitionConfigForJar(browser_context, registry, jar)) {
+       return content::SiteInstance::CreateForFixedStoragePartition(
+           browser_context, JarUrlOf(url), *config);
+     }
+@@ -219,8 +257,20 @@ std::optional<content::StoragePartitionConfig> SpacePartitionForRestoredTab(
+   // the shared jar.
+   const bool shared_essential =
+       essential && !IsOwnEssentialInExtraData(extra_data);
+-  if (!id || shared_essential || !browser_context ||
+-      !PageBelongsInSpaceJar(url)) {
++  if (shared_essential || !browser_context || !PageBelongsInSpaceJar(url)) {
++    return std::nullopt;
++  }
++  // agents Ag20 (BACKLOG S-601): an agent's tab comes back in the session
++  // chosen for it, which its Space's session does not decide. An essential
++  // is never an agent's.
++  if (const auto session = extra_data.find(stedding::kSessionAgentSessionKey);
++      !essential && session != extra_data.end() &&
++      IsKnownAgentSession(registry, session->second)) {
++    return StoragePartitionConfigForJar(
++        browser_context, registry,
++        TabJar{id.value_or(SpaceId::CreateEmpty()), session->second});
++  }
++  if (!id) {
+     return std::nullopt;
+   }
+   return StoragePartitionConfigForSpace(browser_context, registry, *id);
+@@ -265,14 +315,16 @@ namespace {
+ // RebindTabToSpaceJarForHistoryStep: `load` is the navigation the page began,
+ // run in the new contents, and a `history_offset` other than 0 the step back
+ // or forward it began, taken there; without either, the page on screen
+-// reloads there and the rest move asleep.
+-void RebindTab(TabStripModel* tabs,
+-               tabs::TabInterface* tab,
+-               const SpaceRegistry* registry,
+-               const SpaceId& id,
+-               std::unique_ptr<content::NavigationController::LoadURLParams>
+-                   load,
+-               int history_offset) {
++// reloads there and the rest move asleep, unless `keep_awake` (agents Ag20:
++// MoveTabToJar), when every awake tab loads there.
++void RebindTab(
++    TabStripModel* tabs,
++    tabs::TabInterface* tab,
++    const SpaceRegistry* registry,
++    const TabJar& jar,
++    std::unique_ptr<content::NavigationController::LoadURLParams> load,
++    int history_offset,
++    bool keep_awake = false) {
+   if (!tabs || !tab) {
+     return;
+   }
+@@ -306,7 +358,7 @@ void RebindTab(TabStripModel* tabs,
+   const GURL& leads_to = load   ? load->url
+                          : step ? step->GetURL()
+                                 : old_contents->GetVisibleURL();
+-  if (!NeedsOtherJar(old_contents, leads_to, registry, id, essential)) {
++  if (!NeedsOtherJar(old_contents, leads_to, registry, jar, essential)) {
+     return;
+   }
+ 
+@@ -354,10 +406,14 @@ void RebindTab(TabStripModel* tabs,
+   // screen or not.
+   const bool on_screen =
+       tabs->IsTabInForeground(tabs->GetIndexOfTab(tab));
++  // agents Ag20: an agent's tab off screen keeps loading and painting in its
++  // new jar, as the agent expects of a tab it opened in the background
++  // (Ag17); asleep, its page would wait for the user to come to it.
+   const bool asleep =
+-      !load && !step && (old_contents->WasDiscarded() || !on_screen);
++      !load && !step &&
++      (old_contents->WasDiscarded() || (!keep_awake && !on_screen));
+   content::WebContents::CreateParams params(
+-      context, SiteInstanceForSpaceTab(context, url, registry, id, essential));
++      context, SiteInstanceForSpaceTab(context, url, registry, jar, essential));
+   params.initially_hidden =
+       old_contents->GetVisibility() == content::Visibility::HIDDEN;
+   params.last_active_time_ticks = old_contents->GetLastActiveTimeTicks();
+@@ -415,7 +471,23 @@ void RebindTabToSpaceJar(TabStripModel* tabs,
+                          tabs::TabInterface* tab,
+                          const SpaceRegistry* registry,
+                          const SpaceId& id) {
+-  RebindTab(tabs, tab, registry, id, /*load=*/nullptr, /*history_offset=*/0);
++  RebindTabToSpaceJar(tabs, tab, registry, TabJar{id});
++}
++
++void RebindTabToSpaceJar(TabStripModel* tabs,
++                         tabs::TabInterface* tab,
++                         const SpaceRegistry* registry,
++                         const TabJar& jar) {
++  RebindTab(tabs, tab, registry, jar, /*load=*/nullptr, /*history_offset=*/0);
++}
++
++void MoveTabToJar(TabStripModel* tabs,
++                  tabs::TabInterface* tab,
++                  const SpaceRegistry* registry,
++                  const TabJar& jar,
++                  bool keep_awake) {
++  RebindTab(tabs, tab, registry, jar, /*load=*/nullptr, /*history_offset=*/0,
++            keep_awake);
+ }
+ 
+ void RebindTabToSpaceJarForNavigation(
+@@ -424,8 +496,18 @@ void RebindTabToSpaceJarForNavigation(
+     const SpaceRegistry* registry,
+     const SpaceId& id,
+     std::unique_ptr<content::NavigationController::LoadURLParams> load) {
++  RebindTabToSpaceJarForNavigation(tabs, tab, registry, TabJar{id},
++                                   std::move(load));
++}
++
++void RebindTabToSpaceJarForNavigation(
++    TabStripModel* tabs,
++    tabs::TabInterface* tab,
++    const SpaceRegistry* registry,
++    const TabJar& jar,
++    std::unique_ptr<content::NavigationController::LoadURLParams> load) {
+   CHECK(load);
+-  RebindTab(tabs, tab, registry, id, std::move(load), /*history_offset=*/0);
++  RebindTab(tabs, tab, registry, jar, std::move(load), /*history_offset=*/0);
+ }
+ 
+ void RebindTabToSpaceJarForHistoryStep(TabStripModel* tabs,
+@@ -433,8 +515,17 @@ void RebindTabToSpaceJarForHistoryStep(TabStripModel* tabs,
+                                        const SpaceRegistry* registry,
+                                        const SpaceId& id,
+                                        int history_offset) {
++  RebindTabToSpaceJarForHistoryStep(tabs, tab, registry, TabJar{id},
++                                    history_offset);
++}
++
++void RebindTabToSpaceJarForHistoryStep(TabStripModel* tabs,
++                                       tabs::TabInterface* tab,
++                                       const SpaceRegistry* registry,
++                                       const TabJar& jar,
++                                       int history_offset) {
+   CHECK_NE(history_offset, 0);
+-  RebindTab(tabs, tab, registry, id, /*load=*/nullptr, history_offset);
++  RebindTab(tabs, tab, registry, jar, /*load=*/nullptr, history_offset);
+ }
+ 
+ bool NeedsOtherJar(content::WebContents* contents,
+@@ -442,6 +533,14 @@ bool NeedsOtherJar(content::WebContents* contents,
+                    const SpaceRegistry* registry,
+                    const SpaceId& id,
+                    bool essential) {
++  return NeedsOtherJar(contents, url, registry, TabJar{id}, essential);
++}
++
++bool NeedsOtherJar(content::WebContents* contents,
++                   const GURL& url,
++                   const SpaceRegistry* registry,
++                   const TabJar& jar,
++                   bool essential) {
+   // A blob: page, or another app's address, stays where its tab is
+   // (sessions S20).
+   if (!contents || PageStaysInItsJar(url)) {
+@@ -450,8 +549,8 @@ bool NeedsOtherJar(content::WebContents* contents,
+   const std::optional<content::StoragePartitionConfig> target =
+       essential || !PageBelongsInSpaceJar(url)
+           ? std::nullopt
+-          : StoragePartitionConfigForSpace(contents->GetBrowserContext(),
+-                                           registry, id);
++          : StoragePartitionConfigForJar(contents->GetBrowserContext(),
++                                         registry, jar);
+   return !SameJar(StoragePartitionConfigForWebContents(contents), target);
+ }
+ 
+@@ -460,17 +559,24 @@ bool MoveFreshTabToSpaceJar(TabStripModel* tabs,
+                             const SpaceRegistry* registry,
+                             const SpaceId& id,
+                             const GURL& url) {
++  return MoveFreshTabToSpaceJar(tabs, tab, registry, TabJar{id}, url);
++}
++
++bool MoveFreshTabToSpaceJar(TabStripModel* tabs,
++                            tabs::TabInterface* tab,
++                            const SpaceRegistry* registry,
++                            const TabJar& jar,
++                            const GURL& url) {
+   content::WebContents* const old_contents = tab ? tab->GetContents() : nullptr;
+   if (!tabs || !old_contents ||
+-      !NeedsOtherJar(old_contents, url, registry, id,
++      !NeedsOtherJar(old_contents, url, registry, jar,
+                      IsSharedEssentialTab(tab))) {
+     return false;
+   }
+   content::BrowserContext* const context = old_contents->GetBrowserContext();
+   content::WebContents::CreateParams params(
+-      context,
+-      SiteInstanceForSpaceTab(context, url, registry, id,
+-                              IsSharedEssentialTab(tab)));
++      context, SiteInstanceForSpaceTab(context, url, registry, jar,
++                                       IsSharedEssentialTab(tab)));
+   params.initially_hidden =
+       old_contents->GetVisibility() == content::Visibility::HIDDEN;
+   std::unique_ptr<content::WebContents> fresh =
+diff --git a/chrome/browser/ui/spaces/space_storage_partition.h b/chrome/browser/ui/spaces/space_storage_partition.h
+index 89647f459c07b..385d69ad6940e 100644
+--- a/chrome/browser/ui/spaces/space_storage_partition.h
++++ b/chrome/browser/ui/spaces/space_storage_partition.h
+@@ -35,6 +35,25 @@ namespace spaces {
+ 
+ class SpaceRegistry;
+ 
++// Stedding (docs/features/agents.md Ag20, BACKLOG S-601), sessions S9: where
++// a tab's web pages live. An agent's tab with a session chosen for it lives
++// in that session; every other tab in its Space's, as before. One rule,
++// SpaceModel::JarOfTab, gives it for a tab.
++struct TabJar {
++  SpaceId space;
++  // In agent_marks.h's words: empty for `space`'s jar, "shared" for the
++  // profile's shared one, else a session's id. A session the registry does
++  // not know (IsKnownAgentSession) reads as empty.
++  std::string session;
++};
++
++// Ag20: whether `session`, in agent_marks.h's words, is one a tab can live
++// in: "shared", or a session a Space or a row of the sessions list names
++// (sessions S37, S43). False for an empty one and without a registry: a
++// private window and a Blank Window have no session for agents.
++bool IsKnownAgentSession(const SpaceRegistry* registry,
++                         std::string_view session);
++
+ // The on-disk partition for `profile_id`, or nullopt when `profile_id` is
+ // empty (the Space shares the profile's default jar).
+ std::optional<content::StoragePartitionConfig> StoragePartitionConfigForProfileId(
+@@ -55,6 +74,14 @@ std::optional<content::StoragePartitionConfig> StoragePartitionConfigForSpace(
+ // profile's jar in every Space (PLAN.md SPC-9).
+ bool PageBelongsInSpaceJar(const GURL& url);
+ 
++// Ag20: the partition the web pages of a tab in `jar` live in: its session's
++// while the registry knows it (nullopt for "shared"), else its Space's
++// (StoragePartitionConfigForSpace).
++std::optional<content::StoragePartitionConfig> StoragePartitionConfigForJar(
++    content::BrowserContext* browser_context,
++    const SpaceRegistry* registry,
++    const TabJar& jar);
++
+ // sessions S20 (BACKLOG S-338): whether a page at `url` stays in the jar its
+ // tab is in, whichever that is: blob: and filesystem: data, which only the
+ // jar that made it can read, and an address another app opens (mailto:,
+@@ -79,8 +106,17 @@ scoped_refptr<content::SiteInstance> SiteInstanceForSpaceTab(
+     const SpaceRegistry* registry,
+     const SpaceId& id,
+     bool essential);
++// Ag20: as above, for a tab in `jar`.
++scoped_refptr<content::SiteInstance> SiteInstanceForSpaceTab(
++    content::BrowserContext* browser_context,
++    const GURL& url,
++    const SpaceRegistry* registry,
++    const TabJar& jar,
++    bool essential);
+ 
+ // Same, from session extra_data (`stedding.space`) at restore (sessions S12).
++// An agent's tab saved in a session chosen for it (`stedding.agent_session`,
++// agents Ag20) comes back in that session's jar while the registry knows it.
+ scoped_refptr<content::SiteInstance> SiteInstanceForRestoredTab(
+     content::BrowserContext* browser_context,
+     const GURL& url,
+@@ -104,6 +140,24 @@ void RebindTabToSpaceJar(TabStripModel* tabs,
+                          tabs::TabInterface* tab,
+                          const SpaceRegistry* registry,
+                          const SpaceId& id);
++// Ag20: as above, into `jar`.
++void RebindTabToSpaceJar(TabStripModel* tabs,
++                         tabs::TabInterface* tab,
++                         const SpaceRegistry* registry,
++                         const TabJar& jar);
++
++// Ag20 (BACKLOG S-601): as RebindTabToSpaceJar, into `jar`. With
++// `keep_awake`, an awake tab off screen gets its page back at once in the new
++// jar, loading in the background, rather than moving asleep: an agent's tab
++// loads and paints as any tab does (Ag17). A sleeping tab stays asleep. The
++// tab keeps its id (tabs R69), so the extension sees it load again, never
++// leave. No-op when it is in that jar already. Used for an agent's tab that
++// takes the session chosen for it (SpaceModel::MoveAgentTabsToSession).
++void MoveTabToJar(TabStripModel* tabs,
++                  tabs::TabInterface* tab,
++                  const SpaceRegistry* registry,
++                  const TabJar& jar,
++                  bool keep_awake);
+ 
+ // PLAN.md SPC-9: as RebindTabToSpaceJar, for a page that kept its jar while
+ // it had changes the user had not saved. The navigation it has just begun,
+@@ -115,6 +169,13 @@ void RebindTabToSpaceJarForNavigation(
+     const SpaceRegistry* registry,
+     const SpaceId& id,
+     std::unique_ptr<content::NavigationController::LoadURLParams> load);
++// Ag20: as above, into `jar`.
++void RebindTabToSpaceJarForNavigation(
++    TabStripModel* tabs,
++    tabs::TabInterface* tab,
++    const SpaceRegistry* registry,
++    const TabJar& jar,
++    std::unique_ptr<content::NavigationController::LoadURLParams> load);
+ 
+ // sessions S20, S21: as RebindTabToSpaceJar, for a step back or forward of
+ // `history_offset` entries that `tab` began, which goes by the page it steps
+@@ -125,6 +186,12 @@ void RebindTabToSpaceJarForHistoryStep(TabStripModel* tabs,
+                                        const SpaceRegistry* registry,
+                                        const SpaceId& id,
+                                        int history_offset);
++// Ag20: as above, into `jar`.
++void RebindTabToSpaceJarForHistoryStep(TabStripModel* tabs,
++                                       tabs::TabInterface* tab,
++                                       const SpaceRegistry* registry,
++                                       const TabJar& jar,
++                                       int history_offset);
+ 
+ // Whether `contents` would have to be made again to live in Space `id`'s jar
+ // while showing `url`: an essential's jar is the shared one, the browser's
+@@ -135,6 +202,12 @@ bool NeedsOtherJar(content::WebContents* contents,
+                    const SpaceRegistry* registry,
+                    const SpaceId& id,
+                    bool essential);
++// Ag20: as above, for a tab in `jar`.
++bool NeedsOtherJar(content::WebContents* contents,
++                   const GURL& url,
++                   const SpaceRegistry* registry,
++                   const TabJar& jar,
++                   bool essential);
+ 
+ // PLAN.md CMD-8: gives `tab`, which has no page of its own (IsFreshTabUrl),
+ // new contents in Space `id`'s jar before it loads `url`, so the first
+@@ -146,6 +219,12 @@ bool MoveFreshTabToSpaceJar(TabStripModel* tabs,
+                             const SpaceRegistry* registry,
+                             const SpaceId& id,
+                             const GURL& url);
++// Ag20: as above, into `jar`.
++bool MoveFreshTabToSpaceJar(TabStripModel* tabs,
++                            tabs::TabInterface* tab,
++                            const SpaceRegistry* registry,
++                            const TabJar& jar,
++                            const GURL& url);
+ 
+ // sessions S16, S32: the one decision every surface that marks a Space asks.
+ // IsolationMarkDescription() (isolation_mark.h) while `id` is alone on a
+diff --git a/chrome/browser/ui/stedding/agent_marks.cc b/chrome/browser/ui/stedding/agent_marks.cc
+index d3d5951fbdf97..d47a716fa7e9b 100644
+--- a/chrome/browser/ui/stedding/agent_marks.cc
++++ b/chrome/browser/ui/stedding/agent_marks.cc
+@@ -19,6 +19,8 @@ class AgentMarkData : public content::WebContentsUserData<AgentMarkData> {
+ 
+   std::string opener;
+   std::string agent;
++  // Ag20: the session chosen for the tab, empty for its Space's.
++  std::string session;
+ 
+  private:
+   friend class content::WebContentsUserData<AgentMarkData>;
+@@ -33,6 +35,8 @@ WEB_CONTENTS_USER_DATA_KEY_IMPL(AgentMarkData);
+ AgentMarkedHandler g_marked_handler = nullptr;
+ AgentBusyCheck g_busy_check = nullptr;
+ AgentExtensionCheck g_extension_check = nullptr;
++// Ag20: the innermost ScopedTabsOpenedByExtension.
++const ScopedTabsOpenedByExtension* g_tabs_opened_by_extension = nullptr;
+ 
+ const AgentMarkData* DataOf(const content::WebContents* contents) {
+   return contents ? AgentMarkData::FromWebContents(contents) : nullptr;
+@@ -85,6 +89,43 @@ void SetAgentMarkOnContents(content::WebContents* contents,
+       std::string(extension_id);
+ }
+ 
++std::string AgentSessionOf(const content::WebContents* contents) {
++  const AgentMarkData* const data = DataOf(contents);
++  return data ? data->session : std::string();
++}
++
++void SetAgentSessionOnContents(content::WebContents* contents,
++                               std::string_view session) {
++  if (!contents) {
++    return;
++  }
++  if (session.empty()) {
++    if (AgentMarkData* const data = AgentMarkData::FromWebContents(contents)) {
++      data->session.clear();
++    }
++    return;
++  }
++  AgentMarkData::GetOrCreateForWebContents(contents)->session =
++      std::string(session);
++}
++
++ScopedTabsOpenedByExtension::ScopedTabsOpenedByExtension(
++    std::string_view extension_id)
++    : extension_id_(extension_id), previous_(g_tabs_opened_by_extension) {
++  g_tabs_opened_by_extension = this;
++}
++
++ScopedTabsOpenedByExtension::~ScopedTabsOpenedByExtension() {
++  g_tabs_opened_by_extension = previous_;
++}
++
++// static
++std::string_view ScopedTabsOpenedByExtension::Current() {
++  return g_tabs_opened_by_extension
++             ? std::string_view(g_tabs_opened_by_extension->extension_id_)
++             : std::string_view();
++}
++
+ void OnExtensionMadeGroup(const std::vector<content::WebContents*>& group,
+                           std::string_view extension_id,
+                           std::string_view extension_name) {
+diff --git a/chrome/browser/ui/stedding/agent_marks.h b/chrome/browser/ui/stedding/agent_marks.h
+index 4ca0b84b6663b..265872a390d3e 100644
+--- a/chrome/browser/ui/stedding/agent_marks.h
++++ b/chrome/browser/ui/stedding/agent_marks.h
+@@ -9,6 +9,8 @@
+ #include <string_view>
+ #include <vector>
+ 
++#include "base/memory/raw_ptr.h"
++
+ namespace content {
+ class WebContents;
+ }  // namespace content
+@@ -41,6 +43,48 @@ bool IsAgentContents(const content::WebContents* contents);
+ void SetAgentMarkOnContents(content::WebContents* contents,
+                             std::string_view extension_id);
+ 
++// Stedding (docs/features/agents.md Ag20, BACKLOG S-601): a session chosen for
++// an agent's tabs, in the words Settings keeps it in: empty follows the tab's
++// Space, as every tab did before, kAgentSessionShared is the profile's shared
++// session, and anything else is a session's id, the token of its jar. A
++// session's id is 32 hex digits, so it never reads "shared".
++inline constexpr char kAgentSessionShared[] = "shared";
++
++// Ag20: the session `contents` was put in for its agent, empty when none was
++// and it lives in its Space's. It rides on the contents with the mark, so it
++// follows the tab to another window and into new contents (CarryAgentMark),
++// and comes back with a restored tab. A tab the agent's extension opened has
++// it before the extension groups the tab, and keeps it when the extension
++// never does.
++std::string AgentSessionOf(const content::WebContents* contents);
++
++// Only the choice, on the contents: callers that change it outside a restore,
++// a carry or the making of the contents go through stedding::SetAgentSession
++// (agent_tabs.h), which saves it, and move the tab to that session's jar.
++void SetAgentSessionOnContents(content::WebContents* contents,
++                               std::string_view session);
++
++// Ag20: while one is alive, the tabs that chrome.tabs.create and
++// chrome.windows.create make are the extension `extension_id`'s, so the window
++// makes each in the session chosen for that agent before its first request
++// (spaces::ChooseSpaceForNewTab). Held around the call that makes the tabs,
++// which makes them before it returns. UI thread only.
++class ScopedTabsOpenedByExtension {
++ public:
++  explicit ScopedTabsOpenedByExtension(std::string_view extension_id);
++  ScopedTabsOpenedByExtension(const ScopedTabsOpenedByExtension&) = delete;
++  ScopedTabsOpenedByExtension& operator=(const ScopedTabsOpenedByExtension&) =
++      delete;
++  ~ScopedTabsOpenedByExtension();
++
++  // The extension whose tabs are being made, empty while none are.
++  static std::string_view Current();
++
++ private:
++  const std::string extension_id_;
++  const raw_ptr<const ScopedTabsOpenedByExtension> previous_;
++};
++
+ // Ag1: the extension `extension_id`, named `extension_name`, made a new tab
+ // group of `group`, the contents of its tabs. When the extension opened every
+ // one of them itself, they become its agent's tabs and the window is told,
+diff --git a/chrome/browser/ui/stedding/agent_tabs.cc b/chrome/browser/ui/stedding/agent_tabs.cc
+index f807527d220b5..2b0cc7f55c137 100644
+--- a/chrome/browser/ui/stedding/agent_tabs.cc
++++ b/chrome/browser/ui/stedding/agent_tabs.cc
+@@ -153,10 +153,53 @@ void SetAgent(BrowserWindowInterface* browser,
+   }
+ }
+ 
++void SetAgentSession(BrowserWindowInterface* browser,
++                     tabs::TabInterface* tab,
++                     std::string_view session) {
++  content::WebContents* const contents = tab ? tab->GetContents() : nullptr;
++  if (!contents) {
++    return;
++  }
++  SetAgentSessionOnContents(contents, session);
++  SessionService* const session_service =
++      browser ? SessionServiceFactory::GetForProfile(browser->GetProfile())
++              : nullptr;
++  const SessionID tab_id = sessions::SessionTabHelper::IdForTab(contents);
++  if (session_service && tab_id.is_valid()) {
++    session_service->AddTabExtraData(browser->GetSessionID(), tab_id,
++                                     kSessionAgentSessionKey,
++                                     std::string(session));
++  }
++}
++
++std::string AgentSessionFor(const PrefService* prefs,
++                            std::string_view extension_id) {
++  if (!prefs || extension_id.empty() ||
++      !prefs->FindPreference(prefs::kSpacesAgentsSession) ||
++      !prefs->FindPreference(prefs::kSpacesAgentsSeen) ||
++      !prefs->GetDict(prefs::kSpacesAgentsSeen).Find(extension_id) ||
++      IsMarkedNotAnAgent(prefs, extension_id)) {
++    return std::string();
++  }
++  // An agent's own choice wins, "the Space they open in" (empty) too; with
++  // none it goes as for all agents.
++  if (const std::string* const own =
++          prefs->GetDict(prefs::kSpacesAgentsSessionByAgent)
++              .FindString(extension_id)) {
++    return *own;
++  }
++  return prefs->GetString(prefs::kSpacesAgentsSession);
++}
++
+ void CarryAgentMark(content::WebContents* from, content::WebContents* to) {
+   if (!to) {
+     return;
+   }
++  // Ag20: the session chosen for the tab, so its new contents are judged by
++  // the jar they were made in.
++  if (const std::string session = AgentSessionOf(from); !session.empty()) {
++    SetAgentSessionOnContents(to, session);
++  }
+   // Ag1: which extension opened the tab rides along too, so a group the
+   // extension makes after the swap is still its agent's.
+   if (const std::string opener = OpenerOf(from); !opener.empty()) {
+@@ -170,8 +213,18 @@ void CarryAgentMark(content::WebContents* from, content::WebContents* to) {
+ void RestoreAgentMarkFromExtraData(
+     content::WebContents* contents,
+     const std::map<std::string, std::string>& extra_data) {
++  if (!contents) {
++    return;
++  }
++  // Ag20: the session the tab was saved in, which the restore made it in
++  // already (spaces::SiteInstanceForRestoredTab); the window judges it by the
++  // same rule. A tab the extension never grouped has it without a mark.
++  if (const auto session = extra_data.find(kSessionAgentSessionKey);
++      session != extra_data.end() && !session->second.empty()) {
++    SetAgentSessionOnContents(contents, session->second);
++  }
+   const auto it = extra_data.find(kSessionAgentKey);
+-  if (it == extra_data.end() || it->second.empty() || !contents) {
++  if (it == extra_data.end() || it->second.empty()) {
+     return;
+   }
+   // Ag21: marked "not an agent" since the session was saved, perhaps on
+diff --git a/chrome/browser/ui/stedding/agent_tabs.h b/chrome/browser/ui/stedding/agent_tabs.h
+index 96cade965acbb..87e1c3041e447 100644
+--- a/chrome/browser/ui/stedding/agent_tabs.h
++++ b/chrome/browser/ui/stedding/agent_tabs.h
+@@ -32,6 +32,12 @@ namespace stedding {
+ // The per-tab session extra-data key the agent's extension id is saved under.
+ inline constexpr char kSessionAgentKey[] = "stedding.agent";
+ 
++// Stedding (docs/features/agents.md Ag20, BACKLOG S-601): the per-tab session
++// extra-data key the session chosen for an agent's tab is saved under
++// (AgentSessionOf, agent_marks.h). The restore makes the tab in that
++// session's jar (spaces::SiteInstanceForRestoredTab).
++inline constexpr char kSessionAgentSessionKey[] = "stedding.agent_session";
++
+ // Ag8: what an agents' group is doing, the most urgent last.
+ enum class AgentState {
+   // Quiet, and seen since it last worked.
+@@ -52,11 +58,31 @@ void SetAgent(BrowserWindowInterface* browser,
+               tabs::TabInterface* tab,
+               std::string_view extension_id);
+ 
++// Ag20: puts `tab` in `session` (agent_marks.h's words; empty is its
++// Space's) and saves that with the window's session, an empty one too, so it
++// writes over a session saved before. Only the choice: the caller moves the
++// tab to that session's jar (spaces::SpaceModel::MoveAgentTabsToSession), or
++// made it there.
++void SetAgentSession(BrowserWindowInterface* browser,
++                     tabs::TabInterface* tab,
++                     std::string_view session);
++
++// Ag20: the session Settings chose for the new tabs of the extension
++// `extension_id`: its own choice, else the one for all agents. Empty, the
++// Space they open in, for an extension that has made no agents' group here
++// (Ag1, the list Ag21 keeps), one the user marked "not an agent" (Ag21), and
++// without prefs. Whether the session still exists is the window's to check.
++std::string AgentSessionFor(const PrefService* prefs,
++                            std::string_view extension_id);
++
+ // sessions S9: the mark rides on the WebContents, so when a tab's contents are
+-// replaced (a jar change, a pin sent home) it moves to the new ones.
++// replaced (a jar change, a pin sent home) it moves to the new ones, with the
++// session chosen for it (Ag20).
+ void CarryAgentMark(content::WebContents* from, content::WebContents* to);
+ 
+-// Ag14, session restore: adopt the mark stored with a restored tab, if any.
++// Ag14, session restore: adopt the mark stored with a restored tab, if any,
++// and the session chosen for it (Ag20), which a tab the agent's extension
++// opened and never grouped has without a mark.
+ void RestoreAgentMarkFromExtraData(
+     content::WebContents* contents,
+     const std::map<std::string, std::string>& extra_data);
+diff --git a/chrome/browser/ui/stedding/stedding_prefs.cc b/chrome/browser/ui/stedding/stedding_prefs.cc
+index bb310359988c2..a2d63a53190c2 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs.cc
++++ b/chrome/browser/ui/stedding/stedding_prefs.cc
+@@ -96,6 +96,10 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   // agent's until the user marks it (decided 2026-12-06).
+   registry->RegisterListPref(kSpacesNotAgents);
+   registry->RegisterDictionaryPref(kSpacesAgentsSeen);
++  // agents Ag20 (BACKLOG S-601): agents' tabs open in their Space's session
++  // until Settings chooses another (decided 2026-12-06).
++  registry->RegisterStringPref(kSpacesAgentsSession, std::string());
++  registry->RegisterDictionaryPref(kSpacesAgentsSessionByAgent);
+   // tabs R39: Never for the first release, as the Space timer started (decided
+   // 2026-10-20).
+   registry->RegisterIntegerPref(kTabsIdleSleepMinutes, 0);
+@@ -144,12 +148,12 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterBooleanPref(kCameraRowFullscreen, false);
+   registry->RegisterBooleanPref(kPlayerPopOut, false);
+   registry->RegisterBooleanPref(kPlayerAudioStrip, true);
++  // player Mp12 (PLAN.md decision 24): off until the user chooses it.
++  registry->RegisterBooleanPref(kPlayerInSidebar, false);
+   registry->RegisterBooleanPref(kTabsTidyTitles, false);
+   registry->RegisterBooleanPref(kDownloadsTidyNames, false);
+   registry->RegisterListPref(kArcImportedIds);
+   registry->RegisterDictionaryPref(kArcImportedSpaces);
+-  // player Mp12 (PLAN.md decision 24): off until the user chooses it.
+-  registry->RegisterBooleanPref(kPlayerInSidebar, false);
+   registry->RegisterDictionaryPref(kArcLastImport);
+   registry->RegisterDictionaryPref(kArcImportedFolders);
+   registry->RegisterTimePref(kArcImportedHistoryThrough, base::Time());
+diff --git a/chrome/browser/ui/stedding/stedding_prefs.h b/chrome/browser/ui/stedding/stedding_prefs.h
+index 5fc984e2b4fa9..a7f6d010f0562 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs.h
++++ b/chrome/browser/ui/stedding/stedding_prefs.h
+@@ -247,6 +247,17 @@ inline constexpr char kSpacesNotAgents[] = "stedding.spaces.not_agents";
+ // for Ag21's switch. Kept on this computer.
+ inline constexpr char kSpacesAgentsSeen[] = "stedding.spaces.agents_seen";
+ 
++// The session AI agents' new tabs open in (docs/features/agents.md Ag20,
++// BACKLOG S-601): empty for the Space they open in, "shared" for the
++// profile's shared session, or a session's id. Kept on this computer, out of
++// sync and the export file: it names a jar of this computer's.
++inline constexpr char kSpacesAgentsSession[] = "stedding.spaces.agents_session";
++
++// Ag20: each agent's own choice, extension id to a session in the same words;
++// an agent with none goes as kSpacesAgentsSession says. Kept on this computer.
++inline constexpr char kSpacesAgentsSessionByAgent[] =
++    "stedding.spaces.agents_session_by_agent";
++
+ // tabs R39 (BACKLOG S-111): minutes a tab may stay off screen before it
+ // sleeps, whatever its Space; 0 never, the default (decided 2026-10-20).
+ // The values Settings and the command bar offer: Never, 5 minutes,
+@@ -379,6 +390,11 @@ inline constexpr char kPlayerPopOut[] = "stedding.player.pop_out";
+ // the background shows a card at the sidebar's foot, to pause it, stop it or
+ // go back to it. On by default, as Arc has it.
+ inline constexpr char kPlayerAudioStrip[] = "stedding.player.audio_strip";
++// player Mp1, Mp12, settings T86 (BACKLOG S-95): a video's picture in picture
++// plays in the card at the sidebar's foot instead of Chromium's small window
++// that stays on top; with the sidebar closed it uses that window. Off by
++// default (PLAN.md decision 24).
++inline constexpr char kPlayerInSidebar[] = "stedding.player.in_sidebar";
+ // tabs R65, sidebar-panels Pn17, settings T52, T53 (BACKLOG S-398): a pinned
+ // tab's row tidies its page's title, and a downloaded file whose name says
+ // nothing takes its page's title, by rules on the device (ADR 0020). Both off
+@@ -390,11 +406,6 @@ inline constexpr char kDownloadsTidyNames[] = "stedding.downloads.tidy_names";
+ inline constexpr char kArcImportedIds[] = "stedding.import.arc_ids";
+ inline constexpr char kArcImportedSpaces[] = "stedding.import.arc_spaces";
+ // import I47: what the last Arc import did with Arc's routes, which the page
+-// player Mp1, Mp12, settings T86 (BACKLOG S-95): a video's picture in picture
+-// plays in the card at the sidebar's foot instead of Chromium's small window
+-// that stays on top; with the sidebar closed it uses that window. Off by
+-// default (PLAN.md decision 24).
+-inline constexpr char kPlayerInSidebar[] = "stedding.player.in_sidebar";
+ // after an import reads: {routes, routes_left_out}. Empty until one has run,
+ // which is how Settings knows to offer the page again (settings T59).
+ inline constexpr char kArcLastImport[] = "stedding.import.arc_last";
+diff --git a/chrome/browser/ui/stedding/stedding_prefs_unittest.cc b/chrome/browser/ui/stedding/stedding_prefs_unittest.cc
+index 1a2a28de266b7..dbf06ffb18f1e 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs_unittest.cc
++++ b/chrome/browser/ui/stedding/stedding_prefs_unittest.cc
+@@ -91,6 +91,12 @@ TEST(SteddingPrefsTest, EveryPreferenceRegistersWithItsDefault) {
+   EXPECT_TRUE(service.GetList(kSpacesNotAgents).empty());
+   ASSERT_TRUE(service.FindPreference(kSpacesAgentsSeen));
+   EXPECT_TRUE(service.GetDict(kSpacesAgentsSeen).empty());
++  // agents Ag20 (BACKLOG S-601): agents' tabs open in their Space's session,
++  // for all agents and for each.
++  ASSERT_TRUE(service.FindPreference(kSpacesAgentsSession));
++  EXPECT_EQ("", service.GetString(kSpacesAgentsSession));
++  ASSERT_TRUE(service.FindPreference(kSpacesAgentsSessionByAgent));
++  EXPECT_TRUE(service.GetDict(kSpacesAgentsSessionByAgent).empty());
+   // peek P18: a click peeks until the user asks for a held press.
+   ASSERT_TRUE(service.FindPreference(kPeekHoldDelayMs));
+   EXPECT_EQ(0, service.GetInteger(kPeekHoldDelayMs));
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 94179ef5bf533..0f5a374c50207 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -19,6 +19,8 @@ test("stedding_browser_tests") {
+     "address_band_browsertest.cc",
+     "agent_commands_browsertest.cc",
+     "agent_groups_browsertest.cc",
++    # agents Ag20, Ag22 (BACKLOG S-601): agents' tabs in a session of their own.
++    "agent_session_browsertest.cc",
+     "agents_capture_browsertest.cc",
+     "app_jar_browsertest.cc",
+     "archive_sweep_browsertest.cc",
+@@ -115,10 +117,10 @@ test("stedding_browser_tests") {
+     "make_app_quiet_browsertest.cc",
+     "media_keys_browsertest.cc",
+     "mini_player_browsertest.cc",
+-    "motion_frames_browsertest.cc",
+-    "on_device_translate_browsertest.cc",
+     # player Mp1, Mp12-Mp14 (BACKLOG S-95): the video in the sidebar's card.
+     "mini_player_card_browsertest.cc",
++    "motion_frames_browsertest.cc",
++    "on_device_translate_browsertest.cc",
+ 
+     # toolbar T65-T70 (BACKLOG S-125): the PDF viewer's "Open in the system
+     # viewer".
+@@ -350,11 +352,11 @@ test("stedding_browser_tests") {
+     "//chrome/browser/ui/stedding:media_keys",
+     "//chrome/browser/ui/stedding:audio_strip",
+     "//chrome/browser/ui/stedding:video_pop_out",
+-    "//chrome/browser/ui/stedding:motion",
+-    # docs/features/sidebar-panels.md: the panels, the Trash's stand-in, the
+     # player Mp1, Mp12-Mp14 (BACKLOG S-95).
+     "//chrome/browser/ui/stedding:mini_player",
+     "//chrome/browser/ui/stedding:mini_player_window",
++    "//chrome/browser/ui/stedding:motion",
++    # docs/features/sidebar-panels.md: the panels, the Trash's stand-in, the
+     # Archived row's glyph, a dangerous download and the clipboard's files.
+     "//chrome/app/vector_icons",
+     "//chrome/browser/ui/stedding:file_trash",
+diff --git a/chrome/test/stedding/agent_session_browsertest.cc b/chrome/test/stedding/agent_session_browsertest.cc
+new file mode 100644
+index 0000000000000..06b43fd7b329a
+--- /dev/null
++++ b/chrome/test/stedding/agent_session_browsertest.cc
+@@ -0,0 +1,478 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// docs/features/agents.md Ag20, Ag22 (BACKLOG S-601): an AI agent's tabs in a
++// session of their own. A real extension opens its tabs the way agents do,
++// chrome.tabs.create and chrome.windows.create, after Settings chose a
++// session for agents. The first request of each carries that session's
++// cookies, and a page the agent's tab opens does too; a debugger the agent
++// attached stays attached while the Space its tab opened in changes session.
++//
++// Each host has a cookie "jar=shared" in the profile's own jar and
++// "jar=agents" in the agents' session's; the server records the Cookie header
++// of each request.
++
++#include <map>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/run_loop.h"
++#include "base/strings/string_split.h"
++#include "base/synchronization/lock.h"
++#include "base/test/bind.h"
++#include "base/test/run_until.h"
++#include "base/thread_annotations.h"
++#include "base/time/time.h"
++#include "base/values.h"
++#include "chrome/browser/extensions/chrome_test_extension_loader.h"
++#include "chrome/browser/extensions/extension_tab_util.h"
++#include "chrome/browser/prefs/session_startup_pref.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/spaces/space.h"
++#include "chrome/browser/ui/spaces/space_id.h"
++#include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/stedding/agent_marks.h"
++#include "chrome/browser/ui/stedding/agent_tabs.h"
++#include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/prefs/pref_service.h"
++#include "components/prefs/scoped_user_pref_update.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/storage_partition_config.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "extensions/browser/background_script_executor.h"
++#include "extensions/common/extension.h"
++#include "extensions/test/test_extension_dir.h"
++#include "net/cookies/canonical_cookie.h"
++#include "net/cookies/cookie_access_result.h"
++#include "net/cookies/cookie_options.h"
++#include "net/dns/mock_host_resolver.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "net/test/embedded_test_server/http_request.h"
++#include "services/network/public/mojom/cookie_manager.mojom.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/page_transition_types.h"
++#include "ui/base/window_open_disposition.h"
++#include "url/gurl.h"
++
++namespace {
++
++// An agent: it opens tabs in the background of the last window the user
++// used, groups them, drives one with the debugger, and counts what it is told
++// of its tabs going: a debugger detached, a tab replaced or removed.
++constexpr char kAgent[] = R"(
++      const detached = [];
++      let replaced = 0;
++      let removed = 0;
++      chrome.debugger.onDetach.addListener(
++          (source, reason) => detached.push(source.tabId + ':' + reason));
++      chrome.tabs.onReplaced.addListener(() => replaced++);
++      chrome.tabs.onRemoved.addListener(() => removed++);
++      let group = null;
++      async function open(url) {
++        const window = await chrome.windows.getLastFocused();
++        const tab = await chrome.tabs.create(
++            {windowId: window.id, url, active: false});
++        return tab.id;
++      }
++      async function openInGroup(url) {
++        const id = await open(url);
++        const window = await chrome.windows.getLastFocused();
++        group = group === null
++            ? await chrome.tabs.group(
++                  {tabIds: [id], createProperties: {windowId: window.id}})
++            : await chrome.tabs.group({groupId: group, tabIds: [id]});
++        return id;
++      }
++      async function newWindow(urls) {
++        const window = await chrome.windows.create(
++            urls.length ? {url: urls, focused: false} : {focused: false});
++        return window.tabs.map(tab => tab.id).join(',');
++      }
++      async function attach(id) {
++        await chrome.debugger.attach({tabId: id}, '1.3');
++        return 'attached';
++      }
++      async function go(id, url) {
++        await chrome.debugger.sendCommand({tabId: id}, 'Page.navigate', {url});
++        return 'went';
++      }
++      async function told() {
++        return [detached.join(' '), replaced, removed].join(' | ');
++      }
++)";
++
++class AgentSessionJarTest : public InProcessBrowserTest {
++ protected:
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    host_resolver()->AddRule("*", "127.0.0.1");
++    embedded_test_server()->RegisterRequestMonitor(base::BindRepeating(
++        &AgentSessionJarTest::OnRequest, base::Unretained(this)));
++    ASSERT_TRUE(embedded_test_server()->Start());
++  }
++
++  spaces::SpaceModel* model() { return spaces::SpaceModel::From(browser()); }
++  TabStripModel* tabs() { return browser()->tab_strip_model(); }
++  Profile* profile() { return browser()->GetProfile(); }
++  PrefService* prefs() { return profile()->GetPrefs(); }
++
++  GURL Url(const std::string& host, const std::string& path) {
++    return embedded_test_server()->GetURL(host, path);
++  }
++
++  scoped_refptr<const extensions::Extension> LoadAgent() {
++    dir_.WriteManifest(R"({
++        "name": "An agent that drives tabs",
++        "version": "1",
++        "manifest_version": 3,
++        "background": {"service_worker": "background.js"},
++        "permissions": ["tabs", "tabGroups", "debugger"]
++    })");
++    dir_.WriteFile(FILE_PATH_LITERAL("background.js"), kAgent);
++    extensions::ChromeTestExtensionLoader loader(profile());
++    return loader.LoadExtension(dir_.UnpackedPath());
++  }
++
++  // Runs `script`, a promise, in the extension's service worker and returns
++  // what it resolves to, as a string.
++  std::string Run(const extensions::Extension& extension,
++                  const std::string& script) {
++    const base::Value said =
++        extensions::BackgroundScriptExecutor::ExecuteScript(
++            profile(), extension.id(),
++            "(" + script + ").then(said => chrome.test.sendScriptResult(" +
++                "String(said)));",
++            extensions::BackgroundScriptExecutor::ResultCapture::
++                kSendScriptResult);
++    return said.is_string() ? said.GetString() : std::string("not a string");
++  }
++
++  // The tab the extension knows by `id`, in any window.
++  tabs::TabInterface* TabById(const std::string& id) {
++    for (BrowserWindowInterface* const window :
++         GetAllBrowserWindowInterfaces()) {
++      TabStripModel* const strip = window->GetTabStripModel();
++      for (int i = 0; strip && i < strip->count(); ++i) {
++        tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
++        if (std::to_string(extensions::ExtensionTabUtil::GetTabId(
++                tab->GetContents())) == id) {
++          return tab;
++        }
++      }
++    }
++    return nullptr;
++  }
++
++  // The extension has made an agents' group here before (Ag1, Ag21's list),
++  // and Settings chose `session` for all agents (Ag20).
++  void ChooseForAgents(const extensions::Extension& agent,
++                       const std::string& session) {
++    ScopedDictPrefUpdate(prefs(), stedding::prefs::kSpacesAgentsSeen)
++        ->Set(agent.id(), agent.name());
++    prefs()->SetString(stedding::prefs::kSpacesAgentsSession, session);
++  }
++
++  // Plants "jar=`value`" for `host` in `config`'s jar.
++  void PlantCookie(const content::StoragePartitionConfig& config,
++                   const std::string& host,
++                   const std::string& value) {
++    const GURL url = Url(host, "/");
++    std::unique_ptr<net::CanonicalCookie> cookie =
++        net::CanonicalCookie::CreateForTesting(url, "jar=" + value,
++                                               base::Time::Now(),
++                                               net::CookieSourceType::kOther);
++    ASSERT_TRUE(cookie);
++    net::CookieOptions options;
++    options.set_include_httponly();
++    options.set_same_site_cookie_context(
++        net::CookieOptions::SameSiteCookieContext::MakeInclusive());
++    base::RunLoop loop;
++    profile()
++        ->GetStoragePartition(config)
++        ->GetCookieManagerForBrowserProcess()
++        ->SetCanonicalCookie(
++            *cookie, url, options,
++            base::BindLambdaForTesting(
++                [&](net::CookieAccessResult) { loop.Quit(); }));
++    loop.Run();
++  }
++
++  // A session for agents, with "jar=agents" planted for a.test and b.test,
++  // and "jar=shared" in the profile's own jar.
++  std::string MakeAgentsSession() {
++    const std::string session = model()->MakeSession("Agents");
++    EXPECT_FALSE(session.empty());
++    for (const char* host : {"a.test", "b.test"}) {
++      PlantCookie(
++          *spaces::StoragePartitionConfigForProfileId(profile(), session), host,
++          "agents");
++      PlantCookie(content::StoragePartitionConfig::CreateDefault(profile()),
++                  host, "shared");
++    }
++    return session;
++  }
++
++  // The jar `tab`'s pages are in now: a session's id, or empty for the
++  // profile's shared jar.
++  static std::string JarNow(const tabs::TabInterface* tab) {
++    const content::StoragePartitionConfig config =
++        spaces::StoragePartitionConfigForWebContents(tab->GetContents());
++    return spaces::IsSpaceStoragePartition(config) ? config.partition_name()
++                                                   : std::string();
++  }
++
++  // The server's thread.
++  void OnRequest(const net::test_server::HttpRequest& request) {
++    const std::string path = request.GetURL().PathForRequest();
++    const auto cookie = request.headers.find("Cookie");
++    base::AutoLock lock(lock_);
++    if (!cookies_.contains(path)) {
++      cookies_[path] =
++          cookie == request.headers.end() ? std::string() : cookie->second;
++    }
++  }
++
++  // The Cookie header of the first request for `path` (with its query), once
++  // it arrived.
++  std::string FirstCookieFor(const std::string& path) {
++    EXPECT_TRUE(base::test::RunUntil([&]() {
++      base::AutoLock lock(lock_);
++      return cookies_.contains(path);
++    })) << path;
++    base::AutoLock lock(lock_);
++    return cookies_[path];
++  }
++
++  extensions::TestExtensionDir dir_;
++
++ private:
++  base::Lock lock_;
++  std::map<std::string, std::string> cookies_ GUARDED_BY(lock_);
++};
++
++// Ag20: the first request of a tab the agent opens carries the cookies of the
++// session chosen for agents, and so does a page that tab opens without an
++// opener; the user's own tab carries the shared jar's.
++IN_PROC_BROWSER_TEST_F(AgentSessionJarTest,
++                       AnAgentsTabsOpenSignedInToItsSession) {
++  const scoped_refptr<const extensions::Extension> agent = LoadAgent();
++  ASSERT_TRUE(agent);
++  const std::string session = MakeAgentsSession();
++  ChooseForAgents(*agent, session);
++
++  const std::string id =
++      Run(*agent,
++          "openInGroup('" + Url("a.test", "/title1.html?agent").spec() + "')");
++  EXPECT_EQ("jar=agents", FirstCookieFor("/title1.html?agent"))
++      << "the agent's first request went out with another jar's cookies";
++  tabs::TabInterface* const tab = TabById(id);
++  ASSERT_TRUE(tab);
++  EXPECT_EQ(session, JarNow(tab));
++  ASSERT_TRUE(base::test::RunUntil([&]() { return model()->IsAgentTab(tab); }));
++  EXPECT_EQ(session, model()->JarOfTab(tab).session);
++
++  // A page the agent's tab opens, a noopener popup, stays in its session.
++  ASSERT_TRUE(content::WaitForLoadStop(tab->GetContents()));
++  ASSERT_TRUE(content::ExecJs(tab->GetContents(),
++                              "window.open('" +
++                                  Url("b.test", "/title1.html?opened").spec() +
++                                  "', '_blank', 'noopener');"));
++  EXPECT_EQ("jar=agents", FirstCookieFor("/title1.html?opened"));
++
++  // The user's tab is in the Space's jar, the shared one.
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), Url("a.test", "/title1.html?user"),
++      WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  EXPECT_EQ("jar=shared", FirstCookieFor("/title1.html?user"));
++  EXPECT_EQ("", JarNow(tabs()->GetActiveTab()));
++}
++
++// Ag20, Ag22: the agent's tab, opened in a Space with a session of its own
++// while "Shared" is chosen for agents, is in the shared jar; the debugger the
++// agent attaches stays attached through its next page and through a change
++// of that Space's session, which gives the tab no new contents.
++IN_PROC_BROWSER_TEST_F(AgentSessionJarTest,
++                       ADebuggerStaysAttachedThroughTheSpacesSessionChange) {
++  const scoped_refptr<const extensions::Extension> agent = LoadAgent();
++  ASSERT_TRUE(agent);
++  MakeAgentsSession();
++  const spaces::SpaceId work = model()->AddSpace("Work", SK_ColorBLUE)->id();
++  model()->SetSpaceIsolated(work, true);
++  ASSERT_TRUE(model()->SetActiveSpace(work));
++  ChooseForAgents(*agent, stedding::kAgentSessionShared);
++
++  const std::string id =
++      Run(*agent,
++          "openInGroup('" + Url("a.test", "/title1.html?first").spec() + "')");
++  tabs::TabInterface* const tab = TabById(id);
++  ASSERT_TRUE(tab);
++  ASSERT_TRUE(base::test::RunUntil([&]() { return model()->IsAgentTab(tab); }));
++  ASSERT_EQ(work, model()->SpaceForTab(tab));
++  EXPECT_EQ("", JarNow(tab)) << "made in Work's jar";
++  EXPECT_EQ("jar=shared", FirstCookieFor("/title1.html?first"));
++  ASSERT_TRUE(content::WaitForLoadStop(tab->GetContents()));
++  content::WebContents* const contents = tab->GetContents();
++  ASSERT_EQ("attached", Run(*agent, "attach(" + id + ")"));
++
++  // The agent's next page, in a Space whose jar is another: no new contents.
++  ASSERT_EQ("went",
++            Run(*agent, "go(" + id + ", '" +
++                            Url("b.test", "/title1.html?next").spec() + "')"));
++  EXPECT_EQ("jar=shared", FirstCookieFor("/title1.html?next"));
++  ASSERT_TRUE(content::WaitForLoadStop(tab->GetContents()));
++  EXPECT_EQ(contents, tab->GetContents());
++
++  // Work changes session (sessions S40): its tabs move, the agent's stays.
++  model()->SetSpaceSession(work, model()->MakeSession("Other"));
++  base::RunLoop().RunUntilIdle();
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(contents, TabById(id)->GetContents())
++      << "the agent's tab was given new contents";
++  EXPECT_EQ(" | 0 | 0", Run(*agent, "told()"))
++      << "the agent was told its debugger detached or its tab went";
++}
++
++// Ag20: every tab chrome.windows.create makes is in the session chosen for
++// agents: each address's tab before its first request, and the new tab of an
++// empty window, which lives in the profile's jar as every new tab page does
++// and carries the session for its first page.
++IN_PROC_BROWSER_TEST_F(AgentSessionJarTest,
++                       EveryTabOfAnAgentsNewWindowOpensInItsSession) {
++  const scoped_refptr<const extensions::Extension> agent = LoadAgent();
++  ASSERT_TRUE(agent);
++  const std::string session = MakeAgentsSession();
++  ChooseForAgents(*agent, session);
++
++  const std::string ids =
++      Run(*agent, "newWindow(['" + Url("a.test", "/title1.html?w1").spec() +
++                      "', '" + Url("b.test", "/title1.html?w2").spec() + "'])");
++  EXPECT_EQ("jar=agents", FirstCookieFor("/title1.html?w1"));
++  EXPECT_EQ("jar=agents", FirstCookieFor("/title1.html?w2"));
++  const std::vector<std::string> made = base::SplitString(
++      ids, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
++  ASSERT_EQ(2u, made.size()) << ids;
++  for (const std::string& id : made) {
++    tabs::TabInterface* const tab = TabById(id);
++    ASSERT_TRUE(tab) << id;
++    EXPECT_EQ(session, JarNow(tab)) << id;
++    EXPECT_EQ(session, stedding::AgentSessionOf(tab->GetContents())) << id;
++  }
++
++  const std::string empty = Run(*agent, "newWindow([])");
++  tabs::TabInterface* const blank = TabById(empty);
++  ASSERT_TRUE(blank) << empty;
++  EXPECT_EQ(session, stedding::AgentSessionOf(blank->GetContents()));
++}
++
++// Ag20, Ag22: a blank page, which no jar holds: content gives a page with no
++// site of its own the shared jar. An agent seen for the first time groups the
++// blank tab it opened, and a user's blank tab joins its group: each takes the
++// agents' session, and the first web page each loads carries that session's
++// cookies, under the same tab id.
++IN_PROC_BROWSER_TEST_F(AgentSessionJarTest,
++                       ABlankTabsFirstPageLoadsInItsSession) {
++  const scoped_refptr<const extensions::Extension> agent = LoadAgent();
++  ASSERT_TRUE(agent);
++  const std::string session = MakeAgentsSession();
++  // Chosen for all agents; this extension has made no group here yet.
++  prefs()->SetString(stedding::prefs::kSpacesAgentsSession, session);
++
++  const std::string id = Run(*agent, "openInGroup('about:blank')");
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    tabs::TabInterface* const tab = TabById(id);
++    return tab && stedding::AgentSessionOf(tab->GetContents()) == session;
++  })) << "the first group's blank tab did not take the agents' session";
++  ASSERT_EQ(id, Run(*agent, "chrome.tabs.update(" + id + ", {url: '" +
++                                Url("a.test", "/title1.html?blank").spec() +
++                                "'}).then(tab => tab.id)"));
++  EXPECT_EQ("jar=agents", FirstCookieFor("/title1.html?blank"));
++  tabs::TabInterface* const tab = TabById(id);
++  ASSERT_TRUE(tab) << "the tab's id changed";
++  ASSERT_TRUE(content::WaitForLoadStop(tab->GetContents()));
++  EXPECT_EQ(session, JarNow(tab));
++  ASSERT_TRUE(tab->GetGroup());
++
++  // A blank tab of the user's joins the agent's group.
++  ASSERT_TRUE(AddTabAtIndex(0, GURL("about:blank"), ui::PAGE_TRANSITION_TYPED));
++  tabs::TabInterface* const users = tabs()->GetTabAtIndex(0);
++  const std::string users_id = std::to_string(
++      extensions::ExtensionTabUtil::GetTabId(users->GetContents()));
++  model()->JoinAgentGroup({users}, *tab->GetGroup());
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    tabs::TabInterface* const joined = TabById(users_id);
++    return joined && stedding::AgentSessionOf(joined->GetContents()) == session;
++  })) << "the joining blank tab did not take the group's session";
++  ASSERT_EQ(users_id,
++            Run(*agent, "chrome.tabs.update(" + users_id + ", {url: '" +
++                            Url("b.test", "/title1.html?joined").spec() +
++                            "'}).then(tab => tab.id)"));
++  EXPECT_EQ("jar=agents", FirstCookieFor("/title1.html?joined"));
++}
++
++// Ag14, Ag22: an agent's tab comes back after a restart in the session chosen
++// for it, and the window leaves it there.
++IN_PROC_BROWSER_TEST_F(AgentSessionJarTest, PRE_ATabComesBackInItsSession) {
++  SessionStartupPref::SetStartupPref(
++      profile(), SessionStartupPref(SessionStartupPref::LAST));
++  constexpr char kExtension[] = "abcdefghijklmnopabcdefghijklmnop";
++  const std::string session = model()->MakeSession("Agents");
++  ScopedDictPrefUpdate(prefs(), stedding::prefs::kSpacesAgentsSeen)
++      ->Set(kExtension, "Agent");
++  prefs()->SetString(stedding::prefs::kSpacesAgentsSession, session);
++  {
++    // As chrome.tabs.create makes it (tabs_api.cc).
++    stedding::ScopedTabsOpenedByExtension opened(kExtension);
++    ASSERT_TRUE(AddTabAtIndex(1, Url("a.test", "/title1.html"),
++                              ui::PAGE_TRANSITION_LINK));
++  }
++  tabs::TabInterface* const tab = tabs()->GetTabAtIndex(1);
++  ASSERT_EQ(session, JarNow(tab));
++  stedding::NoteOpenedByExtension(tab->GetContents(), kExtension);
++  tabs()->AddToNewGroup({1});
++  stedding::OnExtensionMadeGroup({tab->GetContents()}, kExtension, "Agent");
++  ASSERT_TRUE(base::test::RunUntil([&]() { return model()->IsAgentTab(tab); }));
++  base::RunLoop().RunUntilIdle();
++}
++
++IN_PROC_BROWSER_TEST_F(AgentSessionJarTest, ATabComesBackInItsSession) {
++  const std::string session =
++      prefs()->GetString(stedding::prefs::kSpacesAgentsSession);
++  ASSERT_FALSE(session.empty());
++  tabs::TabInterface* found = nullptr;
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    for (BrowserWindowInterface* const window :
++         GetAllBrowserWindowInterfaces()) {
++      TabStripModel* const strip = window->GetTabStripModel();
++      spaces::SpaceModel* const there = spaces::SpaceModel::From(window);
++      for (int i = 0; strip && there && i < strip->count(); ++i) {
++        if (there->IsAgentTab(strip->GetTabAtIndex(i))) {
++          found = strip->GetTabAtIndex(i);
++        }
++      }
++    }
++    return found != nullptr;
++  })) << "the agent's tab did not come back in the place";
++  content::WebContents* const contents = found->GetContents();
++  EXPECT_EQ(session, JarNow(found));
++  EXPECT_EQ(session, stedding::AgentSessionOf(contents));
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(contents, found->GetContents())
++      << "the window moved the restored tab to its Space's jar";
++}
++
++}  // namespace

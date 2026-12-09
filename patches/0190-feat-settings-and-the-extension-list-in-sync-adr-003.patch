@@ -59,8 +59,8 @@ Removable when: never; part of Stedding's own sync.
  .../sidebar_sync_extensions_unittest.cc       |  221 ++++
  chrome/browser/ui/spaces/sidebar_sync_file.cc |   83 +-
  chrome/browser/ui/spaces/sidebar_sync_file.h  |   18 +-
- .../browser/ui/spaces/sidebar_sync_ledger.cc  |  114 +-
- .../browser/ui/spaces/sidebar_sync_ledger.h   |   28 +
+ .../browser/ui/spaces/sidebar_sync_ledger.cc  |  226 +++-
+ .../browser/ui/spaces/sidebar_sync_ledger.h   |   32 +-
  .../browser/ui/spaces/sidebar_sync_parts.cc   |  532 +++++++++
  chrome/browser/ui/spaces/sidebar_sync_parts.h |  220 ++++
  .../browser/ui/spaces/sidebar_sync_service.cc | 1046 +++++++++++++++-
@@ -69,7 +69,7 @@ Removable when: never; part of Stedding's own sync.
  .../spaces/sidebar_sync_settings_unittest.cc  |  425 +++++++
  .../browser/ui/spaces/sidebar_sync_state.cc   |  231 +++-
  chrome/browser/ui/spaces/sidebar_sync_state.h |   23 +
- .../ui/spaces/sidebar_sync_unittest.cc        |  260 ++++
+ .../ui/spaces/sidebar_sync_unittest.cc        |  355 +++++-
  chrome/browser/ui/stedding/BUILD.gn           |   20 +
  chrome/browser/ui/stedding/stedding_prefs.cc  |    5 +
  chrome/browser/ui/stedding/stedding_prefs.h   |   11 +
@@ -89,7 +89,7 @@ Removable when: never; part of Stedding's own sync.
  components/infobars/core/infobar_delegate.h   |    3 +
  .../browser/api/management/management_api.cc  |   36 +
  .../browser/api/management/management_api.h   |    9 +
- 39 files changed, 6244 insertions(+), 108 deletions(-)
+ 39 files changed, 6426 insertions(+), 137 deletions(-)
  create mode 100644 chrome/browser/ui/spaces/sidebar_sync_extensions.cc
  create mode 100644 chrome/browser/ui/spaces/sidebar_sync_extensions.h
  create mode 100644 chrome/browser/ui/spaces/sidebar_sync_extensions_unittest.cc
@@ -1361,10 +1361,18 @@ index 1dda4cb91de5e..ac845132a2603 100644
  // Sf30: whether `path` is a file a cloud provider has not downloaded
  // (iCloud Drive's dataless files on the Mac, OneDrive's placeholders on
 diff --git a/chrome/browser/ui/spaces/sidebar_sync_ledger.cc b/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
-index 150f380cc3054..d557834f6175f 100644
+index 150f380cc3054..acbd361e07977 100644
 --- a/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
 +++ b/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
-@@ -47,6 +47,29 @@ std::optional<int64_t> WholeNumber(const base::DictValue& dict,
+@@ -11,6 +11,7 @@
+ #include <string_view>
+ #include <utility>
+ 
++#include "base/files/file.h"
+ #include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/files/important_file_writer.h"
+@@ -47,6 +48,29 @@ std::optional<int64_t> WholeNumber(const base::DictValue& dict,
    return value ? WholeNumber(*value) : std::nullopt;
  }
  
@@ -1394,7 +1402,7 @@ index 150f380cc3054..d557834f6175f 100644
  base::ListValue StringsToList(const std::set<std::string>& strings) {
    base::ListValue list;
    for (const std::string& value : strings) {
-@@ -198,6 +221,7 @@ base::DictValue LedgerToValue(const Ledger& ledger) {
+@@ -198,6 +222,7 @@ base::DictValue LedgerToValue(const Ledger& ledger) {
    sync.Set("hlc", static_cast<double>(ledger.hlc));
    sync.Set("joined_ms", static_cast<double>(ledger.joined_ms));
    sync.Set("seq", static_cast<double>(ledger.seq));
@@ -1402,7 +1410,7 @@ index 150f380cc3054..d557834f6175f 100644
  
    base::DictValue local;
    base::ListValue recent;
-@@ -235,6 +259,18 @@ base::DictValue LedgerToValue(const Ledger& ledger) {
+@@ -235,6 +260,18 @@ base::DictValue LedgerToValue(const Ledger& ledger) {
    local.Set("isolation_kept", std::move(kept));
    local.Set("dismissed_files", StringsToList(ledger.dismissed_files));
    local.Set("folder_behind", ledger.folder_behind);
@@ -1421,7 +1429,7 @@ index 150f380cc3054..d557834f6175f 100644
    base::ListValue journal;
    for (const JournalEntry& entry : ledger.journal) {
      journal.Append(JournalToValue(entry));
-@@ -311,6 +347,27 @@ std::optional<Ledger> LedgerFromValue(const base::DictValue& value) {
+@@ -311,6 +348,27 @@ std::optional<Ledger> LedgerFromValue(const base::DictValue& value) {
    }
    ledger.dismissed_files = StringsFrom(*local, "dismissed_files");
    ledger.folder_behind = local->FindBool("folder_behind").value_or(false);
@@ -1449,7 +1457,7 @@ index 150f380cc3054..d557834f6175f 100644
    if (const base::ListValue* const journal = local->FindList("journal")) {
      for (const base::Value& entry : *journal) {
        if (const base::DictValue* const dict = entry.GetIfDict()) {
-@@ -350,9 +407,16 @@ void DeleteLedger(const base::FilePath& profile_dir) {
+@@ -350,9 +408,62 @@ void DeleteLedger(const base::FilePath& profile_dir) {
    base::DeletePathRecursively(LedgerDir(profile_dir));
  }
  
@@ -1457,6 +1465,52 @@ index 150f380cc3054..d557834f6175f 100644
 -                           const std::string& json,
 -                           base::Time now) {
 +namespace {
++
++// How many names in one second a backup tries before it gives up.
++constexpr int kBackupNameTries = 100;
++
++// Stedding (docs/features/sidebar-file.md Sf9, Sf35, BACKLOG S-497): the
++// name of the `nth` backup made in the UTC second `time`:
++// "before-sync-<time>.json" for the first, "before-sync-<time>-<nth>.json"
++// for each after it.
++std::string BackupName(const std::string& time, int nth) {
++  return nth > 1 ? base::StringPrintf("%s%s-%d.json", kBackupPrefix,
++                                      time.c_str(), nth)
++                 : base::StringPrintf("%s%s.json", kBackupPrefix, time.c_str());
++}
++
++// Stedding (docs/features/sidebar-file.md Sf35, BACKLOG S-353, S-497): a
++// backup's second and its place among the backups made in that second, from
++// its name; the pair orders the backups by when they were made. A backup an
++// older version made in the same second as another is "<time> (<k>).json"
++// (base::GetUniquePath), the (k+1)th.
++std::pair<std::string, int> BackupOrder(const base::FilePath& path) {
++  const std::string name = path.BaseName().AsUTF8Unsafe();
++  std::string time =
++      name.substr(strlen(kBackupPrefix),
++                  name.size() - strlen(kBackupPrefix) - strlen(".json"));
++  int nth = 0;
++  if (const size_t open = time.find(" (");
++      open != std::string::npos && time.back() == ')' &&
++      base::StringToInt(
++          std::string_view(time).substr(open + 2, time.size() - open - 3),
++          &nth) &&
++      nth > 0) {
++    time.resize(open);
++    return {std::move(time), nth + 1};
++  }
++  // The second is "<date>-<clock>": a second dash starts the count.
++  if (const size_t clock = time.find('-'); clock != std::string::npos) {
++    if (const size_t count = time.find('-', clock + 1);
++        count != std::string::npos &&
++        base::StringToInt(std::string_view(time).substr(count + 1), &nth) &&
++        nth > 1) {
++      time.resize(count);
++      return {std::move(time), nth};
++    }
++  }
++  return {std::move(time), 1};
++}
 +
 +// Sf35: one backup, and the newest `keep` kept. `written` holds the backups
 +// written before it by the same call of WriteBackups (windows G19), and this
@@ -1469,8 +1523,50 @@ index 150f380cc3054..d557834f6175f 100644
    const base::FilePath dir =
        LedgerDir(profile_dir).AppendASCII(kBackupsFolder);
    if (!base::CreateDirectory(dir)) {
-@@ -368,13 +432,51 @@ base::FilePath WriteBackup(const base::FilePath& profile_dir,
-       !base::ImportantFileWriter::WriteFileAtomically(path, json)) {
+@@ -360,21 +471,87 @@ base::FilePath WriteBackup(const base::FilePath& profile_dir,
+   }
+   base::Time::Exploded exploded;
+   now.UTCExplode(&exploded);
+-  const base::FilePath path = base::GetUniquePath(dir.AppendASCII(
+-      base::StringPrintf("%s%04d%02d%02d-%02d%02d%02d.json", kBackupPrefix,
+-                         exploded.year, exploded.month, exploded.day_of_month,
+-                         exploded.hour, exploded.minute, exploded.second)));
+-  if (path.empty() ||
+-      !base::ImportantFileWriter::WriteFileAtomically(path, json)) {
++  const std::string time = base::StringPrintf(
++      "%04d%02d%02d-%02d%02d%02d", exploded.year, exploded.month,
++      exploded.day_of_month, exploded.hour, exploded.minute, exploded.second);
++  // Stedding (docs/features/sidebar-file.md Sf9, Sf35, BACKLOG S-497): a
++  // name is claimed before anything is written to it, by making the file
++  // only where none is. A join's backup and a first launch's backup of every
++  // window (windows G19) are written on different threads and can fall in
++  // the same second; each took the first name free in that second and then
++  // wrote, so both could take the same name and the later replace the
++  // earlier. The count starts past the last backup made in that second: a
++  // name the rotation freed was taken again, and the newest backup was
++  // listed as the oldest of its second.
++  int nth = 1;
++  for (const base::FilePath& backup : ListBackups(profile_dir)) {
++    const auto [made, place] = BackupOrder(backup);
++    if (made == time) {
++      nth = std::max(nth, place + 1);
++    }
++  }
++  base::FilePath path;
++  for (int tries = 0; path.empty() && tries < kBackupNameTries; ++tries) {
++    const base::FilePath name = dir.AppendASCII(BackupName(time, nth++));
++    base::File claim(name, base::File::FLAG_CREATE | base::File::FLAG_WRITE);
++    if (claim.IsValid()) {
++      path = name;
++    } else if (claim.error_details() != base::File::FILE_ERROR_EXISTS) {
++      return base::FilePath();
++    }
++  }
++  if (path.empty()) {
++    return base::FilePath();
++  }
++  if (!base::ImportantFileWriter::WriteFileAtomically(path, json)) {
++    base::DeleteFile(path);
      return base::FilePath();
    }
 -  const std::vector<base::FilePath> backups = ListBackups(profile_dir);
@@ -1511,8 +1607,8 @@ index 150f380cc3054..d557834f6175f 100644
 +                    const std::vector<std::string>& jsons,
 +                    base::Time now) {
 +  // windows G19: one after another, so each finds the names the earlier ones
-+  // took (two in one second are "<time>.json" and "<time> (1).json"), and
-+  // none of them is rotated out by the others.
++  // took (two in one second are "<time>.json" and "<time>-2.json"), and none
++  // of them is rotated out by the others.
 +  const size_t keep = std::max(kBackupsKept, jsons.size());
 +  std::vector<base::FilePath> written;
 +  for (const std::string& json : jsons) {
@@ -1524,8 +1620,40 @@ index 150f380cc3054..d557834f6175f 100644
  std::vector<base::FilePath> ListBackups(const base::FilePath& profile_dir) {
    std::vector<base::FilePath> backups;
    base::FileEnumerator files(
+@@ -389,26 +566,11 @@ std::vector<base::FilePath> ListBackups(const base::FilePath& profile_dir) {
+     }
+   }
+   // Newest first. The names sort by time, but a backup made in the same
+-  // second as another is "<time> (N).json" (base::GetUniquePath), newer the
+-  // larger N, and as text " (1)" sorts below ".json": that put the newer one
+-  // after the older, and the rotation deleted it (BACKLOG S-353).
+-  const auto made = [](const base::FilePath& path) {
+-    std::string name = path.BaseName().AsUTF8Unsafe();
+-    name = name.substr(strlen(kBackupPrefix),
+-                       name.size() - strlen(kBackupPrefix) - strlen(".json"));
+-    int copy = 0;
+-    if (const size_t open = name.find(" (");
+-        open != std::string::npos && name.back() == ')' &&
+-        base::StringToInt(
+-            std::string_view(name).substr(open + 2, name.size() - open - 3),
+-            &copy)) {
+-      name.resize(open);
+-    } else {
+-      copy = 0;
+-    }
+-    return std::make_pair(std::move(name), copy);
+-  };
+-  std::ranges::sort(backups, std::ranges::greater(), made);
++  // second as another is "<time>-N.json" ("<time> (N).json" before BACKLOG
++  // S-497), newer the larger N, and as text "-2" and " (1)" sort below
++  // ".json": that put the newer one after the older, and the rotation deleted
++  // it (BACKLOG S-353).
++  std::ranges::sort(backups, std::ranges::greater(), BackupOrder);
+   return backups;
+ }
+ 
 diff --git a/chrome/browser/ui/spaces/sidebar_sync_ledger.h b/chrome/browser/ui/spaces/sidebar_sync_ledger.h
-index b06fd72c60580..9a704627ab5be 100644
+index b06fd72c60580..f12bbbfc412eb 100644
 --- a/chrome/browser/ui/spaces/sidebar_sync_ledger.h
 +++ b/chrome/browser/ui/spaces/sidebar_sync_ledger.h
 @@ -126,6 +126,28 @@ struct Ledger {
@@ -1557,7 +1685,14 @@ index b06fd72c60580..9a704627ab5be 100644
    std::vector<JournalEntry> journal;
  
    // Records `write` and keeps the last kRecentWrites.
-@@ -152,6 +174,12 @@ void DeleteLedger(const base::FilePath& profile_dir);
+@@ -148,10 +170,18 @@ bool WriteLedgerJson(const base::FilePath& profile_dir,
+ void DeleteLedger(const base::FilePath& profile_dir);
+ 
+ // Sf9, Sf22, Sf35: writes `json` (an Export all Spaces file) as
+-// backups/before-sync-<UTC>.json and keeps the newest kBackupsKept. Blocking.
++// backups/before-sync-<UTC>.json, or before-sync-<UTC>-<n>.json for the nth
++// in the same second (BACKLOG S-497), and keeps the newest kBackupsKept.
++// Blocking.
  base::FilePath WriteBackup(const base::FilePath& profile_dir,
                             const std::string& json,
                             base::Time now);
@@ -4866,14 +5001,15 @@ index b9820546fbe76..90b8cf3b5ad85 100644
  base::DictValue StateToValue(const State& state);
  // Nullopt for a block that is not well formed (Sf33).
 diff --git a/chrome/browser/ui/spaces/sidebar_sync_unittest.cc b/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
-index fccfed63f8fdb..2852931a173ec 100644
+index fccfed63f8fdb..210bd28d85e48 100644
 --- a/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
 +++ b/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
-@@ -5,10 +5,12 @@
+@@ -5,18 +5,26 @@
  // docs/features/sidebar-file.md Sf10-Sf41: the folder sync's merge, its
  // files and its ledger, without a browser.
  
 +#include <algorithm>
++#include <array>
  #include <map>
  #include <optional>
  #include <set>
@@ -4881,8 +5017,21 @@ index fccfed63f8fdb..2852931a173ec 100644
 +#include <utility>
  #include <vector>
  
++#include "base/barrier_closure.h"
  #include "base/files/file_util.h"
-@@ -843,6 +845,159 @@ TEST(SidebarSyncFileTest, ACycleIsRefused) {
+ #include "base/files/scoped_temp_dir.h"
+ #include "base/json/json_reader.h"
++#include "base/run_loop.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
++#include "base/task/thread_pool.h"
++#include "base/test/bind.h"
+ #include "base/test/icu_test_util.h"
++#include "base/test/task_environment.h"
+ #include "base/time/time.h"
+ #include "base/token.h"
+ #include "chrome/browser/ui/spaces/arc_sidebar_importer.h"
+@@ -843,6 +851,159 @@ TEST(SidebarSyncFileTest, ACycleIsRefused) {
              ParseSyncFile(SerializeSyncFile(state, Meta(kOffice))).status);
  }
  
@@ -5042,7 +5191,7 @@ index fccfed63f8fdb..2852931a173ec 100644
  TEST(SidebarSyncFileTest, AJavascriptHomeIsDropped) {
    State state = StateOf(WorkView(), 100, kOffice);
    state.records[kPinA].f[kFieldHome] =
-@@ -952,6 +1107,55 @@ TEST(SidebarSyncFileTest, NoSecretTravels) {
+@@ -952,6 +1113,55 @@ TEST(SidebarSyncFileTest, NoSecretTravels) {
    }
    EXPECT_EQ(std::string::npos, json.find("profile_id"));
    EXPECT_EQ(std::string::npos, json.find("partition"));
@@ -5098,10 +5247,106 @@ index fccfed63f8fdb..2852931a173ec 100644
  }
  
  // Sf9: the default name says what the computer is, never its own name.
-@@ -1098,6 +1302,62 @@ TEST(SidebarSyncLedgerTest, TheRotationKeepsTheNewerOfTwoBackupsInOneSecond) {
+@@ -1076,8 +1286,9 @@ TEST(SidebarSyncLedgerTest, BackupsRotateAtFive) {
+ }
+ 
+ // Sf35 (BACKLOG S-353): of two backups made in the same second, the second is
+-// "<time> (1).json" and the newer. As text " (1)" sorts below ".json", so it
+-// was listed as the older of the two and the rotation deleted it.
++// "<time>-2.json" ("<time> (1).json" before BACKLOG S-497) and the newer. As
++// text "-2" and " (1)" sort below ".json", so it was listed as the older of
++// the two and the rotation deleted it.
+ TEST(SidebarSyncLedgerTest, TheRotationKeepsTheNewerOfTwoBackupsInOneSecond) {
+   base::ScopedTempDir profile;
+   ASSERT_TRUE(profile.CreateUniqueTempDir());
+@@ -1098,6 +1309,146 @@ TEST(SidebarSyncLedgerTest, TheRotationKeepsTheNewerOfTwoBackupsInOneSecond) {
    EXPECT_FALSE(base::PathExists(older));
  }
  
++// Sf9, Sf35 (BACKLOG S-497): backups made in the same second are named in the
++// order they were made, "<time>.json", "<time>-2.json", "<time>-3.json" and
++// on, past one an older version named "<time> (1).json", and the rotation
++// keeps the newest. Each took the first name free in its second: once the
++// rotation had deleted "<time>.json", the next backup in that second was
++// named so again, listed as the oldest, and deleted by the one after it.
++TEST(SidebarSyncLedgerTest, BackupsInOneSecondAreNamedInTheOrderMade) {
++  const base::Time when = base::Time::UnixEpoch() + base::Days(20000);
++  const std::string stem = "before-sync-20241004-000000";
++  {
++    SCOPED_TRACE("a run of backups in one second");
++    base::ScopedTempDir profile;
++    ASSERT_TRUE(profile.CreateUniqueTempDir());
++    std::vector<base::FilePath> written;
++    for (size_t i = 0; i < kBackupsKept + 3; ++i) {
++      const base::FilePath path =
++          WriteBackup(profile.GetPath(),
++                      "{\"backup\":" + base::NumberToString(i) + "}", when);
++      ASSERT_FALSE(path.empty());
++      EXPECT_EQ(i == 0 ? stem + ".json"
++                       : stem + "-" + base::NumberToString(i + 1) + ".json",
++                path.BaseName().AsUTF8Unsafe());
++      written.push_back(path);
++    }
++    std::vector<base::FilePath> newest(
++        written.end() - static_cast<ptrdiff_t>(kBackupsKept), written.end());
++    std::ranges::reverse(newest);
++    EXPECT_EQ(newest, ListBackups(profile.GetPath()));
++  }
++  {
++    SCOPED_TRACE("after a second named by an older version");
++    base::ScopedTempDir profile;
++    ASSERT_TRUE(profile.CreateUniqueTempDir());
++    const base::FilePath dir =
++        profile.GetPath().AppendASCII(kLedgerFolderName).AppendASCII("backups");
++    ASSERT_TRUE(base::CreateDirectory(dir));
++    const base::FilePath first = dir.AppendASCII(stem + ".json");
++    const base::FilePath second = dir.AppendASCII(stem + " (1).json");
++    ASSERT_TRUE(base::WriteFile(first, "{}"));
++    ASSERT_TRUE(base::WriteFile(second, "{}"));
++    const base::FilePath third = WriteBackup(profile.GetPath(), "{}", when);
++    EXPECT_EQ(stem + "-3.json", third.BaseName().AsUTF8Unsafe());
++    EXPECT_EQ((std::vector<base::FilePath>{third, second, first}),
++              ListBackups(profile.GetPath()));
++  }
++}
++
++// Sf9 (BACKLOG S-497): a join's backup and a first launch's backups of every
++// window (windows G19) are written on different threads, in the same second
++// at times; no two backups are given the same name. Each took the first name
++// free and then wrote, so two could take one name, and the later replaced
++// the earlier's file.
++TEST(SidebarSyncLedgerTest, TwoWritersInOneSecondNeverShareAName) {
++  base::test::TaskEnvironment task_environment;
++  base::ScopedTempDir profile;
++  ASSERT_TRUE(profile.CreateUniqueTempDir());
++  const base::FilePath profile_dir = profile.GetPath();
++  const base::Time when = base::Time::UnixEpoch() + base::Days(20000);
++  constexpr int kEach = 10;
++  std::array<std::vector<base::FilePath>, 2> written;
++  base::RunLoop run_loop;
++  const base::RepeatingClosure done =
++      base::BarrierClosure(written.size(), run_loop.QuitClosure());
++  for (std::vector<base::FilePath>& paths : written) {
++    base::ThreadPool::PostTaskAndReply(
++        FROM_HERE, {base::MayBlock()},
++        base::BindLambdaForTesting([&paths, profile_dir, when] {
++          for (int i = 0; i < kEach; ++i) {
++            paths.push_back(WriteBackup(profile_dir, "{}", when));
++          }
++        }),
++        done);
++  }
++  run_loop.Run();
++  std::set<base::FilePath> names;
++  for (const std::vector<base::FilePath>& paths : written) {
++    for (const base::FilePath& path : paths) {
++      EXPECT_FALSE(path.empty());
++      EXPECT_TRUE(names.insert(path).second) << path << " was given twice";
++    }
++  }
++  EXPECT_EQ(written.size() * kEach, names.size());
++}
++
 +// Sf35 (bug hunt 2026-11-16): the backup just written is kept, whatever the
 +// others' names say. Five made while the wall clock ran ahead sorted first,
 +// so the rotation deleted each new one at once, and its path still came back
@@ -5162,7 +5407,7 @@ index fccfed63f8fdb..2852931a173ec 100644
    base::ScopedTempDir profile;
    ASSERT_TRUE(profile.CreateUniqueTempDir());
 diff --git a/chrome/browser/ui/stedding/BUILD.gn b/chrome/browser/ui/stedding/BUILD.gn
-index 5df15c692a8e1..e14ea61c2b12c 100644
+index d54a6037f120d..5ee778eb7d880 100644
 --- a/chrome/browser/ui/stedding/BUILD.gn
 +++ b/chrome/browser/ui/stedding/BUILD.gn
 @@ -599,6 +599,26 @@ source_set("important_update_bar") {
@@ -6046,10 +6291,10 @@ index a415180c95bd1..471136f913b06 100644
  };
  
 diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
-index 84fe0d4be6024..7e8cf0f8dd137 100644
+index e2acdb380a395..2cd3b53cfd34b 100644
 --- a/chrome/test/stedding/BUILD.gn
 +++ b/chrome/test/stedding/BUILD.gn
-@@ -80,7 +80,9 @@ test("stedding_browser_tests") {
+@@ -79,7 +79,9 @@ test("stedding_browser_tests") {
      "sidebar_click_browsertest.cc",
      "sidebar_file_browsertest.cc",
      "sidebar_sync_browsertest.cc",
@@ -6059,7 +6304,7 @@ index 84fe0d4be6024..7e8cf0f8dd137 100644
      "sidebar_forms_browsertest.cc",
      "sidebar_panels_browsertest.cc",
      "sidebar_rail_browsertest.cc",
-@@ -213,6 +215,8 @@ test("stedding_browser_tests") {
+@@ -212,6 +214,8 @@ test("stedding_browser_tests") {
      # sidebar-file Sf7-Sf41: sync through a folder.
      "//chrome/browser/ui/spaces:pin_mirror",
      "//chrome/browser/ui/spaces:sidebar_sync",

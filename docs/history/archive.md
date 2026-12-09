@@ -9,6 +9,7 @@ history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its d
 
 | Id | Item | Closed by |
 |---|---|---|
+| S-315 | Two browser tests that only read constants | Closed 2026-12-09 (patches 0071 and 0077): `MotionTest.SidebarMotionsEaseOut` and `ProductNameTest.EveryLanguageNamesStedding` are unit tests, both passing on Windows, and the browser tests are gone (motion O6, windows N4). |
 | S-608 | Linux 0.7.5 and 0.7.6 crash at every start on GNOME, XFCE and the other GTK desktops (GitHub issue 156) | Shipped in 0.7.7, closed 2026-12-09 (patch 0210, linux X18; `SidebarAddressTest.TheGtkFrameLaysOutWithTheRow`): the window lays out with GTK's frame; the Linux VM's checks (`tooling/linux/vm-states.sh`, `vm-buttons.sh`) name the desktop since 2026-12-09, and 0.7.8 started there with GNOME named. |
 | S-587 | Essentials up to 5 and up to 6 on a row | Shipped in 0.7.6, closed 2026-12-09 (patch 0119; sidebar Y33, settings T39): checked on all three platforms before that release. |
 | S-588 | Hide the sidebar's playing card without stopping what plays | Shipped in 0.7.6, closed 2026-12-09 (patch 0182; player Mp11): checked on all three platforms before that release. |

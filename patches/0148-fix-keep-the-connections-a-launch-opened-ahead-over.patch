@@ -31,30 +31,33 @@ between the connection ahead and the request.
 Removable when: upstream stops telling clients of an update that changes nothing,
 or stops closing idle sockets for it.
 ---
- .../test/stedding/startup_load_browsertest.cc | 256 ++++++++++++++++--
- .../cert_verifier/cert_verifier_service.cc    |  42 ++-
+ .../test/stedding/startup_load_browsertest.cc | 850 +++++++++++++++++-
+ .../cert_verifier/cert_verifier_service.cc    |  42 +-
  .../cert_verifier/cert_verifier_service.h     |  17 +-
  .../cert_verifier_service_factory.cc          |  30 +-
  .../cert_verifier_service_factory.h           |   3 +-
- .../cert_verifier_service_factory_unittest.cc |  53 ++++
- .../cert_verifier_service_unittest.cc         |  26 ++
- 7 files changed, 379 insertions(+), 48 deletions(-)
+ .../cert_verifier_service_factory_unittest.cc |  53 ++
+ .../cert_verifier_service_unittest.cc         |  26 +
+ 7 files changed, 973 insertions(+), 48 deletions(-)
 
 diff --git a/chrome/test/stedding/startup_load_browsertest.cc b/chrome/test/stedding/startup_load_browsertest.cc
-index 0df312d4445a8..986b69276e31a 100644
+index 0df312d4445a8..5db1d23b2aefa 100644
 --- a/chrome/test/stedding/startup_load_browsertest.cc
 +++ b/chrome/test/stedding/startup_load_browsertest.cc
-@@ -16,7 +16,9 @@
+@@ -15,8 +15,12 @@
+ // The pages live in the profile's folder, where the run after a restart finds
  // them at the addresses the session saved, with a favicon of their own.
  
++#include <algorithm>
  #include <memory>
 +#include <cstdint>
++#include <map>
  #include <optional>
 +#include <set>
  #include <string>
  #include <string_view>
  #include <vector>
-@@ -25,6 +27,8 @@
+@@ -25,34 +29,50 @@
  #include "base/command_line.h"
  #include "base/files/file_path.h"
  #include "base/files/file_util.h"
@@ -63,23 +66,60 @@ index 0df312d4445a8..986b69276e31a 100644
  #include "base/memory/raw_ptr.h"
  #include "base/memory/weak_ptr.h"
  #include "base/notreached.h"
-@@ -37,6 +41,7 @@
++#include "base/run_loop.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
++#include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/synchronization/lock.h"
+ #include "base/task/cancelable_task_tracker.h"
+ #include "base/test/run_until.h"
++#include "base/test/scoped_run_loop_timeout.h"
  #include "base/test/test_future.h"
  #include "base/thread_annotations.h"
  #include "base/threading/thread_restrictions.h"
 +#include "base/time/time.h"
++#include "chrome/app/chrome_command_ids.h"
  #include "chrome/browser/favicon/favicon_service_factory.h"
  #include "chrome/browser/net/profile_network_context_service.h"
  #include "chrome/browser/net/profile_network_context_service_factory.h"
-@@ -72,6 +77,7 @@
+ #include "chrome/browser/prefs/session_startup_pref.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/sessions/exit_type_service.h"
++#include "chrome/browser/sessions/session_restore.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/session_crashed_bubble.h"
++#include "chrome/browser/ui/spaces/pin_mirror.h"
++#include "chrome/browser/ui/spaces/pin_store.h"
++#include "chrome/browser/ui/spaces/pin_store_factory.h"
+ #include "chrome/browser/ui/spaces/space.h"
+ #include "chrome/browser/ui/spaces/space_id.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/spaces/sidebar_sync_tracker.h"
+ #include "chrome/browser/ui/stedding/startup_load.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/stedding/tab_parents.h"
+ #include "chrome/browser/ui/tab_ui_helper.h"
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/session_crashed_bubble_view.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view.h"
+ #include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+@@ -72,27 +92,36 @@
  #include "content/public/browser/navigation_handle.h"
  #include "content/public/browser/navigation_throttle.h"
  #include "content/public/browser/navigation_throttle_registry.h"
 +#include "content/public/browser/network_service_instance.h"
  #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
++#include "content/public/browser/spare_render_process_host_manager.h"
  #include "content/public/browser/storage_partition.h"
  #include "content/public/browser/web_contents.h"
-@@ -79,14 +85,18 @@
+ #include "content/public/browser/web_contents_observer.h"
++#include "content/public/common/content_switches.h"
  #include "content/public/test/browser_test.h"
  #include "content/public/test/browser_test_utils.h"
  #include "content/public/test/test_navigation_throttle_inserter.h"
@@ -98,7 +138,596 @@ index 0df312d4445a8..986b69276e31a 100644
  #include "services/network/public/cpp/network_switches.h"
  #include "services/network/public/mojom/cert_verifier_service_updater.mojom.h"
  #include "third_party/skia/include/core/SkBitmap.h"
-@@ -622,12 +632,69 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/window_open_disposition.h"
+ #include "ui/gfx/codec/png_codec.h"
++#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ #include "ui/views/test/views_test_utils.h"
+ #include "ui/views/widget/widget.h"
+ #include "url/gurl.h"
+@@ -520,6 +549,581 @@ IN_PROC_BROWSER_TEST_F(RestoredCloseTest,
+       << "the row used before the closed one, of" << Describe();
+ }
+ 
++// tabs R45, R46, windows G10, G16, G22 (BACKLOG S-623): what a restart runs.
++// Two windows of three Spaces. The first: an essential, a pin of Home, a split
++// on screen in Home, a row of Home, a row in a folder of Home, a pin of Work, a
++// row and a split of Work, a row of Play. The second: rows of its own on Home
++// and Work, and its tabs of the pins and essential, which it made asleep from
++// the pin store. After a restart only the tab each window shows -- both panes
++// of a split -- runs; every other tab is asleep and holds no renderer process,
++// the tabs a window makes of the pins and essentials too. On 0.7.8 the launch
++// after a crash made a tab of every pin and essential in its window, each
++// holding a running renderer of its own, and the crash bubble's Reopen kept
++// them: hundreds of renderer processes in a profile of hundreds of pins.
++//
++// The first window's pages: e the essential, h the pin of Home, s and t the
++// split on screen, p a row of Home, f a row in a folder of Home, k the pin of
++// Work, w a row of Work, a and b a split of Work, q a row of Play. The second
++// window's: x on screen, y a row of Home, z a row of Work.
++constexpr std::string_view kFirstWindowPages = "ehstpfkwabq";
++constexpr std::string_view kSecondWindowPages = "xyz";
++
++class RestartTest : public StartupLoadTest {
++ protected:
++  // Whether the run before the restart ends as a crash does.
++  virtual bool EndsAsACrash() const { return false; }
++
++  void SetUpInProcessBrowserTestFixture() override {
++    StartupLoadTest::SetUpInProcessBrowserTestFixture();
++    // After a crash the launch makes its window's tabs of the pins and
++    // essentials once the test lifts the gate a tab drag holds (windows G16),
++    // a spare renderer made sure of first (LiftTheGate).
++    const std::string name =
++        testing::UnitTest::GetInstance()->current_test_info()->name();
++    spaces::PinMirror::SetTabDragForTesting(EndsAsACrash() &&
++                                            !base::StartsWith(name, "PRE_"));
++  }
++
++  void TearDownOnMainThread() override {
++    spaces::PinMirror::SetTabDragForTesting(false);
++    StartupLoadTest::TearDownOnMainThread();
++  }
++
++  Profile* profile() { return browser()->GetProfile(); }
++
++  spaces::PinStore& Store() {
++    spaces::PinStore* const store =
++        spaces::PinStoreFactory::GetForProfile(profile());
++    CHECK(store);
++    return *store;
++  }
++
++  // The profile's windows, the one made first first.
++  std::vector<BrowserWindowInterface*> Windows() {
++    std::vector<BrowserWindowInterface*> windows =
++        spaces::sidebar_sync::RegistryWindows(profile());
++    std::ranges::sort(windows, [](BrowserWindowInterface* a,
++                                  BrowserWindowInterface* b) {
++      return a->GetSessionID().id() < b->GetSessionID().id();
++    });
++    return windows;
++  }
++
++  // The tab of `window` showing `page`, loaded or not, whatever Space it is
++  // in.
++  static tabs::TabInterface* FindIn(BrowserWindowInterface* window,
++                                    char page) {
++    TabStripModel* const strip = window->GetTabStripModel();
++    for (int i = 0; i < strip->count(); ++i) {
++      tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
++      if (tab->GetContents()->GetVisibleURL().ExtractFileName() ==
++          FileName(page)) {
++        return tab;
++      }
++    }
++    return nullptr;
++  }
++
++  // The window with a tab showing `page`, or null.
++  BrowserWindowInterface* WindowWith(char page) {
++    for (BrowserWindowInterface* const window : Windows()) {
++      if (FindIn(window, page)) {
++        return window;
++      }
++    }
++    return nullptr;
++  }
++
++  // Each page has a title and a line of text.
++  void WriteThePages(std::string_view pages) {
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    ASSERT_TRUE(base::CreateDirectory(PagesDir()));
++    for (const char page : pages) {
++      const std::string title = base::UTF16ToUTF8(Title(page));
++      ASSERT_TRUE(base::WriteFile(
++          PagesDir().AppendASCII(FileName(page)),
++          "<!doctype html><meta charset=\"utf-8\"><title>" + title +
++              "</title><body>" + title + "</body>"));
++    }
++  }
++
++  // `page` in a new foreground tab of `window`, loaded.
++  tabs::TabInterface* OpenIn(BrowserWindowInterface* window, char page) {
++    EXPECT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++        window, PageUrl(page), WindowOpenDisposition::kNewForegroundTab,
++        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++    return window->GetTabStripModel()->GetActiveTab();
++  }
++
++  BrowserWindowInterface* OpenWindow() {
++    ui_test_utils::BrowserCreatedObserver opened;
++    chrome::ExecuteCommand(browser(), IDC_NEW_WINDOW);
++    BrowserWindowInterface* const window = opened.Wait();
++    base::RunLoop().RunUntilIdle();
++    return window;
++  }
++
++  // The tabs of `window` that are the store's record `id`.
++  static size_t TabsOfRecord(BrowserWindowInterface* window,
++                             const std::string& id) {
++    size_t tabs = 0;
++    TabStripModel* const strip = window->GetTabStripModel();
++    for (int i = 0; i < strip->count(); ++i) {
++      tabs += stedding::TabToken(strip->GetWebContentsAt(i)) == id ? 1u : 0u;
++    }
++    return tabs;
++  }
++
++  // windows G13, G16: every window has one tab of each pin and essential.
++  bool EveryWindowHasEveryRecordOnce() {
++    for (BrowserWindowInterface* const window : Windows()) {
++      for (const spaces::PinRecord& record : Store().records()) {
++        if (TabsOfRecord(window, record.id) != 1u) {
++          return false;
++        }
++      }
++    }
++    return true;
++  }
++
++  // Whether a renderer process runs for `contents`: a launched process,
++  // whether or not a frame of its page is in it.
++  static bool HasRunningProcess(content::WebContents* contents) {
++    return contents->GetPrimaryMainFrame()
++        ->GetProcess()
++        ->IsInitializedAndNotDead();
++  }
++
++  // R46, G22: asleep, and nothing runs for it: no page loaded, no frame in a
++  // renderer and no renderer process held.
++  static bool AsleepWithNothingRunning(tabs::TabInterface* tab) {
++    content::WebContents* const contents = tab->GetContents();
++    return (contents->WasDiscarded() ||
++            contents->GetController().NeedsReload()) &&
++           !contents->GetPrimaryMainFrame()->IsRenderFrameLive() &&
++           !HasRunningProcess(contents);
++  }
++
++  // The tabs of every window that something runs for, but the ones on screen
++  // (the active tab, both panes of its split) and `also`.
++  std::vector<tabs::TabInterface*> RunningOffScreen(
++      const std::set<const tabs::TabInterface*>& also) {
++    std::vector<tabs::TabInterface*> running;
++    for (BrowserWindowInterface* const window : Windows()) {
++      TabStripModel* const strip = window->GetTabStripModel();
++      for (int i = 0; i < strip->count(); ++i) {
++        tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
++        if (!strip->IsTabInForeground(i) && !also.contains(tab) &&
++            !AsleepWithNothingRunning(tab)) {
++          running.push_back(tab);
++        }
++      }
++    }
++    return running;
++  }
++
++  // Each tab of every window, for a failure's message.
++  std::string DescribeAll() {
++    std::string out;
++    int number = 0;
++    for (BrowserWindowInterface* const window : Windows()) {
++      out += "\n window " + base::NumberToString(++number);
++      spaces::SpaceModel* const m = spaces::SpaceModel::From(window);
++      TabStripModel* const strip = window->GetTabStripModel();
++      for (int i = 0; i < strip->count(); ++i) {
++        tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
++        content::WebContents* const contents = tab->GetContents();
++        out += "\n  " + contents->GetVisibleURL().ExtractFileName() +
++               (tab == strip->GetActiveTab() ? " active" : "") +
++               (strip->IsTabInForeground(i) ? " on-screen" : "") +
++               (tab->IsPinned() ? " essential" : "") +
++               (m && m->IsSpacePinned(tab) ? " pin" : "") +
++               (contents->WasDiscarded() ? " discarded" : "") +
++               (contents->GetController().NeedsReload() ? " needs-reload"
++                                                        : "") +
++               (contents->GetPrimaryMainFrame()->IsRenderFrameLive() ? " live"
++                                                                     : "") +
++               (HasRunningProcess(contents) ? " process" : "");
++      }
++    }
++    return out;
++  }
++
++  // R46 once a restore is over: in every window each tab off screen, but
++  // `also`, is asleep and nothing runs for it. On the Mac a window's first
++  // tab began to load as the restore filled the window; its renderer goes a
++  // moment after the restore.
++  void ExpectOnlyTheTabsOnScreenRun(
++      const std::set<const tabs::TabInterface*>& also = {}) {
++    EXPECT_TRUE(base::test::RunUntil(
++        [&] { return RunningOffScreen(also).empty(); }))
++        << RunningOffScreen(also).size()
++        << " tabs off screen run, a page or a renderer process, of"
++        << DescribeAll();
++  }
++
++  // A spare renderer of the profile is ready, as Chromium keeps one once a
++  // page of the profile has committed.
++  bool SpareIsReady() {
++    content::SpareRenderProcessHostManager& spares =
++        content::SpareRenderProcessHostManager::Get();
++    spares.WarmupSpare(profile());
++    return std::ranges::any_of(
++        spares.GetSpares(),
++        [&](const raw_ptr<content::RenderProcessHost>& spare) {
++          return spare->GetBrowserContext() == profile();
++        });
++  }
++
++  // After a crash: with a spare renderer ready, the gate lifted, so the
++  // launch's window makes its tabs of the pins and essentials.
++  void LiftTheGate() {
++    ASSERT_TRUE(SpareIsReady())
++        << "no spare renderer: this run cannot tell whether a tab made "
++           "asleep takes one";
++    spaces::PinMirror::SetTabDragForTesting(false);
++  }
++
++  // The crash bubble's Reopen ("Restore pages?"), shown here when the launch
++  // did not show it.
++  void Reopen() {
++    if (!SessionCrashedBubbleView::GetInstanceForTest()) {
++      ShowSessionCrashedBubbleIfNotOffTheRecordProfile(
++          browser(), /*skip_tab_checking=*/false);
++    }
++    views::BubbleDialogDelegate* const bubble =
++        SessionCrashedBubbleView::GetInstanceForTest();
++    ASSERT_TRUE(bubble) << "no \"Restore pages?\" bubble";
++    bubble->AcceptDialog();
++  }
++
++  // The run before the restart: the two windows, each on Home, the first's
++  // split on screen and the second's x.
++  void BuildTwoWindows() {
++    ASSERT_NO_FATAL_FAILURE(WriteThePages(std::string(kFirstWindowPages) +
++                                          std::string(kSecondWindowPages)));
++    spaces::SpaceModel* const m = model();
++    ASSERT_TRUE(m);
++    const SpaceId home = m->active_id();
++    m->SetSpaceName(home, "Home");
++    const SpaceId work = m->AddSpace("Work", SK_ColorGREEN)->id();
++    const SpaceId play = m->AddSpace("Play", SK_ColorBLUE)->id();
++
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), PageUrl('e')));
++    tabs()->SetTabPinned(0, true);
++    std::map<char, tabs::TabInterface*> tab;
++    for (const char page : kFirstWindowPages.substr(1)) {
++      tab[page] = OpenIn(browser(), page);
++      ASSERT_TRUE(tab[page]) << page;
++    }
++    // The splits, the one on screen last.
++    tabs()->ActivateTabAt(Index(tab['a']));
++    tabs()->AddToNewSplit({Index(tab['b'])}, split_tabs::SplitTabVisualData(),
++                          split_tabs::SplitTabCreatedSource::kTabContextMenu);
++    tabs()->ActivateTabAt(Index(tab['s']));
++    tabs()->AddToNewSplit({Index(tab['t'])}, split_tabs::SplitTabVisualData(),
++                          split_tabs::SplitTabCreatedSource::kTabContextMenu);
++    ASSERT_TRUE(tab['a']->IsSplit());
++    ASSERT_TRUE(tab['s']->IsSplit());
++    // The rows that leave Home are in the background when they go.
++    m->MoveTabsToSpace({tab['k'], tab['w'], tab['a'], tab['b']}, work);
++    m->MoveTabsToSpace({tab['q']}, play);
++    m->SetSpacePinned(tab['h'], true);
++    m->SetSpacePinned(tab['k'], true);
++    tabs::FolderTabCollection* const folder =
++        tabs()->AddToNewFolder({Index(tab['f'])});
++    ASSERT_TRUE(folder);
++    folder->SetTitle("Later");
++    tabs()->ActivateTabAt(Index(tab['s']));
++    ASSERT_EQ(home, m->active_id());
++    ASSERT_EQ(tab['s'], tabs()->GetActiveTab());
++    ASSERT_EQ(work, m->SpaceForTab(tab['a']));
++    ASSERT_EQ(work, m->SpaceForTab(tab['k']));
++    ASSERT_EQ(play, m->SpaceForTab(tab['q']));
++    ASSERT_TRUE(m->IsSpacePinned(tab['h']));
++    ASSERT_TRUE(m->IsSpacePinned(tab['k']));
++
++    BrowserWindowInterface* const second = OpenWindow();
++    ASSERT_TRUE(second);
++    spaces::SpaceModel* const n = spaces::SpaceModel::From(second);
++    ASSERT_TRUE(n);
++    ASSERT_EQ(home, n->active_id());
++    tabs::TabInterface* const x = OpenIn(second, 'x');
++    OpenIn(second, 'y');
++    tabs::TabInterface* const z = OpenIn(second, 'z');
++    TabStripModel* const second_tabs = second->GetTabStripModel();
++    second_tabs->ActivateTabAt(second_tabs->GetIndexOfTab(x));
++    n->MoveTabsToSpace({z}, work);
++    ASSERT_EQ(home, n->active_id());
++    ASSERT_EQ(x, second_tabs->GetActiveTab());
++    ASSERT_EQ(3u, Store().records().size());
++    ASSERT_TRUE(base::test::RunUntil(
++        [&] { return EveryWindowHasEveryRecordOnce(); }))
++        << "the second window lacks a pin or the essential, of"
++        << DescribeAll();
++    if (EndsAsACrash()) {
++      // The run ends as a crash does, for the launch after it.
++      ExitTypeService::GetInstanceForProfile(profile())
++          ->SetWaitingForUserToAckCrashForTest(true);
++    }
++  }
++
++  // R46: each window shows the tab it showed at the quit, loaded, the first
++  // both panes of its split.
++  void ExpectTheTabsShownAtTheQuitLoad() {
++    BrowserWindowInterface* const first = WindowWith('s');
++    BrowserWindowInterface* const second = WindowWith('x');
++    ASSERT_TRUE(first && second && first != second) << DescribeAll();
++    tabs::TabInterface* const s = FindIn(first, 's');
++    tabs::TabInterface* const t = FindIn(first, 't');
++    tabs::TabInterface* const x = FindIn(second, 'x');
++    ASSERT_TRUE(s && t && x) << DescribeAll();
++    EXPECT_EQ(s, first->GetTabStripModel()->GetActiveTab()) << DescribeAll();
++    EXPECT_EQ(x, second->GetTabStripModel()->GetActiveTab()) << DescribeAll();
++    EXPECT_TRUE(base::test::RunUntil([&] { return Loaded(s, 's'); }))
++        << DescribeAll();
++    EXPECT_TRUE(base::test::RunUntil([&] { return Loaded(t, 't'); }))
++        << "the other pane of the split on screen, of" << DescribeAll();
++    EXPECT_TRUE(base::test::RunUntil([&] { return Loaded(x, 'x'); }))
++        << DescribeAll();
++  }
++};
++
++// Continue where you left off, after a quit.
++IN_PROC_BROWSER_TEST_F(RestartTest, PRE_OnlyTheTabsOnScreenRunAfterAQuit) {
++  ASSERT_NO_FATAL_FAILURE(BuildTwoWindows());
++}
++
++IN_PROC_BROWSER_TEST_F(RestartTest, OnlyTheTabsOnScreenRunAfterAQuit) {
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return Windows().size() == 2u && !SessionRestore::IsRestoring(profile());
++  })) << DescribeAll();
++  ASSERT_TRUE(
++      base::test::RunUntil([&] { return EveryWindowHasEveryRecordOnce(); }))
++      << DescribeAll();
++  ExpectTheTabsShownAtTheQuitLoad();
++  ExpectOnlyTheTabsOnScreenRun();
++}
++
++// After a crash: the launch restores nothing and makes its window's tabs of
++// the pins and essentials (windows G10, G16); the crash bubble's Reopen then
++// brings both windows back (R45).
++class CrashRestartTest : public RestartTest {
++ protected:
++  bool EndsAsACrash() const override { return true; }
++};
++
++IN_PROC_BROWSER_TEST_F(CrashRestartTest,
++                       PRE_OnlyTheTabsOnScreenRunAfterACrashAndReopen) {
++  ASSERT_NO_FATAL_FAILURE(BuildTwoWindows());
++}
++
++IN_PROC_BROWSER_TEST_F(CrashRestartTest,
++                       OnlyTheTabsOnScreenRunAfterACrashAndReopen) {
++  ASSERT_EQ(ExitType::kCrashed,
++            ExitTypeService::GetLastSessionExitType(profile()));
++  ASSERT_EQ(1u, Windows().size());
++  ASSERT_FALSE(FindIn(browser(), 'p')) << "a launch after a crash restored";
++  ASSERT_TRUE(Store().ready());
++  ASSERT_EQ(3u, Store().records().size());
++  // The launch's own page, on screen. It ran before the restore and stays.
++  tabs::TabInterface* const launched = tabs()->GetActiveTab();
++  ASSERT_TRUE(launched);
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return !launched->GetContents()->IsLoading(); }));
++
++  // windows G16, G22: the window's tab of each pin and essential, asleep with
++  // nothing running for it.
++  ASSERT_NO_FATAL_FAILURE(LiftTheGate());
++  ASSERT_TRUE(
++      base::test::RunUntil([&] { return EveryWindowHasEveryRecordOnce(); }))
++      << "the window made no tab of a pin or the essential, of"
++      << DescribeAll();
++  {
++    SCOPED_TRACE("the tabs the launch made");
++    ExpectOnlyTheTabsOnScreenRun();
++  }
++
++  // R45, R46: the Reopen brings both windows back. The first joins the
++  // launch's window, the second comes back as it was, showing x.
++  ASSERT_NO_FATAL_FAILURE(Reopen());
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return !SessionRestore::IsRestoring(profile()) && Windows().size() == 2u &&
++           FindIn(browser(), 'p') && WindowWith('x') &&
++           EveryWindowHasEveryRecordOnce();
++  })) << "the Reopen did not bring both windows back, or a pin has two tabs "
++         "in a window, of"
++      << DescribeAll();
++  BrowserWindowInterface* const second = WindowWith('x');
++  ASSERT_NE(browser(), second);
++  tabs::TabInterface* const x = FindIn(second, 'x');
++  EXPECT_EQ(x, second->GetTabStripModel()->GetActiveTab()) << DescribeAll();
++  EXPECT_TRUE(base::test::RunUntil([&] { return Loaded(x, 'x'); }))
++      << DescribeAll();
++  {
++    SCOPED_TRACE("after the Reopen");
++    ExpectOnlyTheTabsOnScreenRun({launched});
++  }
++}
++
++// tabs R46, windows G16, G22 (BACKLOG S-623): a profile of many pins and
++// essentials, as a large one has hundreds, after a crash and the bubble's
++// Reopen. The launch makes a tab of each in its window, more than a window
++// makes at once (G16: a Space at a time), and the Reopen brings the
++// session's back into that window. Only the tab on screen runs, counted two
++// ways: the tabs a page or a renderer process runs for, and the profile's
++// running renderer processes. With the fault each tab made took a renderer
++// of its own, up to Chromium's process limit.
++class ManyPinsCrashTest : public RestartTest {
++ protected:
++  bool EndsAsACrash() const override { return true; }
++
++  // The Spaces, the pins of each Space, and the essentials.
++  virtual int Spaces() const { return 3; }
++  virtual int PinsPerSpace() const { return 14; }
++  virtual int Essentials() const { return 6; }
++
++  // Processes the test does not make that may start meanwhile: a worker, an
++  // extension's.
++  static constexpr int kOtherRenderers = 2;
++
++  size_t Records() const {
++    return static_cast<size_t>(Spaces() * PinsPerSpace() + Essentials());
++  }
++
++  // The run before the crash: the pins and essentials in the store, each with
++  // its tab in the window, and the window's one page, s, on screen. The pins'
++  // homes are pages of names nothing resolves: none of them is ever loaded.
++  void BuildManyPins() {
++    ASSERT_NO_FATAL_FAILURE(WriteThePages("s"));
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), PageUrl('s')));
++    ASSERT_TRUE(base::test::RunUntil([&] { return Store().ready(); }));
++    spaces::SpaceModel* const m = model();
++    ASSERT_TRUE(m);
++    std::vector<SpaceId> ids = {m->active_id()};
++    for (int i = 1; i < Spaces(); ++i) {
++      ids.push_back(
++          m->AddSpace(base::StringPrintf("Space %d", i), SK_ColorBLUE)->id());
++    }
++    std::vector<spaces::PinRecord> records;
++    const auto add = [&](const SpaceId* space, const std::string& host) {
++      spaces::PinRecord record;
++      record.id = stedding::NewTabToken();
++      record.tier =
++          space ? spaces::PinTier::kSpacePin : spaces::PinTier::kEssential;
++      if (space) {
++        record.space = *space;
++        record.has_space = true;
++      }
++      record.home = GURL("https://" + host + ".test/");
++      record.title = base::UTF8ToUTF16(host);
++      records.push_back(std::move(record));
++    };
++    for (int e = 0; e < Essentials(); ++e) {
++      add(nullptr, base::StringPrintf("essential%d", e));
++    }
++    for (size_t s = 0; s < ids.size(); ++s) {
++      for (int p = 0; p < PinsPerSpace(); ++p) {
++        add(&ids[s], base::StringPrintf("pin%zu-%d", s, p));
++      }
++    }
++    ASSERT_EQ(Records(), records.size());
++    Store().Publish({}, records, {});
++    ASSERT_TRUE(
++        base::test::RunUntil([&] { return EveryWindowHasEveryRecordOnce(); }))
++        << "the window did not take every record";
++    tabs::TabInterface* const s = FindIn(browser(), 's');
++    ASSERT_TRUE(s);
++    tabs()->ActivateTabAt(Index(s));
++    ASSERT_EQ(m->active_id(), ids.front());
++    ExitTypeService::GetInstanceForProfile(profile())
++        ->SetWaitingForUserToAckCrashForTest(true);
++  }
++
++  // The launch after the crash, then the Reopen.
++  void ExpectOnlyTheTabOnScreenRuns() {
++    ASSERT_EQ(ExitType::kCrashed,
++              ExitTypeService::GetLastSessionExitType(profile()));
++    ASSERT_FALSE(FindIn(browser(), 's')) << "a launch after a crash restored";
++    ASSERT_TRUE(Store().ready());
++    ASSERT_EQ(Records(), Store().records().size());
++    tabs::TabInterface* const launched = tabs()->GetActiveTab();
++    ASSERT_TRUE(launched);
++    ASSERT_TRUE(base::test::RunUntil(
++        [&] { return !launched->GetContents()->IsLoading(); }));
++    const int running_before =
++        content::RenderProcessHost::GetCurrentRenderProcessCountForTesting();
++
++    ASSERT_NO_FATAL_FAILURE(LiftTheGate());
++    ASSERT_TRUE(
++        base::test::RunUntil([&] { return EveryWindowHasEveryRecordOnce(); }))
++        << "the window did not make a tab of every record";
++    EXPECT_EQ(0u, RunningOffScreen({}).size())
++        << "of the " << Records() << " tabs the launch made";
++    EXPECT_LE(
++        content::RenderProcessHost::GetCurrentRenderProcessCountForTesting(),
++        running_before + kOtherRenderers)
++        << "running renderers after the launch made " << Records() << " tabs";
++
++    ASSERT_NO_FATAL_FAILURE(Reopen());
++    ASSERT_TRUE(base::test::RunUntil([&] {
++      return !SessionRestore::IsRestoring(profile()) &&
++             FindIn(browser(), 's') && EveryWindowHasEveryRecordOnce();
++    })) << "the Reopen did not bring the session back, or a pin has two tabs";
++    EXPECT_TRUE(base::test::RunUntil(
++        [&] { return RunningOffScreen({launched}).empty(); }))
++        << RunningOffScreen({launched}).size() << " tabs off screen run, of "
++        << tabs()->count() << " in the window";
++    EXPECT_LE(
++        content::RenderProcessHost::GetCurrentRenderProcessCountForTesting(),
++        running_before + kOtherRenderers)
++        << "running renderers after the Reopen";
++  }
++};
++
++// 48 records in three Spaces: more than a window makes at once.
++IN_PROC_BROWSER_TEST_F(ManyPinsCrashTest,
++                       PRE_OnlyTheTabOnScreenRunsAfterACrashAndReopen) {
++  ASSERT_NO_FATAL_FAILURE(BuildManyPins());
++}
++
++IN_PROC_BROWSER_TEST_F(ManyPinsCrashTest,
++                       OnlyTheTabOnScreenRunsAfterACrashAndReopen) {
++  ExpectOnlyTheTabOnScreenRuns();
++}
++
++// The same with 400 records, 44 pins in each of nine Spaces and four
++// essentials: a stress test, run by hand with --run-manual and a longer
++// --test-launcher-timeout (five minutes covers a release build).
++class FourHundredPinsCrashTest : public ManyPinsCrashTest {
++ protected:
++  int Spaces() const override { return 9; }
++  int PinsPerSpace() const override { return 44; }
++  int Essentials() const override { return 4; }
++};
++
++// Both steps skip themselves without --run-manual: a MANUAL_ name would leave
++// its PRE_ step orphaned, which the test launcher refuses for the whole run.
++IN_PROC_BROWSER_TEST_F(FourHundredPinsCrashTest,
++                       PRE_StressOnlyTheTabOnScreenRunsAfterACrashAndReopen) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          switches::kRunManualTestsFlag)) {
++    GTEST_SKIP() << "a stress test: run it with --run-manual";
++  }
++  const base::test::ScopedRunLoopTimeout timeout(FROM_HERE, base::Minutes(5));
++  ASSERT_NO_FATAL_FAILURE(BuildManyPins());
++}
++
++IN_PROC_BROWSER_TEST_F(FourHundredPinsCrashTest,
++                       StressOnlyTheTabOnScreenRunsAfterACrashAndReopen) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          switches::kRunManualTestsFlag)) {
++    GTEST_SKIP() << "a stress test: run it with --run-manual";
++  }
++  const base::test::ScopedRunLoopTimeout timeout(FROM_HERE, base::Minutes(5));
++  ExpectOnlyTheTabOnScreenRuns();
++}
++
+ // tabs R46 (2026-10-20): addresses given on the command line are not a
+ // restore. In a fresh profile each of them loads at launch, as Chromium loads
+ // them, whatever "On startup, load" says. (What the Mac app's launches lost,
+@@ -622,12 +1226,69 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
    static constexpr std::string_view kHosts = "abcde";
    static constexpr size_t kBackground = kHosts.size() - 1;
  
@@ -171,7 +800,7 @@ index 0df312d4445a8..986b69276e31a 100644
        server_.SetConnectionListener(this);
        server_.RegisterRequestHandler(base::BindRepeating(
            &OneConnectionServer::Handle, base::Unretained(this)));
-@@ -645,29 +712,58 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -645,29 +1306,58 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
        return refused_;
      }
  
@@ -235,7 +864,7 @@ index 0df312d4445a8..986b69276e31a 100644
          ++refused_;
          // Closed without a byte: the request fails as one reset does.
          return std::make_unique<net::test_server::RawHttpResponse>("", "");
-@@ -680,15 +776,15 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -680,15 +1370,15 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
      }
  
      const char host_;
@@ -256,7 +885,7 @@ index 0df312d4445a8..986b69276e31a 100644
    };
  
    // Holds a background tab's navigation before its request (after the
-@@ -732,8 +828,14 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -732,8 +1422,14 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
    void SetUpCommandLine(base::CommandLine* command_line) override {
      InProcessBrowserTest::SetUpCommandLine(command_line);
      ASSERT_TRUE(embedded_test_server()->InitializeAndListen());
@@ -272,7 +901,7 @@ index 0df312d4445a8..986b69276e31a 100644
        ASSERT_TRUE(servers_.back()->server().InitializeAndListen());
      }
      // As in CommandLineTabsTest.
-@@ -747,6 +849,7 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -747,6 +1443,7 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
    void SetUpInProcessBrowserTestFixture() override {
      InProcessBrowserTest::SetUpInProcessBrowserTestFixture();
      embedded_test_server()->StartAcceptingConnections();
@@ -280,7 +909,7 @@ index 0df312d4445a8..986b69276e31a 100644
      for (auto& server : servers_) {
        server->server().StartAcceptingConnections();
      }
-@@ -765,7 +868,8 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -765,7 +1462,8 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
  
    GURL Url(char host) {
      if (host == kHosts[0]) {
@@ -290,7 +919,7 @@ index 0df312d4445a8..986b69276e31a 100644
      }
      return servers_[kHosts.find(host) - 1]->server().GetURL(
          std::string(1, host) + ".test", "/page");
-@@ -799,6 +903,14 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -799,6 +1497,14 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
      return out;
    }
  
@@ -305,7 +934,7 @@ index 0df312d4445a8..986b69276e31a 100644
    std::vector<std::unique_ptr<OneConnectionServer>> servers_;
    std::vector<base::WeakPtr<HoldThrottle>> held_;
  
-@@ -816,7 +928,8 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -816,7 +1522,8 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
      content::NavigationHandle& handle = registry.GetNavigationHandle();
      const GURL& url = handle.GetURL();
      if (!handle.IsInPrimaryMainFrame() || !url.SchemeIsHTTPOrHTTPS() ||
@@ -315,7 +944,7 @@ index 0df312d4445a8..986b69276e31a 100644
        return;
      }
      auto throttle = std::make_unique<HoldThrottle>(registry);
-@@ -824,14 +937,15 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -824,14 +1531,15 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
      registry.AddThrottle(std::move(throttle));
    }
  
@@ -333,7 +962,7 @@ index 0df312d4445a8..986b69276e31a 100644
    ASSERT_EQ(static_cast<int>(kHosts.size()), tabs()->count()) << Describe();
    // Each background tab is held before its request, and has connected ahead.
    ASSERT_TRUE(base::test::RunUntil([&]() {
-@@ -839,25 +953,40 @@ IN_PROC_BROWSER_TEST_F(CommandLineTabsConnectedAheadTest,
+@@ -839,25 +1547,40 @@ IN_PROC_BROWSER_TEST_F(CommandLineTabsConnectedAheadTest,
        return false;
      }
      for (auto& server : servers_) {
@@ -384,7 +1013,7 @@ index 0df312d4445a8..986b69276e31a 100644
    partition->FlushNetworkInterfaceForTesting();
  
    for (base::WeakPtr<HoldThrottle>& throttle : held_) {
-@@ -884,4 +1013,75 @@ IN_PROC_BROWSER_TEST_F(CommandLineTabsConnectedAheadTest,
+@@ -884,4 +1607,75 @@ IN_PROC_BROWSER_TEST_F(CommandLineTabsConnectedAheadTest,
    }
  }
  

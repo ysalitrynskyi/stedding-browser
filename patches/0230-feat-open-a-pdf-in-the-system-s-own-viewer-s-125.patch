@@ -1,0 +1,1372 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Wed, 9 Dec 2026 07:35:52 -0500
+Subject: feat: open a PDF in the system's own viewer (S-125)
+
+The PDF viewer's More actions menu ends with "Open in the system viewer".
+A local .pdf file opens as itself; any other PDF goes as a copy of the
+bytes the viewer already loaded, written to a folder of its own in the
+temporary folder and marked as downloaded, as Downloads does for its own
+"Open with system viewer". A private or Guest window never writes a
+copy. A test hook stands in for the system's open.
+
+Why: toolbar T65-T70 (docs/features/toolbar.md; BACKLOG S-125; PLAN.md
+decision 40).
+Removable when: never; the PDF viewer has no such item upstream.
+---
+ chrome/app/stedding_strings.grdp              |   8 +
+ .../pdf_viewer_private_api.cc                 |  25 +
+ .../pdf_viewer_private_api.h                  |  25 +
+ ...nsion_function_registration_browsertest.cc |   7 +-
+ chrome/browser/pdf/BUILD.gn                   |  18 +
+ chrome/browser/pdf/pdf_extension_util.cc      |   9 +
+ chrome/browser/pdf/stedding_system_viewer.cc  | 430 ++++++++++++++++++
+ chrome/browser/pdf/stedding_system_viewer.h   |  67 +++
+ .../pdf/elements/viewer_toolbar.html          |  11 +
+ .../resources/pdf/elements/viewer_toolbar.ts  |  11 +
+ chrome/browser/resources/pdf/pdf_viewer.css   |   8 +
+ chrome/browser/resources/pdf/pdf_viewer.html  |   7 +
+ chrome/browser/resources/pdf/pdf_viewer.ts    |  36 ++
+ .../extensions/api/pdf_viewer_private.idl     |   9 +
+ chrome/test/stedding/BUILD.gn                 |   9 +
+ .../stedding/pdf_system_viewer_browsertest.cc | 368 +++++++++++++++
+ .../definitions/pdf_viewer_private.d.ts       |   3 +
+ 17 files changed, 1050 insertions(+), 1 deletion(-)
+ create mode 100644 chrome/browser/pdf/stedding_system_viewer.cc
+ create mode 100644 chrome/browser/pdf/stedding_system_viewer.h
+ create mode 100644 chrome/test/stedding/pdf_system_viewer_browsertest.cc
+
+diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
+index 409dc223cebab..4639167c23e87 100644
+--- a/chrome/app/stedding_strings.grdp
++++ b/chrome/app/stedding_strings.grdp
+@@ -1887,4 +1887,12 @@
+   <message name="IDS_STEDDING_SETTINGS_LIVE_FOLDER_MAKE" desc="In Title Case: In Settings › Stedding, Sync and import, the live folder of GitHub pull requests: the button that makes the folder with the token.">
+     Make Live Folder
+   </message>
++  <!-- The PDF viewer's "Open in the system viewer" (docs/features/toolbar.md
++       T65-T70, BACKLOG S-125). -->
++  <message name="IDS_STEDDING_PDF_OPEN_IN_SYSTEM_VIEWER" desc="The PDF viewer's More actions menu: the item that opens the PDF on screen in the operating system's own app for PDFs, such as Preview on the Mac.">
++    Open in the system viewer
++  </message>
++  <message name="IDS_STEDDING_PDF_OPEN_IN_SYSTEM_VIEWER_FAILED" desc="A short message at the bottom of the PDF viewer, shown when the PDF could not be handed to the operating system's app for PDFs.">
++    This PDF could not be opened in the system viewer.
++  </message>
+ </grit-part>
+diff --git a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.cc b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.cc
+index 4bcd16190cc0e..a832f621f862e 100644
+--- a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.cc
++++ b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.cc
+@@ -7,6 +7,7 @@
+ #include <cmath>
+ #include <memory>
+ 
++#include "base/functional/bind.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/numerics/safe_conversions.h"
+@@ -17,6 +18,7 @@
+ #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+ #include "chrome/browser/glic/public/glic_provider_spec.h"
+ #include "chrome/browser/pdf/pdf_pref_names.h"
++#include "chrome/browser/pdf/stedding_system_viewer.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+ #include "chrome/common/extensions/api/pdf_viewer_private.h"
+@@ -390,4 +392,27 @@ ExtensionFunction::ResponseAction PdfViewerPrivateGlicSummarizeFunction::Run() {
+   return RespondNow(NoArguments());
+ }
+ 
++PdfViewerPrivateOpenInSystemViewerFunction::
++    PdfViewerPrivateOpenInSystemViewerFunction() = default;
++
++PdfViewerPrivateOpenInSystemViewerFunction::
++    ~PdfViewerPrivateOpenInSystemViewerFunction() = default;
++
++ExtensionFunction::ResponseAction
++PdfViewerPrivateOpenInSystemViewerFunction::Run() {
++  content::RenderFrameHost* const viewer_frame = render_frame_host();
++  if (!viewer_frame) {
++    return RespondNow(Error("No viewer frame."));
++  }
++  stedding::OpenPdfInSystemViewer(
++      viewer_frame,
++      base::BindOnce(&PdfViewerPrivateOpenInSystemViewerFunction::OnDone,
++                     this));
++  return RespondLater();
++}
++
++void PdfViewerPrivateOpenInSystemViewerFunction::OnDone(bool opened) {
++  Respond(WithArguments(opened));
++}
++
+ }  // namespace extensions
+diff --git a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
+index d7783ba7fc1fb..2a8adcb378aa5 100644
+--- a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
++++ b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
+@@ -129,6 +129,31 @@ class PdfViewerPrivateGlicSummarizeFunction : public ExtensionFunction {
+   ResponseAction Run() override;
+ };
+ 
++// Stedding (docs/features/toolbar.md T65-T70, BACKLOG S-125): the viewer's
++// "Open in the system viewer" (chrome/browser/pdf/stedding_system_viewer.h).
++// Its histogram value is UNKNOWN: Stedding records no extension-function
++// histograms, and an entry of its own at the end of the shared enum would
++// conflict with upstream's at every pin move.
++class PdfViewerPrivateOpenInSystemViewerFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("pdfViewerPrivate.openInSystemViewer", UNKNOWN)
++
++  PdfViewerPrivateOpenInSystemViewerFunction();
++  PdfViewerPrivateOpenInSystemViewerFunction(
++      const PdfViewerPrivateOpenInSystemViewerFunction&) = delete;
++  PdfViewerPrivateOpenInSystemViewerFunction& operator=(
++      const PdfViewerPrivateOpenInSystemViewerFunction&) = delete;
++
++ protected:
++  ~PdfViewerPrivateOpenInSystemViewerFunction() override;
++
++  // Override from ExtensionFunction:
++  ResponseAction Run() override;
++
++ private:
++  void OnDone(bool opened);
++};
++
+ }  // namespace extensions
+ 
+ #endif  // CHROME_BROWSER_EXTENSIONS_API_PDF_VIEWER_PRIVATE_PDF_VIEWER_PRIVATE_API_H_
+diff --git a/chrome/browser/extensions/extension_function_registration_browsertest.cc b/chrome/browser/extensions/extension_function_registration_browsertest.cc
+index 42147b313db0e..7f18392e08e87 100644
+--- a/chrome/browser/extensions/extension_function_registration_browsertest.cc
++++ b/chrome/browser/extensions/extension_function_registration_browsertest.cc
+@@ -57,9 +57,14 @@ IN_PROC_BROWSER_TEST_F(ExtensionFunctionRegistrationTest,
+ 
+     // The chrome.test API uses an "unknown" histogram value, but should be the
+     // only API that does.
++    // Stedding (docs/features/toolbar.md T65, BACKLOG S-125): and the PDF
++    // viewer's openInSystemViewer, which keeps out of the shared enum so that
++    // pin moves do not conflict there.
+     if (entry.histogram_value_ == functions::UNKNOWN) {
+       EXPECT_TRUE(base::StartsWith(entry.function_name_, "test.",
+-                                   base::CompareCase::SENSITIVE));
++                                   base::CompareCase::SENSITIVE) ||
++                  std::string(entry.function_name_) ==
++                      "pdfViewerPrivate.openInSystemViewer");
+     } else {
+       bool is_success =
+           seen_histograms.emplace(entry.histogram_value_, entry.function_name_)
+diff --git a/chrome/browser/pdf/BUILD.gn b/chrome/browser/pdf/BUILD.gn
+index 96d6164e6b658..838e466798eac 100644
+--- a/chrome/browser/pdf/BUILD.gn
++++ b/chrome/browser/pdf/BUILD.gn
+@@ -18,9 +18,17 @@ source_set("pdf") {
+     "pdf_handler_stream_delegate.h",
+     "pdf_help_bubble_handler_factory.cc",
+     "pdf_help_bubble_handler_factory.h",
++
++    # Stedding (docs/features/toolbar.md T65-T70, BACKLOG S-125): the PDF
++    # viewer's "Open in the system viewer".
++    "stedding_system_viewer.cc",
++    "stedding_system_viewer.h",
+   ]
+   public_deps = [
+     "//base",
++
++    # Stedding: platform_util, in stedding_system_viewer.h.
++    "//chrome/browser:primitives",
+     "//components/pdf/browser",
+     "//content/public/browser",
+     "//extensions/browser/mime_handler",
+@@ -40,6 +48,9 @@ source_set("pdf") {
+     "//chrome/browser/resources/pdf:resources",
+     "//chrome/browser/ui:browser_element_identifiers",
+     "//chrome/common",
++
++    # Stedding (toolbar T68): the copy's quarantine, as a download's.
++    "//chrome/common:constants",
+     "//components/pdf/browser:interceptors",
+     "//components/pdf/common:util",
+     "//components/prefs",
+@@ -56,6 +67,13 @@ source_set("pdf") {
+     "//ui/gfx:color_utils",
+     "//ui/webui/tracked_element",
+     "//url",
++
++    # Stedding (toolbar T68): a copy read from the viewer, named, written and
++    # marked as from the web.
++    "//components/services/quarantine",
++    "//components/services/quarantine/public/mojom",
++    "//mojo/public/cpp/base",
++    "//net",
+   ]
+ 
+   if (is_chromeos) {
+diff --git a/chrome/browser/pdf/pdf_extension_util.cc b/chrome/browser/pdf/pdf_extension_util.cc
+index eeeea6cfa75da..a1633f5c32b5f 100644
+--- a/chrome/browser/pdf/pdf_extension_util.cc
++++ b/chrome/browser/pdf/pdf_extension_util.cc
+@@ -18,6 +18,7 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/glic/public/glic_enabling.h"
+ #include "chrome/browser/glic/public/glic_provider_spec.h"
++#include "chrome/browser/pdf/stedding_system_viewer.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/common/extensions/api/pdf_viewer_private.h"
+@@ -133,6 +134,10 @@ base::DictValue GetPdfViewerStrings() {
+       {"rotationStateLabel270", IDS_PDF_ROTATION_STATE_LABEL_270},
+       {"searchifyInProgress", IDS_PDF_SEARCHIFY_IN_PROGRESS},
+       {"sidebarLabel", IDS_PDF_SIDEBAR_LABEL},
++      // Stedding (docs/features/toolbar.md T65, T70; BACKLOG S-125).
++      {"steddingOpenInSystemViewer", IDS_STEDDING_PDF_OPEN_IN_SYSTEM_VIEWER},
++      {"steddingOpenInSystemViewerFailed",
++       IDS_STEDDING_PDF_OPEN_IN_SYSTEM_VIEWER_FAILED},
+       {"thumbnailPageAriaLabel", IDS_PDF_THUMBNAIL_PAGE_ARIA_LABEL},
+       {"tooltipAttachments", IDS_PDF_TOOLTIP_ATTACHMENTS},
+       {"tooltipDocumentOutline", IDS_PDF_TOOLTIP_DOCUMENT_OUTLINE},
+@@ -396,6 +401,10 @@ base::DictValue GetAdditionalData(content::WebContents* web_contents) {
+            base::FeatureList::IsEnabled(
+                chrome_pdf::features::kPdfUseShowSaveFilePicker));
+   dict.Set("printingEnabled", IsPrintingEnabled(context));
++  // Stedding (docs/features/toolbar.md T69, BACKLOG S-125): whether "Open in
++  // the system viewer" may write a copy; a private window offers it only for
++  // a local .pdf file.
++  dict.Set("steddingPdfCopies", stedding::MayCopyPdfs(context));
+ 
+ #if BUILDFLAG(ENABLE_PDF_INK2)
+   const bool use_ink2 = IsPdfInk2AnnotationsEnabled(context);
+diff --git a/chrome/browser/pdf/stedding_system_viewer.cc b/chrome/browser/pdf/stedding_system_viewer.cc
+new file mode 100644
+index 0000000000000..932a83e4b2628
+--- /dev/null
++++ b/chrome/browser/pdf/stedding_system_viewer.cc
+@@ -0,0 +1,430 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/pdf/stedding_system_viewer.h"
++
++#include <algorithm>
++#include <cstdint>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/memory/ref_counted.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/task/bind_post_task.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/thread_pool.h"
++#include "build/build_config.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/common/chrome_constants.h"
++#include "components/pdf/browser/pdf_document_helper.h"
++#include "components/services/quarantine/public/mojom/quarantine.mojom.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/browser_thread.h"
++#include "content/public/browser/global_routing_id.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/browser/mime_handler/mime_handler_stream_manager.h"
++#include "extensions/browser/mime_handler/stream_container.h"
++#include "mojo/public/cpp/base/big_buffer.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "net/base/filename_util.h"
++#include "net/http/http_response_headers.h"
++#include "pdf/buildflags.h"
++#include "pdf/mojom/pdf.mojom.h"
++#include "pdf/pdf_features.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "content/public/browser/service_process_host.h"
++#else
++#include "components/services/quarantine/quarantine.h"
++#endif
++
++namespace stedding {
++
++namespace {
++
++SystemViewerOpener& TestOpener() {
++  static base::NoDestructor<SystemViewerOpener> opener;
++  return *opener;
++}
++
++#if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
++// The bytes a copy reads from the viewer at a time (T68), well inside the PDF
++// plugin's own block limit.
++constexpr uint32_t kCopyBlockSize = 4 * 1024 * 1024;
++
++// The start of the name of each copy's own folder in the temporary folder.
++constexpr base::FilePath::CharType kCopyFolderPrefix[] =
++    FILE_PATH_LITERAL("stedding-pdf-");
++
++// The document helper of the PDF the viewer shows: in the plugin's frame under
++// the viewer's, or the viewer's own without out-of-process PDF frames. Found
++// as save_to_drive::PDFContentReader finds it.
++pdf::PDFDocumentHelper* FindPdfHelper(content::RenderFrameHost* viewer_frame) {
++  pdf::PDFDocumentHelper* helper = nullptr;
++  viewer_frame->ForEachRenderFrameHostWithAction(
++      [&helper](content::RenderFrameHost* frame) {
++        helper = pdf::PDFDocumentHelper::GetForCurrentDocument(frame);
++        return helper
++                   ? content::RenderFrameHost::FrameIterationAction::kStop
++                   : content::RenderFrameHost::FrameIterationAction::kContinue;
++      });
++  return helper;
++}
++
++// Makes an empty file named `name` in a new folder of its own in the system's
++// temporary folder, the user's own (not CreateNewTempDirectory's choice of a
++// system-wide folder for an elevated process on Windows). Returns an empty
++// path when it cannot.
++base::FilePath CreateCopyFile(const base::FilePath& name) {
++  base::FilePath temp;
++  base::FilePath folder;
++  if (!base::GetTempDir(&temp) ||
++      !base::CreateTemporaryDirInDir(temp, kCopyFolderPrefix, &folder)) {
++    return base::FilePath();
++  }
++  const base::FilePath path = folder.Append(name);
++  if (!base::WriteFile(path, std::string_view())) {
++    base::DeletePathRecursively(folder);
++    return base::FilePath();
++  }
++  return path;
++}
++
++bool AppendBlock(const base::FilePath& path, std::vector<uint8_t> bytes) {
++  return base::AppendToFile(path, bytes);
++}
++#endif  // BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
++
++// The frame that embeds the viewer, whose address is the PDF's: the
++// viewer frame's parent, or the frame holding the viewer's guest contents
++// without out-of-process PDF frames (as PDFDocumentHelper::SavePdf finds it).
++content::RenderFrameHost* GetEmbedder(content::RenderFrameHost* viewer_frame) {
++  if (chrome_pdf::features::IsOopifPdfEnabled()) {
++    return viewer_frame->GetParent();
++  }
++  content::WebContents* const contents =
++      content::WebContents::FromRenderFrameHost(viewer_frame);
++  return contents ? contents->GetOuterWebContentsFrame() : nullptr;
++}
++
++// The Content-Disposition the PDF came with, for the copy's name. Empty where
++// the response kept none.
++std::string GetContentDisposition(content::RenderFrameHost* embedder) {
++  auto* const manager =
++      extensions::mime_handler::MimeHandlerStreamManager::FromRenderFrameHost(
++          embedder);
++  if (!manager) {
++    return std::string();
++  }
++  base::WeakPtr<extensions::StreamContainer> stream =
++      manager->GetStreamContainer(embedder);
++  if (!stream || !stream->response_headers()) {
++    return std::string();
++  }
++  return stream->response_headers()
++      ->GetNormalizedHeader("Content-Disposition")
++      .value_or(std::string());
++}
++
++// One press of the item, from the viewer's address to the system's open.
++class Handoff : public base::RefCountedThreadSafe<Handoff> {
++ public:
++  Handoff(content::RenderFrameHost* viewer_frame,
++          base::OnceCallback<void(bool)> done)
++      : viewer_frame_id_(viewer_frame->GetGlobalId()),
++        profile_(Profile::FromBrowserContext(viewer_frame->GetBrowserContext())
++                     ->GetWeakPtr()),
++        may_copy_(MayCopyPdfs(viewer_frame->GetBrowserContext())),
++        file_runner_(base::ThreadPool::CreateSequencedTaskRunner(
++            {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
++             base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN})),
++        done_(std::move(done)) {}
++
++  Handoff(const Handoff&) = delete;
++  Handoff& operator=(const Handoff&) = delete;
++
++  void Start() {
++    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++    content::RenderFrameHost* const viewer_frame =
++        content::RenderFrameHost::FromID(viewer_frame_id_);
++    content::RenderFrameHost* const embedder =
++        viewer_frame ? GetEmbedder(viewer_frame) : nullptr;
++    if (!embedder) {
++      Finish(false);
++      return;
++    }
++    pdf_url_ = embedder->GetLastCommittedURL();
++    content_disposition_ = GetContentDisposition(embedder);
++
++    base::FilePath local_path;
++    if (GetSystemViewerRoute(pdf_url_, &local_path) ==
++        SystemViewerRoute::kTheFile) {
++      Open(local_path, /*is_copy=*/false);
++      return;
++    }
++    MakeCopy();
++  }
++
++ private:
++  friend class base::RefCountedThreadSafe<Handoff>;
++  ~Handoff() = default;
++
++  // T68: a copy of the original bytes the viewer loaded, read from the
++  // viewer's plugin, so no request goes out and a signed PDF stays as signed.
++  void MakeCopy() {
++    if (!may_copy_) {
++      Finish(false);
++      return;
++    }
++#if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
++    content::RenderFrameHost* const viewer_frame =
++        content::RenderFrameHost::FromID(viewer_frame_id_);
++    pdf::PDFDocumentHelper* const helper =
++        viewer_frame ? FindPdfHelper(viewer_frame) : nullptr;
++    if (!helper) {
++      Finish(false);
++      return;
++    }
++    // The plugin's reader of the document as loaded. Its name is upstream's,
++    // for Save to Drive; it reads the same bytes Download keeps unedited.
++    helper->GetSaveDataBufferHandlerForDrive(
++        pdf::mojom::SaveRequestType::kOriginal,
++        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++            base::BindOnce(&Handoff::OnReader, this),
++            pdf::mojom::SaveDataBufferHandlerGetResultPtr()));
++#else
++    Finish(false);
++#endif  // BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
++  }
++
++#if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
++  void OnReader(pdf::mojom::SaveDataBufferHandlerGetResultPtr result) {
++    if (!result || !result->total_file_size) {
++      Finish(false);
++      return;
++    }
++    reader_.Bind(std::move(result->handler));
++    total_size_ = result->total_file_size;
++    file_runner_->PostTaskAndReplyWithResult(
++        FROM_HERE,
++        base::BindOnce(&CreateCopyFile,
++                       GetPdfCopyName(pdf_url_, content_disposition_)),
++        base::BindOnce(&Handoff::OnCopyFileCreated, this));
++  }
++
++  void OnCopyFileCreated(base::FilePath path) {
++    if (path.empty()) {
++      Fail();
++      return;
++    }
++    copy_path_ = std::move(path);
++    ReadNextBlock();
++  }
++
++  void ReadNextBlock() {
++    if (offset_ >= total_size_) {
++      reader_.reset();
++      Quarantine();
++      return;
++    }
++    const uint32_t size = std::min(kCopyBlockSize, total_size_ - offset_);
++    reader_->Read(offset_, size,
++                  mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++                      base::BindOnce(&Handoff::OnBlock, this, size),
++                      mojo_base::BigBuffer()));
++  }
++
++  void OnBlock(uint32_t asked, mojo_base::BigBuffer block) {
++    if (block.size() != asked) {
++      Fail();
++      return;
++    }
++    offset_ += asked;
++    std::vector<uint8_t> bytes(block.begin(), block.end());
++    file_runner_->PostTaskAndReplyWithResult(
++        FROM_HERE, base::BindOnce(&AppendBlock, copy_path_, std::move(bytes)),
++        base::BindOnce(&Handoff::OnBlockWritten, this));
++  }
++
++  void OnBlockWritten(bool written) {
++    if (!written) {
++      Fail();
++      return;
++    }
++    ReadNextBlock();
++  }
++
++  // T68: the copy is marked as from the web, as a download is, by Chromium's
++  // quarantine service: out of process on Windows, as
++  // ChromeDownloadManagerDelegate::ConnectToQuarantineService launches it,
++  // and on the copy's own blocking sequence elsewhere.
++  void Quarantine() {
++#if BUILDFLAG(IS_WIN)
++    content::ServiceProcessHost::Launch(
++        quarantine_.BindNewPipeAndPassReceiver(),
++        content::ServiceProcessHost::Options()
++            .WithDisplayName("Quarantine Service")
++            .Pass());
++    quarantine_->QuarantineFile(
++        copy_path_, pdf_url_, GURL(), std::nullopt,
++        chrome::kApplicationClientIDStringForAVScanning,
++        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++            base::BindOnce(&Handoff::OnQuarantined, this),
++            quarantine::mojom::QuarantineFileResult::SECURITY_CHECK_FAILED));
++#else
++    file_runner_->PostTask(
++        FROM_HERE,
++        base::BindOnce(
++            &quarantine::QuarantineFile, copy_path_, pdf_url_, GURL(),
++            std::optional<url::Origin>(),
++            std::string(chrome::kApplicationClientIDStringForAVScanning),
++            base::BindPostTaskToCurrentDefault(
++                base::BindOnce(&Handoff::OnQuarantined, this))));
++#endif  // BUILDFLAG(IS_WIN)
++  }
++
++  void OnQuarantined(quarantine::mojom::QuarantineFileResult result) {
++    quarantine_.reset();
++    // A mark that could not be written leaves the file as a download keeps
++    // it; anything else means the file was refused or is gone.
++    if (result != quarantine::mojom::QuarantineFileResult::OK &&
++        result != quarantine::mojom::QuarantineFileResult::ANNOTATION_FAILED) {
++      Fail();
++      return;
++    }
++    Open(copy_path_, /*is_copy=*/true);
++  }
++#endif  // BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
++
++  void Open(const base::FilePath& path, bool is_copy) {
++    const SystemViewerOpener& opener = TestOpener();
++    if (opener) {
++      OnOpened(is_copy, opener.Run(path));
++      return;
++    }
++    Profile* const profile = profile_.get();
++    if (!profile) {
++      Finish(false);
++      return;
++    }
++    platform_util::OpenItem(profile, path, platform_util::OPEN_FILE,
++                            base::BindOnce(&Handoff::OnOpened, this, is_copy));
++  }
++
++  void OnOpened(bool is_copy, platform_util::OpenOperationResult result) {
++    if (result == platform_util::OPEN_SUCCEEDED) {
++      Finish(true);
++      return;
++    }
++    // T67: a local file moved or deleted since the viewer loaded it goes as a
++    // copy of what the viewer holds, where a copy may be made (T69).
++    if (!is_copy && result == platform_util::OPEN_FAILED_PATH_NOT_FOUND) {
++      MakeCopy();
++      return;
++    }
++    Finish(false);
++  }
++
++  // A copy that could not be finished is removed with its folder.
++  void Fail() {
++#if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
++    reader_.reset();
++#endif
++    quarantine_.reset();
++    if (!copy_path_.empty()) {
++      file_runner_->PostTask(
++          FROM_HERE,
++          base::BindOnce(base::IgnoreResult(&base::DeletePathRecursively),
++                         copy_path_.DirName()));
++      copy_path_.clear();
++    }
++    Finish(false);
++  }
++
++  void Finish(bool opened) {
++    if (done_) {
++      std::move(done_).Run(opened);
++    }
++  }
++
++  const content::GlobalRenderFrameHostId viewer_frame_id_;
++  const base::WeakPtr<Profile> profile_;
++  const bool may_copy_;
++  const scoped_refptr<base::SequencedTaskRunner> file_runner_;
++  base::OnceCallback<void(bool)> done_;
++
++  GURL pdf_url_;
++  std::string content_disposition_;
++  base::FilePath copy_path_;
++#if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
++  uint32_t total_size_ = 0;
++  uint32_t offset_ = 0;
++  mojo::Remote<pdf::mojom::SaveDataBufferHandler> reader_;
++#endif
++  mojo::Remote<quarantine::mojom::Quarantine> quarantine_;
++};
++
++}  // namespace
++
++SystemViewerRoute GetSystemViewerRoute(const GURL& pdf_url,
++                                       base::FilePath* local_path) {
++  base::FilePath path;
++  if (pdf_url.SchemeIsFile() && net::FileURLToFilePath(pdf_url, &path) &&
++      path.MatchesExtension(FILE_PATH_LITERAL(".pdf"))) {
++    if (local_path) {
++      *local_path = std::move(path);
++    }
++    return SystemViewerRoute::kTheFile;
++  }
++  return SystemViewerRoute::kACopy;
++}
++
++bool MayCopyPdfs(content::BrowserContext* context) {
++#if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
++  return context && !context->IsOffTheRecord();
++#else
++  return false;
++#endif
++}
++
++base::FilePath GetPdfCopyName(const GURL& pdf_url,
++                              const std::string& content_disposition) {
++  // No MIME type: GenerateFileName would read the system's type tables, which
++  // is not done on the UI thread. The .pdf ending is added here instead, as
++  // the viewer's own Download adds it.
++  base::FilePath name = net::GenerateFileName(
++      pdf_url, content_disposition, /*referrer_charset=*/std::string(),
++      /*suggested_name=*/std::string(), /*mime_type=*/std::string(),
++      /*default_name=*/"document");
++  if (!name.MatchesExtension(FILE_PATH_LITERAL(".pdf"))) {
++    name = name.AddExtensionASCII("pdf");
++  }
++  return name;
++}
++
++void OpenPdfInSystemViewer(content::RenderFrameHost* viewer_frame,
++                           base::OnceCallback<void(bool opened)> done) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  CHECK(viewer_frame);
++  auto handoff = base::MakeRefCounted<Handoff>(viewer_frame, std::move(done));
++  content::GetUIThreadTaskRunner()->PostTask(
++      FROM_HERE, base::BindOnce(&Handoff::Start, std::move(handoff)));
++}
++
++void SetSystemViewerOpenerForTesting(SystemViewerOpener opener) {
++  TestOpener() = std::move(opener);
++}
++
++}  // namespace stedding
+diff --git a/chrome/browser/pdf/stedding_system_viewer.h b/chrome/browser/pdf/stedding_system_viewer.h
+new file mode 100644
+index 0000000000000..838ba9b3cd6c9
+--- /dev/null
++++ b/chrome/browser/pdf/stedding_system_viewer.h
+@@ -0,0 +1,67 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_PDF_STEDDING_SYSTEM_VIEWER_H_
++#define CHROME_BROWSER_PDF_STEDDING_SYSTEM_VIEWER_H_
++
++#include <string>
++
++#include "base/files/file_path.h"
++#include "base/functional/callback.h"
++#include "chrome/browser/platform_util.h"
++
++class GURL;
++
++namespace content {
++class BrowserContext;
++class RenderFrameHost;
++}  // namespace content
++
++// Stedding (docs/features/toolbar.md T65-T70, BACKLOG S-125): "Open in the
++// system viewer" on the PDF viewer's More actions menu hands the PDF on screen
++// to the operating system's app for PDFs, through platform_util::OpenItem as
++// the Downloads list's "Open with system viewer" does.
++namespace stedding {
++
++// How a PDF reaches the system's app.
++enum class SystemViewerRoute {
++  // A local file whose name ends in .pdf, in any case: the file itself (T67).
++  kTheFile,
++  // Anything else: a copy of the bytes the viewer loaded (T68). A local file
++  // with another name goes as a copy named .pdf, so the system never opens it
++  // as another kind of file.
++  kACopy,
++};
++
++// The route for the PDF at `pdf_url`. For kTheFile, `local_path` is set to the
++// file.
++SystemViewerRoute GetSystemViewerRoute(const GURL& pdf_url,
++                                       base::FilePath* local_path);
++
++// Whether a copy may be written for a viewer in `context`: never for a private
++// or Guest window (T69), nor in a build that cannot read the viewer's bytes.
++bool MayCopyPdfs(content::BrowserContext* context);
++
++// The name a copy of the PDF at `pdf_url` takes: the one Download suggests
++// from the address and the server's Content-Disposition, ending in .pdf.
++base::FilePath GetPdfCopyName(const GURL& pdf_url,
++                              const std::string& content_disposition);
++
++// Hands the PDF shown by the viewer whose extension frame is `viewer_frame` to
++// the system's app for PDFs. `done` runs later, never inside this call, with
++// whether it was handed over.
++void OpenPdfInSystemViewer(content::RenderFrameHost* viewer_frame,
++                           base::OnceCallback<void(bool opened)> done);
++
++// Tests: while set, `opener` takes each path in place of the system's open and
++// answers as platform_util::OpenItem would. A null callback restores the
++// system's open.
++using SystemViewerOpener =
++    base::RepeatingCallback<platform_util::OpenOperationResult(
++        const base::FilePath&)>;
++void SetSystemViewerOpenerForTesting(SystemViewerOpener opener);
++
++}  // namespace stedding
++
++#endif  // CHROME_BROWSER_PDF_STEDDING_SYSTEM_VIEWER_H_
+diff --git a/chrome/browser/resources/pdf/elements/viewer_toolbar.html b/chrome/browser/resources/pdf/elements/viewer_toolbar.html
+index 51f1404752cd7..1dfa9128c9879 100644
+--- a/chrome/browser/resources/pdf/elements/viewer_toolbar.html
++++ b/chrome/browser/resources/pdf/elements/viewer_toolbar.html
+@@ -175,4 +175,15 @@ import {AnnotationMode} from '../constants.js';
+     <span class="check-container" aria-hidden="true"></span>
+     $i18n{propertiesDialogTitle}
+   </button>
++
++  <!-- Stedding (docs/features/toolbar.md T65-T69, BACKLOG S-125): the PDF
++       handed to the system's app for PDFs; greyed until it has loaded. -->
++  <hr ?hidden="${!this.systemViewerOffered}">
++  <button id="open-in-system-viewer" class="dropdown-item"
++      ?hidden="${!this.systemViewerOffered}"
++      ?disabled="${this.loading_}"
++      @click="${this.onOpenInSystemViewerClick_}">
++    <span class="check-container" aria-hidden="true"></span>
++    $i18n{steddingOpenInSystemViewer}
++  </button>
+ </cr-action-menu>
+diff --git a/chrome/browser/resources/pdf/elements/viewer_toolbar.ts b/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
+index 0797c4b1a9cd8..abb226c43d62a 100644
+--- a/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
++++ b/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
+@@ -99,6 +99,7 @@ export class ViewerToolbarElement extends CrLitElement {
+       viewportZoom: {type: Number},
+       zoomBounds: {type: Object},
+       sidenavCollapsed: {type: Boolean},
++      systemViewerOffered: {type: Boolean},
+       twoUpViewEnabled: {type: Boolean},
+ 
+       moreMenuOpen_: {
+@@ -148,6 +149,9 @@ export class ViewerToolbarElement extends CrLitElement {
+   accessor viewportZoom: number = 0;
+   accessor zoomBounds: {min: number, max: number} = {min: 0, max: 0};
+   accessor sidenavCollapsed: boolean = false;
++  // Stedding (docs/features/toolbar.md T69, BACKLOG S-125): whether More
++  // actions offers "Open in the system viewer"; pdf-viewer decides.
++  accessor systemViewerOffered: boolean = false;
+   accessor twoUpViewEnabled: boolean = false;
+   protected accessor displayAnnotations_: boolean = true;
+   private accessor fittingType_: FittingType = FittingType.FIT_TO_PAGE;
+@@ -314,6 +318,13 @@ export class ViewerToolbarElement extends CrLitElement {
+     this.dispatchEvent(new CustomEvent('properties-click'));
+   }
+ 
++  // Stedding (docs/features/toolbar.md T65, BACKLOG S-125): the menu closes,
++  // and pdf-viewer asks the browser to hand the PDF to the system's app.
++  protected onOpenInSystemViewerClick_() {
++    this.$.menu.close();
++    this.dispatchEvent(new CustomEvent('open-in-system-viewer'));
++  }
++
+   protected getAriaChecked_(checked: boolean): string {
+     return checked ? 'true' : 'false';
+   }
+diff --git a/chrome/browser/resources/pdf/pdf_viewer.css b/chrome/browser/resources/pdf/pdf_viewer.css
+index d3936e97a3f0f..4e55304517c71 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer.css
++++ b/chrome/browser/resources/pdf/pdf_viewer.css
+@@ -167,6 +167,14 @@ viewer-toolbar {
+   --cr-toast-text-color: rgb(31, 31, 31);
+ }
+ 
++/* Stedding (docs/features/toolbar.md T70, BACKLOG S-125): the toast that says
++   the PDF could not be handed to the system's app, coloured as the one
++   above. */
++#systemViewerFailed {
++  --cr-toast-background: rgb(227, 227, 227);
++  --cr-toast-text-color: rgb(31, 31, 31);
++}
++
+ <if expr="enable_pdf_ink2">
+   ink-text-annotations {
+     height: calc(100% - var(--horizontal-scrollbar-width, 0px));
+diff --git a/chrome/browser/resources/pdf/pdf_viewer.html b/chrome/browser/resources/pdf/pdf_viewer.html
+index 9f90d57467700..7654d678b1180 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer.html
++++ b/chrome/browser/resources/pdf/pdf_viewer.html
+@@ -16,6 +16,7 @@ import {AnnotationMode} from './constants.js';
+ </if>
+     .formFieldFocus="${this.formFieldFocus_}"
+     .sidenavCollapsed="${this.sidenavCollapsed_}"
++    .systemViewerOffered="${this.systemViewerOffered_}"
+     .twoUpViewEnabled="${this.twoUpViewEnabled_}"
+     .viewportZoom="${this.viewportZoom_}"
+     .zoomBounds="${this.zoomBounds_}"
+@@ -32,6 +33,7 @@ import {AnnotationMode} from './constants.js';
+     @display-annotations-changed="${this.onDisplayAnnotationsChanged_}"
+     @fit-to-changed="${this.onFitToChanged}"
+     @glic-summarize="${this.onGlicSummarize_}"
++    @open-in-system-viewer="${this.onOpenInSystemViewer_}"
+     @present-click="${this.onPresentClick_}"
+     @properties-click="${this.onPropertiesClick_}"
+     @sidenav-toggle-click="${this.onSidenavToggleClick_}"
+@@ -110,6 +112,11 @@ import {AnnotationMode} from './constants.js';
+     <div class="spinner"></div>
+     <span>$i18n{searchifyInProgress}</span>
+   </cr-toast>
++  <!-- Stedding (docs/features/toolbar.md T70, BACKLOG S-125): the PDF could
++       not be handed to the system's app. -->
++  <cr-toast id="systemViewerFailed" duration="5000">
++    <span>$i18n{steddingOpenInSystemViewerFailed}</span>
++  </cr-toast>
+ </div>
+ 
+ ${this.showErrorDialog ? html`<viewer-error-dialog id="error-dialog">
+diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
+index f4948cfcbf49c..f2f95a6f39689 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer.ts
+@@ -176,6 +176,20 @@ const BACKGROUND_COLOR: number = 0xff282828;
+ // LINT.ThenChange(//components/pdf/common/pdf_util.cc:PdfBackgroundColor)
+ // clang-format on
+ 
++// Stedding (docs/features/toolbar.md T67, BACKLOG S-125): whether `url` is a
++// local file whose name ends in .pdf, which "Open in the system viewer" hands
++// over as itself. The browser decides the same way
++// (chrome/browser/pdf/stedding_system_viewer.cc).
++function isLocalPdfFile(url: string): boolean {
++  try {
++    const parsed = new URL(url);
++    return parsed.protocol === 'file:' &&
++        parsed.pathname.toLowerCase().endsWith('.pdf');
++  } catch {
++    return false;
++  }
++}
++
+ // <if expr="enable_pdf_ink2 or enable_pdf_save_to_drive">
+ function isEditedSaveRequestType(requestType: SaveRequestType): boolean {
+   return requestType === SaveRequestType.ANNOTATION ||
+@@ -312,6 +326,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       showSignatureDialog_: {type: Boolean},
+       // </if>
+       sidenavCollapsed_: {type: Boolean},
++      systemViewerOffered_: {type: Boolean},
+ 
+       // <if expr="enable_pdf_ink2">
+       textboxState_: {type: Number},
+@@ -405,6 +420,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+   protected accessor showSignatureDialog_: boolean = false;
+   // </if>
+   protected accessor sidenavCollapsed_: boolean;
++  protected accessor systemViewerOffered_: boolean = false;
+ 
+   // <if expr="enable_pdf_ink2">
+   private accessor textboxState_: TextBoxState = TextBoxState.INACTIVE;
+@@ -867,6 +883,21 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+     this.showPropertiesDialog_ = false;
+   }
+ 
++  // Stedding (docs/features/toolbar.md T65, T70; BACKLOG S-125): the browser
++  // hands the PDF to the system's app for PDFs and says whether it could; a
++  // toast says so when it could not.
++  protected onOpenInSystemViewer_() {
++    chrome.pdfViewerPrivate.openInSystemViewer((opened: boolean) => {
++      if (chrome.runtime.lastError || !opened) {
++        const toast = this.shadowRoot.querySelector<CrToastElement>(
++            '#systemViewerFailed');
++        if (toast) {
++          toast.show();
++        }
++      }
++    });
++  }
++
+   // <if expr="enable_pdf_ink2">
+   protected onSignatureDialogClose_() {
+     assert(this.showSignatureDialog_);
+@@ -1025,6 +1056,11 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+         loadTimeData.getBoolean('pdfSearchifySaveEnabled');
+     this.pdfUseShowSaveFilePicker_ =
+         loadTimeData.getBoolean('pdfUseShowSaveFilePicker');
++    // Stedding (docs/features/toolbar.md T69, BACKLOG S-125): where no copy
++    // may be written (a private window), "Open in the system viewer" is
++    // offered only for a local .pdf file, which goes as itself.
++    this.systemViewerOffered_ = loadTimeData.getBoolean('steddingPdfCopies') ||
++        isLocalPdfFile(this.originalUrl);
+     const presetZoomFactors = this.viewport.presetZoomFactors;
+     assert(presetZoomFactors.length > 0);
+     this.zoomBounds_.min = Math.round(presetZoomFactors[0]! * 100);
+diff --git a/chrome/common/extensions/api/pdf_viewer_private.idl b/chrome/common/extensions/api/pdf_viewer_private.idl
+index 863815ce07ed3..5591a8f69c5d9 100644
+--- a/chrome/common/extensions/api/pdf_viewer_private.idl
++++ b/chrome/common/extensions/api/pdf_viewer_private.idl
+@@ -143,6 +143,8 @@ namespace pdfViewerPrivate {
+   callback GetStreamInfoCallback = void(StreamInfo streamInfo);
+   callback IsAllowedLocalFileAccessCallback = void(boolean result);
+   callback VoidCallback = void();
++  // Stedding (docs/features/toolbar.md T65, BACKLOG S-125).
++  callback OpenInSystemViewerCallback = void(boolean opened);
+ 
+   interface Functions {
+     // Calls blink::WebFormControlElement::GetTextInfo() on the `textarea` and
+@@ -185,6 +187,13 @@ namespace pdfViewerPrivate {
+ 
+     // Notifies the browser to summarize the PDF via Glic.
+     static void glicSummarize();
++
++    // Stedding (docs/features/toolbar.md T65-T70, BACKLOG S-125): hands the
++    // PDF the viewer shows to the operating system's app for PDFs: a local
++    // .pdf file as itself, anything else as a copy of the bytes the viewer
++    // loaded, which a private window never makes. |callback| is called with
++    // whether it was handed over.
++    static void openInSystemViewer(OpenInSystemViewerCallback callback);
+   };
+ 
+   interface Events {
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 83862fb4eab6a..e122af36e4ae5 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -117,6 +117,10 @@ test("stedding_browser_tests") {
+     "mini_player_browsertest.cc",
+     "motion_frames_browsertest.cc",
+     "on_device_translate_browsertest.cc",
++
++    # toolbar T65-T70 (BACKLOG S-125): the PDF viewer's "Open in the system
++    # viewer".
++    "pdf_system_viewer_browsertest.cc",
+     "peek_browsertest.cc",
+     "peek_over_page_browsertest.cc",
+     "pinned_run_browsertest.cc",
+@@ -257,6 +261,11 @@ test("stedding_browser_tests") {
+     "//components/favicon/core",
+     # commandbar K38: the icons the bar's rows draw.
+     "//chrome/browser/ui:tab_ui_helper",
++    # toolbar T65-T70: the PDF viewer's frames and load, and the hook that
++    # stands in for the system's open.
++    "//chrome/browser:primitives",
++    "//chrome/browser/pdf",
++    "//chrome/browser/pdf:pdf_extension_test_utils",
+     "//components/favicon_base",
+     "//chrome/browser/content_settings:content_settings_factory",
+     "//chrome/browser/devtools",
+diff --git a/chrome/test/stedding/pdf_system_viewer_browsertest.cc b/chrome/test/stedding/pdf_system_viewer_browsertest.cc
+new file mode 100644
+index 0000000000000..7ad246d2d80bc
+--- /dev/null
++++ b/chrome/test/stedding/pdf_system_viewer_browsertest.cc
+@@ -0,0 +1,368 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// toolbar T65-T70 (BACKLOG S-125): "Open in the system viewer" on the PDF
++// viewer's More actions menu. A test opener takes the place of the system's
++// open, so no app opens: it records each path it is handed and answers as
++// platform_util::OpenItem would, "not found" for a path the test names.
++
++#include <set>
++#include <string>
++#include <vector>
++
++#include "base/files/file_enumerator.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/functional/bind.h"
++#include "base/path_service.h"
++#include "base/strings/string_util.h"
++#include "base/test/run_until.h"
++#include "base/threading/thread_restrictions.h"
++#include "chrome/browser/pdf/pdf_extension_test_util.h"
++#include "chrome/browser/pdf/stedding_system_viewer.h"
++#include "chrome/browser/platform_util.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/common/chrome_paths.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "net/base/filename_util.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "ui/events/keycodes/dom/dom_code.h"
++#include "ui/events/keycodes/dom/dom_key.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++#include "url/gurl.h"
++
++namespace {
++
++// The viewer's toolbar and the item, from the viewer's own frame.
++constexpr char kToolbar[] = "viewer.$.toolbar";
++constexpr char kItem[] =
++    "viewer.$.toolbar.shadowRoot.querySelector('#open-in-system-viewer')";
++
++// Opens More actions and chooses the item, as a click does. True when the
++// menu closed as the item was chosen.
++constexpr char kChooseTheItem[] = R"((() => {
++  const toolbar = viewer.$.toolbar;
++  toolbar.shadowRoot.querySelector('#more').click();
++  if (!toolbar.$.menu.open) {
++    return false;
++  }
++  toolbar.shadowRoot.querySelector('#open-in-system-viewer').click();
++  return !toolbar.$.menu.open;
++})())";
++
++// Whether the toast that says the PDF could not be handed over is showing.
++constexpr char kToastShows[] =
++    "viewer.shadowRoot.querySelector('#systemViewerFailed').open";
++
++class PdfSystemViewerTest : public InProcessBrowserTest {
++ public:
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    ASSERT_TRUE(embedded_test_server()->Start());
++    stedding::SetSystemViewerOpenerForTesting(base::BindRepeating(
++        &PdfSystemViewerTest::Open, base::Unretained(this)));
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    ASSERT_TRUE(local_dir_.CreateUniqueTempDir());
++  }
++
++  void TearDownOnMainThread() override {
++    stedding::SetSystemViewerOpenerForTesting(stedding::SystemViewerOpener());
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    for (const base::FilePath& path : opened_) {
++      if (IsACopy(path)) {
++        base::DeletePathRecursively(path.DirName());
++      }
++    }
++    EXPECT_TRUE(local_dir_.Delete());
++    InProcessBrowserTest::TearDownOnMainThread();
++  }
++
++ protected:
++  // The system's open, as the test plays it.
++  platform_util::OpenOperationResult Open(const base::FilePath& path) {
++    opened_.push_back(path);
++    return missing_.contains(path) ? platform_util::OPEN_FAILED_PATH_NOT_FOUND
++                                   : platform_util::OPEN_SUCCEEDED;
++  }
++
++  // chrome/test/data/pdf/test.pdf, which the test server serves as
++  // /pdf/test.pdf.
++  static base::FilePath TestPdf() {
++    base::FilePath data;
++    EXPECT_TRUE(base::PathService::Get(chrome::DIR_TEST_DATA, &data));
++    return data.AppendASCII("pdf").AppendASCII("test.pdf");
++  }
++
++  // A copy of test.pdf on this computer, named `name`.
++  base::FilePath LocalPdf(const std::string& name) {
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    const base::FilePath path = local_dir_.GetPath().AppendASCII(name);
++    EXPECT_TRUE(base::CopyFile(TestPdf(), path));
++    return path;
++  }
++
++  static std::string Read(const base::FilePath& path) {
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    std::string bytes;
++    EXPECT_TRUE(base::ReadFileToString(path, &bytes)) << path;
++    return bytes;
++  }
++
++  // Whether `path` is a copy T68 made: alone in a folder of its own, named
++  // stedding-pdf-..., in the system's temporary folder.
++  static bool IsACopy(const base::FilePath& path) {
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    base::FilePath temp;
++    if (!base::GetTempDir(&temp)) {
++      return false;
++    }
++    const base::FilePath folder = path.DirName();
++    if (!base::StartsWith(folder.BaseName().value(),
++                          FILE_PATH_LITERAL("stedding-pdf-"))) {
++      return false;
++    }
++    if (base::MakeAbsoluteFilePath(folder.DirName()) !=
++        base::MakeAbsoluteFilePath(temp)) {
++      return false;
++    }
++    base::FileEnumerator entries(
++        folder, /*recursive=*/false,
++        base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
++    int count = 0;
++    for (base::FilePath entry = entries.Next(); !entry.empty();
++         entry = entries.Next()) {
++      ++count;
++    }
++    return count == 1;
++  }
++
++  static content::WebContents* Active(BrowserWindowInterface* window) {
++    return window->GetTabStripModel()->GetActiveWebContents();
++  }
++
++  // Loads `url` in `window` and returns the viewer's frame once the PDF has
++  // loaded and the viewer's toolbar knows it (T65: the item is greyed until
++  // then).
++  content::RenderFrameHost* LoadPdf(BrowserWindowInterface* window,
++                                    const GURL& url) {
++    EXPECT_TRUE(ui_test_utils::NavigateToURL(window, url));
++    content::WebContents* const contents = Active(window);
++    EXPECT_TRUE(pdf_extension_test_util::EnsurePDFHasLoaded(contents));
++    content::RenderFrameHost* const viewer =
++        pdf_extension_test_util::GetOnlyPdfExtensionHost(contents);
++    EXPECT_TRUE(viewer);
++    if (!viewer) {
++      return nullptr;
++    }
++    EXPECT_TRUE(base::test::RunUntil([&]() {
++      return content::EvalJs(viewer,
++                             std::string("!(") + kItem + "?.disabled ?? true)")
++          .ExtractBool();
++    })) << "the item is greyed after the document loaded";
++    return viewer;
++  }
++
++  static bool Offered(content::RenderFrameHost* viewer) {
++    return !content::EvalJs(viewer, std::string(kItem) + ".hidden")
++                .ExtractBool();
++  }
++
++  // Waits for the opener to have been handed `count` paths in all.
++  bool WaitForOpens(size_t count) {
++    return base::test::RunUntil([&]() { return opened_.size() >= count; }) &&
++           opened_.size() == count;
++  }
++
++  std::vector<base::FilePath> opened_;
++  std::set<base::FilePath> missing_;
++  base::ScopedTempDir local_dir_;
++};
++
++// T65, T68: the item is the menu's last, under Document properties; chosen on
++// a PDF from the web, the menu closes and the system's app gets a copy of the
++// bytes the viewer loaded, byte for byte, named as Download names it, alone
++// in a new folder in the temporary folder. Nothing says it failed.
++IN_PROC_BROWSER_TEST_F(PdfSystemViewerTest, AWebPdfOpensAsACopyOfItsBytes) {
++  content::RenderFrameHost* const viewer =
++      LoadPdf(browser(), embedded_test_server()->GetURL("/pdf/test.pdf"));
++  ASSERT_TRUE(viewer);
++
++  {
++    SCOPED_TRACE("the menu's last item, after Document properties");
++    EXPECT_TRUE(Offered(viewer));
++    EXPECT_EQ("open-in-system-viewer",
++              content::EvalJs(viewer, std::string(kToolbar) +
++                                          ".shadowRoot.querySelector('#menu')"
++                                          ".lastElementChild.id"));
++    EXPECT_EQ(true, content::EvalJs(
++                        viewer, std::string(kToolbar) +
++                                    ".shadowRoot.querySelector('#menu')"
++                                    ".querySelector('#properties-button')"
++                                    ".compareDocumentPosition(" +
++                                    kItem +
++                                    ") === Node.DOCUMENT_POSITION_FOLLOWING"));
++  }
++
++  ASSERT_EQ(true, content::EvalJs(viewer, kChooseTheItem))
++      << "the menu closes as the item is chosen";
++  ASSERT_TRUE(WaitForOpens(1u));
++
++  const base::FilePath copy = opened_[0];
++  EXPECT_TRUE(IsACopy(copy)) << copy;
++  EXPECT_EQ(FILE_PATH_LITERAL("test.pdf"), copy.BaseName().value());
++  const std::string served = Read(TestPdf());
++  ASSERT_FALSE(served.empty());
++  EXPECT_TRUE(Read(copy) == served)
++      << "the copy is the bytes the viewer loaded, not a re-save";
++  EXPECT_EQ(false, content::EvalJs(viewer, kToastShows));
++}
++
++// T66: the keyboard reaches the item: More actions focused, Enter opens the
++// menu, Up goes to its last item, Enter chooses it.
++IN_PROC_BROWSER_TEST_F(PdfSystemViewerTest, TheKeyboardReachesTheItem) {
++  content::RenderFrameHost* const viewer =
++      LoadPdf(browser(), embedded_test_server()->GetURL("/pdf/test.pdf"));
++  ASSERT_TRUE(viewer);
++  content::WebContents* const contents = Active(browser());
++
++  ASSERT_TRUE(content::ExecJs(viewer, std::string(kToolbar) +
++                                          ".shadowRoot.querySelector('#more')"
++                                          ".focus()"));
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return contents->GetFocusedFrame() == viewer;
++  })) << "the viewer's frame has the focus, so the keys reach its toolbar";
++
++  content::SimulateKeyPress(contents, ui::DomKey::ENTER, ui::DomCode::ENTER,
++                            ui::VKEY_RETURN, false, false, false, false);
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return content::EvalJs(viewer, std::string(kToolbar) + ".$.menu.open")
++        .ExtractBool();
++  })) << "Enter on More actions opens the menu";
++  // The menu, opened by a key, puts the focus on its first item at the next
++  // frame; Up then goes round to the last.
++  ASSERT_TRUE(content::ExecJs(viewer,
++                              "new Promise(r => requestAnimationFrame(() => "
++                              "requestAnimationFrame(() => r(true))))"));
++
++  content::SimulateKeyPressWithoutChar(contents, ui::DomKey::ARROW_UP,
++                                       ui::DomCode::ARROW_UP, ui::VKEY_UP,
++                                       false, false, false, false);
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return content::EvalJs(viewer, std::string(kToolbar) +
++                                       ".shadowRoot.activeElement?.id ?? ''")
++               .ExtractString() == "open-in-system-viewer";
++  })) << "Up goes to the menu's last item, Open in the system viewer";
++
++  content::SimulateKeyPress(contents, ui::DomKey::ENTER, ui::DomCode::ENTER,
++                            ui::VKEY_RETURN, false, false, false, false);
++  ASSERT_TRUE(WaitForOpens(1u));
++  EXPECT_TRUE(IsACopy(opened_[0])) << opened_[0];
++}
++
++// T67: a local .pdf file, in any case, opens as itself. Once it is gone, a
++// copy of what the viewer loaded goes instead. Only a file: address ending in
++// .pdf opens as itself: any other kind of file, or any other address, is
++// handed over as a copy named .pdf.
++IN_PROC_BROWSER_TEST_F(PdfSystemViewerTest, ALocalPdfOpensItself) {
++  const base::FilePath local = LocalPdf("local copy.PDF");
++  content::RenderFrameHost* const viewer =
++      LoadPdf(browser(), net::FilePathToFileURL(local));
++  ASSERT_TRUE(viewer);
++  ASSERT_TRUE(Offered(viewer));
++
++  {
++    SCOPED_TRACE("the file itself");
++    ASSERT_EQ(true, content::EvalJs(viewer, kChooseTheItem));
++    ASSERT_TRUE(WaitForOpens(1u));
++    EXPECT_EQ(local, opened_[0]);
++  }
++
++  {
++    SCOPED_TRACE("a copy, once the file is gone");
++    missing_.insert(local);
++    ASSERT_EQ(true, content::EvalJs(viewer, kChooseTheItem));
++    ASSERT_TRUE(WaitForOpens(3u));
++    EXPECT_EQ(local, opened_[1]) << "the file is tried first";
++    EXPECT_TRUE(IsACopy(opened_[2])) << opened_[2];
++    EXPECT_EQ(local.BaseName(), opened_[2].BaseName());
++    EXPECT_TRUE(Read(opened_[2]) == Read(TestPdf()));
++    EXPECT_EQ(false, content::EvalJs(viewer, kToastShows));
++  }
++
++  {
++    SCOPED_TRACE("which addresses open as themselves");
++    const base::FilePath& dir = local_dir_.GetPath();
++    const struct {
++      GURL url;
++      bool itself;
++    } cases[] = {
++        {net::FilePathToFileURL(dir.AppendASCII("a.pdf")), true},
++        {net::FilePathToFileURL(dir.AppendASCII("A.Pdf")), true},
++        {net::FilePathToFileURL(dir.AppendASCII("a.command")), false},
++        {net::FilePathToFileURL(dir.AppendASCII("a")), false},
++        {net::FilePathToFileURL(dir.AppendASCII("a.pdf.app")), false},
++        {GURL("https://a.test/a.pdf"), false},
++        {GURL("data:application/pdf;base64,JVBERi0xLjQK"), false},
++    };
++    for (const auto& c : cases) {
++      SCOPED_TRACE(c.url.spec());
++      base::FilePath path;
++      EXPECT_EQ(c.itself, stedding::GetSystemViewerRoute(c.url, &path) ==
++                              stedding::SystemViewerRoute::kTheFile);
++    }
++  }
++}
++
++// T69, T70: a private window writes no copy. A web PDF's menu has no item,
++// and the browser refuses the viewer a copy when asked; a local .pdf file is
++// offered and opens as itself; once it is gone, nothing is copied and the
++// toast says the PDF could not be opened.
++IN_PROC_BROWSER_TEST_F(PdfSystemViewerTest, APrivateWindowMakesNoCopy) {
++  BrowserWindowInterface* const incognito = CreateIncognitoBrowser();
++
++  {
++    SCOPED_TRACE("a web PDF");
++    content::RenderFrameHost* const viewer =
++        LoadPdf(incognito, embedded_test_server()->GetURL("/pdf/test.pdf"));
++    ASSERT_TRUE(viewer);
++    EXPECT_FALSE(Offered(viewer));
++    EXPECT_EQ(false,
++              content::EvalJs(viewer,
++                              "new Promise(r => "
++                              "chrome.pdfViewerPrivate.openInSystemViewer(r))"))
++        << "the browser makes no copy for a private window";
++    EXPECT_TRUE(opened_.empty());
++  }
++
++  const base::FilePath local = LocalPdf("private.pdf");
++
++  {
++    SCOPED_TRACE("a local file");
++    content::RenderFrameHost* const viewer =
++        LoadPdf(incognito, net::FilePathToFileURL(local));
++    ASSERT_TRUE(viewer);
++    EXPECT_TRUE(Offered(viewer));
++    ASSERT_EQ(true, content::EvalJs(viewer, kChooseTheItem));
++    ASSERT_TRUE(WaitForOpens(1u));
++    EXPECT_EQ(local, opened_[0]);
++
++    SCOPED_TRACE("the local file gone");
++    missing_.insert(local);
++    ASSERT_EQ(true, content::EvalJs(viewer, kChooseTheItem));
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      return content::EvalJs(viewer, kToastShows).ExtractBool();
++    })) << "the toast says it could not be opened";
++    EXPECT_EQ(2u, opened_.size()) << "the file was tried, and nothing copied";
++    EXPECT_EQ(local, opened_.back());
++  }
++}
++
++}  // namespace
+diff --git a/tools/typescript/definitions/pdf_viewer_private.d.ts b/tools/typescript/definitions/pdf_viewer_private.d.ts
+index c8dc307de72b1..0984c4cfe6242 100644
+--- a/tools/typescript/definitions/pdf_viewer_private.d.ts
++++ b/tools/typescript/definitions/pdf_viewer_private.d.ts
+@@ -114,6 +114,9 @@ declare global {
+       export function setPdfPluginAttributes(attributes: PdfPluginAttributes):
+           void;
+       export function glicSummarize(): void;
++      // Stedding (docs/features/toolbar.md T65-T70, BACKLOG S-125).
++      export function openInSystemViewer(callback: (opened: boolean) => void):
++          void;
+       export const onSave: ChromeEvent<(url: string) => void>;
+       // <if expr="enable_pdf_save_to_drive">
+       export const onSaveToDriveProgress:

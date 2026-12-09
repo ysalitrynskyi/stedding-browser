@@ -216,6 +216,17 @@ tab closes or the browser quits, so none comes back after a restart. A sleeping 
 picture it already had; a tab not shown in this run has none. Private windows work the
 same way. Settings › Appearance › **Show tab preview images** turns the pictures off.
 
+## PDFs opened in the system viewer
+
+**Open in the system viewer**, in the PDF viewer's More actions menu
+(`features/toolbar.md` T65–T70), makes no network request. A local `.pdf` file opens as
+itself. Any other PDF is copied from the bytes the viewer already holds into a new folder
+of its own in the system's temporary folder, marked as from the web as a download is. The
+copy stays for the other app, which may save into it, until the system clears its
+temporary folder; Chromium's "Open with system viewer" for a download leaves its file in
+Downloads. A private or Guest window never writes a copy: there the item opens only a
+local `.pdf` file.
+
 ## Apps made from pages
 
 Making an app of a page (**Add to Dock…** on the Mac, **Install page as app…** on Windows;

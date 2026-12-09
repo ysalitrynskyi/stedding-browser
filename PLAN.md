@@ -256,6 +256,13 @@ still open is a BACKLOG row naming its id.
     colour too (S-622). That full screen stays Stedding's own window over the whole screen,
     since macOS's own full screen keeps the row beside the camera for the menu bar (toolbar
     T55).
+45. Decided on 2026-12-09, from rendered options: an agents' group's header marks the session
+    its tabs live in with a disc in the session's colour (S-601, option A), and a move waiting
+    with an arrow and the target session's disc (option B's waiting mark); the video in the
+    sidebar's card shows a large round play or pause in the middle and small round back-to-tab
+    and close buttons in the top corners, with no wash over the video (S-95's Mp1, option D);
+    a separator may carry a label, at its start in the rows' muted colour with the line after
+    it (S-286, option A).
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

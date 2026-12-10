@@ -35,7 +35,7 @@ the fix. `WindowButtonsTest.OnTheRightTheLightsSitOnTheRow` is S-605's;
 `WindowButtonsTest.InFullScreenTheLightsShareTheRow` timed out entering full screen in the
 sweep and once of two alone, and passed twice after. Acceptance TST-6 14/14, TST-7, TST-9
 00 to 19 (14 through the menu bar and 15 alone, with a clipboard manager holding the
-shortcut). The DMG is signed and notarized from a worktree.
+shortcut). The DMG is signed and notarized from a worktree; from a copy of the beta feed, copies of 0.7.8 and 0.7.0 with betas on updated to it, and one with betas off was offered nothing.
 
 ## 2026-12-09 -- 0.7.9's in-flight items land in the series (patches 0233 to 0240)
 

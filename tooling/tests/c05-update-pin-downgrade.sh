@@ -65,6 +65,15 @@ capture "$WORK/newer.out" "$repo/tooling/update-pin" --apply
 [ "$(pin_now)" = 150.0.7000.100 ] || fail "a newer stable: the pin is $(pin_now)"
 has "$WORK/calls.log" '^sync-chromium --point-release$' || fail "a newer stable: no point-release sync"
 
+# --to in check mode: the command it proposes keeps the --to (S-579 T07-04); plain --apply
+# would take the newest stable instead.
+new_round
+capture "$WORK/to-check.out" "$repo/tooling/update-pin" --to 149.0.7100.10
+[ "$RC" -eq 0 ] || fail "--to in check mode: exited $RC: $(tail -1 "$WORK/to-check.out")"
+has "$WORK/to-check.out" 'update-pin --to 149\.0\.7100\.10 --apply' ||
+  fail "--to in check mode proposes: $(grep -a 'update-pin' "$WORK/to-check.out" | tail -1)"
+[ "$(pin_now)" = "$pin" ] || fail "--to in check mode moved the pin to $(pin_now)"
+
 # --to names an older version: taken, said to be a downgrade.
 new_round
 capture "$WORK/to.out" "$repo/tooling/update-pin" --to 149.0.7100.10 --apply

@@ -211,8 +211,10 @@ $serverLog = Join-Path $Feed 'server.log'
 $serverOut = Join-Path $Feed 'server.out'
 Remove-Item $serverLog, $serverOut -ErrorAction SilentlyContinue
 # Its output goes to a file too: run from a scheduled task there is no console, and the
-# server stopped at its first line ("Bad file descriptor"), so the feed was never served.
-$server = Start-Process $Python -ArgumentList '-I', '-m', 'http.server', "$Port", '--bind', '127.0.0.1', '--directory', $Feed -PassThru -WindowStyle Hidden -RedirectStandardError $serverLog -RedirectStandardOutput $serverOut
+# server stopped at its first line ("Bad file descriptor"), so the feed was never served. The
+# folder is quoted: Start-Process joins its arguments with spaces, and a path with a space in it
+# reached the server as two arguments.
+$server = Start-Process $Python -ArgumentList '-I', '-m', 'http.server', "$Port", '--bind', '127.0.0.1', '--directory', "`"$Feed`"" -PassThru -WindowStyle Hidden -RedirectStandardError $serverLog -RedirectStandardOutput $serverOut
 # A throw (Drive-Launch finding no window within 30 s, say) ended the script with the server still
 # serving on $Port, the browser running and this log silent. This trap, which PowerShell applies to
 # the whole script, says it, stops both and passes the error on to the caller.
@@ -223,6 +225,11 @@ trap {
   break
 }
 Start-Sleep -Seconds 2
+# A server that stopped at once (its port taken, its arguments wrong) left the run to blame the
+# updater for a feed nobody served.
+if ($server.HasExited) {
+  throw "the feed server stopped at once: $((Get-Content $serverLog -ErrorAction SilentlyContinue | Select-Object -Last 2) -join ' ')"
+}
 Say "before: $(Keys) chrome.exe=$(Ver $exe) new_chrome.exe=$(Test-Path (Join-Path $app 'new_chrome.exe'))"
 
 $seed = @{ stedding = @{ welcome = @{ shown = $true } } }

@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Forward references in the patch series: a patch that uses code only a later patch adds.
+
+The tree builds only at the tip when patch N includes a header, lists a source, imports a
+module or calls a function that patch N+k brings: a bisect by patch, or dropping a patch
+under its "Removable when", then fails to compile or link (BACKLOG S-580, S-167). This
+reads patches/ alone, no checkout, and reports each such use with the patches it breaks:
+
+  include   an #include or #import of a file a later patch creates
+  gn        a GN source, or a dependency on a BUILD.gn, that a later patch creates
+  import    a TypeScript or JavaScript import of a module a later patch creates
+  declared  a name the series declares used before the patch that declares it
+  defined   a function called before the patch that defines it (it compiles, and does
+            not link)
+
+The two last are read from the text, not compiled: a name the series introduces is one
+that appears in no context or removed line before its first appearance, so it is not
+Chromium's own, and its declarations and definitions are found by their shape. A
+name that is also Chromium's own can be missed; that is the price of needing no checkout.
+
+Known findings, ones the series already had when this check was written and that wait
+for the hunks to be moved to their owners, are listed in tooling/series-order-known by
+the patch's name without its number, the kind and the name used; they are reported as
+known and do not fail. A finding that is not listed fails, and a listed one no longer
+found is reported as gone, to be deleted from the list. tooling/check-repo runs this.
+
+Usage:
+  tooling/series-order                  every finding; exit 1 on one not listed as known
+  tooling/series-order --patches DIR    another series (the tests' fixtures)
+  tooling/series-order --known FILE     another list of known findings
+"""
+
+from __future__ import annotations
+
+import argparse
+import posixpath
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CODE = (".h", ".cc", ".mm", ".m", ".cpp")
+SCRIPT = (".ts", ".js", ".html")
+INCLUDE = re.compile(r'^\s*#\s*(?:include|import)\s+"([^"]+)"')
+GN_STRING = re.compile(r'"([^"\s]+)"')
+TS_IMPORT = re.compile(r"""(?:\bfrom\s+|\bimport\s*\(?\s*)['"](\.{1,2}/[^'"]+)['"]""")
+TOKEN = re.compile(r"\b[A-Za-z_]\w*\b")
+KEYWORDS = {
+    "if", "for", "while", "switch", "return", "sizeof", "alignof", "decltype", "case",
+    "else", "do", "new", "delete", "catch", "static_assert", "defined", "operator",
+    "DCHECK", "CHECK", "NOTREACHED", "EXPECT_TRUE", "EXPECT_FALSE", "EXPECT_EQ",
+    "ASSERT_TRUE", "ASSERT_FALSE", "ASSERT_EQ", "TEST", "TEST_F", "IN_PROC_BROWSER_TEST_F",
+}
+# A declaration or definition of a function: a type, then the name, then "(".
+FUNCTION = re.compile(
+    r"^\s*(?:(?:static|virtual|inline|constexpr|explicit|friend|extern|const|"
+    r"\[\[nodiscard\]\])\s+)*"
+    r"(?:[A-Za-z_][\w:]*(?:<[^()]*>)?[\s*&]+)+"
+    r"\**&?((?:\w+::)*)(~?[A-Za-z_]\w*)\s*\(")
+CONSTANT = re.compile(r"\b(k[A-Z]\w*)\s*(?:\[\s*\]\s*)?(?:=|\{|;)")
+TYPE = re.compile(r"^\s*(?:class|struct|enum\s+class|enum|union)\s+(?:[A-Z_]+_EXPORT\s+)?([A-Za-z_]\w*)\s*(?:final\s*)?[:{;]")
+ALIAS = re.compile(r"^\s*using\s+([A-Za-z_]\w*)\s*=")
+LOCAL = re.compile(r"\b(\w+)\s*[>*&]*\s+[*&]*([A-Za-z_]\w*)\s*(?:=(?!=)|;|\{)")
+MIN_NAME = 8
+MAX_EARLY = 3
+
+
+@dataclass
+class File:
+    path: str
+    created: bool = False
+    added: list[str] = field(default_factory=list)
+    seen: list[str] = field(default_factory=list)  # context and removed lines
+
+
+@dataclass
+class Patch:
+    index: int
+    name: str
+    files: list[File] = field(default_factory=list)
+
+
+def parse(path: Path, index: int) -> Patch:
+    patch = Patch(index, path.name)
+    current: File | None = None
+    in_hunk = False
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if raw.startswith("diff --git "):
+            m = re.match(r"diff --git a/(\S+) b/(\S+)", raw)
+            current = File(m.group(2)) if m else None
+            if current:
+                patch.files.append(current)
+            in_hunk = False
+            continue
+        if current is None:
+            continue
+        if not in_hunk:
+            if raw.startswith("new file mode"):
+                current.created = True
+            elif raw.startswith("@@"):
+                in_hunk = True
+            continue
+        if raw.startswith("@@"):
+            continue
+        if raw.startswith("+"):
+            current.added.append(raw[1:])
+        elif raw.startswith("-") or raw.startswith(" "):
+            current.seen.append(raw[1:])
+        elif raw.startswith("\\"):
+            continue
+        else:
+            in_hunk = False
+    return patch
+
+
+def code_only(line: str) -> str:
+    """The line without its comments and its string literals."""
+    line = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+    line = re.sub(r"/\*.*?\*/", " ", line)
+    return line.split("//", 1)[0]
+
+
+@dataclass(frozen=True)
+class Finding:
+    kind: str
+    patch: str    # the patch that uses it
+    name: str     # the path or the name it uses
+    owner: str    # the patch that brings it
+    first: int
+    last: int     # the patches that fail: first..last
+
+    def key(self) -> str:
+        """The patch by its slug, so a renumbered series keeps its known findings."""
+        return f"{self.patch[5:].removesuffix('.patch')} {self.kind} {self.name}"
+
+    def line(self) -> str:
+        span = f"{self.first:04d}" if self.first == self.last else f"{self.first:04d} to {self.last:04d}"
+        verb = {"include": "includes", "gn": "lists", "import": "imports",
+                "declared": "uses", "defined": "calls"}[self.kind]
+        tail = {"include": "which", "gn": "which", "import": "which",
+                "declared": "declared only in", "defined": "defined only in"}[self.kind]
+        if self.kind in ("declared", "defined"):
+            return f"{self.patch} {verb} {self.name}, {tail} {self.owner}: {span} fail"
+        return f"{self.patch} {verb} {self.name}, which {self.owner} creates: {span} fail"
+
+
+def find(patches: list[Patch]) -> list[Finding]:
+    findings: set[Finding] = set()
+    by_index = {p.index: p for p in patches}
+    created: dict[str, int] = {}
+    for p in patches:
+        for f in p.files:
+            if f.created and f.path not in created:
+                created[f.path] = p.index
+
+    def later(path: str, index: int) -> int | None:
+        at = created.get(path)
+        return at if at is not None and at > index else None
+
+    # Files: includes, GN lists, imports.
+    for p in patches:
+        for f in p.files:
+            ext = posixpath.splitext(f.path)[1]
+            base = posixpath.dirname(f.path)
+            for line in f.added:
+                targets: list[tuple[str, str]] = []
+                if ext in CODE:
+                    m = INCLUDE.match(line)
+                    if m:
+                        targets.append(("include", m.group(1)))
+                elif f.path.endswith((".gn", ".gni")):
+                    for s in GN_STRING.findall(line.split("#", 1)[0]):
+                        if s.startswith("//"):
+                            label = s[2:]
+                            if ":" in label or "." not in posixpath.basename(label):
+                                targets.append(("gn", label.split(":", 1)[0] + "/BUILD.gn"))
+                            else:
+                                targets.append(("gn", label))
+                        elif "/" in s or "." in s:
+                            if s.startswith(":") or "$" in s:
+                                continue
+                            targets.append(("gn", posixpath.normpath(posixpath.join(base, s))))
+                elif ext in SCRIPT:
+                    for s in TS_IMPORT.findall(line):
+                        target = posixpath.normpath(posixpath.join(base, s))
+                        targets.append(("import", target))
+                        if target.endswith(".js"):
+                            targets.append(("import", target[:-3] + ".ts"))
+                for kind, target in targets:
+                    at = later(target, p.index)
+                    if at is not None:
+                        findings.add(Finding(kind, p.name, target, by_index[at].name, p.index, at - 1))
+
+    # Names. A name is the series' own when no line the series did not add holds it before
+    # the series declares it. It is declared where a header the series adds to introduces
+    # it (a function, not an override; a type, not a forward declaration; a constant; an
+    # alias), and defined where a source file, or a header with a body, gives it one. A
+    # name is matched without its scope, so a name declared in more than one header is
+    # left alone, and a use is held against a declaration only when the file using it can
+    # see that header: it is the header, has its stem (foo.cc, foo_unittest.cc for foo.h),
+    # or includes it somewhere in the series. And a name
+    # counts when it is distinctive, MIN_NAME characters or more, and used early by few
+    # patches: a real forward reference is a hunk or two in the wrong patch.
+    seen_at: dict[str, list[int]] = {}      # patches whose context or removed lines hold it
+    declared: dict[str, list[tuple[int, str]]] = {}   # name: (patch, header)
+    defined: dict[str, list[tuple[int, str]]] = {}    # name: (patch, file)
+    functions: set[str] = set()
+    includes: dict[str, set[str]] = {}
+    uses: list[tuple[int, str, bool, str]] = []   # patch, name, called, file
+    for p in patches:
+        for f in p.files:
+            if posixpath.splitext(f.path)[1] not in CODE:
+                continue
+            header = f.path.endswith(".h")
+            for line in f.seen:
+                m = INCLUDE.match(line)
+                if m:
+                    includes.setdefault(f.path, set()).add(m.group(1))
+                for t in set(TOKEN.findall(code_only(line))):
+                    seen_at.setdefault(t, []).append(p.index)
+            added = [code_only(raw) for raw in f.added]
+            # Variables this hunk declares (`const bool collapsed = ...`): its own names.
+            local = {m.group(2) for line in added for m in LOCAL.finditer(line)
+                     if m.group(1) not in KEYWORDS and m.group(1) not in ("return", "throw", "case", "goto")}
+            for i, raw in enumerate(f.added):
+                m = INCLUDE.match(raw)
+                if m:
+                    includes.setdefault(f.path, set()).add(m.group(1))
+                    continue
+                line = added[i]
+                stripped = line.strip()
+                if not stripped or stripped.startswith(("#", "*", "/*")):
+                    continue
+                top_level = not raw[:1].isspace()
+                own: set[str] = set()
+                m = FUNCTION.match(line)
+                # A declaration over several lines: read on to its end for "override".
+                whole = line
+                j = i
+                while (whole.count("(") > whole.count(")") or not whole.rstrip().endswith((";", "{", "}"))) \
+                        and j + 1 < len(added) and j - i < 8:
+                    j += 1
+                    whole += " " + added[j]
+                if (m and m.group(2) not in KEYWORDS and (header or top_level)
+                        and not stripped.startswith(("return ", "else ", "using ", "typedef "))
+                        and not re.search(r"\boverride\b", whole)):
+                    name = m.group(2)
+                    own.add(name)
+                    rest = line[m.end():]
+                    body = "{" in rest or rest.rstrip().endswith(("= 0;", "= default;", "= delete;"))
+                    if header:
+                        functions.add(name)
+                        declared.setdefault(name, []).append((p.index, f.path))
+                        if body:
+                            defined.setdefault(name, []).append((p.index, f.path))
+                    elif not rest.rstrip().endswith(";"):
+                        defined.setdefault(name, []).append((p.index, f.path))
+                if header:
+                    m = TYPE.match(line)
+                    if m and not stripped.endswith(";"):
+                        own.add(m.group(1))
+                        declared.setdefault(m.group(1), []).append((p.index, f.path))
+                    m = ALIAS.match(line)
+                    if m:
+                        own.add(m.group(1))
+                        declared.setdefault(m.group(1), []).append((p.index, f.path))
+                    for m in CONSTANT.finditer(line):
+                        if re.search(r"\b(const|constexpr|extern|inline)\b", line):
+                            own.add(m.group(1))
+                            declared.setdefault(m.group(1), []).append((p.index, f.path))
+                for m in TOKEN.finditer(line):
+                    t = m.group(0)
+                    if t in own or t in local or t in KEYWORDS or len(t) < MIN_NAME:
+                        continue
+                    called = line[m.end():].lstrip().startswith("(")
+                    uses.append((p.index, t, called, f.path))
+
+    def stem(path: str) -> str:
+        return posixpath.splitext(path)[0]
+
+    def sees(user: str, header: str) -> bool:
+        return (user == header or stem(user).startswith(stem(header))
+                or header in includes.get(user, ()))
+
+    def first_visible(entries: list[tuple[int, str]], user: str) -> int | None:
+        found = [at for at, header in entries if sees(user, header)]
+        return min(found) if found else None
+
+    def series_own(name: str) -> bool:
+        """No line the series did not add holds it at or before the series declares it."""
+        at = min(i for i, _ in declared[name])
+        return not any(i <= at for i in seen_at.get(name, ()))
+
+    candidates: list[tuple[str, int, str, int, int]] = []   # kind, use, name, owner, last
+    for index, name, called, user in uses:
+        if name not in declared or not series_own(name):
+            continue
+        if len({header for _, header in declared[name]}) > 1:
+            continue    # declared in several headers: which one a use means is not known
+        at = first_visible(declared[name], user)
+        if at is None:
+            continue
+        if index < at:
+            candidates.append(("declared", index, name, at, at - 1))
+            continue
+        if called and name in functions:
+            # Defined in a file that sees a header declaring it, after the use.
+            homes = [header for i, header in declared[name] if i <= index and sees(user, header)]
+            ds = [d for d, path in defined.get(name, ()) if any(sees(path, h) for h in homes)]
+            d = min(ds) if ds else None
+            if d is not None and index < d:
+                candidates.append(("defined", index, name, d, d - 1))
+    early: dict[str, set[int]] = {}
+    for _kind, index, name, _owner, _last in candidates:
+        early.setdefault(name, set()).add(index)
+    for kind, index, name, owner, last in candidates:
+        if len(early[name]) <= MAX_EARLY:
+            findings.add(Finding(kind, by_index[index].name, name, by_index[owner].name, index, last))
+    return sorted(findings, key=lambda f: (f.first, f.kind, f.name))
+
+
+def load_known(path: Path) -> set[str]:
+    if not path.is_file():
+        return set()
+    known = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            known.add(" ".join(line.split()))
+    return known
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Forward references in the patch series.")
+    parser.add_argument("--patches", type=Path, default=ROOT / "patches")
+    parser.add_argument("--known", type=Path, default=ROOT / "tooling" / "series-order-known")
+    args = parser.parse_args(argv[1:])
+    files = sorted(args.patches.glob("[0-9][0-9][0-9][0-9]-*.patch"))
+    patches = [parse(path, int(path.name[:4])) for path in files]
+    findings = find(patches)
+    known = load_known(args.known)
+    new = [f for f in findings if f.key() not in known]
+    found = {f.key() for f in findings}
+    gone = sorted(known - found)
+    for f in findings:
+        print(("known " if f.key() in known else "NEW   ") + f.line())
+    for key in gone:
+        print(f"gone  {key}: no longer found; delete it from {args.known.name}")
+    print(f"{len(findings)} forward reference(s) in {len(patches)} patch(es), "
+          f"{len(new)} not known, {len(gone)} gone")
+    return 1 if new else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

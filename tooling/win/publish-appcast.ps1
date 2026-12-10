@@ -66,6 +66,10 @@ if ($Pause -or $Resume) {
   if ($Pause -and $Resume) { throw 'either -Pause or -Resume' }
   $feedFile = Join-Path $Repo 'updates\appcast-windows.xml'
   if (git -C $Repo status --porcelain -- updates/appcast-windows.xml) { throw 'updates\appcast-windows.xml has uncommitted changes' }
+  # The feed is read from main, and the push sends main: a pause committed on another branch, a
+  # worktree's or a detached HEAD would never reach it.
+  $branch = (git -C $Repo rev-parse --abbrev-ref HEAD)
+  if ($Push -and $branch -ne 'main') { throw "on $branch; the feed is read from main: pause or resume there, or leave out -Push" }
   $github = ([string](git -C $Repo remote get-url origin)).Trim() -replace '^git@github\.com:', 'https://github.com/'
   $github = $github -replace '\.git$', '' -replace '^https://github\.com/', ''
   $python = (Get-Command python -ErrorAction Stop).Source

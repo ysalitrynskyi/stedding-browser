@@ -41,6 +41,8 @@ case "$mode" in
 esac
 if [ -n "$app" ]; then
   [ -d "$app" ] || { echo "no app at $app"; exit 2; }
+  # Absolute: a relative path made a link that resolves against the stand-in, not here.
+  app="$(cd "$(dirname "$app")" && pwd -P)/$(basename "$app")"
   mkdir -p "$RUN/stand-in/out/release"
   ln -sfn "$app" "$RUN/stand-in/out/release/$(basename "$app")"
   export CHROMIUM_SRC="$RUN/stand-in"

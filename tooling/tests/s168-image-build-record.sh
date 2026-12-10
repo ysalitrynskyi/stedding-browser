@@ -23,12 +23,16 @@ git -C "$repo" add -A
 git -C "$repo" commit -q -m "0.9.1"
 
 export CHROMIUM_ROOT="$WORK/chromium"
+# The CFBundleVersion each VERSION gets, read by package-dmg from the checkout.
+mkdir -p "$CHROMIUM_ROOT/src/build/apple"
+printf 'def _SteddingBundleVersion(version):\n    return "B-" + version\n' \
+  > "$CHROMIUM_ROOT/src/build/apple/tweak_info_plist.py"
 # app CONFIG VERSION: a built app in out/CONFIG, configured for VERSION.
 app() {
   local out="$CHROMIUM_ROOT/src/out/$1"
   mkdir -p "$out/Stedding.app/Contents/MacOS"
-  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleName</key><string>Stedding</string><key>CFBundleShortVersionString</key><string>150.0.1.1</string></dict></plist>\n' \
-    > "$out/Stedding.app/Contents/Info.plist"
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleName</key><string>Stedding</string><key>CFBundleShortVersionString</key><string>150.0.1.1</string><key>CFBundleVersion</key><string>B-%s</string></dict></plist>\n' \
+    "$2" > "$out/Stedding.app/Contents/Info.plist"
   printf 'is_debug = false\nstedding_version = "%s"\n' "$2" > "$out/args.gn"
 }
 # The image tools: hdiutil makes a file; codesign says how the app is signed

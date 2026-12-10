@@ -143,9 +143,15 @@ def split_early(stable, shares):
     return kept, early
 
 
-def serving(versions: list[str]) -> str | None:
-    """What this platform's stable channel is on TODAY -- the most recent by date,
-    which after a pulled rollout is lower than the highest number it ever shipped."""
+def serving(versions: list[str], served: dict[str, float] | None = None) -> str | None:
+    """What this platform's stable channel is on TODAY: of the builds it serves now
+    (versionhistory's releases with no end time), the one with the largest share. Without
+    those, the most recent by date, which after a pulled rollout is lower than the highest
+    number it ever shipped -- and which a later-dated respin of an older milestone also
+    takes, though most users are on the newer one."""
+    live = {v: share for v, share in (served or {}).items() if share > 0}
+    if live:
+        return max(live, key=lambda v: (live[v], version_key(v)))
     return versions[0] if versions else None
 
 
@@ -153,10 +159,13 @@ def newest(versions: list[str]) -> str | None:
     return max(versions, key=version_key) if versions else None
 
 
-def verdict(pinned_key, stable):
-    """(state, latest, reasons) from the pin and what stable holds on each platform."""
+def verdict(pinned_key, stable, served=None):
+    """(state, latest, reasons) from the pin, what stable holds on each platform, and
+    the builds each platform serves now with their shares, where known."""
     everywhere = [v for versions in stable.values() for v in versions]
-    shipping_now = serving(stable.get(SHIPPING_PLATFORM, []))
+    shipping_served = {v: share for v, share in ((served or {}).get(SHIPPING_PLATFORM) or {}).items()
+                       if share > 0}
+    shipping_now = serving(stable.get(SHIPPING_PLATFORM, []), shipping_served)
     # The newest release on the milestone we are pinned to. A point release on a live
     # milestone is a security fix, and it is the case docs/ROADMAP.md#the-quality-bar sets a deadline
     # for -- so it is looked for across every platform, not only the one we ship. When
@@ -182,9 +191,15 @@ def verdict(pinned_key, stable):
     # True whether or not something newer exists on our line, and worth saying either
     # way: it decides whether the next pin follows M153 or goes back to the line macOS
     # returned to.
-    rolled_back = (
-        shipping_now is not None and version_key(shipping_now)[0] < pinned_key[0]
-    )
+    # With the served builds known, the pin's milestone has been left only when no
+    # build the platform serves now is on it or later: an early-stable pin beside a
+    # later-dated respin of the milestone before is served, not pulled.
+    if shipping_served:
+        rolled_back = all(version_key(v)[0] < pinned_key[0] for v in shipping_served)
+    else:
+        rolled_back = (
+            shipping_now is not None and version_key(shipping_now)[0] < pinned_key[0]
+        )
     if rolled_back:
         reasons.append(
             f"{SHIPPING_PLATFORM} stable is serving {shipping_now}, an older milestone "
@@ -198,7 +213,9 @@ def verdict(pinned_key, stable):
         return "behind", overall, reasons
     if rolled_back:
         return "ahead", shipping_now, reasons
-    return "current", (overall or pinned), reasons
+    # Nothing newer than the pin is served: the pin is the latest, whatever older
+    # milestone's respin came out after it.
+    return "current", pinned, reasons
 
 
 def partial_note(platform, early, shares) -> str:
@@ -225,7 +242,7 @@ def issue_body(pinned, kept, stable, early, shares, reasons) -> str:
     for platform in PLATFORMS:
         versions = stable.get(platform, [])
         body.append(
-            f"| {platform} | `{serving(kept.get(platform, [])) or 'unknown'}` "
+            f"| {platform} | `{serving(kept.get(platform, []), shares.get(platform)) or 'unknown'}` "
             f"| `{newest(versions) or 'unknown'}` "
             f"| {partial_note(platform, early, shares) or '-'} |"
         )
@@ -298,11 +315,41 @@ SELF_TESTS = [
 ]
 
 
+# The pin served beside a later-dated respin of the milestone before it: (pin, stable by
+# date, the builds served now with their shares). Each is "current", never "ahead": by
+# date the respin comes first, which read as the pin's rollout pulled.
+SERVED_TESTS = [
+    ("900.0.1000.12", {"Mac": ["899.0.900.40", "900.0.1000.12", "899.0.900.30"]},
+     {"Mac": {"899.0.900.40": 0.7, "900.0.1000.12": 0.3}}),
+    # Early stable: the pin at 0.5% of users, the respin at the rest.
+    ("900.0.1000.12", {"Mac": ["899.0.900.40", "900.0.1000.12"]},
+     {"Mac": {"899.0.900.40": 0.995, "900.0.1000.12": 0.005}}),
+]
+
+
 def self_test() -> int:
     """Exercise the verdict on fixtures, offline. The three states are the whole point
     of this script and the reason it replaced a string comparison, so they are checked
     where CI can run them without reaching the network."""
     failures = 0
+    for pinned, stable, served in SERVED_TESTS:
+        kept, _ = split_early(stable, served)
+        state, latest, reasons = verdict(version_key(pinned), kept, served)
+        if state != "current" or any("rolled back" in r or "older milestone" in r for r in reasons):
+            print(f"  FAIL {pinned} served beside a later-dated respin: {state} ({latest})",
+                  file=sys.stderr)
+            failures += 1
+        else:
+            print(f"  ok   {pinned} served beside a later-dated respin -> current")
+    # Served only on the older milestone: that is a rollback.
+    state, latest, _ = verdict(version_key("900.0.1000.12"),
+                               {"Mac": ["899.0.900.40", "900.0.1000.12"]},
+                               {"Mac": {"899.0.900.40": 1.0}})
+    if state != "ahead":
+        print(f"  FAIL a pin no longer served: expected ahead, got {state}", file=sys.stderr)
+        failures += 1
+    else:
+        print(f"  ok   900.0.1000.12 no longer served -> ahead ({latest})")
     for expected, pinned, stable in SELF_TESTS:
         state, latest, reasons = verdict(version_key(pinned), stable)
         if state != expected:
@@ -386,7 +433,7 @@ def main(argv: list[str]) -> int:
             print(f"could not read rollout shares for {platform}: {error}", file=sys.stderr)
     kept, early = split_early(stable, shares)
 
-    state, latest, reasons = verdict(pinned_key, kept)
+    state, latest, reasons = verdict(pinned_key, kept, shares)
     # Only what is ahead of the pin: an older line's respin is not ours to follow.
     for version in sorted({v for vs in early.values() for v in vs
                            if version_key(v) > pinned_key}, key=version_key,
@@ -404,7 +451,7 @@ def main(argv: list[str]) -> int:
     for platform in PLATFORMS:
         versions = stable.get(platform, [])
         report.append(
-            f"{platform.lower():<8} {serving(kept.get(platform, [])) or 'unknown':<16} "
+            f"{platform.lower():<8} {serving(kept.get(platform, []), shares.get(platform)) or 'unknown':<16} "
             f"{newest(versions) or 'unknown':<16} {partial_note(platform, early, shares)}"
         )
     report.append(f"state:   {state}")

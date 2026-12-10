@@ -1,0 +1,2248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 10 Dec 2026 14:47:42 -0500
+Subject: feat: one list of tabs in every window (S-572)
+
+The first step of S-572 (GitHub issue 111), behind a test switch: a tab
+can stand in for a page open in another window of the profile. It shows
+the page's still picture and loads nothing. Under
+--stedding-stand-ins-for-testing a window that opens gets a stand-in for
+each loose tab of the profile's first window; the one list of tabs that
+every window shows comes in the later steps.
+
+- PageStandIn marks a stand-in, hidden from extensions before any window
+  holds it, and keeps the page's picture while a window shows it. A
+  stand-in's contents replaced for another Space's jar stay a stand-in.
+- A pane never attaches a stand-in's contents: attached contents count as
+  visible, and a discarded page that becomes visible loads. The pane shows
+  StandInPictureView instead: the picture greyed and veiled with the
+  window's ground, under "Open in another window" and a Show Here button
+  that takes the focus. Each pane of a split is handled on its own.
+- The picture is a copy of the page on screen in the window it leaves,
+  else the picture its hover card keeps, else its icon and title.
+- Nothing else loads a stand-in: TabModel::LoadIfNeeded, the hover card's
+  capture, the screenshot, the launch's loading of restored tabs,
+  Performance Manager's page loader and the tab lifecycle unit.
+
+Why: windows G23-G27 (docs/features/windows.md; BACKLOG S-572).
+Removable when: Chromium shares one tab across windows itself.
+---
+ chrome/app/stedding_strings.grdp              |   6 +
+ chrome/browser/performance_manager/BUILD.gn   |   2 +
+ .../mechanisms/page_loader.cc                 |   8 +-
+ chrome/browser/resource_coordinator/BUILD.gn  |   2 +
+ .../tab_lifecycle_unit.cc                     |   6 +
+ chrome/browser/ui/spaces/BUILD.gn             |  34 +
+ chrome/browser/ui/spaces/pin_mirror.cc        |   4 +
+ .../ui/spaces/space_storage_partition.cc      |   4 +
+ chrome/browser/ui/spaces/stand_ins.cc         | 250 +++++++
+ chrome/browser/ui/spaces/stand_ins.h          |  79 +++
+ chrome/browser/ui/stedding/BUILD.gn           |  18 +
+ chrome/browser/ui/stedding/page_stand_in.cc   |  72 ++
+ chrome/browser/ui/stedding/page_stand_in.h    |  70 ++
+ .../browser/ui/stedding/screenshot/BUILD.gn   |   2 +
+ .../stedding/screenshot/screenshot_capture.cc |   5 +-
+ chrome/browser/ui/stedding/startup_load.cc    |   6 +
+ chrome/browser/ui/tabs/BUILD.gn               |   2 +
+ chrome/browser/ui/tabs/tab_model.cc           |   6 +
+ chrome/browser/ui/thumbnails/BUILD.gn         |   2 +
+ .../ui/thumbnails/thumbnail_tab_helper.cc     |   7 +
+ chrome/browser/ui/views/frame/BUILD.gn        |   3 +
+ chrome/browser/ui/views/frame/browser_view.cc |  24 +-
+ .../ui/views/frame/contents_container_view.cc |  39 ++
+ .../ui/views/frame/contents_container_view.h  |  22 +
+ .../ui/views/frame/multi_contents_view.cc     |  16 +-
+ chrome/browser/ui/views/spaces/BUILD.gn       |  29 +
+ .../ui/views/spaces/stand_in_picture_view.cc  | 277 ++++++++
+ .../ui/views/spaces/stand_in_picture_view.h   |  90 +++
+ chrome/test/stedding/BUILD.gn                 |  10 +
+ .../test/stedding/shared_tabs_browsertest.cc  | 618 ++++++++++++++++++
+ 30 files changed, 1700 insertions(+), 13 deletions(-)
+ create mode 100644 chrome/browser/ui/spaces/stand_ins.cc
+ create mode 100644 chrome/browser/ui/spaces/stand_ins.h
+ create mode 100644 chrome/browser/ui/stedding/page_stand_in.cc
+ create mode 100644 chrome/browser/ui/stedding/page_stand_in.h
+ create mode 100644 chrome/browser/ui/views/spaces/stand_in_picture_view.cc
+ create mode 100644 chrome/browser/ui/views/spaces/stand_in_picture_view.h
+ create mode 100644 chrome/test/stedding/shared_tabs_browsertest.cc
+
+diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
+index bfc78f5131414..8339223783949 100644
+--- a/chrome/app/stedding_strings.grdp
++++ b/chrome/app/stedding_strings.grdp
+@@ -324,6 +324,12 @@
+   <message name="IDS_STEDDING_TAB_ELSEWHERE_GO_TO_WINDOW" desc="In Title Case: Button that brings forward the other window a page is open in.">
+     Go to Window
+   </message>
++  <message name="IDS_STEDDING_STAND_IN_OPEN_ELSEWHERE" desc="Shown over a greyed still picture of a web page, in a browser window whose tab stands in for a page that is open in another window of the browser. A button beside it moves the page into this window.">
++    Open in another window
++  </message>
++  <message name="IDS_STEDDING_STAND_IN_ACCESSIBLE_NAME" desc="What a screen reader says of the area of a browser window that shows a greyed still picture of a web page open in another window of the browser, in place of the page itself. The placeholder is the page's title.">
++    <ph name="TITLE">$1<ex>Example Domain</ex></ph>, open in another window
++  </message>
+   <message name="IDS_STEDDING_FOLD_CHILD_TABS" desc="In Title Case: Item of a sidebar row's menu that hides the tabs opened from that tab under it.">
+     Fold Child Tabs
+   </message>
+diff --git a/chrome/browser/performance_manager/BUILD.gn b/chrome/browser/performance_manager/BUILD.gn
+index df597cf76fc86..d3621c2d88365 100644
+--- a/chrome/browser/performance_manager/BUILD.gn
++++ b/chrome/browser/performance_manager/BUILD.gn
+@@ -163,6 +163,8 @@ source_set("impl") {
+     "//chrome/browser:browser_process",
+     "//chrome/browser/devtools",
+     "//chrome/browser/glic",
++    # windows G26 (BACKLOG S-572): the page loader skips a stand-in.
++    "//chrome/browser/ui/stedding:page_stand_in",
+     "//chrome/browser/history",
+     "//chrome/browser/memory",
+     "//chrome/browser/preloading/prefetch/no_state_prefetch",
+diff --git a/chrome/browser/performance_manager/mechanisms/page_loader.cc b/chrome/browser/performance_manager/mechanisms/page_loader.cc
+index 0b4a189ceeaef..d9e21d347a1c0 100644
+--- a/chrome/browser/performance_manager/mechanisms/page_loader.cc
++++ b/chrome/browser/performance_manager/mechanisms/page_loader.cc
+@@ -11,6 +11,7 @@
+ #include "base/memory/weak_ptr.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "components/performance_manager/public/graph/page_node.h"
+ #include "components/performance_manager/public/performance_manager.h"
+ #include "components/tabs/public/tab_interface.h"
+@@ -35,7 +36,12 @@ void PageLoader::LoadPageNode(const PageNode* page_node) {
+   content::GetUIThreadTaskRunner({})->PostTask(
+       FROM_HERE, base::BindOnce(
+                      [](base::WeakPtr<content::WebContents> contents) {
+-                       if (contents) {
++                       // Stedding (docs/features/windows.md G26, BACKLOG
++                       // S-572): a tab standing in for a page open in
++                       // another window never loads, in a split's other
++                       // pane either.
++                       if (contents &&
++                           !stedding::IsPageStandIn(contents.get())) {
+                          contents->GetController().LoadIfNecessary();
+                        }
+                      },
+diff --git a/chrome/browser/resource_coordinator/BUILD.gn b/chrome/browser/resource_coordinator/BUILD.gn
+index f324c915c40b7..6b24df3b5af91 100644
+--- a/chrome/browser/resource_coordinator/BUILD.gn
++++ b/chrome/browser/resource_coordinator/BUILD.gn
+@@ -129,6 +129,8 @@ source_set("impl") {
+       "//chrome/browser/sessions",
+       "//chrome/browser/ui:browser_window_header",
+       "//chrome/browser/ui/browser_window",
++      # windows G26 (BACKLOG S-572): a stand-in never loads.
++      "//chrome/browser/ui/stedding:page_stand_in",
+       "//chrome/browser/ui/tab_contents",
+       "//chrome/browser/ui/tabs:tab_strip",
+       "//chrome/browser/web_applications",
+diff --git a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+index 3416296524038..e38a408432950 100644
+--- a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
++++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+@@ -26,6 +26,7 @@
+ #include "chrome/browser/resource_coordinator/lifecycle_unit.h"
+ #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
+ #include "chrome/browser/resource_coordinator/tab_helper.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_source.h"
+ #include "chrome/browser/resource_coordinator/tab_load_tracker.h"
+ #include "chrome/browser/resource_coordinator/time.h"
+@@ -239,6 +240,11 @@ bool TabLifecycleUnitSource::TabLifecycleUnit::Load() {
+   if (GetLoadingState() != LifecycleUnitLoadingState::UNLOADED) {
+     return false;
+   }
++  // Stedding (docs/features/windows.md G26, BACKLOG S-572): a tab standing in
++  // for a page open in another window never loads.
++  if (stedding::IsPageStandIn(web_contents())) {
++    return false;
++  }
+ 
+   // TODO(chrisha): Make this work more elegantly in the case of background tab
+   // loading as well, which uses a NavigationThrottle that can be released.
+diff --git a/chrome/browser/ui/spaces/BUILD.gn b/chrome/browser/ui/spaces/BUILD.gn
+index b33dbdeaaa015..ae9eeda93657b 100644
+--- a/chrome/browser/ui/spaces/BUILD.gn
++++ b/chrome/browser/ui/spaces/BUILD.gn
+@@ -183,6 +183,8 @@ source_set("spaces") {
+     "//chrome/browser/ui/stedding:tab_parents",
+     "//chrome/browser/ui/stedding:sleep_tabs",
+     "//chrome/browser/ui/stedding:empty_space",
++    # windows G23 (BACKLOG S-572): a stand-in's new contents in another jar.
++    "//chrome/browser/ui/stedding:page_stand_in",
+     "//chrome/browser/ui/stedding:prefs",
+     "//components/prefs",
+     "//chrome/browser/sessions",
+@@ -379,6 +381,8 @@ source_set("pin_mirror") {
+   deps = [
+     ":sidebar_sync",
+     ":sidebar_sync_model",
++    # windows G23 (BACKLOG S-572): the stand-ins under their test switch.
++    ":stand_ins",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/sessions",
+     "//chrome/browser/tab_list",
+@@ -395,6 +399,36 @@ source_set("pin_mirror") {
+   ]
+ }
+ 
++# docs/features/windows.md G23-G26 (BACKLOG S-572): the tabs that stand in
++# for a page open in another window, and the page's still picture. Beside
++# the pins' mirror, which makes them under the test switch until the shared
++# list does.
++source_set("stand_ins") {
++  public = [ "stand_ins.h" ]
++  sources = [ "stand_ins.cc" ]
++  public_deps = [
++    ":spaces",
++    "//base",
++  ]
++  deps = [
++    ":sidebar_sync",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/stedding:empty_space",
++    "//chrome/browser/ui/stedding:page_stand_in",
++    "//chrome/browser/ui/tabs:tab_strip",
++    "//chrome/browser/ui/thumbnails",
++    "//components/tabs:public",
++    "//components/viz/common",
++    "//content/public/browser",
++    "//skia",
++    "//ui/gfx",
++    "//ui/gfx/codec",
++    "//ui/gfx/geometry",
++    "//url",
++  ]
++}
++
+ source_set("unit_tests") {
+   testonly = true
+   sources = [
+diff --git a/chrome/browser/ui/spaces/pin_mirror.cc b/chrome/browser/ui/spaces/pin_mirror.cc
+index 4c7f9fec7bc34..0de03fe6df4f9 100644
+--- a/chrome/browser/ui/spaces/pin_mirror.cc
++++ b/chrome/browser/ui/spaces/pin_mirror.cc
+@@ -27,6 +27,7 @@
+ #include "chrome/browser/ui/spaces/sidebar_backup.h"
+ #include "chrome/browser/ui/spaces/sidebar_sync_ledger.h"
+ #include "chrome/browser/ui/spaces/sidebar_sync_tracker.h"
++#include "chrome/browser/ui/spaces/stand_ins.h"
+ #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
+ #include "chrome/browser/ui/spaces/unloaded_tab.h"
+ #include "chrome/browser/ui/stedding/tab_names.h"
+@@ -678,6 +679,9 @@ void PinMirror::Settle() {
+     }
+     return;
+   }
++  // windows G23 (BACKLOG S-572): under its test switch, the window's
++  // stand-ins for the loose tabs of the profile's first window.
++  MakeStandInsUnderTestSwitch(&window_.get());
+   if (!store_->ready()) {
+     FillStoreFromWindows(profile);
+     return;
+diff --git a/chrome/browser/ui/spaces/space_storage_partition.cc b/chrome/browser/ui/spaces/space_storage_partition.cc
+index d0285e3988d9d..dc379b4228193 100644
+--- a/chrome/browser/ui/spaces/space_storage_partition.cc
++++ b/chrome/browser/ui/spaces/space_storage_partition.cc
+@@ -26,6 +26,7 @@
+ #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
+ #include "chrome/browser/ui/stedding/agent_marks.h"
+ #include "chrome/browser/ui/stedding/agent_tabs.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/stedding/tab_names.h"
+ #include "chrome/browser/ui/stedding/tab_separators.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
+@@ -445,6 +446,9 @@ void RebindTab(
+   stedding::CarryAgentMark(old_contents, fresh.get());
+   stedding::CarryTabSeparator(old_contents, fresh.get());
+   stedding::CarryTabParent(old_contents, fresh.get());
++  // windows G23 (BACKLOG S-572): a stand-in's new contents stand in too, so
++  // nothing loads them; marked before they take the tab's place.
++  stedding::PageStandIn::Carry(old_contents, fresh.get());
+   if (asleep) {
+     fresh->SetWasDiscarded(true);
+   }
+diff --git a/chrome/browser/ui/spaces/stand_ins.cc b/chrome/browser/ui/spaces/stand_ins.cc
+new file mode 100644
+index 0000000000000..0fe107e3bf1a8
+--- /dev/null
++++ b/chrome/browser/ui/spaces/stand_ins.cc
+@@ -0,0 +1,250 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/spaces/stand_ins.h"
++
++#include <utility>
++
++#include "base/command_line.h"
++#include "base/containers/span.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/task/bind_post_task.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/task_traits.h"
++#include "base/task/thread_pool.h"
++#include "base/time/time.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/spaces/sidebar_sync_tracker.h"
++#include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/spaces/tab_space_restore_data.h"
++#include "chrome/browser/ui/spaces/unloaded_tab.h"
++#include "chrome/browser/ui/stedding/empty_space.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/thumbnails/thumbnail_image.h"
++#include "chrome/browser/ui/thumbnails/thumbnail_tab_helper.h"
++#include "components/tabs/public/tab_interface.h"
++#include "components/viz/common/frame_sinks/copy_output_result.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/web_contents.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/gfx/codec/jpeg_codec.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/gfx/image/image_skia.h"
++#include "url/gurl.h"
++
++namespace spaces {
++
++namespace {
++
++// A page whose surface goes away while it is copied may never answer (as the
++// screenshot's copy, screenshot C10); its hover card's picture is taken then.
++constexpr base::TimeDelta kCopyTimeout = base::Seconds(2);
++
++base::RepeatingCallback<void(content::WebContents&)>& ShowHereForTesting() {
++  static base::NoDestructor<base::RepeatingCallback<void(content::WebContents&)>>
++      callback;
++  return *callback;
++}
++
++// A frame copied before the page first painted is transparent through:
++// it is no picture of the page. Nine points of it are enough to tell.
++bool IsBlank(const SkBitmap& bitmap) {
++  for (int y = 0; y < 3; ++y) {
++    for (int x = 0; x < 3; ++x) {
++      if (SkColorGetA(bitmap.getColor((2 * x + 1) * bitmap.width() / 6,
++                                      (2 * y + 1) * bitmap.height() / 6))) {
++        return false;
++      }
++    }
++  }
++  return true;
++}
++
++gfx::ImageSkia PictureOf(SkBitmap bitmap) {
++  if (bitmap.drawsNothing() || IsBlank(bitmap)) {
++    return gfx::ImageSkia();
++  }
++  bitmap.setImmutable();
++  return gfx::ImageSkia::CreateFrom1xBitmap(bitmap);
++}
++
++// The hover card's picture of `page` (pins H19), a JPEG Chromium took as the
++// page last left the screen, decoded off the UI thread.
++void PictureFromHoverCard(base::WeakPtr<content::WebContents> page,
++                          PagePictureCallback done) {
++  tabs::TabInterface* const tab =
++      page ? tabs::TabInterface::MaybeGetFromContents(page.get()) : nullptr;
++  ThumbnailTabHelper* const helper =
++      tab ? ThumbnailTabHelper::From(tab) : nullptr;
++  const scoped_refptr<ThumbnailImage> thumbnail =
++      helper ? helper->thumbnail() : nullptr;
++  ThumbnailImage::CompressedThumbnailData data =
++      thumbnail ? thumbnail->data() : nullptr;
++  if (!data || data->data.empty()) {
++    std::move(done).Run(gfx::ImageSkia());
++    return;
++  }
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE,
++      {base::TaskPriority::USER_VISIBLE,
++       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
++      base::BindOnce(
++          [](ThumbnailImage::CompressedThumbnailData jpeg) {
++            return gfx::JPEGCodec::Decode(base::span(jpeg->data));
++          },
++          std::move(data)),
++      base::BindOnce(
++          [](PagePictureCallback done, SkBitmap bitmap) {
++            std::move(done).Run(PictureOf(std::move(bitmap)));
++          },
++          std::move(done)));
++}
++
++void OnPageCopied(base::WeakPtr<content::WebContents> page,
++                  PagePictureCallback done,
++                  const content::CopyFromSurfaceResult& result) {
++  if (result.has_value() && !result->bitmap.drawsNothing() &&
++      !IsBlank(result->bitmap)) {
++    std::move(done).Run(PictureOf(result->bitmap));
++    return;
++  }
++  PictureFromHoverCard(page, std::move(done));
++}
++
++void KeepPicture(base::WeakPtr<content::WebContents> stand_in,
++                 const gfx::ImageSkia& picture) {
++  stedding::PageStandIn* const mark =
++      stand_in ? stedding::PageStandIn::FromWebContents(stand_in.get())
++               : nullptr;
++  if (mark && !picture.isNull()) {
++    mark->SetPicture(picture);
++  }
++}
++
++}  // namespace
++
++tabs::TabInterface* InsertStandInAt(TabStripModel* strip,
++                                    Profile* profile,
++                                    content::WebContents& page,
++                                    const std::optional<SpaceId>& space,
++                                    int index) {
++  if (stedding::IsPageStandIn(&page)) {
++    return nullptr;
++  }
++  // The page's own entry, which an asleep page has too; its address before
++  // the first commit otherwise.
++  const content::NavigationEntry* const entry =
++      page.GetController().GetLastCommittedEntry();
++  const GURL url =
++      entry && !entry->GetURL().is_empty() ? entry->GetURL() : page.GetVisibleURL();
++  return InsertUnloadedTabAt(
++      strip, profile, url, page.GetTitle(), index,
++      [&](content::WebContents& contents) {
++        stedding::PageStandIn::Mark(contents, page);
++        if (space) {
++          TabSpaceRestoreData::CreateForWebContents(&contents, space->ToString(),
++                                                    /*space_pinned=*/false);
++        }
++      });
++}
++
++std::vector<tabs::TabInterface*> MakeStandIns(BrowserWindowInterface* from,
++                                              BrowserWindowInterface* to) {
++  std::vector<tabs::TabInterface*> made;
++  if (!from || !to || from == to || from->GetProfile() != to->GetProfile()) {
++    return made;
++  }
++  const SpaceModel* const model = SpaceModel::From(from);
++  TabStripModel* const source = from->GetTabStripModel();
++  TabStripModel* const target = to->GetTabStripModel();
++  if (!source || !target) {
++    return made;
++  }
++  for (int i = 0; i < source->count(); ++i) {
++    tabs::TabInterface* const tab = source->GetTabAtIndex(i);
++    content::WebContents* const page = tab->GetContents();
++    if (!page || tab->IsPinned() || stedding::IsPageStandIn(page) ||
++        stedding::IsEmptySpaceStandIn(page) ||
++        (model && (model->IsSpacePinned(tab) || model->IsAgentTab(tab)))) {
++      continue;
++    }
++    tabs::TabInterface* const stand_in = InsertStandInAt(
++        target, to->GetProfile(), *page,
++        model ? model->FindSpaceForTab(tab) : std::nullopt, target->count());
++    if (!stand_in) {
++      continue;
++    }
++    made.push_back(stand_in);
++    // G25: the picture of a page on screen, as it will be taken when the page
++    // leaves a window for another.
++    if (source->IsTabInForeground(i)) {
++      TakePagePicture(page, base::BindOnce(&KeepPicture,
++                                           stand_in->GetContents()->GetWeakPtr()));
++    }
++  }
++  return made;
++}
++
++void MakeStandInsUnderTestSwitch(BrowserWindowInterface* window) {
++  if (!window || !base::CommandLine::ForCurrentProcess()->HasSwitch(
++                     kStandInsForTestingSwitch)) {
++    return;
++  }
++  TabStripModel* const strip = window->GetTabStripModel();
++  for (int i = 0; strip && i < strip->count(); ++i) {
++    if (stedding::IsPageStandIn(strip->GetTabAtIndex(i)->GetContents())) {
++      return;
++    }
++  }
++  BrowserWindowInterface* from = nullptr;
++  for (BrowserWindowInterface* const other :
++       sidebar_sync::RegistryWindows(window->GetProfile())) {
++    if (other != window &&
++        (!from || other->GetSessionID().id() < from->GetSessionID().id())) {
++      from = other;
++    }
++  }
++  MakeStandIns(from, window);
++}
++
++void TakePagePicture(content::WebContents* page, PagePictureCallback done) {
++  if (!page || stedding::IsPageStandIn(page)) {
++    std::move(done).Run(gfx::ImageSkia());
++    return;
++  }
++  content::RenderWidgetHostView* const view = page->GetRenderWidgetHostView();
++  if (!view || !view->IsShowing() || !view->IsSurfaceAvailableForCopy()) {
++    PictureFromHoverCard(page->GetWeakPtr(), std::move(done));
++    return;
++  }
++  // In DIPs: about 4 MB at 1440 by 900, held only while a window shows it.
++  view->CopyFromSurfaceSecure(
++      gfx::Rect(), view->GetViewBounds().size(), kCopyTimeout,
++      base::BindPostTask(base::SequencedTaskRunner::GetCurrentDefault(),
++                         base::BindOnce(&OnPageCopied, page->GetWeakPtr(),
++                                        std::move(done))));
++}
++
++void ShowStandInHere(content::WebContents& stand_in) {
++  if (ShowHereForTesting()) {
++    ShowHereForTesting().Run(stand_in);
++  }
++}
++
++void SetShowStandInHereForTesting(
++    base::RepeatingCallback<void(content::WebContents&)> callback) {
++  ShowHereForTesting() = std::move(callback);
++}
++
++}  // namespace spaces
+diff --git a/chrome/browser/ui/spaces/stand_ins.h b/chrome/browser/ui/spaces/stand_ins.h
+new file mode 100644
+index 0000000000000..6bfbc67a2736d
+--- /dev/null
++++ b/chrome/browser/ui/spaces/stand_ins.h
+@@ -0,0 +1,79 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_SPACES_STAND_INS_H_
++#define CHROME_BROWSER_UI_SPACES_STAND_INS_H_
++
++#include <optional>
++#include <vector>
++
++#include "base/functional/callback_forward.h"
++#include "chrome/browser/ui/spaces/space_id.h"
++
++class BrowserWindowInterface;
++class Profile;
++class TabStripModel;
++
++namespace content {
++class WebContents;
++}  // namespace content
++
++namespace gfx {
++class ImageSkia;
++}  // namespace gfx
++
++namespace tabs {
++class TabInterface;
++}  // namespace tabs
++
++namespace spaces {
++
++// docs/features/windows.md G23 (BACKLOG S-572, its first step): until every
++// window lists the same tabs, stand-ins are made only under this switch. A
++// window that follows the profile's Spaces, as it settles, gets a stand-in
++// for each loose tab of the profile's oldest other such window.
++inline constexpr char kStandInsForTestingSwitch[] =
++    "stedding-stand-ins-for-testing";
++
++// G23: a tab at `index` of `strip` that stands in for `page`, a page open in
++// another window: asleep on the page's address and title with no renderer,
++// marked as a stand-in (stedding::PageStandIn) and hidden from extensions
++// before the strip holds it, and filed in `space` if one is given. Null when
++// it could not be made.
++tabs::TabInterface* InsertStandInAt(TabStripModel* strip,
++                                    Profile* profile,
++                                    content::WebContents& page,
++                                    const std::optional<SpaceId>& space,
++                                    int index);
++
++// G23: a stand-in in `to` for each loose tab of `from`, in order, at the end
++// of `to`'s strip, each in its page's Space. Essentials, Space pins (every
++// window has its own tab of each, G2), agents' tabs, the empty Space's page
++// and stand-ins get none. A page on screen in `from` leaves its picture with
++// its stand-in (G25). Returns the stand-ins.
++std::vector<tabs::TabInterface*> MakeStandIns(BrowserWindowInterface* from,
++                                              BrowserWindowInterface* to);
++
++// Under kStandInsForTestingSwitch, MakeStandIns() into `window` from the
++// profile's oldest other window that follows its Spaces, once. Nothing
++// without the switch.
++void MakeStandInsUnderTestSwitch(BrowserWindowInterface* window);
++
++// G25: `page`'s still picture. A page on screen is copied at its view's size
++// in DIPs; one off screen is not, since a copy would count it as visible and
++// wake it: its hover card's picture is taken, decoded off the UI thread. An
++// empty image when there is neither. `done` runs once, perhaps at once.
++using PagePictureCallback = base::OnceCallback<void(const gfx::ImageSkia&)>;
++void TakePagePicture(content::WebContents* page, PagePictureCallback done);
++
++// G24: the picture's Show Here, for `stand_in`. Taking the page into this
++// window is the next step of S-572; until then it does nothing, but for the
++// callback a test sets.
++void ShowStandInHere(content::WebContents& stand_in);
++void SetShowStandInHereForTesting(
++    base::RepeatingCallback<void(content::WebContents&)> callback);
++
++}  // namespace spaces
++
++#endif  // CHROME_BROWSER_UI_SPACES_STAND_INS_H_
+diff --git a/chrome/browser/ui/stedding/BUILD.gn b/chrome/browser/ui/stedding/BUILD.gn
+index a9fd05c07a1f8..f62c3fedf0268 100644
+--- a/chrome/browser/ui/stedding/BUILD.gn
++++ b/chrome/browser/ui/stedding/BUILD.gn
+@@ -285,6 +285,8 @@ source_set("startup_load") {
+   sources = [ "startup_load.cc" ]
+   public_deps = [ "//base" ]
+   deps = [
++    # windows G26 (BACKLOG S-572): a stand-in never loads at launch.
++    ":page_stand_in",
+     ":prefs",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/resource_coordinator",
+@@ -766,6 +768,22 @@ source_set("extension_visible_page") {
+   ]
+ }
+ 
++# docs/features/windows.md G23-G27 (BACKLOG S-572): the mark of a tab that
++# stands in for a page open in another window, and the page's still picture.
++# Nothing above content, so the window, the loaders it must not wake
++# (//chrome/browser/ui/tabs, the thumbnails, the performance manager) and the
++# extensions' code can all depend on it.
++source_set("page_stand_in") {
++  public = [ "page_stand_in.h" ]
++  sources = [ "page_stand_in.cc" ]
++  public_deps = [
++    "//base",
++    "//content/public/browser",
++    "//ui/gfx",
++  ]
++  deps = [ ":extension_visible_page" ]
++}
++
+ # docs/features/splits.md J19 (discussion 125): the download an Option-click
+ # asks for may open the link in split view. Nothing above //ui/base, so the
+ # download code and //chrome/browser/ui can depend on it.
+diff --git a/chrome/browser/ui/stedding/page_stand_in.cc b/chrome/browser/ui/stedding/page_stand_in.cc
+new file mode 100644
+index 0000000000000..8f9b4a1ef46f8
+--- /dev/null
++++ b/chrome/browser/ui/stedding/page_stand_in.cc
+@@ -0,0 +1,72 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/stedding/page_stand_in.h"
++
++#include <utility>
++
++#include "chrome/browser/ui/stedding/extension_visible_page.h"
++#include "content/public/browser/web_contents.h"
++
++namespace stedding {
++
++PageStandIn::PageStandIn(content::WebContents* contents,
++                         content::WebContents& page)
++    : content::WebContentsUserData<PageStandIn>(*contents),
++      page_(page.GetWeakPtr()) {}
++
++PageStandIn::~PageStandIn() = default;
++
++// static
++void PageStandIn::Mark(content::WebContents& contents,
++                       content::WebContents& page) {
++  if (&contents == &page || FromWebContents(&contents)) {
++    return;
++  }
++  // tabs R68 (D1 of the plan for GitHub issue 111): no tab event names it,
++  // and `tabs.query` and `tabs.get` leave it out.
++  ExtensionHiddenPage::Hide(contents);
++  CreateForWebContents(&contents, page);
++}
++
++// static
++void PageStandIn::Carry(content::WebContents* from, content::WebContents* to) {
++  const PageStandIn* const mark = from ? FromWebContents(from) : nullptr;
++  if (!mark || !to || !mark->page()) {
++    return;
++  }
++  Mark(*to, *mark->page());
++  if (PageStandIn* const carried = FromWebContents(to)) {
++    carried->SetPicture(mark->picture());
++  }
++}
++
++void PageStandIn::SetPicture(const gfx::ImageSkia& picture) {
++  if (picture.BackedBySameObjectAs(picture_)) {
++    return;
++  }
++  picture_ = picture;
++  picture_changed_.Notify();
++}
++
++void PageStandIn::DropPicture() {
++  if (picture_.isNull()) {
++    return;
++  }
++  picture_ = gfx::ImageSkia();
++  picture_changed_.Notify();
++}
++
++base::CallbackListSubscription PageStandIn::AddPictureChangedCallback(
++    base::RepeatingClosure callback) {
++  return picture_changed_.Add(std::move(callback));
++}
++
++bool IsPageStandIn(const content::WebContents* contents) {
++  return contents && PageStandIn::FromWebContents(contents);
++}
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(PageStandIn);
++
++}  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/page_stand_in.h b/chrome/browser/ui/stedding/page_stand_in.h
+new file mode 100644
+index 0000000000000..f381459d73c95
+--- /dev/null
++++ b/chrome/browser/ui/stedding/page_stand_in.h
+@@ -0,0 +1,70 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_STEDDING_PAGE_STAND_IN_H_
++#define CHROME_BROWSER_UI_STEDDING_PAGE_STAND_IN_H_
++
++#include "base/callback_list.h"
++#include "base/functional/callback_forward.h"
++#include "base/memory/weak_ptr.h"
++#include "content/public/browser/web_contents_user_data.h"
++#include "ui/gfx/image/image_skia.h"
++
++namespace stedding {
++
++// docs/features/windows.md G23-G27 (BACKLOG S-572, GitHub issue 111): the
++// contents of a tab that stands in for a page open in another window of the
++// profile. They hold the page's address and title, asleep with no renderer,
++// and never load: no window puts them on screen (the window shows the page's
++// still picture in their place, G24) and the browser's loaders pass them by
++// (G26). Extensions never see the tab (tabs R68): the page is one tab to
++// them, in the window that holds it.
++class PageStandIn : public content::WebContentsUserData<PageStandIn> {
++ public:
++  PageStandIn(const PageStandIn&) = delete;
++  PageStandIn& operator=(const PageStandIn&) = delete;
++  ~PageStandIn() override;
++
++  // Marks `contents`, before any strip holds them, as the stand-in for
++  // `page`, and hides them from extensions: a strip announces a tab as it
++  // inserts it.
++  static void Mark(content::WebContents& contents, content::WebContents& page);
++  // New contents a stand-in's tab takes in place of its own (filed into a
++  // Space with a session of its own) stand in for the same page, with the
++  // same picture. Nothing for contents that are no stand-in.
++  static void Carry(content::WebContents* from, content::WebContents* to);
++
++  // The page this stands in for; null once that page has closed.
++  content::WebContents* page() const { return page_.get(); }
++
++  // G25: the page's still picture, taken as the page left a window's screen;
++  // empty when none was taken, or once a window showed it and let it go.
++  const gfx::ImageSkia& picture() const { return picture_; }
++  void SetPicture(const gfx::ImageSkia& picture);
++  // A window holds the picture only while it shows it.
++  void DropPicture();
++  // `callback` runs whenever the picture changes, while the subscription
++  // lives.
++  base::CallbackListSubscription AddPictureChangedCallback(
++      base::RepeatingClosure callback);
++
++ private:
++  friend WebContentsUserData;
++
++  PageStandIn(content::WebContents* contents, content::WebContents& page);
++
++  base::WeakPtr<content::WebContents> page_;
++  gfx::ImageSkia picture_;
++  base::RepeatingClosureList picture_changed_;
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++// G23: whether `contents` stand in for a page open in another window. False
++// for null.
++bool IsPageStandIn(const content::WebContents* contents);
++
++}  // namespace stedding
++
++#endif  // CHROME_BROWSER_UI_STEDDING_PAGE_STAND_IN_H_
+diff --git a/chrome/browser/ui/stedding/screenshot/BUILD.gn b/chrome/browser/ui/stedding/screenshot/BUILD.gn
+index d7f6cb1d47884..de0f1b37fb341 100644
+--- a/chrome/browser/ui/stedding/screenshot/BUILD.gn
++++ b/chrome/browser/ui/stedding/screenshot/BUILD.gn
+@@ -36,6 +36,8 @@ source_set("screenshot") {
+     "//chrome/browser/image_editor",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/ui/stedding:little_window",
++    # windows G26 (BACKLOG S-572): no capture of a stand-in.
++    "//chrome/browser/ui/stedding:page_stand_in",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/toasts",
+     "//chrome/browser/ui/toasts/api:toasts",
+diff --git a/chrome/browser/ui/stedding/screenshot/screenshot_capture.cc b/chrome/browser/ui/stedding/screenshot/screenshot_capture.cc
+index f2401202dc6a1..dc95bc509bb3d 100644
+--- a/chrome/browser/ui/stedding/screenshot/screenshot_capture.cc
++++ b/chrome/browser/ui/stedding/screenshot/screenshot_capture.cc
+@@ -35,6 +35,7 @@
+ #include "chrome/browser/image_editor/screenshot_flow.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/stedding/peek.h"
+ #include "chrome/browser/ui/stedding/screenshot/screenshot_codec.h"
+ #include "chrome/browser/ui/stedding/screenshot/screenshot_file.h"
+@@ -731,7 +732,9 @@ void CaptureScreenshot(BrowserWindowInterface* browser, CaptureMode mode) {
+   content::WebContents* const peek = PeekOverPageOfActiveTab(browser);
+   content::WebContents* const contents =
+       peek ? peek : (tab ? tab->GetContents() : nullptr);
+-  if (!contents) {
++  // windows G26 (BACKLOG S-572): a tab standing in for a page open in another
++  // window has no page here to capture, and a capture would load it.
++  if (!contents || IsPageStandIn(contents)) {
+     return;
+   }
+   Profile* const profile = browser->GetProfile();
+diff --git a/chrome/browser/ui/stedding/startup_load.cc b/chrome/browser/ui/stedding/startup_load.cc
+index d36321bbf3781..02b207957495c 100644
+--- a/chrome/browser/ui/stedding/startup_load.cc
++++ b/chrome/browser/ui/stedding/startup_load.cc
+@@ -19,6 +19,7 @@
+ #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/tabs/tab_change_type.h"
+@@ -153,6 +154,11 @@ std::vector<content::WebContents*> TabsToLoadAtStartup(
+   std::optional<StartupLoad> choice;
+   for (const RestoredContents& each : restored) {
+     content::WebContents* const contents = each.contents;
++    // windows G26 (BACKLOG S-572): a tab standing in for a page open in
++    // another window is asleep already and never loads.
++    if (IsPageStandIn(contents)) {
++      continue;
++    }
+     TabStripModel* const strip = NormalStripOf(contents);
+     const int index = strip ? strip->GetIndexOfWebContents(contents)
+                             : TabStripModel::kNoTab;
+diff --git a/chrome/browser/ui/tabs/BUILD.gn b/chrome/browser/ui/tabs/BUILD.gn
+index 95fb4027856a9..097148676c166 100644
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -334,6 +334,8 @@ if (!is_android) {
+       "//chrome/browser/ui:ui_features",
+       "//chrome/browser/ui/browser_window",
+       "//chrome/browser/ui/commerce",
++      # windows G26 (BACKLOG S-572): a stand-in never loads.
++      "//chrome/browser/ui/stedding:page_stand_in",
+       "//chrome/browser/ui/tabs/saved_tab_groups",
+       "//chrome/browser/ui/toasts",
+       "//chrome/browser/ui/views/tabs/groups",
+diff --git a/chrome/browser/ui/tabs/tab_model.cc b/chrome/browser/ui/tabs/tab_model.cc
+index c1643f9dd57fd..df368da375f4f 100644
+--- a/chrome/browser/ui/tabs/tab_model.cc
++++ b/chrome/browser/ui/tabs/tab_model.cc
+@@ -13,6 +13,7 @@
+ #include "chrome/browser/sessions/session_tab_helper_factory.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/tabs/features.h"
+ #include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
+ #include "chrome/browser/ui/tabs/public/tab_features.h"
+@@ -201,6 +202,11 @@ content::WebContents* TabModel::GetContents() const {
+ }
+ 
+ void TabModel::LoadIfNeeded() {
++  // Stedding (docs/features/windows.md G26, BACKLOG S-572): a tab standing in
++  // for a page open in another window never loads.
++  if (stedding::IsPageStandIn(contents_)) {
++    return;
++  }
+   if (contents_ && contents_->GetController().NeedsReload()) {
+     contents_->GetController().LoadIfNecessary();
+   }
+diff --git a/chrome/browser/ui/thumbnails/BUILD.gn b/chrome/browser/ui/thumbnails/BUILD.gn
+index baf5c30522221..ffc0403e2c11e 100644
+--- a/chrome/browser/ui/thumbnails/BUILD.gn
++++ b/chrome/browser/ui/thumbnails/BUILD.gn
+@@ -36,6 +36,8 @@ if (!is_android) {
+     ]
+ 
+     deps = [
++      # windows G26 (BACKLOG S-572): a hover card never loads a stand-in.
++      "//chrome/browser/ui/stedding:page_stand_in",
+       "//chrome/browser/ui/tabs",
+       "//components/tabs:public",
+       "//media/capture/mojom:video_capture_buffer",
+diff --git a/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc b/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc
+index dcad6b18df03f..f1971b16b3319 100644
+--- a/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc
++++ b/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc
+@@ -13,6 +13,7 @@
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/no_destructor.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/thumbnails/thumbnail_scheduler.h"
+ #include "chrome/browser/ui/thumbnails/thumbnail_scheduler_impl.h"
+@@ -220,6 +221,12 @@ void ThumbnailTabHelper::AboutToBeDiscarded(
+ 
+ void ThumbnailTabHelper::ThumbnailImageBeingObservedChanged(
+     bool is_being_observed) {
++  // Stedding (docs/features/windows.md G26, BACKLOG S-572): a hover card over
++  // a tab standing in for a page open in another window neither captures nor
++  // loads it; a capture alone would count the page as visible and load it.
++  if (stedding::IsPageStandIn(web_contents())) {
++    return;
++  }
+   capture_driver_.UpdateThumbnailVisibility(is_being_observed);
+   // Do not attempt to reload discarded tabs for thumbnail observation events.
+   if (is_being_observed && !web_contents()->WasDiscarded()) {
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+index 30acfb6c3ea66..eeee17057fe13 100644
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -3490,6 +3490,9 @@ source_set("contents_container_view_impl") {
+     "//chrome/browser/ui:view_ids",
+     "//chrome/browser/ui/ai_overlay_dialog",
+     "//chrome/browser/ui/read_anything:views",
++    # windows G24 (BACKLOG S-572): a stand-in's picture in place of its page.
++    "//chrome/browser/ui/stedding:page_stand_in",
++    "//chrome/browser/ui/views/spaces:stand_in_picture_view",
+     "//chrome/browser/ui/views/indigo",
+     "//chrome/browser/ui/views/new_tab_footer",
+     "//chrome/common:chrome_features",
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index 2ead647d49469..c93284acb496c 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -2222,8 +2222,11 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+       if (multi_contents_view_->IsInSplitView()) {
+         HideSplitView();
+       }
+-      multi_contents_view_->GetActiveContentsView()->SetWebContents(
+-          new_contents);
++      // Stedding (docs/features/windows.md G24, BACKLOG S-572): a tab that
++      // stands in for a page open in another window shows the page's
++      // picture; its contents are never attached, which would load them.
++      multi_contents_view_->GetActiveContentsContainerView()
++          ->SetSteddingContents(new_contents);
+     }
+ 
+     tabs::TabInterface* tab =
+@@ -2248,8 +2251,12 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+ 
+   if (will_restore_focus) {
+     // We only restore focus if our window is visible, to avoid invoking blur
+-    // handlers when we are eventually shown.
+-    new_contents->RestoreFocus();
++    // handlers when we are eventually shown. Stedding (windows G24): a
++    // stand-in's focus goes to its picture's Show Here.
++    if (!multi_contents_view_->GetActiveContentsContainerView()
++             ->FocusSteddingStandIn()) {
++      new_contents->RestoreFocus();
++    }
+   } else if (!GetWidget()->IsActive()) {
+     // When the window is inactive during tab switch, restore focus for the
+     // active web content on activation.
+@@ -5006,10 +5013,13 @@ void BrowserView::UpdateActiveTabInSplitView() {
+ bool BrowserView::IsTabChangeInSplitView(content::WebContents* old_contents,
+                                          content::WebContents* new_contents) {
+   // Stedding (docs/features/splits.md J20, BACKLOG S-632): to any other pane
+-  // of the split shown.
++  // of the split shown. Stedding (docs/features/windows.md G24, BACKLOG
++  // S-572): from a pane that shows a stand-in's picture too.
++  ContentsContainerView* const active_pane =
++      multi_contents_view_->GetActiveContentsContainerView();
+   return multi_contents_view_->IsInSplitView() &&
+-         multi_contents_view_->GetActiveContentsView()->web_contents() ==
+-             old_contents &&
++         (active_pane->contents_view()->web_contents() == old_contents ||
++          (old_contents && active_pane->GetSteddingStandIn() == old_contents)) &&
+          new_contents &&
+          multi_contents_view_->IsSteddingOtherPane(
+              multi_contents_view_->GetContentsContainerViewFor(new_contents));
+diff --git a/chrome/browser/ui/views/frame/contents_container_view.cc b/chrome/browser/ui/views/frame/contents_container_view.cc
+index 0d57b219c6677..431af9b96d81d 100644
+--- a/chrome/browser/ui/views/frame/contents_container_view.cc
++++ b/chrome/browser/ui/views/frame/contents_container_view.cc
+@@ -19,6 +19,7 @@
+ #include "chrome/browser/ui/ai_overlay_dialog/ai_overlay_dialog_controller.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/read_anything/read_anything_immersive_overlay_view.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/stedding_ui_metrics.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/view_ids.h"
+@@ -33,6 +34,7 @@
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/views/indigo/indigo_toolbar.h"
+ #include "chrome/browser/ui/views/new_tab_footer/footer_web_view.h"
++#include "chrome/browser/ui/views/spaces/stand_in_picture_view.h"
+ #include "chrome/common/chrome_features.h"
+ #include "components/search/ntp_features.h"
+ #include "content/public/browser/web_contents.h"
+@@ -126,6 +128,11 @@ ContentsContainerView::ContentsContainerView(BrowserView* browser_view)
+   read_anything_immersive_overlay_view_ =
+       AddChildView(std::move(read_anything_immersive_overlay_view));
+ 
++  // Stedding (docs/features/windows.md G24, BACKLOG S-572): over the page's
++  // place, under the scrims, borders and mini-toolbar.
++  stedding_stand_in_picture_ =
++      AddChildView(std::make_unique<StandInPictureView>());
++
+   contents_scrim_view_ = AddChildView(std::make_unique<ScrimView>());
+   contents_scrim_view_->layer()->SetName(
+       "ContentsContainerView:ContentsScrimView");
+@@ -294,6 +301,8 @@ void ContentsContainerView::SetBorderRoundedCornersFrom(
+   contents_view_->SetBackgroundRadii(radii);
+   contents_view_->holder()->SetNativeViewCornerRadii(radii);
+   contents_scrim_view_->SetRoundedCorners(corner_radii);
++  // Stedding (windows G24): the picture has the page's corners.
++  stedding_stand_in_picture_->SetCornerRadii(content_rounded_corners);
+ 
+   if (new_tab_footer_view_) {
+     new_tab_footer_view_->SetBackgroundRadii(content_lower_rounded_corners);
+@@ -463,6 +472,31 @@ void ContentsContainerView::SetRoundedCorners(
+   UpdateBorderRoundedCorners();
+ }
+ 
++void ContentsContainerView::SetSteddingContents(
++    content::WebContents* contents) {
++  if (stedding::IsPageStandIn(contents)) {
++    contents_view_->SetWebContents(nullptr);
++    stedding_stand_in_picture_->Show(contents);
++    return;
++  }
++  stedding_stand_in_picture_->Show(nullptr);
++  contents_view_->SetWebContents(contents);
++}
++
++content::WebContents* ContentsContainerView::GetSteddingStandIn() const {
++  return stedding_stand_in_picture_->GetVisible()
++             ? stedding_stand_in_picture_->stand_in()
++             : nullptr;
++}
++
++bool ContentsContainerView::FocusSteddingStandIn() {
++  if (!GetSteddingStandIn()) {
++    return false;
++  }
++  stedding_stand_in_picture_->RequestFocus();
++  return true;
++}
++
+ void ContentsContainerView::UpdateContentsClip() {
+   bool changed =
+       contents_view_->holder()->SetNativeViewClipRect(contents_clip_rect_);
+@@ -546,6 +580,11 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+       toast_anchor_view_.get(), toast_anchor_view_->GetVisible(),
+       gfx::BoundingRect(contents_rect.origin(), contents_rect.top_right()));
+ 
++  // Stedding (windows G24): the stand-in's picture takes the page's place.
++  layouts.child_layouts.emplace_back(
++      stedding_stand_in_picture_.get(),
++      stedding_stand_in_picture_->GetVisible(), non_devtools_contents_bounds);
++
+   if (glic_border_) {
+     // |glic_border_| should not be seen over devtools.
+     layouts.child_layouts.emplace_back(glic_border_.get(),
+diff --git a/chrome/browser/ui/views/frame/contents_container_view.h b/chrome/browser/ui/views/frame/contents_container_view.h
+index fd4792c676df7..df4fc8bb32712 100644
+--- a/chrome/browser/ui/views/frame/contents_container_view.h
++++ b/chrome/browser/ui/views/frame/contents_container_view.h
+@@ -23,9 +23,14 @@ class ContentsContainerOutline;
+ class ContentsWebView;
+ class MultiContentsViewMiniToolbar;
+ class ScrimView;
++class StandInPictureView;
+ class ActorOverlayWebView;
+ class ReadAnythingImmersiveOverlayView;
+ 
++namespace content {
++class WebContents;
++}  // namespace content
++
+ namespace gfx {
+ class Rect;
+ }  // namespace gfx
+@@ -146,6 +151,20 @@ class ContentsContainerView : public views::View,
+ 
+   views::View* GetToastAnchorView() { return toast_anchor_view_; }
+ 
++  // Stedding (docs/features/windows.md G24, BACKLOG S-572): puts `contents`
++  // in this pane, unless they stand in for a page open in another window:
++  // those are never attached, since attached contents count as visible and
++  // load; the pane shows the page's picture instead.
++  void SetSteddingContents(content::WebContents* contents);
++  // The stand-in whose picture this pane shows, or null.
++  content::WebContents* GetSteddingStandIn() const;
++  // Focuses the picture's Show Here, as a page's focus is restored when it
++  // comes on screen. False when the pane shows no stand-in.
++  bool FocusSteddingStandIn();
++  StandInPictureView* stedding_stand_in_picture() {
++    return stedding_stand_in_picture_;
++  }
++
+  private:
+   void UpdateContentsClip();
+ 
+@@ -194,6 +213,9 @@ class ContentsContainerView : public views::View,
+   raw_ptr<ReadAnythingImmersiveOverlayView>
+       read_anything_immersive_overlay_view_ = nullptr;
+ 
++  // Stedding (windows G24): the picture shown in place of a stand-in.
++  raw_ptr<StandInPictureView> stedding_stand_in_picture_ = nullptr;
++
+   // The view that shows a footer at the bottom of the contents
+   // container on new tab pages.
+   raw_ptr<new_tab_footer::NewTabFooterWebView> new_tab_footer_view_ = nullptr;
+diff --git a/chrome/browser/ui/views/frame/multi_contents_view.cc b/chrome/browser/ui/views/frame/multi_contents_view.cc
+index 8309528e0d4e6..de1d5974a4687 100644
+--- a/chrome/browser/ui/views/frame/multi_contents_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
+@@ -305,6 +305,13 @@ ContentsContainerView* MultiContentsView::GetContentsContainerViewFor(
+       return container_view;
+     }
+   }
++  // Stedding (docs/features/windows.md G24, BACKLOG S-572): a pane showing a
++  // stand-in's picture holds the stand-in, though never its contents.
++  for (auto& container_view : contents_container_views_) {
++    if (web_contents && container_view->GetSteddingStandIn() == web_contents) {
++      return container_view;
++    }
++  }
+   return nullptr;
+ }
+ 
+@@ -329,8 +336,9 @@ void MultiContentsView::SetWebContentsAtIndex(
+   // Stedding (docs/features/splits.md J20, BACKLOG S-632): up to four.
+   CHECK(index >= 0 &&
+         index < static_cast<int>(contents_container_views_.size()));
+-  contents_container_views_[index]->contents_view()->SetWebContents(
+-      web_contents);
++  // Stedding (docs/features/windows.md G24, BACKLOG S-572): a stand-in's
++  // picture in place of its contents, which are never attached.
++  contents_container_views_[index]->SetSteddingContents(web_contents);
+ 
+   if (index >= 1 && !contents_container_views_[index]->GetVisible()) {
+     contents_container_views_[index]->SetVisible(true);
+@@ -374,7 +382,7 @@ void MultiContentsView::CloseSplitView() {
+   }
+   // Stedding (J20): every other pane is emptied and hidden, with its handle.
+   for (size_t i = 1; i < contents_container_views_.size(); ++i) {
+-    contents_container_views_[i]->contents_view()->SetWebContents(nullptr);
++    contents_container_views_[i]->SetSteddingContents(nullptr);
+     contents_container_views_[i]->SetVisible(false);
+   }
+   for (MultiContentsResizeArea* const handle : stedding_resize_areas_) {
+@@ -445,7 +453,7 @@ void MultiContentsView::SetSteddingPaneCount(size_t count) {
+   for (size_t i = 2; i < contents_container_views_.size(); ++i) {
+     const bool shown = i < count && IsInSplitView();
+     if (!shown) {
+-      contents_container_views_[i]->contents_view()->SetWebContents(nullptr);
++      contents_container_views_[i]->SetSteddingContents(nullptr);
+     }
+     contents_container_views_[i]->SetVisible(shown);
+   }
+diff --git a/chrome/browser/ui/views/spaces/BUILD.gn b/chrome/browser/ui/views/spaces/BUILD.gn
+index a00753ae01ec6..faa1462905cc6 100644
+--- a/chrome/browser/ui/views/spaces/BUILD.gn
++++ b/chrome/browser/ui/views/spaces/BUILD.gn
+@@ -104,6 +104,35 @@ source_set("split_drop_rules") {
+   ]
+ }
+ 
++# windows G24, G25 (BACKLOG S-572): the picture a pane shows in place of a
++# tab that stands in for a page open in another window. A target of its own
++# so each pane (chrome/browser/ui/views/frame) can hold one without
++# depending on the rest of this directory.
++source_set("stand_in_picture_view") {
++  public = [ "stand_in_picture_view.h" ]
++  sources = [ "stand_in_picture_view.cc" ]
++  public_deps = [
++    "//base",
++    "//content/public/browser",
++    "//ui/gfx",
++    "//ui/views",
++  ]
++  deps = [
++    "//cc/paint",
++    "//chrome/app:generated_resources",
++    "//chrome/browser/favicon",
++    "//chrome/browser/ui/color:color_headers",
++    "//chrome/browser/ui/spaces:stand_ins",
++    "//chrome/browser/ui/stedding:page_stand_in",
++    "//skia",
++    "//ui/accessibility",
++    "//ui/base",
++    "//ui/color",
++    "//ui/compositor",
++    "//ui/gfx/geometry",
++  ]
++}
++
+ source_set("unit_tests") {
+   testonly = true
+   sources = [
+diff --git a/chrome/browser/ui/views/spaces/stand_in_picture_view.cc b/chrome/browser/ui/views/spaces/stand_in_picture_view.cc
+new file mode 100644
+index 0000000000000..6421521323d93
+--- /dev/null
++++ b/chrome/browser/ui/views/spaces/stand_in_picture_view.cc
+@@ -0,0 +1,277 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/spaces/stand_in_picture_view.h"
++
++#include <cmath>
++#include <memory>
++#include <string>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "cc/paint/color_filter.h"
++#include "cc/paint/paint_flags.h"
++#include "chrome/browser/favicon/favicon_utils.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/spaces/stand_ins.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
++#include "chrome/grit/generated_resources.h"
++#include "content/public/browser/favicon_status.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/web_contents.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/accessibility/ax_enums.mojom.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/base/models/image_model.h"
++#include "ui/color/color_id.h"
++#include "ui/color/color_provider.h"
++#include "ui/compositor/layer.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/favicon_size.h"
++#include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/gfx/image/image.h"
++#include "ui/gfx/text_elider.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/background.h"
++#include "ui/views/controls/button/md_text_button.h"
++#include "ui/views/controls/image_view.h"
++#include "ui/views/controls/label.h"
++#include "ui/views/layout/box_layout.h"
++#include "ui/views/layout/box_layout_view.h"
++#include "ui/views/style/typography.h"
++
++namespace {
++
++// D8 of the plan for GitHub issue 111: the picture keeps 45% of its colour.
++constexpr float kSaturation = 0.45f;
++// Then a veil of the window's ground over it, so it reads as a picture of a
++// page, not the page.
++constexpr SkAlpha kVeilAlpha = 0x4D;
++
++constexpr int kIconSize = 32;
++constexpr int kCardRadius = 12;
++constexpr int kCardPadding = 20;
++constexpr int kCardSpacing = 10;
++constexpr int kTitleMaxWidth = 360;
++
++// Desaturates to kSaturation, by the luma weights of Rec. 709.
++sk_sp<cc::ColorFilter> Greyed() {
++  constexpr float s = kSaturation;
++  constexpr float r = 0.2126f * (1 - s);
++  constexpr float g = 0.7152f * (1 - s);
++  constexpr float b = 0.0722f * (1 - s);
++  constexpr float kMatrix[20] = {
++      r + s, g,     b,     0, 0,  //
++      r,     g + s, b,     0, 0,  //
++      r,     g,     b + s, 0, 0,  //
++      0,     0,     0,     1, 0,
++  };
++  return cc::ColorFilter::MakeMatrix(kMatrix);
++}
++
++// The icon of the page's entry, else of the stand-in's own (history's icon
++// for the address, windows G22), else Chromium's default.
++ui::ImageModel IconOf(content::WebContents* page,
++                      content::WebContents* stand_in) {
++  for (content::WebContents* const contents : {page, stand_in}) {
++    content::NavigationEntry* const entry =
++        contents ? contents->GetController().GetLastCommittedEntry() : nullptr;
++    if (entry && entry->GetFavicon().valid &&
++        !entry->GetFavicon().image.IsEmpty()) {
++      return ui::ImageModel::FromImage(entry->GetFavicon().image);
++    }
++  }
++  return favicon::GetDefaultFaviconModel(ui::kColorDialogBackground);
++}
++
++}  // namespace
++
++StandInPictureView::StandInPictureView() {
++  SetVisible(false);
++  // Over the pane's page view, which paints to a layer of its own.
++  SetPaintToLayer();
++  layer()->SetFillsBoundsOpaquely(false);
++  SetLayoutManager(std::make_unique<views::BoxLayout>(
++                       views::BoxLayout::Orientation::kVertical))
++      ->set_main_axis_alignment(views::BoxLayout::MainAxisAlignment::kCenter);
++  static_cast<views::BoxLayout*>(GetLayoutManager())
++      ->set_cross_axis_alignment(
++          views::BoxLayout::CrossAxisAlignment::kCenter);
++
++  auto card = std::make_unique<views::BoxLayoutView>();
++  card->SetOrientation(views::BoxLayout::Orientation::kVertical);
++  card->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
++  card->SetInsideBorderInsets(gfx::Insets(kCardPadding));
++  card->SetBetweenChildSpacing(kCardSpacing);
++  card->SetBackground(views::CreateRoundedRectBackground(
++      ui::kColorDialogBackground, kCardRadius));
++
++  icon_ = card->AddChildView(std::make_unique<views::ImageView>());
++  icon_->SetImageSize(gfx::Size(kIconSize, kIconSize));
++
++  title_ = card->AddChildView(std::make_unique<views::Label>(
++      std::u16string(), views::style::CONTEXT_DIALOG_TITLE));
++  title_->SetElideBehavior(gfx::ELIDE_TAIL);
++  title_->SetMaximumWidthSingleLine(kTitleMaxWidth);
++
++  note_ = card->AddChildView(std::make_unique<views::Label>(
++      l10n_util::GetStringUTF16(IDS_STEDDING_STAND_IN_OPEN_ELSEWHERE),
++      views::style::CONTEXT_LABEL, views::style::STYLE_SECONDARY));
++
++  show_here_ = card->AddChildView(std::make_unique<views::MdTextButton>(
++      base::BindRepeating(&StandInPictureView::ShowHere,
++                          base::Unretained(this)),
++      l10n_util::GetStringUTF16(IDS_STEDDING_TAB_ELSEWHERE_SHOW_HERE)));
++  show_here_->SetStyle(ui::ButtonStyle::kProminent);
++
++  AddChildView(std::move(card));
++
++  GetViewAccessibility().SetRole(ax::mojom::Role::kGroup);
++}
++
++StandInPictureView::~StandInPictureView() = default;
++
++void StandInPictureView::Show(content::WebContents* stand_in) {
++  stedding::PageStandIn* const mark =
++      stand_in ? stedding::PageStandIn::FromWebContents(stand_in) : nullptr;
++  if (!mark) {
++    stand_in = nullptr;
++  }
++  if (stand_in == web_contents() && GetVisible() == (stand_in != nullptr)) {
++    return;
++  }
++  // The stand-in shown before lets its picture go: a window holds one only
++  // while it shows it (G25).
++  picture_changed_ = {};
++  weak_factory_.InvalidateWeakPtrs();
++  if (content::WebContents* const shown = web_contents();
++      shown && shown != stand_in) {
++    if (stedding::PageStandIn* const before =
++            stedding::PageStandIn::FromWebContents(shown)) {
++      before->DropPicture();
++    }
++  }
++  picture_ = gfx::ImageSkia();
++  Observe(stand_in);
++  SetVisible(stand_in != nullptr);
++  if (!mark) {
++    return;
++  }
++  picture_ = mark->picture();
++  picture_changed_ = mark->AddPictureChangedCallback(base::BindRepeating(
++      &StandInPictureView::OnPictureChanged, base::Unretained(this)));
++  if (picture_.isNull()) {
++    // G25: no picture taken as the page left: a copy of it if it is on
++    // screen in another window, else its hover card's picture.
++    spaces::TakePagePicture(
++        mark->page(), base::BindOnce(&StandInPictureView::OnPictureTaken,
++                                     weak_factory_.GetWeakPtr()));
++  }
++  UpdateText();
++  SchedulePaint();
++}
++
++void StandInPictureView::SetCornerRadii(const gfx::RoundedCornersF& radii) {
++  if (radii == radii_) {
++    return;
++  }
++  radii_ = radii;
++  layer()->SetRoundedCornerRadius(radii_);
++  layer()->SetIsFastRoundedCorner(true);
++}
++
++void StandInPictureView::OnPaint(gfx::Canvas* canvas) {
++  const gfx::Rect bounds = GetLocalBounds();
++  if (bounds.IsEmpty()) {
++    return;
++  }
++  // The Space's ground, as the window's chrome has it.
++  const SkColor ground = GetColorProvider()->GetColor(kColorToolbar);
++  canvas->DrawColor(ground);
++  if (picture_.isNull() || picture_.width() <= 0) {
++    return;
++  }
++  // The page as it was, from its top left, across the pane's width.
++  const float scale =
++      static_cast<float>(bounds.width()) / picture_.width();
++  const int height = static_cast<int>(std::lround(picture_.height() * scale));
++  cc::PaintFlags flags;
++  flags.setColorFilter(Greyed());
++  canvas->DrawImageInt(picture_, 0, 0, picture_.width(), picture_.height(),
++                       bounds.x(), bounds.y(), bounds.width(), height,
++                       /*filter=*/true, flags);
++  canvas->FillRect(bounds, SkColorSetA(ground, kVeilAlpha));
++}
++
++void StandInPictureView::OnThemeChanged() {
++  views::View::OnThemeChanged();
++  UpdateText();
++  SchedulePaint();
++}
++
++void StandInPictureView::RequestFocus() {
++  // Show Here is the view's one control.
++  show_here_->RequestFocus();
++}
++
++void StandInPictureView::OnPictureChanged() {
++  const stedding::PageStandIn* const mark =
++      web_contents() ? stedding::PageStandIn::FromWebContents(web_contents())
++                     : nullptr;
++  // A picture let go of elsewhere is still this window's while it shows it.
++  if (!mark || mark->picture().isNull()) {
++    return;
++  }
++  picture_ = mark->picture();
++  UpdateText();
++  SchedulePaint();
++}
++
++void StandInPictureView::OnPictureTaken(const gfx::ImageSkia& picture) {
++  if (picture.isNull() || !picture_.isNull()) {
++    return;
++  }
++  picture_ = picture;
++  UpdateText();
++  SchedulePaint();
++}
++
++void StandInPictureView::ShowHere() {
++  if (content::WebContents* const stand_in = web_contents()) {
++    spaces::ShowStandInHere(*stand_in);
++  }
++}
++
++void StandInPictureView::UpdateText() {
++  content::WebContents* const stand_in = web_contents();
++  if (!stand_in) {
++    return;
++  }
++  const stedding::PageStandIn* const mark =
++      stedding::PageStandIn::FromWebContents(stand_in);
++  content::WebContents* const page = mark ? mark->page() : nullptr;
++  const std::u16string title = (page ? page : stand_in)->GetTitle();
++  title_->SetText(title);
++  // With a picture the page speaks for itself; without one, its icon and
++  // title stand for it.
++  const bool no_picture = picture_.isNull();
++  title_->SetVisible(no_picture);
++  icon_->SetVisible(no_picture);
++  if (no_picture) {
++    icon_->SetImage(IconOf(page, stand_in));
++  }
++  GetViewAccessibility().SetName(
++      l10n_util::GetStringFUTF16(IDS_STEDDING_STAND_IN_ACCESSIBLE_NAME, title));
++}
++
++void StandInPictureView::WebContentsDestroyed() {
++  Show(nullptr);
++}
++
++BEGIN_METADATA(StandInPictureView)
++END_METADATA
+diff --git a/chrome/browser/ui/views/spaces/stand_in_picture_view.h b/chrome/browser/ui/views/spaces/stand_in_picture_view.h
+new file mode 100644
+index 0000000000000..a1279c9ee349b
+--- /dev/null
++++ b/chrome/browser/ui/views/spaces/stand_in_picture_view.h
+@@ -0,0 +1,90 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_SPACES_STAND_IN_PICTURE_VIEW_H_
++#define CHROME_BROWSER_UI_VIEWS_SPACES_STAND_IN_PICTURE_VIEW_H_
++
++#include "base/callback_list.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/gfx/geometry/rounded_corners_f.h"
++#include "ui/gfx/image/image_skia.h"
++#include "ui/views/view.h"
++
++namespace content {
++class WebContents;
++}  // namespace content
++
++namespace views {
++class ImageView;
++class Label;
++class MdTextButton;
++}  // namespace views
++
++// docs/features/windows.md G24, G25 (BACKLOG S-572): what a pane shows in
++// place of a tab that stands in for a page open in another window, whose
++// contents are never put on screen. The page's still picture, greyed and
++// veiled with the window's ground, under "Open in another window" and Show
++// Here; with no picture, the page's icon and title on the ground. One per
++// pane (ContentsContainerView), laid out over the page's place.
++class StandInPictureView : public views::View,
++                           public content::WebContentsObserver {
++  METADATA_HEADER(StandInPictureView, views::View)
++
++ public:
++  StandInPictureView();
++  StandInPictureView(const StandInPictureView&) = delete;
++  StandInPictureView& operator=(const StandInPictureView&) = delete;
++  ~StandInPictureView() override;
++
++  // Shows `stand_in`'s page; null, or contents that are no stand-in, hide
++  // the view. The window holds a picture only while it shows it: the one
++  // shown before is let go.
++  void Show(content::WebContents* stand_in);
++  // The stand-in shown, or null.
++  content::WebContents* stand_in() const { return web_contents(); }
++
++  // The corners of the pane's page, which the view is cut to.
++  void SetCornerRadii(const gfx::RoundedCornersF& radii);
++
++  // The picture shown as taken, before it is greyed; empty when the view
++  // shows the page's icon and title instead.
++  const gfx::ImageSkia& picture() const { return picture_; }
++
++  views::ImageView* icon_for_testing() { return icon_; }
++  views::Label* title_for_testing() { return title_; }
++  views::Label* note_for_testing() { return note_; }
++  views::MdTextButton* show_here_for_testing() { return show_here_; }
++
++  // views::View:
++  void OnPaint(gfx::Canvas* canvas) override;
++  void OnThemeChanged() override;
++  void RequestFocus() override;
++
++ private:
++  void OnPictureChanged();
++  void OnPictureTaken(const gfx::ImageSkia& picture);
++  void ShowHere();
++  // The page's title and icon, and which of them the view shows.
++  void UpdateText();
++
++  // content::WebContentsObserver:
++  void WebContentsDestroyed() override;
++
++  gfx::ImageSkia picture_;
++  base::CallbackListSubscription picture_changed_;
++  gfx::RoundedCornersF radii_;
++
++  raw_ptr<views::ImageView> icon_ = nullptr;
++  raw_ptr<views::Label> title_ = nullptr;
++  raw_ptr<views::Label> note_ = nullptr;
++  raw_ptr<views::MdTextButton> show_here_ = nullptr;
++
++  // Answers for a stand-in no longer shown are dropped.
++  base::WeakPtrFactory<StandInPictureView> weak_factory_{this};
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_SPACES_STAND_IN_PICTURE_VIEW_H_
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 168f853f2f079..9764b325c054f 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -158,6 +158,9 @@ test("stedding_browser_tests") {
+     "separator_label_browsertest.cc",
+     "settings_security_browsertest.cc",
+     "settings_spaces_browsertest.cc",
++    # windows G23-G27 (BACKLOG S-572): a tab standing in for a page open in
++    # another window shows its picture and loads nothing.
++    "shared_tabs_browsertest.cc",
+     "shortcut_rebind_browsertest.cc",
+     "sidebar_address_browsertest.cc",
+     "sidebar_click_browsertest.cc",
+@@ -402,6 +405,13 @@ test("stedding_browser_tests") {
+     # tabs R66: the page of a Space with no row awake.
+     "//chrome/browser/ui/stedding:empty_space",
+     "//chrome/browser/ui/stedding:startup_load",
++    # windows G23-G27 (BACKLOG S-572): stand-ins and their pictures.
++    "//chrome/browser/ui/stedding:extension_visible_page",
++    "//chrome/browser/ui/stedding:page_stand_in",
++    "//chrome/browser/ui/spaces:stand_ins",
++    "//chrome/browser/ui/views/frame:contents_container_view",
++    "//chrome/browser/ui/views/frame:multi_contents_view",
++    "//chrome/browser/ui/views/spaces:stand_in_picture_view",
+     "//chrome/browser/ui/stedding:tab_names",
+     "//chrome/browser/ui/stedding:tab_parents",
+     "//chrome/browser/ui/stedding:tab_numbers",
+diff --git a/chrome/test/stedding/shared_tabs_browsertest.cc b/chrome/test/stedding/shared_tabs_browsertest.cc
+new file mode 100644
+index 0000000000000..5857e17f8a326
+--- /dev/null
++++ b/chrome/test/stedding/shared_tabs_browsertest.cc
+@@ -0,0 +1,618 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// docs/features/windows.md G23-G27 (BACKLOG S-572, its first step): a tab
++// that stands in for a page open in another window shows the page's still
++// picture and loads nothing, on screen, in a split, and whatever else would
++// load a tab asleep. The stand-ins are made by their test switch, as a
++// window opens, for the loose tabs of the first window.
++
++#include <algorithm>
++#include <cstdint>
++#include <memory>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/process/process_metrics.h"
++#include "base/run_loop.h"
++#include "base/strings/stringprintf.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/test/bind.h"
++#include "base/test/run_until.h"
++#include "base/test/scoped_feature_list.h"
++#include "base/test/test_future.h"
++#include "base/time/time.h"
++#include "build/build_config.h"
++#include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/performance_manager/mechanisms/page_loader.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/navigator/browser_navigator.h"
++#include "chrome/browser/ui/navigator/browser_navigator_params.h"
++#include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/spaces/stand_ins.h"
++#include "chrome/browser/ui/stedding/extension_visible_page.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
++#include "chrome/browser/ui/stedding/screenshot/screenshot_capture.h"
++#include "chrome/browser/ui/stedding/startup_load.h"
++#include "chrome/browser/ui/tabs/split_tab_metrics.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/thumbnails/thumbnail_image.h"
++#include "chrome/browser/ui/thumbnails/thumbnail_tab_helper.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/contents_container_view.h"
++#include "chrome/browser/ui/views/frame/contents_web_view.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view.h"
++#include "chrome/browser/ui/views/spaces/stand_in_picture_view.h"
++#include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/performance_manager/public/graph/page_node.h"
++#include "components/performance_manager/public/performance_manager.h"
++#include "components/split_tabs/split_tab_visual_data.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/ui_base_features.h"
++#include "ui/color/color_provider.h"
++#include "ui/events/event.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/event_utils.h"
++#include "ui/events/types/event_type.h"
++#include "ui/gfx/geometry/point.h"
++#include "ui/gfx/image/image_skia.h"
++#include "ui/views/controls/button/md_text_button.h"
++#include "ui/views/controls/image_view.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/controls/label.h"
++#include "ui/views/test/button_test_api.h"
++#include "ui/views/test/views_drawing_test_utils.h"
++#include "url/gurl.h"
++
++namespace {
++
++// A page of one colour, so its picture can be told from another, under a
++// line of text, as HoverCardPictureTest's pages are.
++constexpr char kRedPage[] =
++    "data:text/html,<!doctype html><style>html,body{margin:0;height:100%;"
++    "background:%23ff0000}</style><p>Red</p>";
++constexpr char kGreenPage[] =
++    "data:text/html,<!doctype html><style>html,body{margin:0;height:100%;"
++    "background:%2300ff00}</style><p>Green</p>";
++
++class SharedTabsPictureTest
++    : public VerticalTabsBrowserTestMixin<InProcessBrowserTest> {
++ protected:
++  SharedTabsPictureTest() {
++    // windows G25 reads the page's pixels. Off the Mac a browser test draws
++    // nothing unless it asks, and every copy of a page reads back
++    // transparent (docs/HANDOFF.md, trap 113).
++#if defined(USE_AURA)
++    EnablePixelOutput();
++#endif
++#if BUILDFLAG(IS_WIN)
++    // windows G25: the picture is copied from the page on screen in the
++    // window it leaves. The new window over it must not count it hidden
++    // first, as Windows' occlusion tracking may in a test's crowded screen.
++    features_.InitAndDisableFeature(features::kCalculateNativeWinOcclusion);
++#endif
++  }
++
++  void SetUpCommandLine(base::CommandLine* command_line) override {
++    VerticalTabsBrowserTestMixin<InProcessBrowserTest>::SetUpCommandLine(
++        command_line);
++    command_line->AppendSwitch(spaces::kStandInsForTestingSwitch);
++  }
++
++  void SetUpOnMainThread() override {
++    VerticalTabsBrowserTestMixin<InProcessBrowserTest>::SetUpOnMainThread();
++    ASSERT_TRUE(embedded_test_server()->Start());
++  }
++
++  void TearDownOnMainThread() override {
++    spaces::SetShowStandInHereForTesting({});
++    VerticalTabsBrowserTestMixin<InProcessBrowserTest>::TearDownOnMainThread();
++  }
++
++  GURL Page(const char* path) { return embedded_test_server()->GetURL(path); }
++
++  BrowserWindowInterface* OpenWindow() {
++    ui_test_utils::BrowserCreatedObserver opened;
++    chrome::ExecuteCommand(browser(), IDC_NEW_WINDOW);
++    BrowserWindowInterface* const window = opened.Wait();
++    EXPECT_TRUE(window);
++    base::RunLoop().RunUntilIdle();
++    return window;
++  }
++
++  // Opens `url` in a tab of the first window behind its page on screen.
++  content::WebContents* OpenInBackground(const GURL& url) {
++    NavigateParams params(browser(), url, ui::PAGE_TRANSITION_TYPED);
++    params.disposition = WindowOpenDisposition::kNewBackgroundTab;
++    ui_test_utils::NavigateToURL(&params);
++    content::WebContents* const contents =
++        params.navigated_or_inserted_contents;
++    EXPECT_TRUE(contents);
++    EXPECT_TRUE(content::WaitForLoadStop(contents));
++    return contents;
++  }
++
++  // `window`'s stand-in for `page`, once the window has made it.
++  static content::WebContents* StandInFor(BrowserWindowInterface* window,
++                                          content::WebContents* page) {
++    content::WebContents* found = nullptr;
++    const bool made = base::test::RunUntil([&] {
++      TabStripModel* const strip = window->GetTabStripModel();
++      for (int i = 0; i < strip->count(); ++i) {
++        content::WebContents* const contents =
++            strip->GetTabAtIndex(i)->GetContents();
++        const stedding::PageStandIn* const mark =
++            stedding::PageStandIn::FromWebContents(contents);
++        if (mark && mark->page() == page) {
++          found = contents;
++          return true;
++        }
++      }
++      return false;
++    });
++    EXPECT_TRUE(made) << "no stand-in for " << page->GetVisibleURL().spec();
++    return found;
++  }
++
++  static void Activate(BrowserWindowInterface* window,
++                       content::WebContents* contents) {
++    TabStripModel* const strip = window->GetTabStripModel();
++    const int index = strip->GetIndexOfWebContents(contents);
++    ASSERT_NE(TabStripModel::kNoTab, index);
++    strip->ActivateTabAt(index);
++    ASSERT_EQ(contents, strip->GetActiveWebContents());
++  }
++
++  // Long enough for a load that something started to reach the renderer.
++  static void LetItRun() {
++    base::RunLoop().RunUntilIdle();
++    base::RunLoop run;
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE, run.QuitClosure(), base::Milliseconds(500));
++    run.Run();
++  }
++
++  // windows G26: no renderer, no load, nothing capturing it.
++  static void ExpectNothingLoaded(content::WebContents* stand_in) {
++    ASSERT_TRUE(stand_in);
++    EXPECT_TRUE(stedding::IsPageStandIn(stand_in));
++    EXPECT_FALSE(stand_in->GetPrimaryMainFrame()->IsRenderFrameLive())
++        << "the stand-in for " << stand_in->GetVisibleURL().spec()
++        << " has a live frame";
++    EXPECT_TRUE(stand_in->WasDiscarded() ||
++                stand_in->GetController().NeedsReload())
++        << "the stand-in for " << stand_in->GetVisibleURL().spec()
++        << " loaded";
++    EXPECT_FALSE(stand_in->GetPrimaryMainFrame()
++                     ->GetProcess()
++                     ->IsInitializedAndNotDead())
++        << "the stand-in for " << stand_in->GetVisibleURL().spec()
++        << " holds a renderer process";
++    EXPECT_FALSE(stand_in->IsBeingCaptured());
++    EXPECT_FALSE(stand_in->IsLoading());
++  }
++
++  static MultiContentsView* Panes(BrowserWindowInterface* window) {
++    return BrowserView::GetBrowserViewForBrowser(window)->multi_contents_view();
++  }
++
++  // The pane `stand_in` is shown in, which must show its picture.
++  static ContentsContainerView* PaneShowing(BrowserWindowInterface* window,
++                                            content::WebContents* stand_in) {
++    ContentsContainerView* const pane =
++        Panes(window)->GetContentsContainerViewFor(stand_in);
++    EXPECT_TRUE(pane) << "no pane shows the stand-in";
++    if (!pane) {
++      return nullptr;
++    }
++    EXPECT_EQ(stand_in, pane->GetSteddingStandIn());
++    EXPECT_EQ(nullptr, pane->contents_view()->web_contents())
++        << "the stand-in's contents are attached";
++    EXPECT_TRUE(pane->stedding_stand_in_picture()->GetVisible());
++    EXPECT_FALSE(pane->stedding_stand_in_picture()->bounds().IsEmpty());
++    return pane;
++  }
++
++  // The bitmap's colour at its middle.
++  static SkColor Middle(const SkBitmap& bitmap) {
++    return bitmap.getColor(bitmap.width() / 2, bitmap.height() / 2);
++  }
++
++  static bool IsRed(SkColor colour) {
++    return SkColorGetA(colour) == 0xFF && SkColorGetR(colour) > 0xE0 &&
++           SkColorGetG(colour) < 0x20 && SkColorGetB(colour) < 0x20;
++  }
++
++  // Until a copy of `page` on screen shows it red through its middle: a page
++  // just loaded has a surface to copy before it has painted. A wait that ends
++  // without it says what the last copy gave.
++  [[nodiscard]] static testing::AssertionResult WaitUntilPaintedRed(
++      content::WebContents* page) {
++    std::string last;
++    for (int attempt = 0; attempt < 40; ++attempt) {
++      base::test::TestFuture<gfx::ImageSkia> taken;
++      spaces::TakePagePicture(page,
++                              taken.GetCallback<const gfx::ImageSkia&>());
++      const gfx::ImageSkia picture = taken.Take();
++      const SkColor middle =
++          picture.isNull() ? SK_ColorTRANSPARENT : Middle(*picture.bitmap());
++      if (IsRed(middle)) {
++        return testing::AssertionSuccess();
++      }
++      last = picture.isNull()
++                 ? std::string("no picture")
++                 : base::StringPrintf("%dx%d, middle %08X", picture.width(),
++                                      picture.height(), middle);
++      base::RunLoop run;
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE, run.QuitClosure(), base::Milliseconds(100));
++      run.Run();
++    }
++    return testing::AssertionFailure()
++           << "40 copies, none red; the last gave " << last;
++  }
++
++ private:
++  base::test::ScopedFeatureList features_;
++};
++
++// windows G23, G24, G26: a window that opens makes a stand-in for the first
++// window's page, asleep on its address, hidden from extensions and in the
++// page's Space. Brought on screen it shows the page's picture and loads
++// nothing: its contents are never attached.
++IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest, AStandInOnScreenLoadsNothing) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title2.html")));
++  content::WebContents* const page =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  BrowserWindowInterface* const second = OpenWindow();
++  content::WebContents* const stand_in = StandInFor(second, page);
++  ASSERT_TRUE(stand_in);
++
++  EXPECT_EQ(page->GetLastCommittedURL(), stand_in->GetVisibleURL());
++  EXPECT_EQ(page->GetTitle(), stand_in->GetTitle());
++  EXPECT_TRUE(stedding::ExtensionHiddenPage::IsHidden(stand_in))
++      << "extensions can see the stand-in";
++  const spaces::SpaceModel* const first_model =
++      spaces::SpaceModel::From(browser());
++  const spaces::SpaceModel* const second_model =
++      spaces::SpaceModel::From(second);
++  ASSERT_TRUE(first_model && second_model);
++  EXPECT_EQ(
++      first_model->FindSpaceForTab(tabs::TabInterface::GetFromContents(page)),
++      second_model->FindSpaceForTab(
++          tabs::TabInterface::GetFromContents(stand_in)));
++  ExpectNothingLoaded(stand_in);
++
++  content::WebContents* const own =
++      second->GetTabStripModel()->GetActiveWebContents();
++  ASSERT_NE(own, stand_in);
++  Activate(second, stand_in);
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++  ContentsContainerView* const pane = PaneShowing(second, stand_in);
++  ASSERT_TRUE(pane);
++  EXPECT_EQ(pane, Panes(second)->GetActiveContentsContainerView());
++
++  // Away and back, through the path a tab switch takes.
++  Activate(second, own);
++  LetItRun();
++  EXPECT_EQ(own, pane->contents_view()->web_contents());
++  EXPECT_FALSE(pane->GetSteddingStandIn());
++  Activate(second, stand_in);
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++  PaneShowing(second, stand_in);
++
++  // The page itself is untouched in its own window.
++  EXPECT_TRUE(page->GetPrimaryMainFrame()->IsRenderFrameLive());
++  EXPECT_EQ(page, browser()->GetTabStripModel()->GetActiveWebContents());
++}
++
++// windows G24, G26 (and splits J20): in a split, the pane of a stand-in
++// shows its picture beside a page that loads as ever, and the stand-in loads
++// neither as the split's other pane nor as its active one. Performance
++// Manager's loader, which loads a split's other panes, passes it by.
++IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest,
++                       AStandInInASplitPaneLoadsNothing) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title2.html")));
++  content::WebContents* const page =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  BrowserWindowInterface* const second = OpenWindow();
++  content::WebContents* const stand_in = StandInFor(second, page);
++  ASSERT_TRUE(stand_in);
++
++  TabStripModel* const strip = second->GetTabStripModel();
++  content::WebContents* const own = strip->GetActiveWebContents();
++  ASSERT_NE(own, stand_in);
++  ASSERT_TRUE(content::NavigateToURL(own, Page("/title3.html")));
++  strip->AddToNewSplit({strip->GetIndexOfWebContents(stand_in)},
++                       split_tabs::SplitTabVisualData(),
++                       split_tabs::SplitTabCreatedSource::kTabContextMenu);
++  ASSERT_TRUE(
++      base::test::RunUntil([&] { return Panes(second)->IsInSplitView(); }));
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++  PaneShowing(second, stand_in);
++  EXPECT_EQ(Panes(second)->GetContentsContainerViewFor(own),
++            Panes(second)->GetActiveContentsContainerView());
++  EXPECT_TRUE(own->GetPrimaryMainFrame()->IsRenderFrameLive());
++
++  // The stand-in's pane made the active one.
++  Activate(second, stand_in);
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++  ContentsContainerView* const pane = PaneShowing(second, stand_in);
++  EXPECT_EQ(pane, Panes(second)->GetActiveContentsContainerView());
++  ASSERT_TRUE(Panes(second)->IsInSplitView());
++
++  // Performance Manager loads a split's panes together.
++  base::WeakPtr<performance_manager::PageNode> node =
++      performance_manager::PerformanceManager::GetPrimaryPageNodeForWebContents(
++          stand_in);
++  ASSERT_TRUE(node);
++  performance_manager::mechanism::PageLoader().LoadPageNode(node.get());
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++
++  // Out of the split, its pane is let go.
++  strip->ActivateTabAt(strip->GetIndexOfWebContents(own));
++  chrome::ExecuteCommand(second, IDC_CLOSE_TAB);
++  ASSERT_TRUE(
++      base::test::RunUntil([&] { return !Panes(second)->IsInSplitView(); }));
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++}
++
++// windows G25: the picture is the page as it was on screen in the window it
++// leaves, greyed and veiled; it stays that picture when the page changes
++// after. A window holds it only while it shows it.
++IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest, ThePictureIsThePageAsItLeft) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL(kRedPage)));
++  content::WebContents* const page =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  content::WaitForCopyableViewInWebContents(page);
++  ASSERT_TRUE(WaitUntilPaintedRed(page));
++  BrowserWindowInterface* const second = OpenWindow();
++  content::WebContents* const stand_in = StandInFor(second, page);
++  ASSERT_TRUE(stand_in);
++  stedding::PageStandIn* const mark =
++      stedding::PageStandIn::FromWebContents(stand_in);
++  ASSERT_TRUE(base::test::RunUntil([&] { return !mark->picture().isNull(); }))
++      << "no picture was taken of the page on screen";
++
++  content::WebContents* const own =
++      second->GetTabStripModel()->GetActiveWebContents();
++  Activate(second, stand_in);
++  LetItRun();
++  ContentsContainerView* const pane = PaneShowing(second, stand_in);
++  ASSERT_TRUE(pane);
++  StandInPictureView* const view = pane->stedding_stand_in_picture();
++  ASSERT_FALSE(view->picture().isNull());
++  const SkBitmap taken = *view->picture().bitmap();
++  ASSERT_FALSE(taken.drawsNothing());
++  LOG(INFO) << "DIAG stand-in picture " << taken.width() << "x"
++            << taken.height() << " = "
++            << taken.width() * taken.height() * 4 / 1024 << " KB";
++  const SkColor page_colour = Middle(taken);
++  EXPECT_TRUE(IsRed(page_colour))
++      << base::StringPrintf("the picture's middle is %08X", page_colour);
++
++  // Greyed: still reddest, but far less red than the page under the veil
++  // alone, whose red would stand 0xB2 over its green.
++  const SkBitmap shown = views::test::PaintViewToBitmap(view);
++  const SkColor greyed = shown.getColor(shown.width() / 2, shown.height() / 8);
++  LOG(INFO) << base::StringPrintf("DIAG shown picture %08X", greyed);
++  EXPECT_GT(SkColorGetR(greyed), SkColorGetG(greyed));
++  EXPECT_GT(SkColorGetR(greyed), SkColorGetB(greyed));
++  EXPECT_LT(SkColorGetR(greyed) - SkColorGetG(greyed), 0x80u)
++      << "the picture is not greyed";
++  // Neither the page's icon nor its title cover the picture.
++  EXPECT_FALSE(view->title_for_testing()->GetVisible());
++  EXPECT_FALSE(view->icon_for_testing()->GetVisible());
++  EXPECT_TRUE(view->note_for_testing()->GetVisible());
++  EXPECT_TRUE(view->show_here_for_testing()->GetVisible());
++
++  // The page turns green in its own window; the picture is as it left.
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL(kGreenPage)));
++  LetItRun();
++  EXPECT_EQ(page_colour, Middle(*view->picture().bitmap()));
++  ExpectNothingLoaded(stand_in);
++
++  // Off screen, the window lets the picture go.
++  Activate(second, own);
++  LetItRun();
++  EXPECT_TRUE(mark->picture().isNull());
++}
++
++// windows G24, G25: a page never on screen has no picture: its stand-in
++// shows the page's icon and title on the window's ground, with the note and
++// Show Here, which a screen reader names by the title.
++IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest,
++                       WithNoPictureTheStandInShowsItsIconAndTitle) {
++  content::WebContents* const page = OpenInBackground(Page("/title2.html"));
++  ASSERT_TRUE(page);
++  ASSERT_EQ(u"Title Of Awesomeness", page->GetTitle());
++  BrowserWindowInterface* const second = OpenWindow();
++  content::WebContents* const stand_in = StandInFor(second, page);
++  ASSERT_TRUE(stand_in);
++
++  Activate(second, stand_in);
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++  ContentsContainerView* const pane = PaneShowing(second, stand_in);
++  ASSERT_TRUE(pane);
++  StandInPictureView* const view = pane->stedding_stand_in_picture();
++  EXPECT_TRUE(view->picture().isNull());
++  EXPECT_TRUE(view->icon_for_testing()->GetVisible());
++  EXPECT_FALSE(view->icon_for_testing()->GetImageModel().IsEmpty());
++  EXPECT_TRUE(view->title_for_testing()->GetVisible());
++  EXPECT_EQ(u"Title Of Awesomeness", view->title_for_testing()->GetText());
++  EXPECT_TRUE(view->note_for_testing()->GetVisible());
++  EXPECT_EQ(u"Open in another window", view->note_for_testing()->GetText());
++  EXPECT_EQ(u"Show Here", view->show_here_for_testing()->GetText());
++  EXPECT_EQ(u"Title Of Awesomeness, open in another window",
++            view->GetViewAccessibility().GetCachedName());
++
++  // The ground is the window's own, not a page's white.
++  const SkBitmap shown = views::test::PaintViewToBitmap(view);
++  ASSERT_FALSE(shown.drawsNothing());
++  EXPECT_EQ(view->GetColorProvider()->GetColor(kColorToolbar),
++            shown.getColor(2, 2));
++
++  // Show Here reaches the step that moves the page; it loads nothing yet.
++  content::WebContents* asked = nullptr;
++  spaces::SetShowStandInHereForTesting(base::BindLambdaForTesting(
++      [&](content::WebContents& contents) { asked = &contents; }));
++  views::test::ButtonTestApi(view->show_here_for_testing())
++      .NotifyClick(ui::MouseEvent(ui::EventType::kMousePressed, gfx::Point(),
++                                  gfx::Point(), ui::EventTimeForNow(),
++                                  ui::EF_LEFT_MOUSE_BUTTON, 0));
++  EXPECT_EQ(stand_in, asked);
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++}
++
++// windows G26: neither the hover card, nor the launch's loading of the tabs
++// restored, nor a tab's load on demand, nor coming on screen, nor the
++// screenshot, nor Performance Manager's loader loads a stand-in.
++IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest,
++                       HoverCardScreenshotAndStartupLoadNoStandIn) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title2.html")));
++  content::WebContents* const page =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  BrowserWindowInterface* const second = OpenWindow();
++  content::WebContents* const stand_in = StandInFor(second, page);
++  ASSERT_TRUE(stand_in);
++  tabs::TabInterface* const tab = tabs::TabInterface::GetFromContents(stand_in);
++
++  // The hover card asks for the tab's picture, which would capture it.
++  ThumbnailTabHelper* const thumbnails = ThumbnailTabHelper::From(tab);
++  ASSERT_TRUE(thumbnails);
++  std::unique_ptr<ThumbnailImage::Subscription> hover =
++      thumbnails->thumbnail()->Subscribe();
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++  hover.reset();
++
++  // Chromium's launch hands its restored tabs over to be loaded.
++  const std::vector<content::WebContents*> to_load =
++      stedding::TabsToLoadAtStartup({{stand_in, /*selected=*/true}});
++  EXPECT_TRUE(std::ranges::find(to_load, stand_in) == to_load.end());
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++
++  // A tab's own load on demand, which Glic and contextual search ask for.
++  tab->LoadIfNeeded();
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++
++  // On screen, which counts the contents as visible once attached.
++  Activate(second, stand_in);
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++
++  // The screenshot of the page on screen, which is the stand-in's picture.
++  stedding::CaptureScreenshot(second, stedding::CaptureMode::kVisible);
++  base::test::TestFuture<void> flushed;
++  stedding::FlushCapturesForTesting(flushed.GetCallback());
++  ASSERT_TRUE(flushed.Wait());
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++
++  // Performance Manager's loader, which the session restore and the memory
++  // saver's policies call.
++  base::WeakPtr<performance_manager::PageNode> node =
++      performance_manager::PerformanceManager::GetPrimaryPageNodeForWebContents(
++          stand_in);
++  ASSERT_TRUE(node);
++  performance_manager::mechanism::PageLoader().LoadPageNode(node.get());
++  LetItRun();
++  ExpectNothingLoaded(stand_in);
++}
++
++// windows G27: what a stand-in costs. Many stand-ins for one page, and the
++// browser process's memory before and after, a line of it in the log for
++// the record (docs/features/windows.md). The bound is loose: a stand-in that
++// held a page's renderer or picture would cross it many times over.
++IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest, TheMemoryOfOneStandIn) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title2.html")));
++  content::WebContents* const page =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  BrowserWindowInterface* const second = OpenWindow();
++  ASSERT_TRUE(StandInFor(second, page));
++  LetItRun();
++
++  std::unique_ptr<base::ProcessMetrics> metrics =
++      base::ProcessMetrics::CreateCurrentProcessMetrics();
++  auto private_bytes = [&]() -> int64_t {
++#if BUILDFLAG(IS_WIN)
++    const auto info = metrics->GetMemoryInfo();
++    return info.has_value() ? static_cast<int64_t>(info->private_bytes) : -1;
++#elif BUILDFLAG(IS_APPLE)
++    const auto info = metrics->GetMemoryInfo();
++    return info.has_value()
++               ? static_cast<int64_t>(info->physical_footprint_bytes)
++               : -1;
++#else
++    const auto info = metrics->GetMemoryInfo();
++    return info.has_value() ? static_cast<int64_t>(info->rss_anon_bytes) : -1;
++#endif
++  };
++
++  constexpr int kCount = 200;
++  TabStripModel* const strip = second->GetTabStripModel();
++  const spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  const std::optional<spaces::SpaceId> space =
++      model ? model->FindSpaceForTab(tabs::TabInterface::GetFromContents(page))
++            : std::nullopt;
++  const int64_t malloc_before = static_cast<int64_t>(metrics->GetMallocUsage());
++  const int64_t private_before = private_bytes();
++  for (int i = 0; i < kCount; ++i) {
++    ASSERT_TRUE(spaces::InsertStandInAt(strip, second->GetProfile(), *page,
++                                        space, strip->count()));
++  }
++  LetItRun();
++  const int64_t malloc_after = static_cast<int64_t>(metrics->GetMallocUsage());
++  const int64_t private_after = private_bytes();
++  const int64_t malloc_each = (malloc_after - malloc_before) / kCount;
++  const int64_t private_each = (private_after - private_before) / kCount;
++  LOG(INFO) << "DIAG stand-in memory: " << kCount << " stand-ins, malloc "
++            << malloc_each << " B each, private " << private_each
++            << " B each (before " << private_before << ", after "
++            << private_after << ")";
++  for (int i = 0; i < strip->count(); ++i) {
++    content::WebContents* const contents =
++        strip->GetTabAtIndex(i)->GetContents();
++    if (stedding::IsPageStandIn(contents)) {
++      EXPECT_FALSE(contents->GetPrimaryMainFrame()
++                       ->GetProcess()
++                       ->IsInitializedAndNotDead());
++    }
++  }
++  // Malloc's count did not move on Windows (2026-12-10); the process's
++  // private memory is read on every platform.
++  ASSERT_GE(private_before, 0);
++  EXPECT_LT(private_each, 1024 * 1024);
++}
++
++}  // namespace

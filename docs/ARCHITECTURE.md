@@ -206,9 +206,9 @@ gives the reason for each arg.
 
 | Config | Purpose | Notes |
 |---|---|---|
-| `release` | Day-to-day work on the Mac, and the published Mac images | Optimised, no symbols, a single binary, no PGO or LTO. No performance numbers are quoted from it. |
+| `release` | Day-to-day work on the Mac, and the published Mac images ([ADR 0044](decisions/0044-the-configuration-that-ships.md)) | Optimised, no symbols, a single binary, no PGO or LTO. No performance numbers are quoted from it. |
 | `debug` | Debugging on the Mac | A component build. |
-| `official` | Performance baselines on the Mac | `is_official_build`: upstream's PGO profile for the pin, ThinLTO. Which configuration ships is open (`BACKLOG.md` S-168); published images so far are `release` and `win-release` ([HANDOFF.md](HANDOFF.md#release-channel)). |
+| `official` | Performance baselines on the Mac | `is_official_build`: upstream's PGO profile for the pin, ThinLTO. Not shipped: each platform ships the configuration `tooling/shipping-config` names ([ADR 0044](decisions/0044-the-configuration-that-ships.md)). |
 | `vanilla` | The vanilla half of a performance comparison | `official`'s args at the bare pin, branding reverted ([perf/README.md](perf/README.md)). |
 | `win-release` | The Windows build and its installer | The Mac's `release` on Windows ([ADR 0018](decisions/0018-windows-installer.md)). |
 | `win-asan` | AddressSanitizer on Windows | `is_asan`, line-table symbols, for the lifetime tests the file names. Test targets only. The Mac has no ASan configuration. |

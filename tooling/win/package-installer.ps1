@@ -14,6 +14,11 @@ Usage (PowerShell, from anywhere):
 The checksum file is "<sha256>  <name>", the shape shasum writes and
 tooling/publish-release reads; paste the number into docs/release-notes/v<VERSION>.md
 under Windows, or publish-release refuses the notes.
+
+<image>.build beside it records the build the installer came from (ADR 0044): VERSION,
+the configuration, the commit and series (the tree of patches/) it was packaged at, and
+how it is signed. publish-release publishes only an installer of the configuration
+tooling/shipping-config names for its architecture.
 #>
 param(
   [ValidateSet("x64", "arm64")]
@@ -24,7 +29,13 @@ param(
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 if (-not $Src) { throw "set STEDDING_CHROMIUM_SRC to the checkout's src directory, or pass -Src" }
-if (-not $Config) { $Config = if ($Arch -eq "arm64") { "win-arm64-release" } else { "win-release" } }
+# The shipping configuration for this architecture (tooling/shipping-config, ADR 0044).
+$platform = "win-$Arch"
+$shipping = Get-Content (Join-Path $root "tooling\shipping-config") | ForEach-Object {
+  if ($_ -match "^$([regex]::Escape($platform))\s+(\S+)") { $Matches[1] }
+} | Select-Object -First 1
+if (-not $Config) { $Config = $shipping }
+if (-not $Config) { throw "tooling/shipping-config names no configuration for $platform" }
 $version = (Get-Content (Join-Path $root "VERSION") -Raw).Trim()
 $installer = Join-Path $Src "out\$Config\mini_installer.exe"
 if (-not (Test-Path $installer)) { throw "no mini_installer.exe in out\$Config; run tooling\win\build.ps1 -Config $Config" }
@@ -65,12 +76,24 @@ $target = Join-Path $dist $name
 Copy-Item $installer $target -Force
 $hash = (Get-FileHash $target -Algorithm SHA256).Hash.ToLower()
 [IO.File]::WriteAllText("$target.sha256", "$hash  $name`n", (New-Object Text.UTF8Encoding $false))
+# The record publish-release checks: the shape tooling/lib.sh's build_record writes.
+$commit = (& git -C $root rev-parse HEAD).Trim()
+$patches = try { (& git -C $root rev-parse HEAD:patches 2>$null) } catch { $null }
+if (-not $patches) { $patches = "none" }
+$record = @(
+  "# Written by tooling/package-dmg or tooling/win/package-installer.ps1 (ADR 0044).",
+  "version=$version", "platform=$platform", "config=$Config", "commit=$commit",
+  "patches=$($patches.Trim())", "signing=unsigned"
+) -join "`n"
+[IO.File]::WriteAllText("$target.build", "$record`n", (New-Object Text.UTF8Encoding $false))
 
 $mb = [math]::Round((Get-Item $target).Length / 1MB, 1)
 Write-Host "$name  ($mb MB)"
 Write-Host "sha256 $hash"
+$note = if ($Config -ne $shipping) { ", not the shipping config $shipping; publish-release refuses it" } else { "" }
+Write-Host "build  $name.build ($Config$note)"
 # This version's installer for the other architecture belongs beside this one (ADR 0041).
-$thisVersion = "^Stedding-$([regex]::Escape($version))-win-(x64|arm64)\.exe(\.sha256)?$"
+$thisVersion = "^Stedding-$([regex]::Escape($version))-win-(x64|arm64)\.exe(\.sha256|\.build)?$"
 Get-ChildItem $dist -File | Where-Object { $_.Name -notmatch $thisVersion } | ForEach-Object {
   Write-Warning "also in dist/: $($_.Name) -- publish-release takes the installers named for this version"
 }

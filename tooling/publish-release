@@ -38,8 +38,10 @@
 #
 #   * WHICH IMAGE. dist/ can hold images of earlier builds, and every image in it is a
 #     valid one with a valid checksum beside it. The image for this release is the one named
-#     for this VERSION and platform; if it is not there, one unambiguous image will do,
-#     and two will not.
+#     for this VERSION and platform, and no other. Its <image>.build, which the packager
+#     writes, must say it was built for this VERSION with the platform's shipping
+#     configuration (tooling/shipping-config, ADR 0044) from this commit's series, its
+#     app not signed for development.
 #   * WHETHER THE CHECKSUM MATCHES. The .sha256 beside the image is what the release
 #     notes tell people to verify against. It is recomputed here.
 #   * WHICH COMMIT. `gh release create` tags the remote, so a release cut from a branch
@@ -93,7 +95,7 @@ prune_dist() {
       done
       name="$(basename "$other")"
       if grep -qxF "$name" <<<"$published"; then
-        rm -f "$other" "$other.sha256"
+        rm -f "$other" "$other.sha256" "$other.build"
         removed=$((removed + 1))
       else
         warn "dist/: kept $name; no release carries it"
@@ -120,7 +122,7 @@ main() {
         --linux-only) LINUX_ONLY=1; shift ;;
         --beta)       BETA=1; shift ;;
         --prerelease) die "a test release is a side release: tooling/publish-side (ADR 0031)" ;;
-        -h|--help)    sed -n '2,39p' "$0"; exit 0 ;;
+        -h|--help)    sed -n '2,49p' "$0"; exit 0 ;;
         *)         die "unknown argument: $1" ;;
       esac
     done
@@ -158,6 +160,39 @@ main() {
         report "$1" "MISSING: $(basename "$2").sha256 says $recorded, the image is $actual"
         missing=1
       fi
+      check_build "$1" "$2" "$3"
+    }
+    # <label> <image> <platform>: the image is tied to the build that made it (ADR 0044).
+    # <image>.build, which the packager writes, must name this VERSION, the platform's
+    # shipping configuration (tooling/shipping-config) and the series being tagged, and
+    # an app not signed for development.
+    check_build() {
+      local record="$2.build" want problems="" value series
+      if [ ! -f "$record" ]; then
+        report "$1" "MISSING: no $(basename "$record"), the record of the build: package it with $packager"
+        missing=1
+        return 0
+      fi
+      field() { sed -n "s/^$1=//p" "$record" | tail -1; }
+      want="$(shipping_config "$3")"
+      value="$(field version)"
+      [ "$value" = "$version" ] || problems="$problems; built for VERSION ${value:-unknown}, not $version"
+      value="$(field config)"
+      [ -n "$want" ] && [ "$value" = "$want" ] ||
+        problems="$problems; built with ${value:-no recorded config}, and $3 ships ${want:-nothing} (tooling/shipping-config)"
+      series="$(git -C "$STEDDING_ROOT" rev-parse HEAD:patches 2>/dev/null || echo none)"
+      value="$(field patches)"
+      [ "$value" = "$series" ] || problems="$problems; packaged at another series than this commit's patches/"
+      value="$(field signing)"
+      case "$value" in
+        development|adhoc) problems="$problems; the app is signed for $value only" ;;
+      esac
+      if [ -n "$problems" ]; then
+        report "$1" "MISSING: $(basename "$2")${problems#;}"
+        missing=1
+      else
+        report "$1" "built with $want for $version, app signed: $(field signing)"
+      fi
     }
 
     # One image per platform, named for the version and the platform by the packaging
@@ -166,11 +201,12 @@ main() {
     # are Linux's, which tooling/linux/publish.sh uploads into the release made here.
     case "$(uname -s)" in
       Darwin)
-        ext=dmg; suffix="$(uname -m)"; packager="tooling/package-dmg release"
+        ext=dmg; suffix="$(uname -m)"; platform="mac-$suffix"
+        packager="tooling/package-dmg $(shipping_config "$platform")"
         [ "$LINUX_ONLY" -eq 1 ] && ext=linux ;;
       MINGW*|MSYS*)
         [ "$LINUX_ONLY" -eq 1 ] && die "a release for Linux alone is made from the Mac, where tooling/linux/publish.sh runs"
-        ext=exe; suffix="win-x64"; packager="tooling/win/package-installer.ps1" ;;
+        ext=exe; suffix="win-x64"; platform=win-x64; packager="tooling/win/package-installer.ps1" ;;
       *) die "this script publishes from macOS or Windows (got $(uname -s))" ;;
     esac
 
@@ -235,9 +271,10 @@ main() {
     fi
     rm -f "$gh_err"
 
-    # The image for THIS release, by name. Falling back to a lone image keeps a
-    # hand-built one publishable; two images is a question only a human can answer. The
-    # ARM64 installer is never taken for the x64 one: it is an image of its own, below.
+    # The image for THIS release, by name, and only by name: a lone image named otherwise
+    # was taken once, and that is how an earlier build is published under a newer
+    # version. The ARM64 installer is never taken for the x64 one: it is an image of its
+    # own, below.
     asset=""
     assets=()
     if [ "$LINUX_ONLY" -eq 1 ]; then
@@ -251,15 +288,12 @@ main() {
     else
       all="$(find "$STEDDING_ROOT/dist" -maxdepth 1 -name "*.$ext" ! -name '*-win-arm64.exe' \
                2>/dev/null | sort || true)"
-      count="$(printf '%s\n' "$all" | grep -c . || true)"
-      if [ "$count" -eq 1 ]; then
-        asset="$all"
-      elif [ "$count" -gt 1 ]; then
-        report "$ext" "MISSING: no *-$version-$suffix.$ext, and $count images to choose from:"
+      if [ -n "$all" ]; then
+        report "$ext" "MISSING: no *-$version-$suffix.$ext; dist/ holds only:"
         printf '%s\n' "$all" | while IFS= read -r other; do
           [ -n "$other" ] && printf '                   %s\n' "$(basename "$other")" >&2
         done
-        report "" "empty dist/ and run $packager"
+        report "" "run $packager for $version"
         missing=1
       fi
     fi
@@ -268,7 +302,7 @@ main() {
       [ "$missing" -eq 1 ] || { report "$ext" "MISSING: $packager"; missing=1; }
     else
       assets+=("$asset")
-      check_image "$ext" "$asset"
+      check_image "$ext" "$asset" "$platform"
     fi
 
     # Windows: this version's installer for every other architecture in dist/ goes up
@@ -280,7 +314,7 @@ main() {
         case "$(basename "$other")" in
           "Stedding-$version-win-arm64.exe")
             assets+=("$other")
-            check_image "exe arm64" "$other" ;;
+            check_image "exe arm64" "$other" win-arm64 ;;
           *)
             report "exe" "MISSING: $(basename "$other") is for no architecture a release carries (x64, arm64)"
             missing=1 ;;

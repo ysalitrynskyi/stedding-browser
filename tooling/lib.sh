@@ -179,6 +179,34 @@ require_no_ancestor_node_modules() {
 # version. None of them belongs in the patch series.
 BRANDING_PATHS_ERE='^(chrome/app/theme/(chromium|default_[0-9]+_percent/chromium)/|chrome/VERSION$|chrome/app/chromium_strings\.grd$|chrome/app/settings_chromium_strings\.grdp$|chrome/app/resources/chromium_strings_[^/]*\.xtb$|components/components_chromium_strings\.grd$|components/strings/components_chromium_strings_[^/]*\.xtb$|extensions/strings/extensions_chromium_strings\.grdp$|extensions/strings/extensions_strings_[^/]*\.xtb$|components/omnibox/browser/vector_icons/chrome_product\.icon$|components/vector_icons/chromium/product_refresh\.icon$|ui/webui/resources/images/chrome_logo_dark\.svg$|ui/resources/default_[0-9]+_percent/common/default_favicon[^/]*\.png$)'
 
+# shipping_config PLATFORM: the configuration that platform's released image is built
+# with, from tooling/shipping-config (ADR 0044); nothing when the platform has none.
+shipping_config() {
+  awk -v p="$1" '$1 == p { print $2; exit }' "$STEDDING_ROOT/tooling/shipping-config" 2>/dev/null || true
+}
+
+# build_record IMAGE PLATFORM CONFIG SIGNING: write IMAGE.build, the build an image was
+# made from, which tooling/publish-release checks before it publishes the image: the
+# version the build was made for (out/<config>/args.gn), the configuration, the commit
+# and the series (the tree of patches/) it was packaged at, and how the app is signed.
+build_record() {
+  local image="$1" platform="$2" config="$3" signing="$4"
+  {
+    echo "# Written by tooling/package-dmg or tooling/win/package-installer.ps1 (ADR 0044)."
+    echo "version=$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")"
+    echo "platform=$platform"
+    echo "config=$config"
+    echo "commit=$(git -C "$STEDDING_ROOT" rev-parse HEAD)"
+    echo "patches=$(git -C "$STEDDING_ROOT" rev-parse HEAD:patches 2>/dev/null || echo none)"
+    echo "signing=$signing"
+  } > "$image.build"
+}
+
+# built_version OUT: the stedding_version the build in OUT was configured with.
+built_version() {
+  sed -n 's/^stedding_version *= *"\(.*\)".*/\1/p' "$1/args.gn" 2>/dev/null | tail -1
+}
+
 # The tracked files of the checkout at $1 that differ from its HEAD, one per line, less
 # the branding paths above. What is left is somebody's work. Nothing for a checkout with
 # no commit or no index yet: an empty repository before its first fetch, or a clone made

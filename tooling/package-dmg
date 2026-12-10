@@ -2,13 +2,19 @@
 # Package a built .app into a distributable .dmg.
 #
 # Usage:
-#   tooling/package-dmg [config]            # default: official
-#   tooling/package-dmg release             # package a specific build config
-#   tooling/package-dmg --app /path/to.app  # package an arbitrary bundle
+#   tooling/package-dmg [config]            # default: the Mac's shipping config
+#   tooling/package-dmg release --app dist/signed/stable/Stedding.app
+#                                           # the signed copy of out/release's app
 #
 # Produces dist/<Name>-<VERSION>-<arch>.dmg plus a .sha256 next to it, where VERSION is
 # this repository's product version. The app bundle carries Chromium's version, which
 # names no Stedding release and is not what the tag is built from.
+#
+# The image is tied to its build (ADR 0044): out/<config>/args.gn must name this
+# VERSION (a VERSION bumped without a rebuild is refused), and <image>.build beside it
+# records the version, the config, the commit and series it was packaged at, and how
+# the app is signed. tooling/publish-release checks that record, and publishes only an
+# image of tooling/shipping-config's configuration.
 #
 # The result is UNSIGNED and UNNOTARIZED unless --app points at the output of
 # tooling/sign-release (M7). Gatekeeper calls a downloaded copy damaged; the
@@ -31,17 +37,20 @@
 main() {
     require_macos_arm64
 
-    CONFIG=official
+    CONFIG=""
     APP=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --app)     APP="${2:-}"; shift 2 ;;
-        -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
         -*)        die "unknown argument: $1" ;;
         *)         CONFIG="$1"; shift ;;
       esac
     done
 
+    platform="mac-$(uname -m)"
+    CONFIG="${CONFIG:-$(shipping_config "$platform")}"
+    [ -n "$CONFIG" ] || die "tooling/shipping-config names no configuration for $platform"
     if [ -z "$APP" ]; then
       APP="$(find_app_bundle "$CHROMIUM_SRC/out/$CONFIG" || true)"
     fi
@@ -65,6 +74,20 @@ main() {
     version="$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")"
     [ -n "$version" ] || die "VERSION is empty; it names the release"
     arch="$(uname -m)"
+    # The build must be this VERSION's: an image named for a version its app was not
+    # built for is how an older build gets published under a newer number.
+    built="$(built_version "$CHROMIUM_SRC/out/$CONFIG")"
+    [ "$built" = "$version" ] || die "out/$CONFIG was built for VERSION '${built:-unknown}', and VERSION is $version.
+     Build it again with this VERSION (tooling/build-chromium $CONFIG chrome), then sign and package."
+    # How the app is signed, for the record publish-release reads.
+    signing=unsigned
+    authority="$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=//p' | head -1 || true)"
+    case "$authority" in
+      "Developer ID Application:"*) signing=developer-id ;;
+      "Apple Development:"*)        signing=development ;;
+      "") if codesign -dv "$APP" 2>&1 | grep -q 'Signature=adhoc'; then signing=adhoc; fi ;;
+      *) signing=other ;;
+    esac
 
     DIST="$STEDDING_ROOT/dist"
     mkdir -p "$DIST"
@@ -87,6 +110,7 @@ main() {
     log "app:      $APP"
     log "name:     $name"
     log "version:  $version (Chromium $chromium_version)"
+    log "build:    out/$CONFIG, app signed: $signing"
     log "output:   $dmg"
 
     # Stage the exact layout the user sees when the image opens: the app, and a symlink
@@ -137,9 +161,11 @@ main() {
     fi
 
     ( cd "$DIST" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256" )
+    build_record "$dmg" "$platform" "$CONFIG" "$signing"
 
     log "done: $dmg ($(du -sh "$dmg" | cut -f1))"
     log "sha256: $(cut -d' ' -f1 < "$dmg.sha256")"
+    log "build:  $(basename "$dmg").build ($CONFIG, $signing)"
 
     if [ "$app_notarised" = 1 ]; then
       log "the app is signed and notarised; no Gatekeeper note needed"

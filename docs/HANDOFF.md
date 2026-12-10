@@ -28,9 +28,9 @@ Read the trap for the topic in front of you, not the list. Retired: 10, 18, 28, 
 |---|---|
 | Building, disk, rebuild cost, what a run leaves behind | 1, 16, 19, 23, 44, 45, 53, 54, 57, 70, 73, 83, 89, 90, 144, 146, 147, 149 |
 | The working loop and the series | 5, 9, 13, 14, 17, 22, 50, 51, 89, 92, 134, 139, 151 |
-| Driving and capturing the window | 3, 7, 12, 24, 27, 29, 30, 36, 37, 52, 56, 59, 61, 63, 64, 65, 76, 78, 82, 93, 94, 95, 96, 103, 105, 107, 116, 121, 133, 137, 142 |
+| Driving and capturing the window | 3, 7, 12, 24, 27, 29, 30, 36, 37, 52, 56, 59, 61, 63, 64, 65, 76, 78, 82, 93, 94, 95, 96, 103, 105, 107, 116, 121, 133, 137, 142, 155 |
 | What a test can and cannot prove | 2, 4, 31, 46, 48, 51, 52, 55, 56, 58, 59, 60, 66, 68, 69, 72, 75, 77, 78, 80, 81, 84, 86, 87, 88, 91, 98, 99, 101, 102, 104, 106, 107, 110, 111, 112, 113, 114, 119, 120, 126, 127, 138, 145, 150, 153, 154 |
-| Windows | 32, 34, 36, 38, 40, 42, 53, 54, 55, 56, 57, 59, 62, 67, 68, 69, 70, 71, 91, 93, 98, 99, 101, 103, 106, 111, 113, 114, 116, 118, 121, 122, 128, 143, 145, 152 |
+| Windows | 32, 34, 36, 38, 40, 42, 53, 54, 55, 56, 57, 59, 62, 67, 68, 69, 70, 71, 91, 93, 98, 99, 101, 103, 106, 111, 113, 114, 116, 118, 121, 122, 128, 143, 145, 152, 155 |
 | Release and signing | 44, 47, 49, 62, 85, 117, 118, 124, 129, 131, 140 |
 | Chromium's and the platforms' own behaviour to know | 6, 8, 20, 21, 25, 26, 33, 35, 39, 41, 43, 60, 72, 73, 92, 95, 97, 98, 104, 105, 107, 108, 109, 110, 111, 113, 122, 135, 148, 150 |
 
@@ -378,6 +378,8 @@ Each trap is the symptom, the cause and the rule. Code and docs cite traps by nu
 153. **A `RunUntil` inside another `RunUntil`'s check never returns on the Mac.** The check runs from the message pump's idle observer, and CFRunLoop does not call an observer again while it is still running, so the inner wait's loop never goes idle and times out at the test's limit (measured on 2026-12-10, `SeparatorLabelTest.AFoldersLinesTakeLabels`: a `sample` of the hung test showed the nested `RunUntil` blocked in `mach_msg`). Windows does not show it. Keep waits out of checks: lay out in the check, settle after the wait.
 
 154. **A fixed port in a Linux test must be below 32768.** Linux hands out 32768 to 60999 (`ip_local_port_range`), and `connect()` takes even ports there for its own end (400 of 400 in WSL on 2026-12-10), so a fixed even port in that range can be held by a loopback connection, or for 60 s by its TIME_WAIT, and `EmbeddedTestServer::Start(port)` fails with `ERR_ADDRESS_IN_USE`. The WebDAV restart tests' `Port() + 1` failed the 0.7.9 Linux round so, with its PRE_ step; on Linux their ports are now 20001 to 29000. Windows and macOS hand out from 49152.
+
+155. **An elevated window in front stops the cursor moving (Windows).** Windows keeps a process from driving input into a window of a higher integrity level, so while one is in front, such as Task Manager (it starts elevated) or an elevated console, `SetCursorPos` from a normal process fails and the cursor stays where it was, often over where test windows open (trap 78). `tooling/win/park-cursor.ps1` reads the cursor back and says CURSOR NOT PARKED (exit 2), which fails a `tooling/pc-round` round; minimize the elevated window, which takes an elevated console of its own, and run again.
 
 ## The Windows build
 

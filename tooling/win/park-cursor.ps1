@@ -5,10 +5,10 @@
 # keyboard for ten seconds, so it never takes the pointer from someone using the machine; then
 # it says so and does nothing.
 #
-# A move can fail without a word: SetCursorPos does nothing while a window of a higher
-# integrity level is in front (Task Manager, an elevated console) or the session has no
-# desktop to draw on. So the cursor is read back (GetCursorPos), and the script says it
-# was parked only when it is there.
+# A move can fail without a word: SetCursorPos does nothing while an elevated window is in
+# front (Task Manager starts elevated) or the session has no desktop to draw on (trap 155).
+# So the cursor is read back (GetCursorPos), and the script says it was parked only when it
+# is there.
 #
 # Windows PowerShell 5.1; tooling/dev and tooling/pc-round run it before each browser leg:
 #
@@ -68,7 +68,7 @@ function Invoke-Park {
   $where = if ($at) { "is at $($at[0]),$($at[1])" } else { 'cannot be read (GetCursorPos failed)' }
   $why = if ($moved) { 'SetCursorPos said it moved' } else { 'SetCursorPos failed' }
   [pscustomobject]@{ Code = 2
-    Line = "CURSOR NOT PARKED: it $where, not at $x,$y; $why. A window of a higher integrity level in front (Task Manager, an elevated console) or a session without a desktop stops the move; the hover and edge tests may fail (trap 78)" }
+    Line = "CURSOR NOT PARKED: it $where, not at $x,$y; $why. Most likely an elevated window is in front, e.g. Task Manager: minimize it (a normal console cannot; use an elevated one) and run again. A session without a desktop stops the move too. Until then the hover and edge tests may fail (traps 78, 155)" }
 }
 
 $result = Invoke-Park

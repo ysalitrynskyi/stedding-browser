@@ -48,7 +48,7 @@ function Check($name, $code, $pattern) {
 Check 'a move that takes' 0 '^cursor parked at 1918,1078$'
 # Task Manager in front: SetCursorPos returns false and nothing moves.
 $script:movesTake = $false; $script:moveSays = $false
-Check 'a move refused' 2 '^CURSOR NOT PARKED: it is at 300,200, not at 1918,1078; SetCursorPos failed'
+Check 'a move refused' 2 '^CURSOR NOT PARKED: it is at 300,200, not at 1918,1078; SetCursorPos failed\. Most likely an elevated window is in front, e\.g\. Task Manager: minimize it'
 # A move that reports success and still leaves the cursor where it was.
 $script:moveSays = $true
 Check 'a move that says it moved and did not' 2 '^CURSOR NOT PARKED: it is at 300,200, not at 1918,1078; SetCursorPos said it moved'

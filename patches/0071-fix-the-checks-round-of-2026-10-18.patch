@@ -79,6 +79,14 @@ user's path where a test can ask the question, with the faults they found:
 - A Space model going before its window's tab strip left its detach
   callback, which holds it unretained, on the strip.
 
+The archiver's weak tests (TST-25 of docs/history/plan-2026-09-26.md), on 2026-12-10,
+here because they use the clock this patch gives the archiver:
+TabArchiverTest.EachSweptTabIsMarkedAutoBeforeItCloses, which was
+SweepRecordsSpaceAndReason and read no reason, and
+TabArchiverTest.ZeroHoursSweepsNothingAndANewTimeTakesTheNextSweep, which was
+ZeroHoursDisables and could not tell a sweep turned off from one that found nothing.
+Each was seen to fail with the code broken on purpose.
+
 Why: each item is behaviour its spec states, a defect a user meets, or a
 crash.
 Removable when: never as a whole; the next rebase folds each fix into the patch
@@ -93,7 +101,7 @@ that owns its code (patches/README.md, the round-patch exception).
  chrome/browser/ui/archive/BUILD.gn            |   2 +
  chrome/browser/ui/archive/tab_archiver.cc     | 237 ++++-
  chrome/browser/ui/archive/tab_archiver.h      |  54 +-
- .../ui/archive/tab_archiver_unittest.cc       | 137 ++-
+ .../ui/archive/tab_archiver_unittest.cc       | 197 +++-
  .../ui/bookmarks/bookmark_bar_controller.cc   |   8 +
  .../browser/ui/browser_command_controller.cc  |   6 +-
  chrome/browser/ui/browser_tabrestore.cc       |   7 +
@@ -214,7 +222,7 @@ that owns its code (patches/README.md, the round-patch exception).
  chrome/test/stedding/welcome_browsertest.cc   | 399 ++++++-
  .../stedding/window_buttons_browsertest.mm    | 436 +++++++-
  .../immersive_mode_controller_cocoa.mm        |  42 +
- 130 files changed, 11671 insertions(+), 775 deletions(-)
+ 130 files changed, 11718 insertions(+), 788 deletions(-)
  create mode 100644 chrome/browser/ui/stedding/product_name_unittest.cc
  create mode 100644 chrome/test/stedding/downloads_browsertest.cc
  create mode 100644 chrome/test/stedding/privacy_defaults_browsertest.cc
@@ -925,10 +933,10 @@ index 59386c2f20a9e..3160ee99efb90 100644
    base::RepeatingTimer timer_;
  };
 diff --git a/chrome/browser/ui/archive/tab_archiver_unittest.cc b/chrome/browser/ui/archive/tab_archiver_unittest.cc
-index d0b7e46176029..c72c2cfe6f9a6 100644
+index d0b7e46176029..cdbbb0765a2f9 100644
 --- a/chrome/browser/ui/archive/tab_archiver_unittest.cc
 +++ b/chrome/browser/ui/archive/tab_archiver_unittest.cc
-@@ -2,20 +2,21 @@
+@@ -2,20 +2,23 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
  
@@ -938,6 +946,8 @@ index d0b7e46176029..c72c2cfe6f9a6 100644
  #include "chrome/browser/ui/archive/tab_archiver.h"
  
  #include <algorithm>
++#include <utility>
++#include <vector>
  
  #include "base/functional/bind.h"
 -#include "base/test/simple_test_tick_clock.h"
@@ -952,7 +962,7 @@ index d0b7e46176029..c72c2cfe6f9a6 100644
  #include "chrome/browser/ui/stedding/stedding_prefs.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/test/base/browser_with_test_window_test.h"
-@@ -39,9 +40,9 @@ class TabArchiverTest : public BrowserWithTestWindowTest {
+@@ -39,9 +42,9 @@ class TabArchiverTest : public BrowserWithTestWindowTest {
    void SetUp() override {
      BrowserWithTestWindowTest::SetUp();
      prefs()->SetInteger(prefs::kArchiveIdleHours, 12);
@@ -964,7 +974,21 @@ index d0b7e46176029..c72c2cfe6f9a6 100644
    }
    void TearDown() override {
      archiver_.reset();
-@@ -75,13 +76,14 @@ class TabArchiverTest : public BrowserWithTestWindowTest {
+@@ -51,6 +54,13 @@ class TabArchiverTest : public BrowserWithTestWindowTest {
+   PrefService* prefs() { return profile()->GetPrefs(); }
+   TabStripModel& tabs() { return *browser()->tab_strip_model(); }
+   TabArchiver& archiver() { return *archiver_; }
++  // The archiver of a window opened with the choice the preference holds
++  // now.
++  void RemakeArchiver() {
++    archiver_.reset();
++    archiver_ = std::make_unique<TabArchiver>(*browser(), *prefs());
++    archiver_->set_clock_for_testing(&clock_);
++  }
+ 
+   // Three tabs; the first one added ends up last and active after AddTab's
+   // insert-at-front, so activate index 0 explicitly to keep things readable.
+@@ -75,13 +85,14 @@ class TabArchiverTest : public BrowserWithTestWindowTest {
      return raw;
    }
  
@@ -983,7 +1007,7 @@ index d0b7e46176029..c72c2cfe6f9a6 100644
    std::unique_ptr<TabArchiver> archiver_;
  };
  
-@@ -103,26 +105,47 @@ TEST_F(TabArchiverTest, KeepsTabsUnderTheThreshold) {
+@@ -103,26 +114,47 @@ TEST_F(TabArchiverTest, KeepsTabsUnderTheThreshold) {
    EXPECT_EQ(3, tabs().count());
  }
  
@@ -1039,7 +1063,50 @@ index d0b7e46176029..c72c2cfe6f9a6 100644
    EXPECT_EQ(looked_at, tabs().GetActiveTab());
    EXPECT_TRUE(looked_at->IsActivated());
    EXPECT_EQ(looked_at_url, looked_at->GetContents()->GetLastCommittedURL());
-@@ -194,24 +217,6 @@ TEST_F(TabArchiverTest, ALeftTabCarriesNoMark) {
+@@ -139,21 +171,32 @@ TEST_F(TabArchiverTest, KeepsPinnedTabs) {
+   EXPECT_EQ(3, tabs().count());
+ }
+ 
+-// A8: a swept tab carries the reason, so the archive can say "auto".
+-TEST_F(TabArchiverTest, SweepRecordsSpaceAndReason) {
+-  std::vector<ArchiveReason> reasons;
++// A8: each tab the sweep closes is marked "auto" before it closes, so the
++// archive can say why; the tab it leaves on screen is not marked. What the
++// record carries besides (the Space, the pin, the folders, the names) is
++// ArchivePageWindowTest.PopulateCarriesWhatARestoreNeeds. Renamed from
++// SweepRecordsSpaceAndReason, which claimed a Space it never checked
++// (docs/history/plan-2026-09-26.md TST-25).
++TEST_F(TabArchiverTest, EachSweptTabIsMarkedAutoBeforeItCloses) {
++  std::vector<std::pair<GURL, ArchiveReason>> marked;
+   SetArchiveMarkObserverForTesting(base::BindRepeating(
+-      [](std::vector<ArchiveReason>* reasons, content::WebContents*,
+-         ArchiveReason reason) { reasons->push_back(reason); },
+-      &reasons));
++      [](std::vector<std::pair<GURL, ArchiveReason>>* marked,
++         content::WebContents* contents, ArchiveReason reason) {
++        marked->emplace_back(contents->GetLastCommittedURL(), reason);
++      },
++      &marked));
+   AddThreeTabs();
++  const GURL left = tabs().GetActiveWebContents()->GetLastCommittedURL();
+   Idle(base::Hours(13));
+   archiver().Sweep();
+   SetArchiveMarkObserverForTesting(ArchiveMarkObserver());
+-  EXPECT_EQ(1, tabs().count());
+-  ASSERT_EQ(2u, reasons.size());
+-  EXPECT_EQ(ArchiveReason::kAuto, reasons[0]);
+-  EXPECT_EQ(ArchiveReason::kAuto, reasons[1]);
++  ASSERT_EQ(1, tabs().count());
++  ASSERT_EQ(2u, marked.size());
++  for (const auto& [url, reason] : marked) {
++    EXPECT_EQ(ArchiveReason::kAuto, reason) << url;
++    EXPECT_NE(left, url) << "the tab left on screen was marked";
++  }
++  EXPECT_NE(marked[0].first, marked[1].first) << "one tab marked twice";
+ }
+ 
+ // PLAN.md WEB-6: a tab in use is never swept, however long nobody looked at
+@@ -194,24 +237,6 @@ TEST_F(TabArchiverTest, ALeftTabCarriesNoMark) {
    EXPECT_FALSE(ArchiveMarkOf(audible).has_value());
  }
  
@@ -1064,7 +1131,38 @@ index d0b7e46176029..c72c2cfe6f9a6 100644
  // A4: tabs in a folder survive. The idle tab beside the folder is the one
  // that goes.
  TEST_F(TabArchiverTest, KeepsFolderTabs) {
-@@ -282,5 +287,69 @@ TEST_F(TabArchiverTest, SevenDaysWaitsAWeek) {
+@@ -236,13 +261,27 @@ TEST_F(TabArchiverTest, KeepsFolderTabs) {
+   }
+ }
+ 
+-// A5: zero hours turns the sweep off.
+-TEST_F(TabArchiverTest, ZeroHoursDisables) {
++// A5, settings T8: zero hours turns the sweep off, a sweep asked for and
++// the timer's alike. A window opened while the choice is Never runs no
++// sweep, and a time chosen then is read at the next one, which archives.
++// Renamed from ZeroHoursDisables, which could not tell a sweep turned off
++// from one that found nothing to archive (docs/history/plan-2026-09-26.md
++// TST-25).
++TEST_F(TabArchiverTest, ZeroHoursSweepsNothingAndANewTimeTakesTheNextSweep) {
+   AddThreeTabs();
+   prefs()->SetInteger(prefs::kArchiveIdleHours, 0);
+   Idle(base::Hours(48));
+   archiver().Sweep();
+-  EXPECT_EQ(3, tabs().count());
++  EXPECT_EQ(3, tabs().count()) << "a sweep asked for at zero hours";
++  task_environment()->FastForwardBy(TabArchiver::kSweepInterval);
++  EXPECT_EQ(3, tabs().count()) << "the timer swept at zero hours";
++
++  RemakeArchiver();
++  task_environment()->FastForwardBy(TabArchiver::kSweepInterval);
++  EXPECT_EQ(3, tabs().count()) << "a window opened at zero hours swept";
++  prefs()->SetInteger(prefs::kArchiveIdleHours, 12);
++  task_environment()->FastForwardBy(TabArchiver::kSweepInterval);
++  EXPECT_EQ(1, tabs().count()) << "the time chosen started no sweep";
+ }
+ 
+ // A1 by the timer rather than an explicit sweep: the idle hours pass on the
+@@ -282,5 +321,69 @@ TEST_F(TabArchiverTest, SevenDaysWaitsAWeek) {
    EXPECT_EQ(1, tabs().count());
  }
  
@@ -2161,7 +2259,7 @@ index 30334541488b1..fe51772f45f04 100644
    // windows G1: the registry this window mirrors, or null for a blank
    // window, a test model, or a private window.
 diff --git a/chrome/browser/ui/spaces/space_model_unittest.cc b/chrome/browser/ui/spaces/space_model_unittest.cc
-index 1d37a5ce7dd1b..ffc4858611146 100644
+index a8cfa4d1dc515..b61b056ca8567 100644
 --- a/chrome/browser/ui/spaces/space_model_unittest.cc
 +++ b/chrome/browser/ui/spaces/space_model_unittest.cc
 @@ -38,11 +38,6 @@ TEST(SpaceModelTest, AddsAndFindsSpaces) {

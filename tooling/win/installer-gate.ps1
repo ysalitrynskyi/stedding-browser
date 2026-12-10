@@ -74,7 +74,9 @@ try {
   & (Join-Path $repo 'tooling\win\publish-appcast.ps1') -Installer $new -Feed "$feed\appcast-windows.xml" `
     -Url "http://127.0.0.1:8766/$(Split-Path $new -Leaf)" 2>&1 | Select-Object -Last 3 | Add-Content $Log
 } catch { "publish-appcast: $($_.Exception.Message)" | Add-Content $Log }
-& (Join-Path $repo 'tooling\win\update-n1.ps1') -Feed $feed -TwoWindowPins 2>&1 | Select-Object -Last 3 | Add-Content $Log
+# A beta's feed item is on the beta channel, which <From> takes only with "Get beta versions" on.
+$n1 = @{ Feed = $feed; TwoWindowPins = $true; Beta = ($Version -match '-beta\.') }
+& (Join-Path $repo 'tooling\win\update-n1.ps1') @n1 2>&1 | Select-Object -Last 3 | Add-Content $Log
 'n1 log:' | Add-Content $Log
 Get-Content "$feed\n1.log" -ErrorAction SilentlyContinue | Add-Content $Log
 Start-Sleep 20

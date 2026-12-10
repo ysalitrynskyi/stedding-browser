@@ -32,6 +32,10 @@ with what each window showed. B is then quit through DevTools, an ordinary quit 
 preferences, and the log lists the records of stedding.pins.store in Default\Preferences:
 STORE_MERGED when each page is one record. Ctrl+T and Ctrl+D are real keys (drive.ps1): run it in
 a connected session with nobody at the keyboard (trap 59).
+
+-Beta turns on "Get beta versions" (stedding.updates.beta in Local State) before A starts, for a B
+that is a beta: its feed item is on the beta channel, which a copy with the setting off passes
+over (docs/features/updates.md Up26, ADR 0042).
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Feed,
@@ -40,7 +44,8 @@ param(
   [string]$Log = '',
   [string]$Python = '',
   [int]$SidebarWidth = 0,
-  [switch]$TwoWindowPins
+  [switch]$TwoWindowPins,
+  [switch]$Beta
 )
 $ErrorActionPreference = 'Continue'
 if (-not $Log) { $Log = Join-Path $Feed 'n1.log' }
@@ -220,8 +225,10 @@ function Width {
 }
 $urls = @('https://example.com/', 'https://example.org/')
 if ($TwoWindowPins) { $urls = @("http://127.0.0.1:$Port/n1-start.html") }
+$localState = $null
+if ($Beta) { $localState = @{ stedding = @{ updates = @{ beta = $true } } } }
 $null = Drive-Launch -Profile $Profile -Urls $urls `
-  -Seed $seed `
+  -Seed $seed -LocalState $localState `
   -Extra @("--stedding-update-feed=http://127.0.0.1:$Port/appcast-windows.xml", '--no-first-run', '--disable-search-engine-choice-screen')
 $started = Get-Date
 Say "launched, pid $($script:Drive.Pid)"

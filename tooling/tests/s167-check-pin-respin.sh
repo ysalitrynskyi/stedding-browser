@@ -44,4 +44,9 @@ state="$(run early 900.0.1000.12 899.0.900.40,900.0.1000.12 899.0.900.40=0.995,9
 # A pin its platform no longer serves at all is still a rollback.
 state="$(run pulled 900.0.1000.12 899.0.900.40,900.0.1000.12 899.0.900.40=1.0)"
 [ "$state" = ahead ] || fail "a pin no longer served: state $state, not ahead"
+
+# A build of the next milestone that chromiumdash lists but Mac serves to nobody now (its
+# rollout pulled) is not one the pin must follow (S-579 T03-01).
+state="$(run gone 900.0.1000.20 901.0.1100.4,900.0.1000.20 900.0.1000.20=1.0)"
+[ "$state" = current ] || fail "a pulled rollout of the next milestone: state $state, not current"
 finish

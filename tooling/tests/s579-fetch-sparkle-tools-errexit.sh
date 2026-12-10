@@ -37,8 +37,11 @@ capture "$WORK/out" "$repo/tooling/fetch-sparkle" --tools
 [ ! -f "$CHROMIUM_ROOT/src/third_party/stedding_sparkle/.stedding-sparkle" ] ||
   fail "the stamp says Sparkle is in place after a failed copy"
 
-# With the copy working, --tools installs and prints the tools' folder.
-rm -f "$STUBS/ditto"
+# With the copy working, --tools installs and prints the tools' folder. `ditto` is the
+# Mac's own; elsewhere (CI runs on Linux) a stand-in copies the folder the same way.
+stub ditto <<'EOF2'
+mkdir -p "$2" && cp -R "$1/." "$2/"
+EOF2
 capture "$WORK/out" "$repo/tooling/fetch-sparkle" --tools
 [ "$RC" -eq 0 ] || fail "--tools with a working copy: exit $RC: $(tail -1 "$WORK/out")"
 [ "$(tail -1 "$WORK/out")" = "$STEDDING_CACHE_DIR/sparkle/$version/bin" ] ||

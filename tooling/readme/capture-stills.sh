@@ -65,7 +65,9 @@ shoot() {
   local name="$1" fixture="$2" status=0 extra
   shift 2
   log "still: $name"
-  rm -f "$RAW/$name.png" "$RAW/$name.log" "$OUT/$name.png"
+  # Its metadata too: a failed capture writes none, and the manifest listed the earlier
+  # run's row for a still whose picture was gone.
+  rm -f "$RAW/$name.png" "$RAW/$name.log" "$OUT/$name.png" "$META/$name.tsv"
   for extra in "$RAW/$name"-[0-9].png "$OUT/$name"-[0-9].png; do
     [ -f "$extra" ] && rm -f "$extra"
   done

@@ -36,7 +36,8 @@ shift 2
 tree="" drive=1 sanitizers=1 arm=1
 while [ $# -gt 0 ]; do
   case "$1" in
-    --tree) tree="${2:-}"; shift ;;
+    # An empty or missing hash is refused: it skipped the tree check without a word.
+    --tree) [ -n "${2:-}" ] || usage; tree="$2"; shift ;;
     --no-drive) drive=0 ;;
     --no-sanitizers) sanitizers=0 ;;
     --no-arm) arm=0 ;;

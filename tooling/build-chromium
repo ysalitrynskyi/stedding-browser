@@ -138,8 +138,25 @@ main() {
       mkdir "$LOCK" 2>/dev/null || die "cannot create the build lock at $LOCK"
     fi
     echo $$ > "$LOCK/pid"
+    # The lock goes when this script ends, and not before the build has: Ctrl-C or kill
+    # stops the build (autoninja runs in the background, which a non-interactive shell
+    # starts ignoring SIGINT, and siso outlives autoninja), waits for it, then exits.
+    # One trap for all three let the script carry on after INT or TERM with the lock
+    # gone and the build running, so a second build into the same output was allowed.
     # shellcheck disable=SC2064  # expand $LOCK now, not at trap time
-    trap "rm -rf '$LOCK'" EXIT INT TERM
+    trap "rm -rf '$LOCK'" EXIT
+    build_pid=""
+    tick_pid=""
+    stop_build() {
+      [ -z "$tick_pid" ] || kill "$tick_pid" 2>/dev/null || true
+      [ -n "$build_pid" ] || return 0
+      kill "$build_pid" 2>/dev/null || true
+      pkill -f "siso ninja .* -C $OUT_DIR" 2>/dev/null || true
+      wait "$build_pid" 2>/dev/null || true
+      build_pid=""
+    }
+    trap 'trap - INT TERM; warn "interrupted: stopping the build"; stop_build; exit 130' INT
+    trap 'trap - INT TERM; warn "terminated: stopping the build"; stop_build; exit 143' TERM
 
     # BACKLOG S-72 on Linux too (linux X4): chrome/VERSION carries the product's version,
     # <milestone>.<100 x major + minor>.<patch>.<beta n, 999 for a release>, so each
@@ -269,7 +286,12 @@ main() {
     start_marker="$ABS_OUT/.stedding-chunk-start"
     touch "$start_marker"
     while kill -0 "$build_pid" 2>/dev/null; do
-      sleep 60
+      # In the background and waited for, so INT and TERM are handled at once, not
+      # after the minute.
+      sleep 60 &
+      tick_pid=$!
+      wait "$tick_pid" 2>/dev/null || true
+      tick_pid=""
       kill -0 "$build_pid" 2>/dev/null || break
       elapsed=$(( $(date +%s) - start ))
       # The metric that moves on a rebuild too, where object files are deleted
@@ -282,9 +304,7 @@ main() {
       [ -n "$first_objects" ] || first_objects="$objects"
       if [ "$BUDGET_MIN" -gt 0 ] && [ "$elapsed" -ge $((BUDGET_MIN * 60)) ]; then
         warn "build budget of $BUDGET_MIN min exceeded at $objects steps; stopping it."
-        kill "$build_pid" 2>/dev/null
-        pkill -f "siso ninja .* -C $OUT_DIR" 2>/dev/null || true
-        wait "$build_pid" 2>/dev/null || true
+        stop_build
         if [ "$objects" != "$first_objects" ] || [ "$compilers" != "0" ]; then
           die "stopped by the budget while still making progress; a rerun resumes where it stopped. Ask the operator, then rerun with --budget <minutes> (0 = unlimited)."
         fi
@@ -292,6 +312,7 @@ main() {
       fi
     done
     wait "$build_pid" || build_status=$?
+    build_pid=""
     [ -z "$build_status" ] || die "autoninja failed (exit $build_status)"
     end=$(date +%s)
 

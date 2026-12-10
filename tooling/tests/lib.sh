@@ -166,6 +166,42 @@ EOF
   git -C "$repo" commit -q -m "a release"
 }
 
+# make_sync_fixture REPO TAG: a scratch copy of this repository holding lib.sh and
+# sync-chromium, pinned to TAG; an upstream ($WORK/upstream, its bare copy
+# $WORK/upstream.git) holding TAG with chrome/browser/work.cc, the branding file
+# chrome/app/theme/chromium/BRANDING, a translation and chrome/VERSION, reached through
+# Chromium's own address and the git cache's; depot_tools stubs (gclient, git-cache) that
+# log to $WORK/calls.log; CHROMIUM_ROOT and DEPOT_TOOLS_DIR exported. Nothing reaches the
+# network.
+make_sync_fixture() {
+  local repo="$1" tag="$2" up="$WORK/upstream" tool
+  make_repo "$repo"
+  install_tooling "$repo" lib.sh sync-chromium
+  make_repo "$up"
+  mkdir -p "$up/chrome/browser" "$up/chrome/app/theme/chromium" "$up/chrome/app/resources"
+  echo "int main() {}" > "$up/chrome/browser/work.cc"
+  echo "PRODUCT_FULLNAME=Chromium" > "$up/chrome/app/theme/chromium/BRANDING"
+  echo "<translation>Chromium</translation>" > "$up/chrome/app/resources/chromium_strings_de.xtb"
+  echo "MAJOR=100" > "$up/chrome/VERSION"
+  git -C "$up" add -A
+  git -C "$up" commit -q -m "upstream"
+  git -C "$up" tag "$tag"
+  git clone -q --bare "$up" "$WORK/upstream.git"
+  git config --global url."file://$WORK/upstream.git".insteadOf https://chromium.googlesource.com/chromium/src.git
+  write_pin "$repo" "$tag" "$(git -C "$up" rev-parse HEAD)"
+  export DEPOT_TOOLS_DIR="$WORK/depot_tools" CHROMIUM_ROOT="$WORK/chromium"
+  mkdir -p "$DEPOT_TOOLS_DIR"
+  for tool in gclient git-cache; do
+    {
+      echo '#!/usr/bin/env bash'
+      echo "echo \"$tool \$*\" >> \"$WORK/calls.log\""
+      echo "[ \"$tool \${1:-}\" = \"git-cache exists\" ] && echo \"$WORK/upstream.git\""
+      echo 'exit 0'
+    } > "$DEPOT_TOOLS_DIR/$tool"
+    chmod +x "$DEPOT_TOOLS_DIR/$tool"
+  done
+}
+
 # make_gate_repo REPO: a scratch copy of this repository for tooling/win/release-gate.sh,
 # off Windows. cygpath leaves paths as they are; powershell.exe plays the PC's scripts:
 #   build-until-done.ps1  $WORK/build-<config> says how: "ok" appends SUPERVISOR_EXIT=0 to

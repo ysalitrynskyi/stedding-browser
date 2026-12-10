@@ -7,7 +7,8 @@
 import CoreGraphics
 import Foundation
 
-let limit = CommandLine.arguments.count > 1 ? Int(CommandLine.arguments[1]) ?? 10 : 10
+// prefix() traps on a negative count; tooling/window-count refuses one before it gets here.
+let limit = max(0, CommandLine.arguments.count > 1 ? Int(CommandLine.arguments[1]) ?? 10 : 10)
 let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
 
 var counts: [String: Int] = [:]

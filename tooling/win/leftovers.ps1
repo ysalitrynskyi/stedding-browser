@@ -21,10 +21,30 @@ $temp = [IO.Path]::GetTempPath().TrimEnd('\')
 $out = if ($Src) { (Join-Path $Src 'out') + '\' } else { $null }
 $all = Get-CimInstance Win32_Process
 
+function Get-Ancestors {
+  # This run's own callers, by parent id: release-gate.sh's bash, and the subshell that runs this,
+  # name tooling/ in their command lines too, and taken for another run they kept -Clean from ever
+  # cleaning after a gate. A parent started after its child is a reused id, not a caller.
+  $byId = @{}
+  foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
+  $ids = @{}
+  $child = $byId[[int]$PID]
+  for ($i = 0; $child -and $i -lt 64; $i++) {
+    $parent = $byId[[int]$child.ParentProcessId]
+    if (-not $parent -or $ids.ContainsKey([int]$parent.ProcessId)) { break }
+    if ($parent.CreationDate -and $child.CreationDate -and $parent.CreationDate -gt $child.CreationDate) { break }
+    $ids[[int]$parent.ProcessId] = $true
+    $child = $parent
+  }
+  $ids
+}
+
 function Get-Busy {
-  # A build, or another tooling script (build.ps1, build-until-done.ps1, drive.ps1, tooling/dev ...).
+  # A build, or another tooling script (build.ps1, build-until-done.ps1, drive.ps1, tooling/dev ...),
+  # other than this run's own callers.
+  $ancestors = Get-Ancestors
   $all | Where-Object {
-    $_.ProcessId -ne $PID -and $_.CommandLine -and
+    $_.ProcessId -ne $PID -and -not $ancestors.ContainsKey([int]$_.ProcessId) -and $_.CommandLine -and
     $_.CommandLine -match '(^|[\s\\/"])tooling[\\/][\w.\\/-]+' -and
     $_.CommandLine -notmatch 'leftovers\.ps1'
   }

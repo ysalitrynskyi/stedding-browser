@@ -213,6 +213,15 @@ Remove-Item $serverLog, $serverOut -ErrorAction SilentlyContinue
 # Its output goes to a file too: run from a scheduled task there is no console, and the
 # server stopped at its first line ("Bad file descriptor"), so the feed was never served.
 $server = Start-Process $Python -ArgumentList '-I', '-m', 'http.server', "$Port", '--bind', '127.0.0.1', '--directory', $Feed -PassThru -WindowStyle Hidden -RedirectStandardError $serverLog -RedirectStandardOutput $serverOut
+# A throw (Drive-Launch finding no window within 30 s, say) ended the script with the server still
+# serving on $Port, the browser running and this log silent. This trap, which PowerShell applies to
+# the whole script, says it, stops both and passes the error on to the caller.
+trap {
+  Say "N1_FAILED: $($_.Exception.Message)"
+  Drive-Stop
+  if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+  break
+}
 Start-Sleep -Seconds 2
 Say "before: $(Keys) chrome.exe=$(Ver $exe) new_chrome.exe=$(Test-Path (Join-Path $app 'new_chrome.exe'))"
 

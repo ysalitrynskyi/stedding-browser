@@ -82,7 +82,10 @@ try {
 } catch { "publish-appcast: $($_.Exception.Message)" | Add-Content $Log }
 # A beta's feed item is on the beta channel, which <From> takes only with "Get beta versions" on.
 $n1 = @{ Feed = $feed; TwoWindowPins = $true; Beta = ($Version -match '-beta\.') }
-& (Join-Path $repo 'tooling\win\update-n1.ps1') @n1 2>&1 | Select-Object -Last 3 | Add-Content $Log
+# A failed update (no window for <From>, say) is logged, and the cycle still runs.
+try {
+  & (Join-Path $repo 'tooling\win\update-n1.ps1') @n1 2>&1 | Select-Object -Last 3 | Add-Content $Log
+} catch { "update-n1: $($_.Exception.Message)" | Add-Content $Log }
 'n1 log:' | Add-Content $Log
 Get-Content "$feed\n1.log" -ErrorAction SilentlyContinue | Add-Content $Log
 Start-Sleep 20

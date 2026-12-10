@@ -39,7 +39,8 @@ ADR 0018, keyboard N7, little windows E10, the Arc import). Left, in S-56:
 - Signing and SmartScreen.
 - A builder for the product; CI checks the repository only (S-49, `docs/ARCHITECTURE.md`,
   "CI reality").
-- Performance budgets on Windows: `tooling/measure/harness.py` takes a macOS app bundle.
+- Performance budgets on Windows: `tooling/measure/harness.py` measures Windows (S-331), but
+  no vanilla build has been measured there, so no budget is checked.
 - A Space swipe that follows the fingers, as on the Mac (B35); Windows steps (B39), tested
   but not tried on a real touchpad.
 
@@ -156,8 +157,8 @@ has both, it is a target, and no release may be described as passing it.
 
 The budget is overhead against vanilla Chromium at the same pin, the same configuration and
 the same hardware. Absolute numbers depend on the machine and are not promised. How to
-measure, and the only record so far, is `docs/perf/README.md`: there is no current
-measurement, and none on Windows (M8). The budgets are re-measured when the Chromium base
+measure, and the records so far, are in `docs/perf/README.md`: there is no current
+comparison with vanilla, on any platform. The budgets are re-measured when the Chromium base
 changes, and on each new platform (M8, M9).
 
 | Metric | Method | Budget vs. vanilla |

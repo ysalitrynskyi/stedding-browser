@@ -171,6 +171,26 @@ require_no_ancestor_node_modules() {
      Deleting the offending node_modules also works, but it is not ours to delete."
 }
 
+# The tracked files of the checkout at $1 that differ from its HEAD, one per line, less
+# what the tooling changes there on purpose and makes again: tooling/apply-branding's
+# assets (its ASSETS map), the string tables and translations tooling/brand/product_name.py
+# rewrites, and chrome/VERSION, where tooling/win/build.ps1 and, on Linux,
+# tooling/build-chromium write the product's version. What is left is somebody's work.
+# Nothing for a checkout with no commit or no index yet: an empty repository before its
+# first fetch, or a clone made with --no-checkout, where every file reads as deleted.
+unbranded_changes() {
+  local src="$1" changed
+  [ -f "$src/.git/index" ] || return 0
+  git -C "$src" rev-parse -q --verify 'HEAD^{commit}' >/dev/null || return 0
+  changed="$(git -C "$src" -c core.quotePath=false diff --name-only --no-renames \
+               --ignore-submodules=all HEAD --)" ||
+    die "git could not compare the checkout at $src with its HEAD"
+  [ -n "$changed" ] || return 0
+  printf '%s\n' "$changed" |
+    grep -v -E '^(chrome/app/theme/|chrome/VERSION$|chrome/app/chromium_strings\.grd$|chrome/app/settings_chromium_strings\.grdp$|chrome/app/resources/chromium_strings_[^/]*\.xtb$|components/components_chromium_strings\.grd$|components/strings/components_chromium_strings_[^/]*\.xtb$|extensions/strings/extensions_chromium_strings\.grdp$|extensions/strings/extensions_strings_[^/]*\.xtb$|components/omnibox/browser/vector_icons/chrome_product\.icon$|components/vector_icons/chromium/product_refresh\.icon$|ui/webui/resources/images/chrome_logo_dark\.svg$|ui/resources/default_[0-9]+_percent/common/default_favicon[^/]*\.png$)' ||
+    true
+}
+
 # Record where the checkout actually lives, so later commands do not need the override.
 remember_chromium_root() {
   local target="$STEDDING_ROOT/.stedding-local"

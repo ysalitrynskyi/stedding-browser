@@ -75,11 +75,18 @@ restore_version() { printf '%s\n' "$old_version" >VERSION; }
 trap restore_version EXIT
 
 build() {  # <config> <jobs> <targets>
+  local status="$CHROMIUM_SRC/out/$1/supervisor.log" rc
   mark "build $1 $3"
+  # The verdict is this build's alone. build-until-done.ps1 only appends to its log, so a
+  # supervisor that died before its finish line left the last build's SUPERVISOR_EXIT=0
+  # as the last line: the old log moves aside, and the supervisor's exit status counts too.
+  [ ! -f "$status" ] || mv -f "$status" "$status.previous"
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(win "$ROOT/tooling/win/build-until-done.ps1")" \
     -Config "$1" -Jobs "$2" -ChunkMinutes 60 -MaxChunks 8 -Src "$STEDDING_CHROMIUM_SRC" -Targets "$3" 2>&1 | tail -1
-  if ! grep -a 'SUPERVISOR_EXIT=' "$CHROMIUM_SRC/out/$1/supervisor.log" | tail -1 | grep -q 'SUPERVISOR_EXIT=0'; then
-    mark "$1 BUILD FAILED"
+  rc="${PIPESTATUS[0]}"
+  if [ "$rc" -ne 0 ] ||
+     ! grep -a 'SUPERVISOR_EXIT=' "$status" 2>/dev/null | tail -1 | grep -q 'SUPERVISOR_EXIT=0'; then
+    mark "$1 BUILD FAILED (supervisor exit $rc)"
     grep -a -E 'error' "$CHROMIUM_SRC/out/$1/build.log" | grep -v clang-cl | tail -20
     return 1
   fi
@@ -132,14 +139,27 @@ mark INSTALLER_DONE
 
 if [ "$drive" -eq 1 ]; then
   sleep 120
+  results="$(cygpath -u "$TEMP")/stedding-s173/results.txt"
   for part in tst7 tst9 tst6; do
     run_ps quiet-desktop.ps1
+    # Each part's own results or none: one that stops before s173-live.ps1 writes them
+    # must not be read as the part before it.
+    rm -f "$results"
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(win "$ROOT/tooling/acceptance/win/s173-live.ps1")" \
       -Part "$part" -Exe "${LOCALAPPDATA:?}\\Stedding\\Application\\chrome.exe" 2>&1 | tail -1
-    results="$(cygpath -u "$TEMP")/stedding-s173/results.txt"
-    cp "$results" "$D/gate-$version-acceptance-$part.txt" 2>/dev/null
-    mark "acceptance $part: pass=$(grep -a -c ' PASS ' "$results") fail=$(grep -a -c ' FAIL ' "$results")"
-    grep -a -E ' FAIL |REFUSED' "$results" | cut -c1-200 | head -12
+    rc="${PIPESTATUS[0]}"
+    if [ ! -f "$results" ]; then
+      mark "acceptance $part: FAILED, no results.txt (exit $rc)"
+    else
+      cp "$results" "$D/gate-$version-acceptance-$part.txt" 2>/dev/null
+      counts="pass=$(grep -a -c ' PASS ' "$results") fail=$(grep -a -c ' FAIL ' "$results")"
+      if [ "$rc" -ne 0 ]; then
+        mark "acceptance $part: FAILED, exit $rc; $counts"
+      else
+        mark "acceptance $part: $counts"
+      fi
+      grep -a -E ' FAIL |REFUSED|^ERROR ' "$results" | cut -c1-200 | head -12
+    fi
     sleep 90
   done
 fi

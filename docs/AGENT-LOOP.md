@@ -160,7 +160,9 @@ research  →  spec  →  failing test  →  implement  →  build  →  test  �
   small break in the code (a condition dropped, a call removed, a bound moved), the filter
   the suite that covers the file; a mutant no test notices "Survived", and that is an
   assertion to add. While a diff is in the working tree, nobody folds a file it touches: a
-  fold takes the working tree's file whole, the mutant with it.
+  fold takes the working tree's file whole, the mutant with it. On a checkout others share,
+  hold the lock they fold under from before the run until it ends, and never leave a mutant
+  in between runs; `tooling/seen-red` stops, naming the file, when one is not back as it was.
 - **Size a timing test for the slow builds.** A test that measures speed asserts its clock
   only where `DCHECK_IS_ON()` and `ADDRESS_SANITIZER` are off, and makes less work there: the
   443-pin test ran a checks build out of time and an ASan run out of memory.

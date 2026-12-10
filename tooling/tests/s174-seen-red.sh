@@ -4,6 +4,7 @@
 # that breaks nothing the test sees is reported NOT RED; a build running on the checkout,
 # a diff that does not apply and a failed build each stop the run with the checkout as it
 # was. With --any (a mutation pass) a mutant is killed when any test of the suite fails.
+# A file that is not back as it was after the diffs come out stops the run, named.
 # TST-24 of docs/history/plan-2026-09-26.md.
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=./lib.sh
@@ -113,4 +114,15 @@ if ! { [ "$RC" -eq 1 ] && has "$WORK/7.out" '^Survived: misses\.diff: all 2 test
   fail "a mutant no test noticed was not reported as surviving: $(grep -v '==>' "$WORK/7.out" | head -2)"
 fi
 same_code || fail "the checkout is not as it was after the mutation pass"
+
+# 7. Someone changes the file while the diff is in (a fold, an editor): the diff comes
+# out, but the file is not as it was, and the run stops saying so.
+cat > "$repo/tooling/build-chromium" <<EOF
+#!/usr/bin/env bash
+printf '// changed during the run\\n' >> "$src/code.cc"
+exit 0
+EOF
+capture "$WORK/8.out" "$repo/tooling/seen-red" --unit FooTest.Bar "$WORK/breaks.diff"
+[ "$RC" -eq 2 ] || fail "a file changed while the diff was in did not stop the run (exit $RC)"
+has "$WORK/8.out" 'A FILE IS NOT AS IT WAS: code\.cc' || fail "the changed file is not named"
 finish

@@ -1,6 +1,6 @@
 # 0023 — Updates on Windows and Linux
 
-Status: Accepted. Windows signatures use a key of their own: [ADR 0026](0026-a-windows-update-key.md). Linux's part is carried out by [ADR 0039](0039-linux-ships.md) (2026-12-01): apt and dnf repositories on GitHub, signed with a key of Linux's own. Its sentence on a self-contained Linux build is settled by [ADR 0040](0040-linux-tarball-aur-appimage.md) (2026-12-03). Amended by [ADR 0041](0041-arm64-joins-the-main-line.md) (2026-12-06): ARM64 builds join every main release and update themselves.
+Status: Accepted. Windows signatures use a key of their own: [ADR 0026](0026-a-windows-update-key.md). Linux's part is carried out by [ADR 0039](0039-linux-ships.md) (2026-12-01): apt and dnf repositories on GitHub, signed with a key of Linux's own. Its sentence on a self-contained Linux build is settled by [ADR 0040](0040-linux-tarball-aur-appimage.md) (2026-12-03). Amended by [ADR 0041](0041-arm64-joins-the-main-line.md) (2026-12-06): ARM64 builds join every main release and update themselves. Amended by [ADR 0031](0031-main-and-side-releases.md) (2026-11-03): what the feed may carry, main releases only; and by [ADR 0042](0042-flexible-releases.md) (2026-12-06): a phased rollout, a beta channel and a pause.
 Date: 2026-10-16
 
 ## Context

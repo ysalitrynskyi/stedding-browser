@@ -1,6 +1,6 @@
 # 0032 — The sidebar can also sync through WebDAV or S3 storage the user sets up
 
-Status: Accepted (2026-11-06). Amends ADR 0029, which stays true of a folder. Built in patch 0164 (`BACKLOG.md` S-426).
+Status: Accepted (2026-11-06). Amends ADR 0029, which stays true of a folder. Built in patch 0164 (`BACKLOG.md` S-426). Amended by [ADR 0037](0037-settings-and-extensions-in-sync.md) (2026-11-15): settings, routes and the extension list travel too.
 Date: 2026-11-06
 
 ## Context

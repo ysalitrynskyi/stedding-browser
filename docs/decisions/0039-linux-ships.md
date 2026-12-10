@@ -1,6 +1,6 @@
 # 0039 — Linux ships beside macOS and Windows
 
-Status: Accepted (2026-12-01: every release ships for Windows, macOS and Linux; the signing key and the GitHub repository approved the same day). Amends ADR 0006 (Linux is no longer unshipped) and carries out ADR 0023's Linux part. Amended by ADR 0040 (2026-12-03: a signed tarball from 0.7.6, then the AUR and an AppImage). Amended by [ADR 0041](0041-arm64-joins-the-main-line.md) (2026-12-06): ARM64 builds join every main release and update themselves.
+Status: Accepted (2026-12-01: every release ships for Windows, macOS and Linux; the signing key and the GitHub repository approved the same day). Amends ADR 0006 (Linux is no longer unshipped) and carries out ADR 0023's Linux part. Amended by ADR 0040 (2026-12-03: a signed tarball from 0.7.6, then the AUR and an AppImage). Amended by [ADR 0041](0041-arm64-joins-the-main-line.md) (2026-12-06): ARM64 builds join every main release and update themselves. Amended by [ADR 0042](0042-flexible-releases.md) (2026-12-06): Linux can be released alone, and a version can be paused in its repositories.
 Date: 2026-12-01
 
 ## Context

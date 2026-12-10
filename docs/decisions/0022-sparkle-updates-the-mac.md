@@ -1,6 +1,6 @@
 # 0022 — Sparkle updates the Mac, from a signed feed in this repository
 
-Status: Accepted. Partly supersedes [ADR 0014](0014-github-releases-as-update-channel.md): the check's endpoint, and updates on by default. The site stays off the update path. Windows is [ADR 0023](0023-updates-on-windows-and-linux.md) and [ADR 0026](0026-a-windows-update-key.md).
+Status: Accepted. Partly supersedes [ADR 0014](0014-github-releases-as-update-channel.md): the check's endpoint, and updates on by default. The site stays off the update path. Windows is [ADR 0023](0023-updates-on-windows-and-linux.md) and [ADR 0026](0026-a-windows-update-key.md). Amended by [ADR 0031](0031-main-and-side-releases.md) (2026-11-03): what the feed may carry, main releases only; and by [ADR 0042](0042-flexible-releases.md) (2026-12-06): a phased rollout, a beta channel and a pause.
 Date: 2026-10-16
 
 ## Context

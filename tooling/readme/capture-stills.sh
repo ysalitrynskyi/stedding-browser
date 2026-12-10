@@ -191,10 +191,24 @@ still_welcome_keys() { welcome keys; }
 # included, until 2026-10-22). It runs with a scratch home holding a made-up sidebar
 # (arc-demo-sidebar.py), whatever this Mac has.
 still_welcome_import() {
-  local home="$RAW/arc-home"
-  rm -rf "$home"
-  python3 "$STEDDING_ROOT/tooling/readme/arc-demo-sidebar.py" "$home" >/dev/null ||
-    { warn "welcome-import: could not write the demo Arc sidebar"; FAILED="$FAILED welcome-import"; return 0; }
+  # Under TMPDIR, not the output folder: the launch's environment is a list split at spaces
+  # (lib.sh), and an output path with a space gave the browser a HOME cut at it.
+  local home
+  home="$(mktemp -d "${TMPDIR:-/tmp}/stedding-arc-home.XXXXXX")" ||
+    { warn "welcome-import: no scratch home"; FAILED="$FAILED welcome-import"; return 0; }
+  case "$home" in
+    *[[:space:]]*)
+      rm -rf "$home"
+      warn "welcome-import: the scratch home $home has a space in it; set TMPDIR to a folder without one"
+      FAILED="$FAILED welcome-import"
+      return 0 ;;
+  esac
+  python3 "$STEDDING_ROOT/tooling/readme/arc-demo-sidebar.py" "$home" >/dev/null || {
+    rm -rf "$home"
+    warn "welcome-import: could not write the demo Arc sidebar"
+    FAILED="$FAILED welcome-import"
+    return 0
+  }
   # GitHub's trending page behind the dialog: the repository's file list showed under
   # the dialog, and GitHub's home page shows its advertising around it.
   STEDDING_LAUNCH_ENV="HOME=$home CFFIXED_USER_HOME=$home" welcome import "$URL_TRENDING_FRONT"

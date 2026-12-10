@@ -7,6 +7,50 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-10 -- S-174: tests that can fail, seen red, and Chromium's suites in the browser leg
+
+TST-25 (`docs/history/plan-2026-09-26.md`): four unit tests whose names claimed more than they
+checked now check it, and two new ones cover what the audit found missing. Each failed with the
+code broken on purpose and passed with it whole, on the Mac's `release` unit_tests (155 tests of
+the six suites green). Folded into 0064, except the archiver's two (0071, which gives the archiver
+its clock) and the command bar's (0105).
+
+TST-24: `tooling/seen-red` takes a fix out with a diff, builds, sees each named test fail, puts
+the fix back and sees it pass, on the Mac or on the PC (`--pc`), and stops if a file it broke is
+not back as it was; `--any` is a mutation pass. `tooling/check-seen-red` (CI) holds a commit that
+adds a test to a `Seen red:` or `Not seen red:` line. `tooling/fold-fix` folds from a folder
+(`STEDDING_FOLD_FROM`), so one change to a file others are editing can be folded alone. The
+first mutation pass, unit_tests on the Mac: killed 6 (three of `space_drag_target.cc`, one of
+`folder_drag_target.cc`, two of `space_model.cc`); survived 9, each a gap in the unit tests (two
+drag-target rests, two folder drops, two visibility rules, `MoveSpace` not saving the order, a
+Ctrl-Tab run recorded as uses, a rename telling no observer); not judged 8 (the mutant did not
+build, unit_tests did not link while another change was in progress, or the run was lost); 3 not
+run.
+
+Crash fixes taken out, each crash's test run with its fix reverted, on the PC (`win-release`
+unless named): seen red for T23, SPC-L10, TAB-18 (its browser test), N5, TAB-5, TAB-9, TAB-12
+(its browser test), TAB-7, GH-44, TAB-6, TAB-F20, TAB-F21 (its unit test), TAB-F42, TAB-F49,
+SPC-4, CMD-1, and on `win-asan` SPC-1, SPC-2, SPC-3 and WIN-2 (five browser tests crashed, heap
+use-after-free or a live observer, with the four fixes out together). TAB-8 on the Mac's `release`
+unit_tests: `FolderViewTest.HeaderSurvivesItsNodeGoing` crashed with the fix out, and the crash
+took `FolderViewTest.AFolderFreedBeforeItsNodeGivesNoFolder`'s batch, so that one did not run; both
+green with the fix back. Not red: CMD-F48 (`LittleWindowTest.ShiftCmdOSplitsOrOpensATab` passes
+without the split guard, which no path on M159 reaches), `TabMenuVerbsTest`'s two tests for
+TAB-18, `FolderSessionB22Test` for TAB-12 and `FolderTabsTest.MovingTabsOutOfANestedFolderKeepsThem`
+for TAB-F21. With every fix back, all
+those tests are green on `win-release`.
+
+Chromium's own browser tests of the window (PLT-12): `search_browsertest.cc`,
+`browser_command_controller_browsertest.cc`, `app_menu_model_browsertest.cc`,
+`browser_view_browsertest.cc` and `location_bar_view_browsertest.cc` link into
+stedding_browser_tests on Windows (0196), and the browser leg runs them. Of their 233 tests, 19
+are red on `win-release`, every one a behaviour the series changes on purpose, and tooling/dev
+leaves each out by name with its reason; the rest ran in 94 s at two jobs. The Mac's, Linux's,
+`win-checks`' and `win-asan`'s red cases are not measured.
+
+TST-22: every spec in `docs/features/` has an acceptance script in `acceptance.md`; the 37 added
+on 2026-12-10 have not been run.
+
 ## 2026-12-10 -- 0.7.9 beta 1's gate on Windows and the Mac
 
 The series is 240 patches on Chromium 159.0.8154.59, with the evening's small items folded in

@@ -1626,4 +1626,4 @@ The script is what a person sees. These browser tests drive the same paths throu
 
 - TST-7, drags in the open sidebar and the rail: `TabDropTest.*` (folders F7, spaces B12).
 - TST-8, a selection holds only rows on screen: `SidebarSelectionTest.*` (tabs R20, R21, copy-link L1).
-- TST-9, the core keyboard: `NumberBadgeTest.CtrlTabEndsWithTheKeyOrTheWindow` (switcher X3), `SpaceSwitchTest.TheCoreChordsAsKeysThroughTheWindow` and `SpaceKeysTest.TheCoreChordsReachTheirCommands` (shortcuts Z7).
+- TST-9, the core keyboard: `NumberBadgeTest.CtrlTabEndsWithTheKeyOrTheWindow` (switcher X3), `SpaceSwitchTest.TheCoreChordsAsKeysThroughTheWindow` and `SpaceKeysTest.TheChordsReachTheirCommands` (step TheCoreChordsReachTheirCommands) (shortcuts Z7).

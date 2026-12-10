@@ -319,6 +319,15 @@ on Windows) runs one from the keyboard: hold the keys and press E again to choos
 let go to run it. The command bar’s actions mode lists them too, including when the
 address row is hidden.
 
+**Does my password manager’s desktop app connect to its extension?**
+Turn the app’s browser integration on for Chrome or Chromium. Stedding reads the hosts
+such apps install for those two browsers: on Windows from their registry
+keys, on the Mac from `~/Library/Application Support/Google/Chrome/NativeMessagingHosts`
+and `.../Chromium/NativeMessagingHosts` (and `/Library/Google/Chrome/NativeMessagingHosts`
+for every user), on Linux from `~/.config/google-chrome/NativeMessagingHosts` and
+`~/.config/chromium/NativeMessagingHosts` (and `/etc/opt/chrome/native-messaging-hosts`).
+A host in Stedding’s own profile folder comes first.
+
 **Where did my agent’s tabs go?**
 When an extension opens tabs and puts them in a tab group of its own, as AI agents do,
 Stedding keeps that group out of your Spaces. Its tabs are behind the **Agents** chip

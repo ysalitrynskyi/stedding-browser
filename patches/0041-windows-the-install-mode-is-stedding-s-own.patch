@@ -25,17 +25,83 @@ Stedding settings killed the Windows browser. The page asks only where the
 reference exists (a loadTimeData boolean), and the Shortcuts block is absent
 elsewhere until the Windows map lands.
 
+Every policy is read from SOFTWARE\Policies\Stedding, in HKLM and then
+HKCU (BACKLOG S-171, ADR 0018). install_static already read UserDataDir
+and MetricsReportingEnabled from that key, through the product path; the
+generated policy key, which the browser reads every other policy from,
+and the installer's crash reporter still named Policies\Chromium, so one
+browser answered to two keys and a GPO written for Chromium applied to
+Stedding. Nothing falls back to Chromium's key.
+
 Why: docs/features/windows.md N3, N5.
 Removable when: upstream grows a third branding, or the install mode table
 moves behind the BRANDING file; and when the shortcut reference has a
 Windows map.
 ---
+ .../policy/policy_path_parser_unittest.cc     | 36 +++++++++
  .../stedding_page/stedding_page.html.ts       |  3 +-
  .../settings/stedding_page/stedding_page.ts   | 13 +++-
  .../browser/ui/webui/settings/settings_ui.cc  |  5 ++
  .../install_static/chromium_install_modes.h   | 75 +++++++------------
- 4 files changed, 45 insertions(+), 51 deletions(-)
+ .../setup/installer_crash_reporter_client.cc  |  3 +-
+ .../policy/tools/generate_policy_source.py    |  5 +-
+ .../tools/generate_policy_source_test_data.py |  2 +-
+ 8 files changed, 88 insertions(+), 54 deletions(-)
 
+diff --git a/chrome/browser/policy/policy_path_parser_unittest.cc b/chrome/browser/policy/policy_path_parser_unittest.cc
+index 03160dba72110..98de19d2265c9 100644
+--- a/chrome/browser/policy/policy_path_parser_unittest.cc
++++ b/chrome/browser/policy/policy_path_parser_unittest.cc
+@@ -10,6 +10,14 @@
+ 
+ #include "testing/gtest/include/gtest/gtest.h"
+ 
++#if BUILDFLAG(IS_WIN)
++#include <windows.h>
++
++#include "base/test/test_reg_util_win.h"
++#include "base/win/registry.h"
++#include "components/policy/policy_constants.h"
++#endif
++
+ namespace policy {
+ 
+ class PolicyPathParserTests : public testing::Test {
+@@ -111,6 +119,34 @@ TEST_F(PolicyPathParserTests, WinVariables) {
+                        FILE_PATH_LITERAL("${session_name}"));
+ }
+ 
++// Stedding (BACKLOG S-171): every policy is read from Policies\Stedding, the
++// key install_static reads UserDataDir from before the browser starts; one set
++// for Chromium is not Stedding's.
++TEST_F(PolicyPathParserTests, EveryPolicyIsReadFromSteddingsKey) {
++  EXPECT_STREQ(L"SOFTWARE\\Policies\\Stedding", kRegistryChromePolicyKey);
++  registry_util::RegistryOverrideManager registry_override;
++  ASSERT_NO_FATAL_FAILURE(
++      registry_override.OverrideRegistry(HKEY_LOCAL_MACHINE));
++  ASSERT_NO_FATAL_FAILURE(registry_override.OverrideRegistry(HKEY_CURRENT_USER));
++  base::win::RegKey chromium;
++  ASSERT_EQ(ERROR_SUCCESS,
++            chromium.Create(HKEY_CURRENT_USER, L"SOFTWARE\\Policies\\Chromium",
++                            KEY_SET_VALUE));
++  ASSERT_EQ(ERROR_SUCCESS,
++            chromium.WriteValue(L"UserDataDir", L"C:\\ChromiumData"));
++  base::FilePath dir;
++  EXPECT_FALSE(path_parser::CheckUserDataDirPolicy(&dir))
++      << "read Chromium's policy: " << dir;
++  base::win::RegKey stedding;
++  ASSERT_EQ(ERROR_SUCCESS,
++            stedding.Create(HKEY_CURRENT_USER, L"SOFTWARE\\Policies\\Stedding",
++                            KEY_SET_VALUE));
++  ASSERT_EQ(ERROR_SUCCESS,
++            stedding.WriteValue(L"UserDataDir", L"C:\\SteddingData"));
++  ASSERT_TRUE(path_parser::CheckUserDataDirPolicy(&dir));
++  EXPECT_EQ(FILE_PATH_LITERAL("C:\\SteddingData"), dir.value());
++}
++
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ }  // namespace policy
 diff --git a/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts b/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
 index 578c41fddb78b..33ae1aa846479 100644
 --- a/chrome/browser/resources/settings/stedding_page/stedding_page.html.ts
@@ -228,4 +294,48 @@ index a6d969df56d13..984a3ba639a59 100644
 +            L"1568392047-",  // App container sid prefix for sandbox.
      },
  });
+ 
+diff --git a/chrome/installer/setup/installer_crash_reporter_client.cc b/chrome/installer/setup/installer_crash_reporter_client.cc
+index c42333099bfa6..d155d55f94c61 100644
+--- a/chrome/installer/setup/installer_crash_reporter_client.cc
++++ b/chrome/installer/setup/installer_crash_reporter_client.cc
+@@ -104,8 +104,9 @@ bool InstallerCrashReporterClient::ReportingIsEnforcedByPolicy(bool* enabled) {
+   static const wchar_t kRegistryChromePolicyKey[] =
+       L"SOFTWARE\\Policies\\Google\\Chrome";
+ #else
++  // Stedding (BACKLOG S-171): Stedding's own key, as the browser reads.
+   static const wchar_t kRegistryChromePolicyKey[] =
+-      L"SOFTWARE\\Policies\\Chromium";
++      L"SOFTWARE\\Policies\\Stedding";
+ #endif
+   static const wchar_t kMetricsReportingEnabled[] = L"MetricsReportingEnabled";
+ 
+diff --git a/components/policy/tools/generate_policy_source.py b/components/policy/tools/generate_policy_source.py
+index bae3831eaabaf..8ae5d45eb26fa 100755
+--- a/components/policy/tools/generate_policy_source.py
++++ b/components/policy/tools/generate_policy_source.py
+@@ -27,7 +27,10 @@ from xml.sax.saxutils import escape as xml_escape
+ 
+ CHROME_POLICY_KEY = 'SOFTWARE\\\\Policies\\\\Google\\\\Chrome'
+ CHROME_FOR_TESTING_POLICY_KEY = CHROME_POLICY_KEY + ' for Testing'
+-CHROMIUM_POLICY_KEY = 'SOFTWARE\\\\Policies\\\\Chromium'
++# Stedding (BACKLOG S-171): every policy from Stedding's own key, the one
++# install_static reads UserDataDir from; a policy set for Chromium is not
++# Stedding's.
++CHROMIUM_POLICY_KEY = 'SOFTWARE\\\\Policies\\\\Stedding'
+ PLATFORM_STRINGS = {
+   'chrome_frame': ['win'],
+   'chrome_os': ['chrome_os'],
+diff --git a/components/policy/tools/generate_policy_source_test_data.py b/components/policy/tools/generate_policy_source_test_data.py
+index afbee742729a1..3a3302c75f220 100644
+--- a/components/policy/tools/generate_policy_source_test_data.py
++++ b/components/policy/tools/generate_policy_source_test_data.py
+@@ -1788,7 +1788,7 @@ const wchar_t kRegistryChromePolicyKey[] = L"SOFTWARE\\\\Policies\\\\Google\\\\C
+ #elif BUILDFLAG(GOOGLE_CHROME_FOR_TESTING_BRANDING)
+ const wchar_t kRegistryChromePolicyKey[] = L"SOFTWARE\\\\Policies\\\\Google\\\\Chrome for Testing";
+ #else
+-const wchar_t kRegistryChromePolicyKey[] = L"SOFTWARE\\\\Policies\\\\Chromium";
++const wchar_t kRegistryChromePolicyKey[] = L"SOFTWARE\\\\Policies\\\\Stedding";
+ #endif
+ '''
  

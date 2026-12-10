@@ -90,7 +90,8 @@ public static class StedDrive {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
-  [DllImport("user32.dll")] public static extern short VkKeyScan(char c);
+  // Unicode: VkKeyScanA got a character the ANSI code page lacks as '?', and sent that key.
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScan(char c);
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
   [DllImport("kernel32.dll")] public static extern uint GetTickCount();
   public static uint LastInputTick() { var i = new LASTINPUTINFO(); i.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)); GetLastInputInfo(ref i); return i.dwTime; }
@@ -295,7 +296,13 @@ function Drive-ModVks([string]$Mods) {
 function Drive-VkOf([string]$k) {
   $l = $k.ToLower()
   if ($script:VK.ContainsKey($l)) { return [byte]$script:VK[$l] }
-  if ($k.Length -eq 1) { $s = [StedDrive]::VkKeyScan($k[0]); return [byte]($s -band 0xFF) }
+  if ($k.Length -eq 1) {
+    # VkKeyScan says -1 for a character this keyboard layout cannot type: its low byte, 0xFF, is
+    # no key, and the chord was sent as one that did nothing.
+    $s = [StedDrive]::VkKeyScan($k[0])
+    if ($s -eq -1) { throw "the keyboard layout has no key for '$k'" }
+    return [byte]($s -band 0xFF)
+  }
   throw "unknown key '$k'"
 }
 # The keys a keyboard sends with the extended flag: PgUp, PgDn, End, Home, the arrows, Insert,

@@ -31,7 +31,13 @@ if (-not $Log) { $Log = Join-Path $dir "installer-$Version.log" }
 "start $(Get-Date -Format HH:mm:ss): $From -> $Version" | Set-Content $Log
 $it = Join-Path $repo 'dist\installer-test'
 New-Item -ItemType Directory -Force $it | Out-Null
-$backup = Join-Path $it 'gate-backup'
+# A backup of this run's own: test-installer.ps1 leaves a backup that exists in place, so a shared
+# folder held the first gate's profile and every later gate restored that one. Earlier runs'
+# backups are left for the person to delete: each is a copy of a profile.
+$base = Join-Path $it ('gate-backup-{0}-{1}' -f $Version, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$backup = $base
+for ($n = 2; Test-Path $backup; $n++) { $backup = "$base-$n" }
+"backup: $backup" | Add-Content $Log
 $old = Join-Path $repo "dist\Stedding-$From-win-x64.exe"
 $new = Join-Path $repo "dist\Stedding-$Version-win-x64.exe"
 $installed = Join-Path $env:LOCALAPPDATA 'Stedding\Application\chrome.exe'

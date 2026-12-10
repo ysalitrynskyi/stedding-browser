@@ -1,6 +1,6 @@
 # Feature: Shortcuts
 
-Status: **Z1–Z27 built; Z28 built (S-577's Tr17, patch 0218), shipping in 0.7.6.** Z5 and Z10–Z22 are S-91 (patch 0100), released in 0.3.0 beta 16. Z23 is S-321, released in 0.3.0 beta 22. Z27 is S-594, built 2026-12-03 on the Chromium 159 series for 0.7.6 and checked on Linux. No ADR yet for storing the chords in local state; Decisions is the record.
+Status: **Z1–Z27 built; Z28 built (S-577's Tr17, patch 0218), shipping in 0.7.6.** Z5 and Z10–Z22 are S-91 (patch 0100), released in 0.3.0 beta 16. Z23 is S-321, released in 0.3.0 beta 22. Z27 is S-594, built 2026-12-03 on the Chromium 159 series for 0.7.6 and checked on Linux. Storing the chords in local state: ADR 0043.
 Owner docs: `docs/ROADMAP.md` (the quality bar), `docs/PRODUCT.md` (shortcuts).
 
 chrome://settings/stedding has a Shortcuts block: a row for every command a chord of the shipped tables reaches, and for Bookmark This Tab, which ships with none (Z25), where the user can add a chord, take one off, turn the command's keys off, or put its defaults back. Below the rows is a reference of the shipped binary, read from the accelerator tables at startup: every Chromium chord Stedding rebinds (Z2) and the platform's notes (Z3). A change that remaps a chord adds its divergence there; nothing is hand-typed.

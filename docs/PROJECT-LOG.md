@@ -37,6 +37,8 @@ sweep and once of two alone, and passed twice after. Acceptance TST-6 14/14, TST
 00 to 19 (14 through the menu bar and 15 alone, with a clipboard manager holding the
 shortcut). The DMG is signed and notarized from a worktree; from a copy of the beta feed, copies of 0.7.8 and 0.7.0 with betas on updated to it, and one with betas off was offered nothing.
 
+Windows on ARM (`arm.yml` in check mode, which now takes a beta on Windows alone): on GitHub's ARM runner the 0.7.8 release's ARM64 installer, with "Get beta versions" on, updated itself to the beta from a copy of its feed in 40 s and showed a page; then the ARM64 item went into the Windows feed.
+
 ## 2026-12-09 -- 0.7.9's in-flight items land in the series (patches 0233 to 0240)
 
 Fixes folded into the patches that own the code: an agent's group made on a pin keeps the pins

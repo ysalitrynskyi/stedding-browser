@@ -11,6 +11,11 @@ Each item names its tier and its home: a spec under `features/` (**the detailed 
 with tests and build state), a `BACKLOG.md` id, or the decision that deferred or cut it.
 The order of work is `BACKLOG.md`.
 
+An item's status is the state of the spec rows it cites: built, partial, gap, planned or
+withdrawn, each built or partial row's test one the series defines and a sweep runs
+(`tooling/check-repo tests`). `tooling/check-repo status` fails a citation of a row that
+does not exist.
+
 ## How to read this
 
 | Tier | Meaning |

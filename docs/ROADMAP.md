@@ -9,6 +9,13 @@ criteria pass. A sequence, not a schedule; the order changes only by an ADR in
 "Installable": a fresh account installs and runs it without developer tools, a terminal or
 the build docs. The quality bar at the end applies to every release.
 
+Every acceptance criterion carries its status against the series and the releases:
+**Met**, **Partial**, **Not met**, **No tooling** (nothing can check it yet) or **TBD** (not
+measured), with the evidence or the backlog id. A milestone with criteria is done only when
+all of them are met; the ones before M8 are summed up below with what is still open.
+`tooling/check-repo status` fails a criterion without a status, and a citation of a spec row
+that does not exist, here and in `PRODUCT.md`.
+
 ## Done so far
 
 | Milestone | State | Still open |
@@ -39,8 +46,14 @@ ADR 0018, keyboard N7, little windows E10, the Arc import). Left, in S-56:
 Acceptance criteria:
 
 - A signed Windows installer is published, its SmartScreen state stated as it is.
-- Everything shipped in M2–M6 works on Windows and passes the same criteria.
+  **Not met:** the installer is not signed (S-56).
+- Everything shipped in M2–M6 works on Windows and passes the same criteria. **Partial:**
+  every release's suites run on `win-release` (`tooling/win/release-gate.sh`), and the
+  acceptance scripts have Windows runs (`features/acceptance.md`); what is short on Windows
+  is in the specs and S-56.
 - An update from the previous Windows release works, with M7's n-1 and rollback gates.
+  **Partial:** the release gate installs the previous release and updates it, every
+  release; the rollback path has not been tried for real (M7).
 
 ## M9 — Linux port
 
@@ -59,7 +72,7 @@ Acceptance criteria:
   from the signed apt repository, on the VM.
 - Everything shipped works on Linux and passes its criteria. **Partial:** the suites pass
   under Xvfb; the acceptance scripts have not run on a Linux desktop.
-- Each shipped format's update story is documented and tested. `.deb`: documented
+- Each shipped format's update story is documented and tested. **Partial:** `.deb`: documented
   (`INSTALL.md`), tested 0.7.4 to 0.7.5 through `linux-apt` on the VM. `.rpm`: documented;
   an update on Fedora or openSUSE is TBD.
 
@@ -86,11 +99,13 @@ order, alongside M8 and M9. Built-in AI stays out (ADR 0020). Released: `docs/VI
 Acceptance criteria:
 
 - Each item meets its spec rows on macOS, Windows and Linux, with tests that failed before
-  the change, and the UX completeness definition in "The quality bar".
+  the change, and the UX completeness definition in "The quality bar". **Not met:** the
+  items above are open.
 - With blocking on, a fresh profile's idle-network list in `docs/PRIVACY.md` gains only the
   filter-list fetches its ADR names, and a site it breaks is fixed by its switch in one
-  click.
-- Nothing in the series comes from Nook's or Aura's files (ADR 0021).
+  click. **TBD:** no idle-network record with blocking on (S-50, S-88).
+- Nothing in the series comes from Nook's or Aura's files (ADR 0021). **No tooling:** a rule
+  of how the work is done (`CONTRIBUTING.md`), not something a check can read.
 
 ## 1.0 — Quality gate
 
@@ -100,8 +115,11 @@ Acceptance criteria:
 
 - Every gate in "The quality bar" is green on every shipping platform against the current
   release, with the measurements, test runs and checklists linked from the release notes.
-- No open release-blocker.
+  **Not met:** performance is not measured on the current pin, and M8 to M10 are open.
+- No open release-blocker. **TBD:** judged at the 1.0 release, from `BACKLOG.md`.
 - The base is current stable, and the security-update gate was met for the releases before.
+  **TBD:** the pin's state is `tooling/check-pin`; no record of the gate across releases is
+  kept yet.
 
 ## Out of scope for this ladder
 

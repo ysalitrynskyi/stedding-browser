@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Holds each commit that adds a test to docs/AGENT-LOOP.md's red-first rule.
+
+A test added to the series (a TEST, TEST_F, TEST_P or IN_PROC_BROWSER_TEST_F that a
+patch in patches/ gains) or to the tooling's own tests (a new tooling/tests/ file) is
+named in its commit's message on a footer line that says how it was seen to fail:
+
+    Seen red: Suite.Name: <what was broken, where it ran, how it failed>
+    Not seen red: Suite.Name: <why it cannot be, such as a test that only renders>
+
+`tooling/seen-red` prints the first form. A test that only moves (removed and added in
+the same commit), a PRE_ step and a DISABLED_ test need no line. Commits written before
+the rule (committed before SINCE) are not checked.
+
+Run: tooling/check-seen-red [<base>..<head>]   (default: the commits not yet pushed,
+     @{upstream}..HEAD, else origin/main..HEAD)
+.github/workflows/checks.yml runs it on the commits of each push and pull request.
+Exit status: 0 when every new test is named, 1 when one is not (each printed), 2 for a
+usage error. TST-24 of docs/history/plan-2026-09-26.md.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+
+SINCE = "2026-12-11"
+MACRO = r"(?:IN_PROC_BROWSER_TEST|TYPED_TEST|TEST)(?:_F|_P)?"
+WHOLE = re.compile(rf"^([+-])\+\s*{MACRO}\(\s*(\w+)\s*,\s*(\w+)\s*\)")
+OPENED = re.compile(rf"^([+-])\+\s*{MACRO}\(\s*(\w+)\s*,\s*$")
+CLOSED = re.compile(r"^[+-]\+\s*(\w+)\s*\)")
+FOOTER = re.compile(r"^(?:Not )?Seen red:\s*(.*)$", re.I | re.M)
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+
+
+def default_range() -> str:
+    for base in ("@{upstream}", "origin/main"):
+        if subprocess.run(["git", "rev-parse", "-q", "--verify", base],
+                          capture_output=True).returncode == 0:
+            return f"{base}..HEAD"
+    return "HEAD~1..HEAD"
+
+
+def name_of(suite: str, test: str) -> str | None:
+    if test.startswith(("PRE_", "DISABLED_")) or suite.startswith("DISABLED_"):
+        return None
+    return f"{suite}.{test.removeprefix('MAYBE_')}"
+
+
+def tests_in(diff: str) -> tuple[set[str], set[str]]:
+    """The tests a diff of patches/ adds and removes, as Suite.Name."""
+    added: set[str] = set()
+    removed: set[str] = set()
+    pending: tuple[str, str] | None = None
+    for line in diff.splitlines():
+        if pending:
+            sign, suite = pending
+            pending = None
+            m = CLOSED.match(line)
+            if m and line[0] == sign:
+                name = name_of(suite, m.group(1))
+                if name:
+                    (added if sign == "+" else removed).add(name)
+                continue
+        m = WHOLE.match(line)
+        if m:
+            name = name_of(m.group(2), m.group(3))
+            if name:
+                (added if m.group(1) == "+" else removed).add(name)
+            continue
+        m = OPENED.match(line)
+        if m:
+            pending = (m.group(1), m.group(2))
+    return added, removed
+
+
+def new_tests(commit: str) -> set[str]:
+    diff = git("show", "--format=", "--no-renames", "-U0", commit, "--", "patches/*.patch")
+    added, removed = tests_in(diff)
+    files = git("show", "--format=", "--name-status", "--no-renames", commit, "--",
+                "tooling/tests/")
+    for line in files.splitlines():
+        status, _, path = line.partition("\t")
+        name = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        if status == "A" and name not in ("lib", "run"):
+            added.add(name)
+        elif status == "D":
+            removed.add(name)
+    return added - removed
+
+
+def named(message: str) -> set[str]:
+    out: set[str] = set()
+    for footer in FOOTER.findall(message):
+        out.update(re.findall(r"[\w-]+(?:\.\w+)?", footer.split(":", 1)[0]))
+    return out
+
+
+def main(argv: list[str]) -> int:
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if len(argv) > 1 or (argv and argv[0].startswith("-")):
+        print("usage: tooling/check-seen-red [<base>..<head>]")
+        return 2
+    span = argv[0] if argv else default_range()
+    try:
+        commits = git("rev-list", "--no-merges", f"--since-as-filter={SINCE}", span).split()
+    except subprocess.CalledProcessError as error:
+        print(f"check-seen-red: {error.stderr.strip()}")
+        return 2
+    problems = 0
+    for commit in reversed(commits):
+        missing = sorted(new_tests(commit) - named(git("log", "-1", "--format=%B", commit)))
+        subject = git("log", "-1", "--format=%h %s", commit).strip()
+        for name in missing:
+            print(f"{subject}: {name} is new, and no 'Seen red:' line names it")
+            problems += 1
+    if problems:
+        print(f"{problems} new test(s) with no record of being seen red "
+              "(docs/AGENT-LOOP.md, \"The loop\", step 3)")
+        return 1
+    print(f"ok: {len(commits)} commit(s) in {span}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

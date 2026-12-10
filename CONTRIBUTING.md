@@ -40,7 +40,8 @@ Hosted CI does not build Chromium ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#c
 - `checks`, on every push to `main` and every pull request: `tooling/check-shell`,
   `tooling/check-repo`, `tooling/check-pin --self-test`,
   `tooling/check-disclosure --self-test`, `tooling/tests/run`, and
-  `tooling/check-repo parse` on Windows, for the PowerShell scripts.
+  `tooling/check-repo parse` on Windows, for the PowerShell scripts; and
+  `tooling/check-seen-red` on the commits of the push or pull request.
 - `disclosure`, on every pull request: `tooling/check-disclosure` on the description and the
   commits, from the base branch's copy of the script ("AI tools" below).
 - `series`, when `patches/`, `tooling/chromium-version`, `tooling/apply-patches`,
@@ -54,7 +55,9 @@ The series is organised by feature, with the exceptions named in
 [patches/README.md](patches/README.md); `tooling/dev status` counts it. A change follows
 [docs/AGENT-LOOP.md](docs/AGENT-LOOP.md): a row in the feature's spec under
 `docs/features/`, a failing test (a unit test for model logic, a browser test for a click or
-a drag), then the code on the `stedding-work` branch in the Chromium checkout. A fix is
+a drag) whose commit says how it was seen to fail (a `Seen red:` line, which
+`tooling/seen-red` prints), then the code on the `stedding-work` branch in the Chromium
+checkout. A fix is
 folded into that feature's patch; a new feature adds one patch. Every patch carries `Why:`
 and `Removable when:`. `tooling/dev patch` regenerates `patches/`; do not edit a `.patch`
 file by hand. Anything visual is tried on a real build and captured from that window, as the

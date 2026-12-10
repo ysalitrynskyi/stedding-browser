@@ -1,0 +1,335 @@
+#!/usr/bin/env bash
+# Seen red: each test named is shown to fail with the code broken on purpose, then to
+# pass with it put back (docs/AGENT-LOOP.md, "The loop", step 3; TST-24 of
+# docs/history/plan-2026-09-26.md).
+#
+#   tooling/seen-red [--unit F] [--components F] [--browser F] [--config C]
+#                    [--budget MIN] [--pc] [--no-green] [--any] DIFF...
+#
+#   DIFF          a unified diff against the Chromium checkout (a/ and b/ paths) that
+#                 takes a fix out or breaks the code. All of them go in together.
+#   --unit F      unit_tests filter; --components F, components_unittests;
+#                 --browser F, stedding_browser_tests. Name the tests exactly: each one
+#                 the filters name must fail, and then pass.
+#   --config C    the build: release (the Mac's default), mac-checks, or on the PC
+#                 win-release (its default), win-checks, win-asan
+#   --budget MIN  the Mac build's budget (tooling/build-chromium --budget; default 60)
+#   --pc          run on the Windows PC through tooling/pc-round --no-sync: the diffs
+#                 are applied to the PC's checkout, never the Mac's
+#   --no-green    stop after the red run (the diffs still come out)
+#   --any         a mutation pass: the diff is a mutant, the filters a suite, and the run
+#                 is red when any one of the suite's tests fails ("Killed:"); a mutant no
+#                 test notices "Survived:", an assertion missing
+#
+# The diffs go in with `git apply` and come out with `git apply -R`, so other changes to
+# the same files stay; they come out on any exit, an interrupt included. While they are
+# in, nobody may fold a file they touch: a fold takes the working tree's file whole, the
+# broken code with it. Nothing starts while a build runs on the checkout they change
+# (docs/HANDOFF.md, trap 1). On the Mac a browser test runs only when nobody has touched
+# the keyboard or pointer for 300 s (docs/HANDOFF.md, trap 3), and `tooling/leftovers
+# --clean` follows it.
+#
+# The result is one line per test, for the footer of the commit that adds it:
+#   Seen red: Suite.Name: <diff>: <the first line of its failure>
+# Exit status: 0 when every test was red and then green (with --any: the mutant was
+# killed), 1 when one was not, 2 for a usage or setup error (nothing was changed).
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=./lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib.sh"
+
+main() {
+  local unit="" components="" browser="" config="" budget=60 pc=0 green=1 any=0
+  diffs=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --unit) unit="${2:?}"; shift ;;
+      --components) components="${2:?}"; shift ;;
+      --browser) browser="${2:?}"; shift ;;
+      --config) config="${2:?}"; shift ;;
+      --budget) budget="${2:?}"; shift ;;
+      --pc) pc=1 ;;
+      --no-green) green=0 ;;
+      --any) any=1 ;;
+      -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+      -*) usage "unknown option $1" ;;
+      *) diffs+=("$(absolute_path "$1")") ;;
+    esac
+    shift
+  done
+  [ "${#diffs[@]}" -gt 0 ] || usage "name a diff that breaks the code"
+  [ -n "$unit$components$browser" ] || usage "name the tests: --unit, --components or --browser"
+  if [ "$pc" = 1 ]; then
+    config="${config:-win-release}"
+    case "$config" in win-release|win-checks|win-asan) ;; *) usage "--pc builds win-release, win-checks or win-asan" ;; esac
+    case "$unit:$components:$browser" in
+      *'*'*|*'?'*|*-*) usage "--pc takes each test by its whole name, no pattern" ;;
+    esac
+  else
+    config="${config:-release}"
+    case "$config" in release|mac-checks|debug) ;; *) usage "the Mac builds release, mac-checks or debug" ;; esac
+  fi
+  local d
+  for d in "${diffs[@]}"; do
+    [ -s "$d" ] || usage "no diff at $d"
+  done
+
+  work="$(mktemp -d "${TMPDIR:-/tmp}/seen-red.XXXXXX")"
+  applied=0
+  trap take_out EXIT
+  trap 'exit 130' INT TERM
+
+  if [ "$pc" = 1 ]; then
+    pc_setup
+    pc_put_in
+    pc_round red "$config" "$unit" "$components" "$browser"
+    take_out
+    [ "$green" = 1 ] && pc_round green "$config" "$unit" "$components" "$browser"
+  else
+    mac_setup "$config" "$browser"
+    mac_put_in
+    mac_round red "$config" "$budget" "$unit" "$components" "$browser"
+    take_out
+    [ "$green" = 1 ] && mac_round green "$config" "$budget" "$unit" "$components" "$browser"
+  fi
+  local rc=0
+  verdict "$green" "$any" || rc=$?
+  if [ "$rc" = 0 ]; then rm -rf "$work"; else log "the builds' and runs' logs: $work"; fi
+  exit "$rc"
+}
+
+usage() { printf 'seen-red: %s (tooling/seen-red --help)\n' "$1" >&2; exit 2; }
+setup_error() { printf 'seen-red: %s\n' "$1" >&2; exit 2; }
+
+# The diffs come out, once, however the run ends.
+take_out() {
+  [ "${applied:-0}" = 1 ] || return 0
+  applied=0
+  local d failed=0
+  for d in "${diffs[@]}"; do
+    if [ "${pc_mode:-0}" = 1 ]; then
+      pc_git "git apply -R \"\$J/$(basename "$d")\"" || failed=1
+    else
+      git -C "$CHROMIUM_SRC" apply -R "$d" || failed=1
+    fi
+  done
+  if [ "$failed" = 1 ]; then
+    printf 'seen-red: A DIFF DID NOT COME OUT: check the checkout by hand\n' >&2
+    exit 2
+  fi
+  log "the diffs are out again"
+}
+
+# --- The Mac -------------------------------------------------------------------------
+
+mac_setup() {
+  local config="$1" browser="$2"
+  [ -d "$CHROMIUM_SRC/.git" ] || [ -f "$CHROMIUM_SRC/.git" ] || setup_error "no checkout at $CHROMIUM_SRC"
+  [ ! -d "$CHROMIUM_SRC/out/$config/.stedding-build.lock.d" ] ||
+    setup_error "a build of out/$config is running; the checkout must not change under it (trap 1)"
+  if [ -n "$browser" ] && [ "$(uname -s)" = Darwin ]; then
+    local idle
+    idle="$(ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}')"
+    [ "${idle:-0}" -ge 300 ] ||
+      setup_error "someone used this Mac ${idle:-0} s ago; browser tests wait for 300 s of quiet (trap 3), or use --pc"
+  fi
+}
+
+mac_put_in() {
+  local d
+  for d in "${diffs[@]}"; do
+    git -C "$CHROMIUM_SRC" apply --check "$d" 2>"$work/check.err" ||
+      setup_error "$(basename "$d") does not apply: $(head -1 "$work/check.err")"
+  done
+  applied=1
+  for d in "${diffs[@]}"; do
+    git -C "$CHROMIUM_SRC" apply "$d" || { printf 'seen-red: %s did not go in\n' "$d" >&2; exit 2; }
+  done
+  log "in: $(for d in "${diffs[@]}"; do printf '%s ' "$(basename "$d")"; done)"
+}
+
+mac_round() {
+  local phase="$1" config="$2" budget="$3" unit="$4" components="$5" browser="$6"
+  local targets=()
+  [ -z "$unit" ] || targets+=(unit_tests)
+  [ -z "$components" ] || targets+=(components_unittests)
+  [ -z "$browser" ] || targets+=(stedding_browser_tests)
+  log "$phase: building ${targets[*]} ($config)"
+  "$STEDDING_ROOT/tooling/build-chromium" "$config" "${targets[@]}" --budget "$budget" \
+    > "$work/build-$phase.log" 2>&1 || {
+    tail -15 "$work/build-$phase.log" >&2
+    printf 'seen-red: the %s build failed\n' "$phase" >&2
+    exit 2
+  }
+  local out="$CHROMIUM_SRC/out/$config"
+  [ -z "$unit" ] || mac_run "$phase" "$out/unit_tests" "$unit" 6
+  [ -z "$components" ] || mac_run "$phase" "$out/components_unittests" "$components" 6
+  if [ -n "$browser" ]; then
+    mac_run "$phase" "$out/stedding_browser_tests" "$browser" 2
+    "$STEDDING_ROOT/tooling/leftovers" --clean >/dev/null 2>&1 || true
+  fi
+}
+
+# One binary's tests, each one's result from the launcher's summary.
+mac_run() {
+  local phase="$1" binary="$2" filter="$3" jobs="$4" name
+  name="$(basename "$binary")"
+  "$binary" --gtest_list_tests --gtest_filter="$filter" 2>/dev/null |
+    awk '/^[^ ]/{s=$1} /^  /{print s $1}' | grep -v '\.PRE_\|\.DISABLED_\|^DISABLED_' \
+    >> "$work/wanted.txt" || true
+  "$binary" --gtest_filter="$filter" --test-launcher-retry-limit=0 \
+    --test-launcher-jobs="$jobs" --test-launcher-summary-output="$work/$phase-$name.json" \
+    > "$work/$phase-$name.out" 2>&1 || true
+  python3 -I - "$work/$phase-$name.json" >> "$work/$phase.tsv" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    sys.exit(0)
+for iteration in data.get('per_iteration_data', []):
+    for test, runs in iteration.items():
+        run = runs[-1]
+        lines = [l.strip() for l in run.get('output_snippet', '').splitlines()]
+        why = next((l for l in lines if 'Failure' in l or 'Check failed' in l or
+                    'NOTREACHED' in l or 'ERROR: AddressSanitizer' in l), '')
+        if why.endswith('Failure'):
+            after = lines[lines.index(why) + 1:]
+            why = (why + ' ' + next((l for l in after if l), '')).strip()
+        print(f"{test}\t{run.get('status', '?')}\t{why}")
+PY
+}
+
+# --- The PC --------------------------------------------------------------------------
+
+pc_setup() {
+  pc_mode=1
+  host="$(local_value STEDDING_PC_HOST)"
+  local src
+  src="$(local_value STEDDING_PC_SRC)"
+  [ -n "$host" ] && [ -n "$src" ] || setup_error "no PC in $STEDDING_LOCAL (tooling/pc-round --help)"
+  local p="${src//\\//}"
+  psrc="/$(printf '%s' "${p:0:1}" | tr '[:upper:]' '[:lower:]')${p:2}"
+  # The same series on both sides, and nothing else changed (tooling/pc-round).
+  "$STEDDING_ROOT/tooling/pc-round" --no-sync --dry-run > "$work/align.log" 2>&1 ||
+    setup_error "the PC's series did not follow the Mac's: $(tail -1 "$work/align.log")"
+  if ssh -o ConnectTimeout=15 "$host" 'Get-Process siso,ninja -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Id' 2>/dev/null | grep -q '[0-9]'; then
+    setup_error "a build is running on the PC; the checkout must not change under it (trap 1)"
+  fi
+}
+
+# A command in the PC's checkout, through Git's bash; $J is the folder the diffs are in.
+pc_git() {
+  printf 'J=/tmp/stedding-seen-red\ncd %q || { echo SEEN_RED_RC=1; exit 0; }\n(set -e; %s)\necho "SEEN_RED_RC=$?"\n' \
+    "$psrc" "$1" > "$work/cmd.sh"
+  scp -q "$work/cmd.sh" "$host:AppData/Local/Temp/stedding-seen-red/cmd.sh" 2>/dev/null || return 1
+  # shellcheck disable=SC2016  # PowerShell expands it on the PC
+  ssh -o ConnectTimeout=15 "$host" '& "$env:ProgramFiles\Git\bin\bash.exe" -c "timeout 600 bash /tmp/stedding-seen-red/cmd.sh"' 2>/dev/null |
+    tr -d '\r' | tee "$work/pc.out" | grep -q '^SEEN_RED_RC=0$'
+}
+
+pc_put_in() {
+  # shellcheck disable=SC2016  # PowerShell expands it on the PC
+  ssh -o ConnectTimeout=15 "$host" 'New-Item -ItemType Directory -Force "$env:TEMP\stedding-seen-red" | Out-Null' >/dev/null 2>&1
+  local d checks="" applies=""
+  for d in "${diffs[@]}"; do
+    scp -q "$d" "$host:AppData/Local/Temp/stedding-seen-red/$(basename "$d")" 2>/dev/null ||
+      setup_error "could not copy $(basename "$d") to the PC"
+    checks="$checks git apply --check \"\$J/$(basename "$d")\";"
+    applies="$applies git apply \"\$J/$(basename "$d")\";"
+  done
+  pc_git "$checks" || setup_error "a diff does not apply on the PC: $(grep -v SEEN_RED_RC "$work/pc.out" | head -2)"
+  applied=1
+  pc_git "$applies" || { printf 'seen-red: a diff did not go in on the PC\n' >&2; exit 2; }
+  log "in, on the PC: $(for d in "${diffs[@]}"; do printf '%s ' "$(basename "$d")"; done)"
+}
+
+pc_round() {
+  local phase="$1" config="$2" unit="$3" components="$4" browser="$5" args=()
+  [ -z "$unit" ] || args+=(--unit "$unit")
+  [ -z "$components" ] || args+=(--components "$components")
+  [ -z "$browser" ] || args+=(--browser "$browser")
+  log "$phase: a PC round ($config)"
+  "$STEDDING_ROOT/tooling/pc-round" --no-sync --config "$config" --repeat 1 "${args[@]}" \
+    > "$work/$phase-round.log" 2>&1 || true
+  grep -q 'ROUND_DONE' "$work/$phase-round.log" || {
+    tail -8 "$work/$phase-round.log" >&2; printf 'seen-red: the %s round did not finish\n' "$phase" >&2; exit 2; }
+  grep -q 'BUILD FAILED' "$work/$phase-round.log" && {
+    grep -A15 'BUILD FAILED' "$work/$phase-round.log" >&2; printf 'seen-red: the %s build failed\n' "$phase" >&2; exit 2; }
+  # The round prints each failed test, and the first lines of the failures after them.
+  printf '%s' "$unit:$components:$browser" | tr ':' '\n' | grep . >> "$work/wanted.txt"
+  python3 -I - "$work/$phase-round.log" "$work/wanted.txt" >> "$work/$phase.tsv" <<'PY'
+import re, sys
+log = open(sys.argv[1], errors='replace').read().splitlines()
+wanted = {l.strip() for l in open(sys.argv[2]) if l.strip()}
+failed = {}
+for line in log:
+    m = re.search(r'\[  FAILED  \] ([\w/.]+)', line)
+    if m:
+        failed.setdefault(m.group(1), 'FAILURE')
+    m = re.search(r'\] ([\w/.]+) \((CRASHED|TIMED OUT)\)', line)
+    if m:
+        failed[m.group(1)] = 'CRASH' if m.group(2) == 'CRASHED' else 'TIMEOUT'
+# The round prints the first lines of its failures, not whose they are: named only when
+# one test failed.
+why = next((l.strip() for l in log if re.search(r'error|Check failed|NOTREACHED', l)), '')
+for test in sorted(wanted):
+    status = failed.get(test, 'SUCCESS')
+    print(f"{test}\t{status}\t{why if status != 'SUCCESS' and len(failed) == 1 else ''}")
+PY
+}
+
+# --- The verdict ---------------------------------------------------------------------
+
+verdict() {
+  local green="$1" any="$2"
+  python3 -I - "$work/wanted.txt" "$work/red.tsv" "$work/green.tsv" "$green" "$any" \
+    "$(for d in "${diffs[@]}"; do printf '%s ' "$(basename "$d")"; done)" <<'PY'
+import sys
+wanted = sorted({l.strip() for l in open(sys.argv[1]) if l.strip()})
+def load(path):
+    out = {}
+    try:
+        for line in open(path):
+            test, status, why = (line.rstrip('\n').split('\t') + ['', ''])[:3]
+            out[test] = (status, why)
+    except OSError:
+        pass
+    return out
+red, green, check_green, diffs = load(sys.argv[2]), load(sys.argv[3]), sys.argv[4] == '1', sys.argv[6].strip()
+bad = 0
+if not wanted:
+    print('seen-red: the filters named no test'); sys.exit(1)
+if sys.argv[5] == '1':
+    killers = [t for t in wanted if red.get(t, ('NOT RUN', ''))[0] not in ('SUCCESS', 'NOT RUN')]
+    unfit = [t for t in wanted if check_green and green.get(t, ('NOT RUN', ''))[0] != 'SUCCESS']
+    for test in unfit:
+        print(f'NOT GREEN: {test} with the diffs out')
+    if killers:
+        more = f' (and {len(killers) - 1} more)' if len(killers) > 1 else ''
+        status, why = red[killers[0]]
+        print(f'Killed: {diffs}: {killers[0]}{more}: {status.lower()}' + (f': {why}' if why else ''))
+    else:
+        print(f'Survived: {diffs}: all {len(wanted)} tests passed')
+    sys.exit(0 if killers and not unfit else 1)
+for test in wanted:
+    status, why = red.get(test, ('NOT RUN', ''))
+    if status == 'SUCCESS':
+        print(f'NOT RED: {test} passed with {diffs} in'); bad += 1; continue
+    if status == 'NOT RUN':
+        print(f'NOT RED: {test} did not run'); bad += 1; continue
+    if check_green and green.get(test, ('NOT RUN', ''))[0] != 'SUCCESS':
+        print(f'NOT GREEN: {test} {green.get(test, ("NOT RUN", ""))[0].lower()} with the diffs out'); bad += 1; continue
+    print(f'Seen red: {test}: {diffs}: {status.lower()}' + (f': {why}' if why else ''))
+sys.exit(1 if bad else 0)
+PY
+}
+
+# KEY from the environment, else from .stedding-local, read and never sourced.
+local_value() {
+  local key="$1" value="${!1:-}"
+  if [ -z "$value" ] && [ -f "$STEDDING_LOCAL" ]; then
+    value="$(sed -n "s/^$key=//p" "$STEDDING_LOCAL" | tail -1)"
+  fi
+  printf '%s' "$value"
+}
+
+main "$@"

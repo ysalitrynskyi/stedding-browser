@@ -123,7 +123,14 @@ research  →  spec  →  failing test  →  implement  →  build  →  test  �
 3. **Write the failing test.** Model logic: `space_model_unittest.cc` (no window). The active
    tab or what the user sees: `BrowserWithTestWindowTest` (`space_model_window_unittest.cc`).
    A click or a drag: a browser test in `chrome/test/stedding/`. The behaviour id goes in a
-   comment above the test. Watch it fail for the right reason.
+   comment above the test. Watch it fail for the right reason, and keep the record: the
+   commit in this repository that brings the test in has one footer line per new test,
+   `Seen red: Suite.Name: what was broken, where it ran, how it failed`. For a test written
+   after its fix, `tooling/seen-red --unit <test> <diff>` takes the fix out with a diff,
+   builds, sees the test fail, puts the fix back, sees it pass and prints that line (`--pc`
+   does it on the Windows PC, `--config` in a checks or ASan build). A test that cannot be
+   made to fail on purpose, one that only renders, gets `Not seen red: Suite.Name: why`.
+   `tooling/check-seen-red` holds every new commit to this, in CI too.
 4. **Implement** the smallest change that turns it green: new files in Stedding's
    directories, an upstream hunk only at the seam (`docs/ARCHITECTURE.md`, "Where patches
    are allowed to live").
@@ -149,6 +156,11 @@ research  →  spec  →  failing test  →  implement  →  build  →  test  �
   `PRE_` chain is one test.
 - **Extend before adding.** A new step in an existing scenario, or a new row in a table, is
   the default; a new test needs a setup no other test has.
+- **An assertion must bite.** `tooling/seen-red --any` is a mutation pass: each diff a
+  small break in the code (a condition dropped, a call removed, a bound moved), the filter
+  the suite that covers the file; a mutant no test notices "Survived", and that is an
+  assertion to add. While a diff is in the working tree, nobody folds a file it touches: a
+  fold takes the working tree's file whole, the mutant with it.
 - **Size a timing test for the slow builds.** A test that measures speed asserts its clock
   only where `DCHECK_IS_ON()` and `ADDRESS_SANITIZER` are off, and makes less work there: the
   443-pin test ran a checks build out of time and an ASan run out of memory.

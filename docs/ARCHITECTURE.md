@@ -159,17 +159,18 @@ with no patch.
 copied, not compiled:** the prebuilt `app.icns` and `Assets.car`, and the `.icon` sources,
 are overwritten, which is asset replacement, not a patch.
 
-### Three identifiers do not follow `MAC_BUNDLE_ID`
+### Three identifiers that follow `MAC_BUNDLE_ID` through a patch
 
 The app, helper, framework, PWA and app-shim ids, Mach and Mojo rendezvous names, the
 keychain groups under `chrome/` and the Crashpad filename derive from `MAC_BUNDLE_ID`.
-Three files hard-code `org.chromium.Chromium`, unpatched (ADR 0009; `BACKLOG.md` S-175).
+Three files hard-coded `org.chromium.Chromium`; patch 0244 makes them follow it too
+(ADR 0009; [features/windows.md](features/windows.md) N17).
 
 | Where | What |
 |---|---|
-| `build/apple/tweak_info_plist.py` | Matches `org.chromium.Chromium` to decide the direct-launch URL scheme (patch 0068 only sets `CFBundleVersion` here). With another bundle id the scheme can leave `Info.plist` while `chrome/browser/shell_integration_mac.mm` still returns `"chromium"`. |
-| `net/device_bound_sessions/unexportable_key_service_factory.cc` | Hard-codes `.org.chromium.Chromium` for the keychain group; it cannot depend on `//chrome` for `MAC_BUNDLE_ID`. |
-| `content/browser/media/capture/desktop_capture_util_mac.mm` | Lists `org.chromium.Chromium` among browser prefixes, so Stedding's helpers and page apps are not recognised for system audio capture ([features/web-apps.md](features/web-apps.md)). |
+| `build/apple/tweak_info_plist.py`, `chrome/browser/shell_integration_mac.mm` | The direct-launch URL scheme is the bundle id's last part in lower case, `stedding`, in `Info.plist` and in the browser alike (patch 0068 also sets `CFBundleVersion` in the script). |
+| `net/device_bound_sessions/unexportable_key_service_factory.cc` | The keychain group of the network service's keys comes from the BRANDING file through `net/BUILD.gn` (`unexportable_keys_buildflags.h`), since net cannot depend on `//chrome`. |
+| `content/browser/media/capture/desktop_capture_util_mac.mm` | The running browser's own bundle id counts as a browser's, beside the listed Chrome, Chromium, Edge and Opera, so Stedding's helpers and page apps are captured as Stedding ([features/web-apps.md](features/web-apps.md)). |
 
 Some `org.chromium.*` strings stay on purpose: the `org.chromium.extension` and
 `org.chromium.shortcut` UTIs and the clipboard pasteboard types, which other Chromium

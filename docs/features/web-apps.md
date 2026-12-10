@@ -60,7 +60,7 @@ The build follows these. ADR 0025 is decision 2.
 
 The records live in `chrome/common/stedding/web_apps.h`, written through `chrome/browser/web_applications/web_app_jar_record.cc`. The jar answers are `chrome/browser/ui/spaces/app_jar.cc`. The command is `chrome/browser/ui/stedding/make_app.cc` and `make_app_rules.cc`. The Dock is `chrome/browser/ui/stedding/app_dock_mac.mm`. `stedding::AppRecordsKeeper` drops the records when the app is removed.
 
-macOS screen-share audio does not treat Stedding's apps as this browser: `content/browser/media/capture/desktop_capture_util_mac.mm` lists `org.chromium.Chromium` (`docs/ARCHITECTURE.md`, "Three identifiers do not follow `MAC_BUNDLE_ID`").
+macOS screen-share audio counts Stedding's apps as this browser: `content/browser/media/capture/desktop_capture_util_mac.mm` recognises the running browser's own bundle id since patch 0244 ([windows.md](windows.md) N17).
 
 BACKLOG S-90 is a different thing: chords inside a page such as Google Docs, not an app made from a page.
 

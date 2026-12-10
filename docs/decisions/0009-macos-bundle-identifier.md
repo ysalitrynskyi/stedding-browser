@@ -1,6 +1,6 @@
 # 0009 — macOS bundle identifier and product strings
 
-Status: Accepted. Three upstream sites still hard-code `org.chromium.Chromium` (BACKLOG S-175).
+Status: Accepted. The three upstream sites that hard-coded `org.chromium.Chromium` follow the bundle id since 2026-12-10 (patch 0244).
 Date: 2026-08-30
 
 ## Context
@@ -23,4 +23,4 @@ The profile is `~/Library/Application Support/Stedding`. Saved passwords use the
 
 The signed Mac app uses this bundle id. The Mac image has been signed and notarized since 0.2.0 beta 10 ([ROADMAP.md](../ROADMAP.md) M7).
 
-Three upstream files still embed `org.chromium.Chromium`; no patch derives them from `MAC_BUNDLE_ID`. [ARCHITECTURE.md](../ARCHITECTURE.md#branding) lists them: `build/apple/tweak_info_plist.py` (the direct-launch URL scheme), `net/device_bound_sessions/unexportable_key_service_factory.cc` (a keychain group) and `content/browser/media/capture/desktop_capture_util_mac.mm` (system audio capture; [web-apps.md](../features/web-apps.md)). Patch 0068 changes `tweak_info_plist.py` only so `CFBundleVersion` carries Stedding's version. Fixing the three is [BACKLOG.md](../../BACKLOG.md) S-175 (SER-3 in the 2026-09-26 plan).
+Three upstream files embedded `org.chromium.Chromium`. Since 2026-12-10 patch 0244 derives them from `MAC_BUNDLE_ID` ([windows.md](../features/windows.md) N17; [ARCHITECTURE.md](../ARCHITECTURE.md#branding)): the direct-launch URL scheme, `stedding:`, in `build/apple/tweak_info_plist.py` and `chrome/browser/shell_integration_mac.mm`; the keychain group in `net/device_bound_sessions/unexportable_key_service_factory.cc`, from the BRANDING file through `net/BUILD.gn`, since net cannot depend on `//chrome`; and the browsers `content/browser/media/capture/desktop_capture_util_mac.mm` recognises for system audio capture, which now include the running browser's own bundle id ([web-apps.md](../features/web-apps.md)). Patch 0068 also changes `tweak_info_plist.py`, so that `CFBundleVersion` carries Stedding's version.

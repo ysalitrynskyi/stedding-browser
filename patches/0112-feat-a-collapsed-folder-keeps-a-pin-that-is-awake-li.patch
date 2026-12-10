@@ -16,16 +16,16 @@ Removable when: Chromium's folders grow their own rule for what a
 collapsed folder keeps listed.
 ---
  .../browser/ui/spaces/sidebar_sync_apply.cc   |  20 +-
- chrome/browser/ui/spaces/space_model.cc       | 199 ++++++++++++++--
+ chrome/browser/ui/spaces/space_model.cc       | 199 +++++++++++++--
  chrome/browser/ui/spaces/space_model.h        |   5 +
- .../ui/spaces/space_model_window_unittest.cc  | 216 ++++++++++++++++++
+ .../ui/spaces/space_model_window_unittest.cc  | 233 ++++++++++++++++++
  chrome/browser/ui/tabs/tab_strip_model.cc     |  50 +++-
  chrome/browser/ui/tabs/tab_strip_model.h      |   6 +
  .../spaces/space_tab_visibility_controller.cc |  17 ++
  .../spaces/space_tab_visibility_controller.h  |   5 +
- .../test/stedding/folder_tabs_browsertest.cc  | 134 +++++++++++
+ .../test/stedding/folder_tabs_browsertest.cc  | 134 ++++++++++
  .../test/stedding/pinned_run_browsertest.cc   |   7 +
- 10 files changed, 634 insertions(+), 25 deletions(-)
+ 10 files changed, 651 insertions(+), 25 deletions(-)
 
 diff --git a/chrome/browser/ui/spaces/sidebar_sync_apply.cc b/chrome/browser/ui/spaces/sidebar_sync_apply.cc
 index 14d6b255d09a1..22a5f1d43f4cf 100644
@@ -456,10 +456,10 @@ index 47052dd9dffc3..9ab29ae0ae671 100644
    // Space's for the page it opens first -- a page a shared essential opened,
    // or a service worker's window (NewTabSpaceChoice::keeps_jar) -- and that
 diff --git a/chrome/browser/ui/spaces/space_model_window_unittest.cc b/chrome/browser/ui/spaces/space_model_window_unittest.cc
-index beff18fabad05..fb0f306e6eb26 100644
+index beff18fabad05..b09d1aeb7f3ec 100644
 --- a/chrome/browser/ui/spaces/space_model_window_unittest.cc
 +++ b/chrome/browser/ui/spaces/space_model_window_unittest.cc
-@@ -18,9 +18,11 @@
+@@ -18,9 +18,13 @@
  
  #include "base/functional/bind.h"
  #include "base/json/json_writer.h"
@@ -467,11 +467,13 @@ index beff18fabad05..fb0f306e6eb26 100644
  #include "base/run_loop.h"
  #include "base/test/bind.h"
  #include "base/test/run_until.h"
++#include "base/test/scoped_run_loop_timeout.h"
 +#include "base/test/test_future.h"
++#include "base/test/test_timeouts.h"
  #include "base/time/time.h"
  #include "base/values.h"
  #include "chrome/app/chrome_command_ids.h"
-@@ -35,6 +37,7 @@
+@@ -35,6 +39,7 @@
  #include "chrome/browser/ui/spaces/space_commands.h"
  #include "chrome/browser/ui/spaces/space_model.h"
  #include "chrome/browser/ui/spaces/space_registry.h"
@@ -479,7 +481,7 @@ index beff18fabad05..fb0f306e6eb26 100644
  #include "chrome/browser/ui/spaces/space_router.h"
  #include "chrome/browser/ui/spaces/space_storage_partition.h"
  #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
-@@ -61,11 +64,14 @@
+@@ -61,11 +66,14 @@
  #include "content/public/browser/storage_partition_config.h"
  #include "content/public/browser/web_contents.h"
  #include "content/public/test/web_contents_tester.h"
@@ -494,7 +496,7 @@ index beff18fabad05..fb0f306e6eb26 100644
  #include "testing/gtest/include/gtest/gtest.h"
  #include "ui/base/models/list_selection_model.h"
  #include "ui/base/window_open_disposition.h"
-@@ -258,6 +264,42 @@ TEST_F(SpaceWindowTest, ARestoredWindowKeepsAnUnnamedSpace) {
+@@ -258,6 +266,42 @@ TEST_F(SpaceWindowTest, ARestoredWindowKeepsAnUnnamedSpace) {
    fresh->GetTabStripModel()->CloseAllTabs();
  }
  
@@ -537,7 +539,7 @@ index beff18fabad05..fb0f306e6eb26 100644
  // B3: coming back to a Space lands on the tab the user left there, whatever
  // its place in the strip. The tab left is neither the Space's first tab nor
  // its last, and it arrived in the foreground before another one did, so no
-@@ -2119,6 +2161,47 @@ TEST_F(SpaceWindowTest, ASearchIsNotRoutedByAContainsRule) {
+@@ -2119,6 +2163,47 @@ TEST_F(SpaceWindowTest, ASearchIsNotRoutedByAContainsRule) {
    EXPECT_EQ(work->id(), model().SpaceForTab(fresh));
  }
  
@@ -585,7 +587,7 @@ index beff18fabad05..fb0f306e6eb26 100644
  // PLAN.md CMD-8: only a tab made for a route is routed. One that arrives any
  // other way -- dragged in, moved, restored -- stays where it lands and has
  // nothing to undo.
-@@ -2430,6 +2513,107 @@ TEST_F(SpaceWindowTest, WipeIsolatedSessionKeepsTheSpaceAndTheId) {
+@@ -2430,6 +2515,122 @@ TEST_F(SpaceWindowTest, WipeIsolatedSessionKeepsTheSpaceAndTheId) {
    EXPECT_FALSE(model().WipeIsolatedSession(home));
  }
  
@@ -679,9 +681,24 @@ index beff18fabad05..fb0f306e6eb26 100644
 +  model().SetActiveSpace(home);
 +  const SpaceId work_id = work->id();
 +
++  const int wipes = SpacePartitionWipesBegunForTesting();
 +  base::test::TestFuture<void> removed;
 +  ASSERT_TRUE(model().RemoveSpace(work_id, removed.GetCallback()));
-+  EXPECT_TRUE(removed.Wait()) << "the deletion never finished";
++  // The wait ends when the deletion does. Its clears run on other threads, and
++  // a loaded machine starves their disk work: beside two busy unit legs on
++  // Windows a deletion took up to 1.2 s against 50 ms alone, and once, in a
++  // parallel sweep, longer than the 10 s a run loop waits by default (BACKLOG
++  // S-395). What is tested is that it ends and what it leaves, not how fast.
++  const base::test::ScopedRunLoopTimeout room(
++      FROM_HERE, TestTimeouts::action_max_timeout());
++  // A deletion that never finished says which wait it was in, the jar's last
++  // page or the clears.
++  EXPECT_TRUE(removed.Wait())
++      << "the deletion never finished: "
++      << (SpacePartitionWipesBegunForTesting() == wipes
++              ? "the wipe had not begun, the jar counted as in use"
++              : "the wipe had begun")
++      << ", the HTTP cache clear asked " << dropping.drops() << " time(s)";
 +  EXPECT_EQ(2, dropping.drops()) << "the clear was not asked again";
 +  EXPECT_TRUE(profile()
 +                  ->GetPrefs()
@@ -693,7 +710,7 @@ index beff18fabad05..fb0f306e6eb26 100644
  // A split still pins and renames as one pair. Session extra data does not
  // carry a split token, and restoring two tabs does not reassemble the pair.
  TEST_F(SpaceWindowTest, SplitDoesNotRestoreFromSessionExtraData) {
-@@ -2633,6 +2817,38 @@ TEST_F(SpaceWindowTest, HorizontalStripKeepsSpacePinAndFolder) {
+@@ -2633,6 +2834,38 @@ TEST_F(SpaceWindowTest, HorizontalStripKeepsSpacePinAndFolder) {
    EXPECT_EQ(folder->id(), parent->id());
  }
  

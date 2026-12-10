@@ -206,7 +206,7 @@ Each trap is the symptom, the cause and the rule. Code and docs cite traps by nu
 
 67. **Browser tests started over SSH need the signed-in session at normal priority, and their drags need the foreground.** `ssh` on the PC runs in session 0, where every browser test fails waiting for its window. Use a scheduled task with an interactive token (`schtasks /Create ... /IT`), only with the operator's yes, deleted afterwards. It runs in the signed-in user's session but below normal priority, so its script sets `PriorityClass` to `Normal` and the task priority 4 (trap 99), or Chromium stops before listing a test. Run row drags at the desk, or say they were not run.
 
-68. **Off the Mac, `ui::test::EventGenerator` scales a click a second time when the display scale is not 1**: it passes DIPs and aura scales them again. A fixture clicking through it calls `stedding::test::ForceScaleOneForEventGenerator`.
+68. **Off the Mac, `ui::test::EventGenerator` scales a pointer's point a second time when the display scale is not 1**: it passes DIPs and aura scales them again, so at 200% a point 633 DIP into the window arrived 316.5 DIP in (S-603). Aim it through `stedding::test::ForTheEventGenerator`, which hands it the host's pixels, or call `stedding::test::ForceScaleOneForEventGenerator` in the fixture. A test of what a row has room for sets the window's width (`stedding::test::SetWindowWidth`): Windows' default window at 200% left the address row too narrow for a pinned extension's button.
 
 69. **A pointer at the edge of `GetWindowRect` is outside the window**: on Windows 10 and 11 it includes an invisible resize border of about 7 px, where only the frame answers. Aim inside `DWMWA_EXTENDED_FRAME_BOUNDS`, which `Drive-VisibleRect` returns.
 

@@ -81,7 +81,7 @@ Shell scripts run on macOS arm64 and, unless marked **(macOS)**, in Git for Wind
 | `win/run-in-session.ps1` | Runs a bash script in the signed-in user's session as a one-off scheduled task that deletes itself (trap 40: SSH lands in session 0). |
 | `win/quiet-desktop.ps1` | Minimises File Explorer and Task Manager before driven checks so they cannot hold the foreground. Closes nothing. |
 | `check-geometry` | Re-measures the card's gutters and corner radius in the captures `probes/geometry.json` names. Needs Pillow; runs anywhere; `--report` prints the measurements. Not a CI check. |
-| `verify-build` | **(macOS)** Checks that a built browser launches, renders a page, draws WebGL 1 and 2, and decodes video, H.264 and AAC included; it also opens full screen for about ten seconds (`--no-fullscreen` skips that). |
+| `verify-build` | **(macOS)** Checks that a built browser launches, renders a page, draws WebGL 1 and 2, and decodes VP9, AV1, and H.264 with AAC, each required; it also opens full screen for about ten seconds, and passes only when the page reports it is full screen and drawing (`--no-fullscreen` skips that). |
 | `measure/` | **(macOS)** Performance harness: ten live sites (`sites.txt`) and ten local pages (`sites-local.txt`) for the quality bar's budgets ([docs/ROADMAP.md](../docs/ROADMAP.md#the-quality-bar), [docs/perf/README.md](../docs/perf/README.md)). |
 | `args/` | `gn` argument files, one per build configuration, with the reasoning per flag. |
 

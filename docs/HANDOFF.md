@@ -45,7 +45,7 @@ Read the trap for the topic in front of you, not the list. Retired: 10, 18, 28, 
 
 The procedure is `docs/AGENT-LOOP.md`; the command is `tooling/dev`. Two tools it leans on:
 
-`tooling/verify-build --app .../Stedding.app` checks that the app launches, renders a page, draws WebGL 1 and 2, decodes a real frame of VP9, AV1 and H.264 with AAC, loads a page over the network (`--offline` skips that) and stays up in full screen (`--no-fullscreen` skips that).
+`tooling/verify-build --app .../Stedding.app` checks that the app launches, renders a page, draws WebGL 1 and 2, decodes a real frame of VP9, AV1 and H.264 with AAC, fetches a page over the network (`--offline` skips that) and, opened full screen, has the page report ten seconds in that it is full screen and drawing, with the browser still up (`--no-fullscreen` skips that). A failure of any codec fails the run.
 
 On the Mac (Windows: "The Windows build", step 5), `tooling/capture-state --out <prefix> --features 'SteddingArcStyleWindow:...' [switches] [URLs]` photographs a fresh profile in the state the params describe, with no input and no change of focus, so it is safe while someone is at the machine; a dialog is `<prefix>-2.png`, a `chrome://` page is `--page`, and an abort is reported from the browser log (traps 29, 92). `tooling/drive <profile> <steps>` clicks, drags and types, for a context menu or a typed URL, only when nobody is at the machine (traps 3, 27).
 

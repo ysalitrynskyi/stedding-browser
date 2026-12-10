@@ -6,20 +6,25 @@ WebGL content". This checks exactly that, so the claim is evidence rather than
 someone's recollection of clicking around once.
 
     tooling/verify-build --app ~/chromium/src/out/release/Chromium.app
-    tooling/verify-build --app ... --offline      # skip the network navigation
+    tooling/verify-build --app ... --offline      # skip the network fetch
     tooling/verify-build --app ... --json out.json
     tooling/verify-build --app ... --no-fullscreen  # skip the full-screen check
 
 The full-screen check opens the browser full screen for about ten seconds, which takes
 the screen (macOS gives a full-screen window a Space of its own). Skip it with
---no-fullscreen when someone is using the machine; the release sweep runs it.
+--no-fullscreen when someone is using the machine; the release sweep runs it. It passes
+when the page itself reports, ten seconds in, that it is full screen (the display-mode
+media query, or a viewport the size of the screen) and has drawn frames, and the browser
+is still running then: a browser that only stayed alive, or never went full screen,
+fails.
 
 Required to pass: the app launches, renders a page, WebGL 1 and 2 draw and read back
-a known colour, and at least one royalty-free video codec decodes a real frame.
+a known colour, and VP9, AV1 and H.264 with AAC each decode a real frame.
 
 H.264 and AAC are required as well: every Stedding configuration builds the proprietary
 codecs (ADR 0008, every file under tooling/args/), so a build that cannot play an MP4 of
-H.264 and AAC is a broken build, not a vanilla one.
+H.264 and AAC is a broken build, not a vanilla one. The network line is a fetch of a
+page, not a navigation of a tab.
 """
 
 from __future__ import annotations
@@ -39,35 +44,61 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 VERIFY_DIR = HERE / "verify"
-LAUNCH_TIMEOUT_S = 120
+# How long the browser gets to load a page and report; the tests shorten it.
+LAUNCH_TIMEOUT_S = int(os.environ.get("STEDDING_VERIFY_LAUNCH_TIMEOUT_S") or 120)
 NETWORK_URL = "https://example.com/"
 # Toolbar T24: in full screen macOS moves the toolbar into an overlay widget of its
 # own, and the window background painted the page bar from it anyway -- a CHECK, so
 # full screen over a page that carries a theme colour aborted the browser about a
 # second in (docs/HANDOFF.md, trap 48). The page below carries one.
-FULLSCREEN_WATCH_S = 12
+# The page reports after FULLSCREEN_REPORT_S: whether it is full screen, as the page sees
+# it, and how many frames it drew. The browser must still be running when it does.
+FULLSCREEN_REPORT_S = 10
 FULLSCREEN_PAGE = (
     "<!doctype html><meta charset=\"utf-8\">"
     "<meta name=\"theme-color\" content=\"#336699\">"
     "<title>full screen</title>"
-    "<body style=\"background:#336699\">full screen</body>"
+    "<body style=\"background:#336699\">full screen"
+    "<script>"
+    "let frames = 0;"
+    "(function tick() { frames++; requestAnimationFrame(tick); })();"
+    "setTimeout(() => fetch('/fullscreen', {method: 'POST', body: JSON.stringify({"
+    "displayMode: matchMedia('(display-mode: fullscreen)').matches,"
+    "element: !!document.fullscreenElement,"
+    "inner: [innerWidth, innerHeight], screen: [screen.width, screen.height],"
+    "frames, visible: document.visibilityState})}), "
+    f"{FULLSCREEN_REPORT_S * 1000});"
+    "</script></body>"
 )
 
 
 class Handler(SimpleHTTPRequestHandler):
-    """Serves tooling/verify/ and collects the JSON the probe page posts back."""
+    """Serves tooling/verify/ and the full-screen page, and collects the JSON the pages
+    post back: the probe's to /results, the full-screen page's to /fullscreen."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(VERIFY_DIR), **kwargs)
 
+    def do_GET(self):  # noqa: N802
+        if self.path == "/fullscreen.html":
+            body = FULLSCREEN_PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
+
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b"{}"
-        if self.path == "/results":
+        posts = self.server.posts  # type: ignore[attr-defined]
+        if self.path in posts:
             try:
-                self.server.results.put(json.loads(body))  # type: ignore[attr-defined]
+                posts[self.path].put(json.loads(body))
             except json.JSONDecodeError as err:
-                self.server.results.put({"_error": f"bad JSON from probe: {err}"})  # type: ignore[attr-defined]
+                posts[self.path].put({"_error": f"bad JSON from probe: {err}"})
         self.send_response(204)
         self.end_headers()
 
@@ -97,10 +128,15 @@ def app_version(app: Path) -> str:
     return str(data.get("CFBundleShortVersionString") or data.get("CFBundleVersion") or "unknown")
 
 
-def run_probe(app: Path, offline: bool) -> dict:
+def start_server() -> HTTPServer:
     server = HTTPServer(("127.0.0.1", 0), Handler)
-    server.results = queue.Queue()  # type: ignore[attr-defined]
+    server.posts = {"/results": queue.Queue(), "/fullscreen": queue.Queue()}  # type: ignore[attr-defined]
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def run_probe(app: Path, offline: bool) -> dict:
+    server = start_server()
     port = server.server_address[1]
 
     # The probe page reads the network target from a data attribute so the harness,
@@ -129,7 +165,7 @@ def run_probe(app: Path, offline: bool) -> dict:
             ]
             proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                return server.results.get(timeout=LAUNCH_TIMEOUT_S)
+                return server.posts["/results"].get(timeout=LAUNCH_TIMEOUT_S)  # type: ignore[attr-defined]
             except queue.Empty:
                 raise SystemExit(
                     f"the browser did not report results within {LAUNCH_TIMEOUT_S}s.\n"
@@ -149,32 +185,65 @@ def run_probe(app: Path, offline: bool) -> dict:
 
 
 def run_fullscreen_probe(app: Path) -> dict:
-    """Open the browser full screen over a themed page and see whether it stays up."""
-    with tempfile.TemporaryDirectory(prefix="stedding-verify-fs-") as tmp:
-        page = Path(tmp) / "themed.html"
-        page.write_text(FULLSCREEN_PAGE, encoding="utf-8")
-        argv = [
-            str(app_executable(app)),
-            f"--user-data-dir={Path(tmp) / 'profile'}",
-            "--use-mock-keychain",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--start-fullscreen",
-            page.as_uri(),
-        ]
-        proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            code = proc.wait(timeout=FULLSCREEN_WATCH_S)
-            return {"survived": False,
-                    "reason": f"the browser stopped with code {code} in full screen"}
-        except subprocess.TimeoutExpired:
-            return {"survived": True}
-        finally:
-            proc.terminate()
+    """Open the browser full screen over a themed page, and take the page's own word,
+    ten seconds in, that it is full screen and drawing, with the browser still up."""
+    server = start_server()
+    port = server.server_address[1]
+    try:
+        with tempfile.TemporaryDirectory(prefix="stedding-verify-fs-") as tmp:
+            argv = [
+                str(app_executable(app)),
+                f"--user-data-dir={Path(tmp) / 'profile'}",
+                "--use-mock-keychain",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--start-fullscreen",
+                f"http://127.0.0.1:{port}/fullscreen.html",
+            ]
+            proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+                deadline = time.monotonic() + LAUNCH_TIMEOUT_S
+                report = None
+                while time.monotonic() < deadline:
+                    try:
+                        report = server.posts["/fullscreen"].get(timeout=1)  # type: ignore[attr-defined]
+                        break
+                    except queue.Empty:
+                        if proc.poll() is not None:
+                            return {"reported": False,
+                                    "reason": f"the browser stopped with code {proc.returncode} "
+                                              "before the page reported"}
+                if report is None:
+                    return {"reported": False,
+                            "reason": f"the page did not report within {LAUNCH_TIMEOUT_S}s"}
+                report["reported"] = True
+                report["alive"] = proc.poll() is None
+                return report
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def fullscreen_verdict(fs: dict) -> str | None:
+    """None when the full-screen report passes, else why it does not."""
+    if not fs.get("reported"):
+        return fs.get("reason", "the page did not report")
+    if "_error" in fs:
+        return fs["_error"]
+    if not fs.get("alive"):
+        return "the browser had stopped when the page reported"
+    if not (fs.get("displayMode") or (fs.get("inner") and fs.get("inner") == fs.get("screen"))):
+        return (f"the page is not full screen: display-mode fullscreen false, viewport "
+                f"{fs.get('inner')} on a screen of {fs.get('screen')}")
+    if not fs.get("frames"):
+        return "the page drew no frame in full screen"
+    return None
 
 
 GREEN, RED, YELLOW, DIM, RESET = "\033[32m", "\033[31m", "\033[33m", "\033[2m", "\033[0m"
@@ -204,28 +273,23 @@ def report(results: dict, offline: bool) -> int:
             failures += 1
 
     print("\nvideo decode")
-    royalty_free_ok = False
-    for key, label, required in (
-        ("vp9", "VP9 / WebM", True),
-        ("av1", "AV1 / MP4", True),
-        ("h264_aac", "H.264 + AAC / MP4", False),
+    # Each is required: a FAIL on any of them fails the run. VP9 passing never excuses
+    # AV1, which every Chromium build decodes in software.
+    for key, label, proprietary in (
+        ("vp9", "VP9 / WebM", False),
+        ("av1", "AV1 / MP4", False),
+        ("h264_aac", "H.264 + AAC / MP4", True),
     ):
         m = results.get("media", {}).get(key, {})
         if m.get("played") and m.get("decoded"):
             line("PASS", label, f"{m.get('size')} {m.get('duration')}s")
-            if required:
-                royalty_free_ok = True
-        elif required:
-            line("FAIL", label, m.get("reason", "did not decode a frame"))
         else:
-            # Not royalty-free, but every Stedding build has it (ADR 0008).
-            line("FAIL", label, (m.get("reason") or "did not decode")
-                 + "  — every Stedding config builds proprietary codecs (ADR 0008)")
+            reason = m.get("reason", "did not decode a frame")
+            if proprietary:
+                # Not royalty-free, but every Stedding build has it (ADR 0008).
+                reason += "  — every Stedding config builds proprietary codecs (ADR 0008)"
+            line("FAIL", label, reason)
             failures += 1
-
-    if not royalty_free_ok:
-        failures += 1
-        line("FAIL", "royalty-free video", "no royalty-free codec decoded a frame")
 
     print("\ncodec support reported by the build")
     for codec, answer in results.get("codecs", {}).items():
@@ -235,20 +299,22 @@ def report(results: dict, offline: bool) -> int:
     fs = results.get("fullscreen", {})
     if fs.get("skipped"):
         line("skip", "full screen", "--no-fullscreen")
-    elif fs.get("survived"):
-        line("PASS", "full screen", f"up after {FULLSCREEN_WATCH_S}s over a themed page")
+    elif fullscreen_verdict(fs) is None:
+        line("PASS", "full screen",
+             f"the page reports full screen {fs.get('inner')} and {fs.get('frames')} frames "
+             f"after {FULLSCREEN_REPORT_S}s over a themed page")
     else:
-        line("FAIL", "full screen", fs.get("reason", "the browser did not stay up"))
+        line("FAIL", "full screen", fullscreen_verdict(fs) or "")
         failures += 1
 
     print("\nnetwork")
     net = results.get("network", {})
     if offline or net.get("skipped"):
-        line("skip", "navigation", "--offline")
+        line("skip", "network fetch", "--offline")
     elif net.get("ok"):
-        line("PASS", "navigation", f"{NETWORK_URL} in {net.get('ms')} ms")
+        line("PASS", "network fetch", f"{NETWORK_URL} in {net.get('ms')} ms")
     else:
-        line("FAIL", "navigation", net.get("reason", "failed"))
+        line("FAIL", "network fetch", net.get("reason", "failed"))
         failures += 1
 
     print()
@@ -263,7 +329,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--app", required=True, type=Path)
-    parser.add_argument("--offline", action="store_true", help="skip the network navigation")
+    parser.add_argument("--offline", action="store_true", help="skip the network fetch")
     parser.add_argument("--json", type=Path, help="write the raw probe results here")
     parser.add_argument("--no-fullscreen", action="store_true",
                         help="skip the full-screen check (it takes the screen)")
@@ -289,8 +355,8 @@ def main() -> int:
     if args.no_fullscreen:
         results["fullscreen"] = {"skipped": True}
     else:
-        print("full screen: taking the screen for "
-              f"{FULLSCREEN_WATCH_S}s (--no-fullscreen skips it)")
+        print("full screen: taking the screen for about "
+              f"{FULLSCREEN_REPORT_S}s (--no-fullscreen skips it)")
         results["fullscreen"] = run_fullscreen_probe(app)
 
     if args.json:

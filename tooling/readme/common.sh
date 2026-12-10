@@ -209,9 +209,10 @@ hid_idle() {
 }
 
 # Waits until nobody has touched the Mac for $1 seconds, at most $2 seconds
-# (default ten minutes); then the run may move the pointer and press keys.
+# (default: ten minutes past those $1, so a long --idle can be met); then the run
+# may move the pointer and press keys.
 wait_for_empty_chair() {
-  local need="$1" limit="${2:-600}" waited=0 idle
+  local need="$1" limit="${2:-$(($1 + 600))}" waited=0 idle
   log "hands off the Mac now: the run starts after ${need} s with no keyboard or pointer input (Ctrl-C stops it)"
   while :; do
     idle="$(hid_idle)"

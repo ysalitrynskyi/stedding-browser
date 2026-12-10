@@ -7,6 +7,36 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-10 -- 0.7.9 beta 1's gate on Windows and the Mac
+
+The series is 240 patches on Chromium 159.0.8154.59, with the evening's small items folded in
+(S-627, S-615, S-158, S-164, the sidebar backup's lock) and the gate's findings fixed in the
+patches that own them.
+
+Evidence, Windows (`tooling/win/release-gate.sh`): on `win-release` unit_tests (2100) and
+stedding_browser_tests (1535) green, two tests failing only among the others; installers for
+x64 and ARM64; the installer gate updates 0.7.8 to the beta once the older copy has betas on.
+`win-checks` and `win-asan` failed alone on 0.7.8's set (S-603's tests at 200%, the number
+badge) and four new ones, fixed: the mini player's observer reentrancy (0231), the separator
+label test's paint root (0233), the welcome's Finish race (0239) and a panel's Escape race
+(0196). Acceptance TST-6 14/14, TST-7 5/5, TST-9 20/20. TST-6's steps 11 and 12 failed first
+from the harness: the closing chord's key-ups were lost and the next browser read Ctrl and
+Shift as held (trap 152).
+
+Evidence, Mac (`out/release`, Apple silicon): unit_tests (2121) green once the update feed's
+and Keep Awake's tests stopped assuming an Intel Mac. stedding_browser_tests (1597): seven
+failed alone, each a test that the Mac's first run of it showed wrong. The edge sweep's last
+row was the window's own resize edge, which AppKit keeps (0240); S-399's guard found no card
+under the title bar on the Mac either, and is gone (0119); the separator label test hung in a
+`RunUntil` inside another's check (trap 153, 0233); the private window's drag test dragged
+above the strip, where the "Private" title is the strip's top row on the Mac, so the tab tore
+off into a window whose move loop held the run (0228). All four green on both platforms after
+the fix. `WindowButtonsTest.OnTheRightTheLightsSitOnTheRow` is S-605's;
+`WindowButtonsTest.InFullScreenTheLightsShareTheRow` timed out entering full screen in the
+sweep and once of two alone, and passed twice after. Acceptance TST-6 14/14, TST-7, TST-9
+00 to 19 (14 through the menu bar and 15 alone, with a clipboard manager holding the
+shortcut). The DMG is signed and notarized from a worktree.
+
 ## 2026-12-09 -- 0.7.9's in-flight items land in the series (patches 0233 to 0240)
 
 Fixes folded into the patches that own the code: an agent's group made on a pin keeps the pins

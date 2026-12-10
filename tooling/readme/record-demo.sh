@@ -346,9 +346,11 @@ finish() {
 
 # A window recorded alone carries the system's "being captured" badge where its traffic
 # lights are (macOS 27). It is painted over with the lights an active window shows, in
-# the recording's pixels: raw-clean.mov beside the recording, whose path is printed.
+# the recording's pixels: raw-clean.mov beside the recording, whose path is printed. It is
+# encoded under another name and renamed once ffmpeg has finished: a run cut short left a
+# short raw-clean.mov newer than the recording, which every later convert reused.
 clean_window_badge() {
-  local raw="$1" clean="$OUT/raw-clean.mov" raw_w win_w scale size box lights
+  local raw="$1" clean="$OUT/raw-clean.mov" part="$OUT/raw-clean.part.mov" raw_w win_w scale size box lights
   if [ "$clean" -nt "$raw" ]; then
     printf '%s\n' "$clean"
     return 0
@@ -360,10 +362,12 @@ clean_window_badge() {
   size="$(awk -v s="$scale" 'BEGIN { printf "%dx%d", int(80*s), int(32*s) }')"
   box="$(awk -v s="$scale" 'BEGIN { printf "x=%d:y=%d:w=%d:h=%d", int(7*s), int(4*s), int(74*s), int(25*s) }')"
   lights="$(python3 "$MEDIA_PY" lights "$scale")" || return 1
+  rm -f "$part"
   "$FFMPEG" -nostdin -hide_banner -v error -y -i "$raw" \
     -f lavfi -i "color=c=black@0:s=$size:r=30,format=rgba,geq=$lights" \
     -filter_complex "[0:v]delogo=${box}[d];[d][1:v]overlay=0:0:shortest=1" \
-    -c:v h264_videotoolbox -b:v 40M "$clean" >"$LOGS/badge.txt" 2>&1 || return 1
+    -c:v h264_videotoolbox -b:v 40M "$part" >"$LOGS/badge.txt" 2>&1 || { rm -f "$part"; return 1; }
+  mv -f "$part" "$clean"
   printf '%s\n' "$clean"
 }
 

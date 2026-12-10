@@ -95,7 +95,12 @@ animate() {
   echo "warning: $name.webp is over $mb MB even at $fps fps, $width px and quality $quality" >&2
 }
 
-dark="$(find "$VIDEO" -maxdepth 1 -name 'stedding-tour-*.mp4' ! -name '*-light*' ! -name '*-vertical*' | sort | tail -1)"
+# The newest day's last cut: stedding-tour-<date>.mp4 is a day's first, then -2, -3 and on.
+# A plain sort put the unsuffixed name after its -2 and -3.
+dark="$(find "$VIDEO" -maxdepth 1 -name 'stedding-tour-*.mp4' ! -name '*-light*' ! -name '*-vertical*' |
+  awk '{ n = $0; sub(/.*stedding-tour-/, "", n); sub(/\.mp4$/, "", n)
+         cut = (length(n) > 11) ? substr(n, 12) + 0 : 1
+         printf "%s %06d\t%s\n", substr(n, 1, 10), cut, $0 }' | sort | tail -1 | cut -f2-)"
 light="${dark%.mp4}-light.mp4"
 [ -f "$dark" ] && [ -f "$light" ] || { echo "no tour cut and its light look in $VIDEO" >&2; exit 1; }
 echo "from $(basename "$dark"), $("$FFPROBE" -v error -show_entries format=duration -of csv=p=0 "$dark") s"

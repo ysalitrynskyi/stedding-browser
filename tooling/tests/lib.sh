@@ -233,17 +233,27 @@ EOF
   stub sleep <<'EOF'
 exit 0
 EOF
+  # A -Command asks for a file's version resource: $WORK/version-<file name> says it (an
+  # empty file: none), else 1.0.0.0, the same for the installer and the installed copy.
   stub powershell.exe <<EOF
-script="" config="" src="" part=""
+script="" config="" src="" part="" command=""
 while [ \$# -gt 0 ]; do
   case "\$1" in
     -File) script="\$(basename "\$2")"; shift ;;
     -Config) config="\$2"; shift ;;
     -Src) src="\$2"; shift ;;
     -Part) part="\$2"; shift ;;
+    -Command) command="\$2"; shift ;;
   esac
   shift
 done
+if [ -n "\$command" ]; then
+  path="\$(printf '%s' "\$command" | cut -d"'" -f2)"
+  name="\${path##*/}"
+  name="\${name##*\\\\}"
+  if [ -f "$WORK/version-\$name" ]; then cat "$WORK/version-\$name"; else echo 1.0.0.0; fi
+  exit 0
+fi
 case "\$script" in
   build-until-done.ps1)
     [ "\$(cat "$WORK/build-\$config" 2>/dev/null)" = ok ] || exit 1

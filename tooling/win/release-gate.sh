@@ -112,6 +112,12 @@ clean() {
   done
 }
 run_ps() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(win "$ROOT/tooling/win/$1")" "${@:2}"; }
+# <windows path>: the FileVersion of its version resource, or nothing when it is not there.
+file_version() {
+  powershell.exe -NoProfile -Command \
+    "(Get-Item -LiteralPath '$1' -ErrorAction SilentlyContinue).VersionInfo.FileVersion" 2>/dev/null |
+    tr -d '\r'
+}
 
 ok_release=0 ok_checks=0 ok_asan=0 ok_arm=0
 # Jobs 0: build.ps1 sizes each chunk from the free memory (trap 54), so a Linux build in WSL
@@ -140,13 +146,27 @@ mark INSTALLER_DONE
 if [ "$drive" -eq 1 ]; then
   sleep 120
   results="$(cygpath -u "$TEMP")/stedding-s173/results.txt"
-  for part in tst7 tst9 tst6; do
+  # The parts drive the installed Stedding, which is this gate's build only when the
+  # installer gate put it there: with no previous installer, a refused install or a failed
+  # package it is whatever was installed before, and its passes were credited to this
+  # release (BACKLOG S-579).
+  exe="${LOCALAPPDATA:?}\\Stedding\\Application\\chrome.exe"
+  built="$(file_version "$(win "$ROOT/dist/Stedding-$version-win-x64.exe")")"
+  installed="$(file_version "$exe")"
+  parts="tst7 tst9 tst6"
+  if [ -z "$built" ] || [ "$installed" != "$built" ]; then
+    for part in $parts; do
+      mark "acceptance $part: NOT RUN, the installed Stedding is ${installed:-missing} and this build's installer ${built:-missing}"
+    done
+    parts=""
+  fi
+  for part in $parts; do
     run_ps quiet-desktop.ps1
     # Each part's own results or none: one that stops before s173-live.ps1 writes them
     # must not be read as the part before it.
     rm -f "$results"
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(win "$ROOT/tooling/acceptance/win/s173-live.ps1")" \
-      -Part "$part" -Exe "${LOCALAPPDATA:?}\\Stedding\\Application\\chrome.exe" 2>&1 | tail -1
+      -Part "$part" -Exe "$exe" 2>&1 | tail -1
     rc="${PIPESTATUS[0]}"
     if [ ! -f "$results" ]; then
       mark "acceptance $part: FAILED, no results.txt (exit $rc)"

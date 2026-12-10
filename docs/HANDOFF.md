@@ -29,8 +29,8 @@ Read the trap for the topic in front of you, not the list. Retired: 10, 18, 28, 
 | Building, disk, rebuild cost, what a run leaves behind | 1, 16, 19, 23, 44, 45, 53, 54, 57, 70, 73, 83, 89, 90, 144, 146, 147, 149 |
 | The working loop and the series | 5, 9, 13, 14, 17, 22, 50, 51, 89, 92, 134, 139, 151 |
 | Driving and capturing the window | 3, 7, 12, 24, 27, 29, 30, 36, 37, 52, 56, 59, 61, 63, 64, 65, 76, 78, 82, 93, 94, 95, 96, 103, 105, 107, 116, 121, 133, 137, 142 |
-| What a test can and cannot prove | 2, 4, 31, 46, 48, 51, 52, 55, 56, 58, 59, 60, 66, 68, 69, 72, 75, 77, 78, 80, 81, 84, 86, 87, 88, 91, 98, 99, 101, 102, 104, 106, 107, 110, 111, 112, 113, 114, 119, 120, 126, 127, 138, 145, 150 |
-| Windows | 32, 34, 36, 38, 40, 42, 53, 54, 55, 56, 57, 59, 62, 67, 68, 69, 70, 71, 91, 93, 98, 99, 101, 103, 106, 111, 113, 114, 116, 118, 121, 122, 128, 143, 145 |
+| What a test can and cannot prove | 2, 4, 31, 46, 48, 51, 52, 55, 56, 58, 59, 60, 66, 68, 69, 72, 75, 77, 78, 80, 81, 84, 86, 87, 88, 91, 98, 99, 101, 102, 104, 106, 107, 110, 111, 112, 113, 114, 119, 120, 126, 127, 138, 145, 150, 153 |
+| Windows | 32, 34, 36, 38, 40, 42, 53, 54, 55, 56, 57, 59, 62, 67, 68, 69, 70, 71, 91, 93, 98, 99, 101, 103, 106, 111, 113, 114, 116, 118, 121, 122, 128, 143, 145, 152 |
 | Release and signing | 44, 47, 49, 62, 85, 117, 118, 124, 129, 131, 140 |
 | Chromium's and the platforms' own behaviour to know | 6, 8, 20, 21, 25, 26, 33, 35, 39, 41, 43, 60, 72, 73, 92, 95, 97, 98, 104, 105, 107, 108, 109, 110, 111, 113, 122, 135, 148, 150 |
 
@@ -372,6 +372,10 @@ Each trap is the symptom, the cause and the rule. Code and docs cite traps by nu
 150. **A scroll view that scrolls with layers keeps its old size on the compositor's side until the next commit.** `ui::Layer::SetScrollOffset` caps the offset at the compositor's last committed size (crbug.com/40772386), cutting short a scroll made in the step that grew the contents (Y26 on M158: docs/PROJECT-LOG.md, 2026-11-20). Before scrolling a view it just resized, a test calls `ScheduleFullRedraw()` on the widget's compositor and waits in `ui::DrawWaiterForTest::WaitForCommit`. No Stedding code scrolls a sidebar row into view; Chromium's strip scrolls the active tab itself.
 
 151. **`tooling/fold-fix` puts a fix into the commit you name and every commit after it, whatever code the fix uses.** A hunk folded into a patch earlier than the one adding a function, header, field or constant it uses leaves the series unable to compile or link in between, though the tip builds; nothing reports it, as the `series` workflow only applies patches (the 2026-11-22 review's folds left such places: BACKLOG S-580). Fold such a hunk into the patch that adds the code: one run per patch for a file whose hunks belong to several, or `tooling/fold-all` for many files into many patches in one pass (`--propose` writes a first groups file, from the newest patch touching each file). Before folding into an early patch, check each name the hunk uses is in that patch's tree: `git grep -n <name> <commit> -- <dir>` in the checkout.
+
+152. **A chord that closes the window under test can leave its modifiers held for the next browser (Windows).** `Drive-Keys 'ctrl+shift+w'` sends W's, Shift's and Ctrl's key-ups after the window is gone; on 2026-12-10 the browser relaunched next read every key with Ctrl and Shift held (`x` arrived as `ctrl+X`), so TST-6's Alt+2 and Ctrl+T after the relaunch did nothing while Ctrl+L, sent after typed text had released Shift, worked. A fresh browser later still saw Shift held. `Drive-ReleaseModifiers` (drive.ps1) sends the key-ups again once the browser is in front; `s173-live.ps1` calls it after a relaunch and before a fixture's first key. A person's own key-ups are not lost this way.
+
+153. **A `RunUntil` inside another `RunUntil`'s check never returns on the Mac.** The check runs from the message pump's idle observer, and CFRunLoop does not call an observer again while it is still running, so the inner wait's loop never goes idle and times out at the test's limit (measured on 2026-12-10, `SeparatorLabelTest.AFoldersLinesTakeLabels`: a `sample` of the hung test showed the nested `RunUntil` blocked in `mach_msg`). Windows does not show it. Keep waits out of checks: lay out in the check, settle after the wait.
 
 ## The Windows build
 

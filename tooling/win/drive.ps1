@@ -308,6 +308,15 @@ function Drive-Key([byte]$Vk, [switch]$Up) {
   [StedDrive]::keybd_event($Vk, 0, [uint32]$flags, [UIntPtr]::Zero)
 }
 
+# Key-ups for Ctrl, Shift and Alt. A chord that closes the window under test (Ctrl+Shift+W) sends
+# its key-ups after that window is gone, and they can be lost: the next browser started on the PC
+# then read Ctrl and Shift as held, so Alt+2 and Ctrl+T did nothing after a relaunch (measured on
+# 2026-12-10, TST-6 steps 11 and 12). Sent once the browser is in front, they reach it.
+function Drive-ReleaseModifiers {
+  foreach ($vk in 0x11, 0x10, 0x12) { Drive-Key ([byte]$vk) -Up; Start-Sleep -Milliseconds 20 }
+  Drive-Mark
+}
+
 # Button 'left' or 'right'; $Mods is a chord of modifiers held through the click ('ctrl', 'shift+ctrl').
 function Drive-Click([int]$x, [int]$y, [string]$Button = 'left', [string]$Mods = '') {
   if ($script:Drive.Trace) { Drive-Log "  click $Button at $x,$y $Mods" }

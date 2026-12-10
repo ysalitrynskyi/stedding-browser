@@ -265,6 +265,7 @@ function Fixture([string]$Name, [switch]$NoHoverExpand) {
   Drive-Log "first page on screen: $(Drive-Visible)"
   ShellMenuAway
   if (-not (Drive-Focus)) { throw 'the browser did not come to the front' }
+  Drive-ReleaseModifiers
   $null = Drive-Keys 'ctrl+2'
   $null = Drive-Keys 'ctrl+shift+p'; Start-Sleep -Milliseconds 800
   $null = Drive-Type 'new folder'; Start-Sleep -Milliseconds 1200
@@ -303,7 +304,10 @@ function Relaunch([string]$Dir) {
   for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 500; $h = Drive-Find $Dir }
   if ($h -eq [IntPtr]::Zero) { throw "no window after the relaunch on $Dir" }
   Start-Sleep -Seconds 4
-  return (Drive-Focus)
+  $front = Drive-Focus
+  # The quit's own key-ups went out after its window had closed (drive.ps1, Drive-ReleaseModifiers).
+  if ($front) { Drive-ReleaseModifiers }
+  return $front
 }
 
 # ---- TST-6: the core loop ------------------------------------------------------------------

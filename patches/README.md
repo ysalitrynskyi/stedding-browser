@@ -58,3 +58,8 @@ which replaces the numbered patches from that branch, loses the edit. `apply-pat
 refuses a checkout with uncommitted changes, and refuses to rebuild a branch that holds
 commits the series does not account for: export first, or pass `--force` to discard those
 commits.
+
+`series.tree` beside the patches is written by `update-patches`: the tree the branch had
+over its base when the series was exported. `apply-patches --check` rebuilds the tree from
+the patches alone and fails when it differs, which is how a patch edited by hand, a patch
+missing, or a three-way merge that lands elsewhere shows.

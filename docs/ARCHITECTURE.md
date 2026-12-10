@@ -5,11 +5,13 @@ Engineering strategy for Stedding Browser. What the product does is
 the quality bar are [ROADMAP.md](ROADMAP.md). Anything hard to reverse is an ADR in
 [decisions/](decisions/).
 
-## Fork strategy: minimal patch series on Chromium stable
+## Fork strategy: a patch series on Chromium stable
 
 An ordered, documented patch series on a pinned Chromium stable, the Brave/Helium model
-([ADR 0003](decisions/0003-chromium-minimal-patch-fork.md)): a new stable should be a
-boring rebase. The pin is only in [`tooling/chromium-version`](../tooling/chromium-version)
+([ADR 0003](decisions/0003-chromium-minimal-patch-fork.md)), kept as high in the stack as
+it goes so a new stable is a cheap rebase. Its footprint is the `series:` line of
+`tooling/status`: the upstream files it edits, with their lines and the engine's share, and
+the files it adds ([ADR 0045](decisions/0045-the-series-footprint-is-measured.md)). The pin is only in [`tooling/chromium-version`](../tooling/chromium-version)
 ([ADR 0007](decisions/0007-chromium-version-pin.md)), printed with the patch count by
 `tooling/dev status`; it can differ from the latest release's Chromium
 (`gh release list`). A build's product version is the `VERSION` file.

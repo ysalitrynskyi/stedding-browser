@@ -1,6 +1,6 @@
 # 0010 — Build the sidebar on upstream's vertical tabs, not on a replaced tab strip
 
-Status: Accepted. The series edits `VerticalTabStripRegionView` in place. A subclass was not built (BACKLOG S-175).
+Status: Accepted. The series edits `VerticalTabStripRegionView` in place. A subclass was not built (BACKLOG S-175). The rebase cost it names is superseded by [ADR 0045](0045-the-series-footprint-is-measured.md) (2026-12-10): the series' footprint is measured, not claimed.
 Date: 2026-08-30
 
 ## Context

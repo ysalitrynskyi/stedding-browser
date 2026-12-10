@@ -20,7 +20,7 @@ licence is the exit Arc never gave anyone.
 
 ## What we are building
 
-A minimal patch series on Chromium stable (the Brave/Helium model, not a hard fork), UI as
+A patch series on Chromium stable (the Brave/Helium model, not a hard fork), UI as
 high in the stack as it can go, and full Chrome extension compatibility as a hard
 requirement, on macOS (Apple silicon), Windows and Linux in every release
 ([ADR 0039](decisions/0039-linux-ships.md)). Every milestone is installable, and a feature

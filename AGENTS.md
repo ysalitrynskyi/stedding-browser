@@ -43,7 +43,8 @@ polished wins over interesting. Concretely:
 
 Details: `docs/ARCHITECTURE.md`.
 
-- Base: **Chromium stable, minimal patch-set** (ADR 0003, ADR 0007), the Brave/Helium model.
+- Base: **Chromium stable, a patch series** (ADR 0003, ADR 0007), the Brave/Helium model.
+  Its footprint is measured by `tooling/status`, not claimed (ADR 0045).
   UI work lives as high in the stack as possible (views, WebUI, top chrome) so rebases stay
   cheap. A hard fork, an Electron or CEF wrapper, and a Firefox base were rejected (ADR 0003).
 - Patches are an ordered, documented series. Tracking upstream stable is a scheduled task.

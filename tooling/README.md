@@ -23,7 +23,7 @@ Shell scripts run on macOS arm64 and, unless marked **(macOS)**, in Git for Wind
 | `window_by_pid.py` | **(macOS)** A launched pid's (or its children's) windows, and `--quit <pid>` to quit that browser cleanly, so no tool touches another Stedding. |
 | `window-count` | **(macOS)** WindowServer's window count for the session, opening no window (`window-count.swift`; `--owners [N]` lists owners). `tooling/dev` starts no browser leg over `STEDDING_MAX_WINDOWS` (12,000): at about 17,900 WindowServer restarts and logs the person out ([docs/HANDOFF.md](../docs/HANDOFF.md) trap 147). |
 | `leftovers` | **(macOS)** What jobs left (processes from the output directory, local servers, mounted Stedding images, siso's logs, tooling temporary files) and the window count; `--clean` ends and deletes them unless a build or tooling command runs. Run it after every job (trap 147). |
-| `status` | Prints what the repo and checkout contain (pin, patch count, tests per feature, backlog), for docs to quote; `tooling/dev status` runs it. |
+| `status` | Prints what the repo and checkout contain (pin, patch count, the series' footprint against the pin ([ADR 0045](../docs/decisions/0045-the-series-footprint-is-measured.md)), tests per feature, backlog), for docs to quote; `tooling/dev status` runs it. Takes no lock in the checkout. |
 | `chromium-version` | The pinned upstream Chromium version, the single source of truth ([ADR 0007](../docs/decisions/0007-chromium-version-pin.md)). |
 | `lib.sh` | Shared paths, logging and preflight checks. Sourced, never executed. |
 | `bootstrap-depot-tools` | **(macOS, Linux)** Checks the host toolchain (Xcode on the Mac), then installs or updates `depot_tools`. |

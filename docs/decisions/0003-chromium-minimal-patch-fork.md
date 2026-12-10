@@ -1,6 +1,6 @@
 # 0003 — Base: Chromium stable, minimal patch-set fork
 
-Status: Accepted
+Status: Accepted. Its size claims ("minimal", "patches stay small") are superseded by [ADR 0045](0045-the-series-footprint-is-measured.md) (2026-12-10): the series' footprint is measured by `tooling/status`, not claimed.
 Date: 2026-08-30
 
 ## Context

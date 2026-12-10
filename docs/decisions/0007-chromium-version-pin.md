@@ -1,6 +1,6 @@
 # 0007 — Chromium version pin: newest stable, single source of truth
 
-Status: Accepted
+Status: Accepted. Its sentence "Rebases stay small" is superseded by [ADR 0045](0045-the-series-footprint-is-measured.md) (2026-12-10): the series' footprint is measured, not claimed.
 Date: 2026-08-30
 
 ## Context

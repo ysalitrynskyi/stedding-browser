@@ -77,7 +77,9 @@ run, fix them together, rerun once.
   revert it before folding.
 - Fold each fix into the patch that owns the code (`tooling/fold-fix`; it stops on a
   conflict and moves nothing, trap 22). A fold that would conflict with a later patch on the
-  same lines becomes its own patch (`patches/README.md`).
+  same lines becomes its own patch (`patches/README.md`). A fold takes the working tree's
+  file whole: when someone else has changes in the same file, fold from a folder holding
+  HEAD's file with only yours (`STEDDING_FOLD_FROM=<dir>`), and theirs stay unfolded.
 
 ## Real use, safely
 

@@ -260,15 +260,19 @@ def unsigned(text):
 
 
 def newest_of_each(items):
-    """The items newest first, and the newest KEEP of each architecture (ADR 0041): the
-    Windows feed keeps five releases for x64 and five for ARM64, the Mac's feed five.
-    Items of one version keep the order given."""
+    """The items newest first, and the newest KEEP of each architecture (ADR 0041) and
+    channel (ADR 0042): the Windows feed keeps five releases for x64 and five for ARM64,
+    the Mac's feed five, and as many betas beside them. Counted together, five betas
+    after a stable release pushed every stable item out, and a copy with betas off
+    below the latest stable was offered nothing. Items of one version keep the order
+    given."""
     items = sorted(items, key=lambda i: _version_key(i['version']), reverse=True)
     count = {}
     kept = []
     for item in items:
-        count[item['os']] = count.get(item['os'], 0) + 1
-        if count[item['os']] <= KEEP:
+        key = (item['os'], item.get('channel') or '')
+        count[key] = count.get(key, 0) + 1
+        if count[key] <= KEEP:
             kept.append(item)
     return kept
 

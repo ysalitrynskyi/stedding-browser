@@ -24,8 +24,9 @@ without touching; this one touches, so it is guarded:
   * Input from anyone at the machine is seen through GetLastInputInfo. If the last event was not
     this script's and is under six seconds old, it waits (up to two minutes), then
     refuses. Keys are never mixed into somebody's typing.
-  * Screenshots are of the window's rectangle, taken only while the window is in front,
-    so no other window is in the picture.
+  * Screenshots are drawn from the browser's own windows by handle (the window, and its
+    menus and bubbles beside it), taken only while the window is in front, so no other
+    window is in the picture.
   * It kills only a browser it launched, found by its profile path in the command line,
     never by name (trap 40): an installed Stedding in use is not touched.
 
@@ -82,6 +83,7 @@ public static class StedDrive {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
@@ -411,21 +413,55 @@ function Drive-VisibleRect {
   return $r
 }
 
-# A PNG of the window's rectangle (and the menus and bubbles beside it), only while the browser is in
-# front. A view crop of a picture: screen x = $script:Drive.ShotOrigin[0] + x in the picture.
+# A PNG of the window under test: the window as it is drawn, and the browser's own menus, bubbles
+# and dialogs beside it (24 px out, 120 with -Wide), each drawn from its own window handle
+# (PrintWindow), never copied from the screen, so no other application's window is in it
+# (AGENTS.md, captures; BACKLOG S-303). Taken only while the browser is in front, so the window
+# looks active. A menu's or bubble's transparent margin is black, as PrintWindow draws it; the
+# desktop is never in it. A view crop of a picture: screen x = $script:Drive.ShotOrigin[0] + x in the picture.
 function Drive-Shot([string]$Name, [switch]$Wide) {
   New-Item -ItemType Directory -Force $script:Drive.Shots | Out-Null
   if (-not (Drive-ForegroundIsBrowser)) { Drive-Log "no shot '$Name': the browser is not in front"; return $null }
-  $r = Drive-WindowRect
+  $main = Drive-VisibleRect
+  if (($main.Right - $main.Left) -lt 50 -or ($main.Bottom - $main.Top) -lt 50) { Drive-Log "no shot '$Name': the window is not on screen"; return $null }
   $pad = if ($Wide) { 120 } else { 24 }
-  $sx = [StedDrive]::GetSystemMetrics(76); $sy = [StedDrive]::GetSystemMetrics(77)
-  $sw = [StedDrive]::GetSystemMetrics(78); $sh = [StedDrive]::GetSystemMetrics(79)
-  $x0 = [math]::Max($sx, $r.Left - $pad); $y0 = [math]::Max($sy, $r.Top - $pad)
-  $x1 = [math]::Min($sx + $sw, $r.Right + $pad); $y1 = [math]::Min($sy + $sh, $r.Bottom + $pad)
-  if (($x1 - $x0) -lt 50 -or ($y1 - $y0) -lt 50) { Drive-Log "no shot '$Name': the window is not on screen"; return $null }
+  $x0 = $main.Left; $y0 = $main.Top; $x1 = $main.Right; $y1 = $main.Bottom
+  # The browser's visible top-level windows, top of the z-order first: the window under test, and
+  # the menus, bubbles and dialogs within $pad of it.
+  $parts = New-Object System.Collections.Generic.List[object]
+  foreach ($h in [StedDrive]::WindowsOf([uint32]$script:Drive.Pid)) {
+    $wr = New-Object StedDrive+RECT
+    if (-not [StedDrive]::GetWindowRect($h, [ref]$wr)) { continue }
+    $vr = New-Object StedDrive+RECT
+    if ([StedDrive]::DwmGetWindowAttribute($h, 9, [ref]$vr, 16) -ne 0) { $vr = $wr }
+    if (($vr.Right - $vr.Left) -lt 2 -or ($vr.Bottom - $vr.Top) -lt 2) { continue }
+    if ($h -ne $script:Drive.Hwnd -and ($vr.Right -lt $main.Left - $pad -or $vr.Left -gt $main.Right + $pad -or
+        $vr.Bottom -lt $main.Top - $pad -or $vr.Top -gt $main.Bottom + $pad)) { continue }
+    $parts.Add(@($h, $wr, $vr))
+    $x0 = [math]::Min($x0, $vr.Left); $y0 = [math]::Min($y0, $vr.Top)
+    $x1 = [math]::Max($x1, $vr.Right); $y1 = [math]::Max($y1, $vr.Bottom)
+  }
   $bmp = New-Object Drawing.Bitmap ($x1 - $x0), ($y1 - $y0)
   $g = [Drawing.Graphics]::FromImage($bmp)
-  $g.CopyFromScreen($x0, $y0, 0, 0, $bmp.Size)
+  $g.Clear([Drawing.Color]::Black)
+  # Bottom of the z-order first, so a menu is drawn over the window it opened from.
+  for ($i = $parts.Count - 1; $i -ge 0; $i--) {
+    $h = $parts[$i][0]; $wr = $parts[$i][1]; $vr = $parts[$i][2]
+    $one = New-Object Drawing.Bitmap ($wr.Right - $wr.Left), ($wr.Bottom - $wr.Top)
+    $og = [Drawing.Graphics]::FromImage($one)
+    $hdc = $og.GetHdc()
+    # PW_RENDERFULLCONTENT (2): the window's composed content, which a GPU-drawn page needs.
+    $ok = [StedDrive]::PrintWindow($h, $hdc, 2)
+    $og.ReleaseHdc($hdc); $og.Dispose()
+    if ($ok) {
+      $w = $vr.Right - $vr.Left; $hh = $vr.Bottom - $vr.Top
+      $g.DrawImage($one, (New-Object Drawing.Rectangle ($vr.Left - $x0), ($vr.Top - $y0), $w, $hh),
+        (New-Object Drawing.Rectangle ($vr.Left - $wr.Left), ($vr.Top - $wr.Top), $w, $hh), [Drawing.GraphicsUnit]::Pixel)
+    } else {
+      Drive-Log "shot '$Name': window $h could not be drawn; it is black in the picture"
+    }
+    $one.Dispose()
+  }
   $path = Join-Path $script:Drive.Shots "$Name.png"
   $bmp.Save($path, [Drawing.Imaging.ImageFormat]::Png)
   $g.Dispose(); $bmp.Dispose()

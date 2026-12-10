@@ -275,6 +275,9 @@ still open is a BACKLOG row naming its id.
     is built after all, ending ADR 0012's deferral for that part: a page element zapped
     (hidden) for good on its site, and a site's own CSS, both kept on this computer and listed
     in Settings, with no scripts (S-633). Easels stay deferred.
+48. Decided on 2026-12-10, after v0.7.9-beta.1: decision 43 stands, so 0.7.9 waits for all six
+    steps, S-572 included. No more betas before it: 0.7.9 follows beta 1 directly, and its feed
+    items go to every copy at once, with no phased rollout.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

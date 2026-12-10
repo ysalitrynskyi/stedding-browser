@@ -60,7 +60,6 @@ esac
 exit 1
 GH
 echo "Developer ID Application: Test (TEAMID)" > "$WORK/authority"
-image="$repo/dist/Stedding-0.9.1-arm64.dmg"
 image_lines() { grep -a -E '^  dmg ' "$WORK/$1.out" || true; }
 
 # VERSION bumped without a rebuild: package-dmg refuses.
@@ -73,6 +72,9 @@ has "$WORK/stale.out" "built for VERSION '0.9.0'" || fail "package-dmg does not 
 app release 0.9.1
 capture "$WORK/package.out" "$repo/tooling/package-dmg"
 [ "$RC" -eq 0 ] || fail "package-dmg of the shipping build exited $RC: $(tail -1 "$WORK/package.out")"
+# The name is the app's (Stedding on the Mac; off the Mac /usr/bin/defaults is missing).
+image="$(find "$repo/dist" -name '*-0.9.1-arm64.dmg' 2>/dev/null | head -1)"
+[ -n "$image" ] || { fail "package-dmg wrote no image for 0.9.1"; finish; }
 [ -f "$image.build" ] || fail "no $(basename "$image").build beside the image"
 has "$image.build" '^config=release$' || fail "the record does not name the config"
 has "$image.build" '^signing=developer-id$' || fail "the record does not name the signing"
@@ -100,8 +102,8 @@ image_lines dev | grep -q 'MISSING.*signed for development' ||
 rm -f "$image.build"
 capture "$WORK/norecord.out" "$repo/tooling/publish-release" --check
 image_lines norecord | grep -q 'MISSING: no .*\.build' || fail "publish-release takes an image without its record"
-mv "$image" "$repo/dist/Stedding-0.9.0-arm64.dmg"
-mv "$image.sha256" "$repo/dist/Stedding-0.9.0-arm64.dmg.sha256"
+mv "$image" "${image%-0.9.1-arm64.dmg}-0.9.0-arm64.dmg"
+mv "$image.sha256" "${image%-0.9.1-arm64.dmg}-0.9.0-arm64.dmg.sha256"
 capture "$WORK/lone.out" "$repo/tooling/publish-release" --check
 image_lines lone | grep -q 'MISSING: no \*-0.9.1-arm64.dmg' ||
   fail "publish-release takes a lone image named for another version: $(image_lines lone | head -1)"

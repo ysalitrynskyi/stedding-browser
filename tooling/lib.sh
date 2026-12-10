@@ -343,7 +343,7 @@ app_instance_pids() {
   {
     lsappinfo find bundleid="$id" 2>/dev/null | while IFS= read -r asn; do
       [ -n "$asn" ] || continue
-      lsappinfo info -only pid "$asn" 2>/dev/null | sed -n 's/^"pid"=\([0-9][0-9]*\)$/\1/p'
+      lsappinfo_pid "$asn"
     done || true
     pids_running_executable "$exe"
   } | sort -un
@@ -409,12 +409,20 @@ require_pyobjc() {
     die "$(command -v python3 || echo python3) cannot import Quartz and AppKit (PyObjC); install pyobjc for it, or put a python3 that has it first on PATH"
 }
 
+# The pid lsappinfo names for app $1 (an ASN), or nothing. It prints '"pid"=123'
+# before macOS 27 and '    pid = 123 ...' on it; reading only the first form, the
+# focus guards saw no app in front at all on macOS 27.
+lsappinfo_pid() {
+  lsappinfo info -only pid "$1" 2>/dev/null |
+    sed -n 's/^[[:space:]]*"\{0,1\}pid"\{0,1\}[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*$/\1/p' || true
+}
+
 # The pid of the frontmost app, or nothing when LaunchServices does not say.
 frontmost_pid() {
   local asn
   asn="$(lsappinfo front 2>/dev/null || true)"
   [ -n "$asn" ] || return 0
-  lsappinfo info -only pid "$asn" 2>/dev/null | sed -n 's/^"pid"=\([0-9][0-9]*\)$/\1/p' || true
+  lsappinfo_pid "$asn"
 }
 
 # Starts an app bundle as a new instance through LaunchServices without bringing

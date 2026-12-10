@@ -28,6 +28,7 @@ See tooling/drive for the step grammar.
 
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -205,6 +206,27 @@ def parse_steps(path):
     return steps
 
 
+def frontmost_pid():
+    """The frontmost app's pid, read live from LaunchServices as lib.sh's
+    frontmost_pid reads it, or -1 when it cannot be read. NSWorkspace's
+    frontmostApplication changes only while the main run loop runs, which this
+    script never runs: after its first read it went on naming the browser while
+    another app was in front, and keys went to that app."""
+    try:
+        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True,
+                             timeout=5, check=False).stdout.strip()
+        if not asn:
+            return -1
+        info = subprocess.run(["lsappinfo", "info", "-only", "pid", asn],
+                              capture_output=True, text=True, timeout=5,
+                              check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return -1
+    # '"pid"=123' before macOS 27, '    pid = 123 ...' on it.
+    match = re.search(r'^\s*"?pid"?\s*=\s*(\d+)', info, re.M)
+    return int(match.group(1)) if match else -1
+
+
 class Driver:
     """Posts the steps' events to the window a pid owns, and keeps count of
     every button and key it pressed so release_all() can let go of them."""
@@ -213,14 +235,12 @@ class Driver:
 
     def __init__(self, pid):
         import Quartz
-        from AppKit import (NSApplicationActivateIgnoringOtherApps, NSRunningApplication,
-                            NSScreen, NSWorkspace)
+        from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication, NSScreen
         from window_by_pid import pids_in_tree, windows_for_pid
         self.q = Quartz
         self.pid = pid
         self.activate_option = NSApplicationActivateIgnoringOtherApps
         self.running_app = NSRunningApplication
-        self.workspace = NSWorkspace
         self.screens = NSScreen
         self.pids_in_tree = pids_in_tree
         self.windows_for_pid = windows_for_pid
@@ -262,8 +282,7 @@ class Driver:
         return float(x) + ox, float(y) + oy
 
     def front_pid(self):
-        app = self.workspace.sharedWorkspace().frontmostApplication()
-        return -1 if app is None else int(app.processIdentifier())
+        return frontmost_pid()
 
     def require_keys(self):
         # HID key events go to whichever process is frontmost, not to a window id.

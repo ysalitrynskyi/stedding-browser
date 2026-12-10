@@ -21,6 +21,7 @@ The script runs on macOS (Apple silicon) and Windows. `--check` reports what wou
 | `win/app.ico`, `win/doc.ico`, `win/pdf.ico` | `chrome/app/theme/chromium/win/chromium.ico`, `chromium_doc.ico`, `chromium_pdf.ico` |
 | `win/Logo.png`, `win/SmallLogo.png` | `chrome/app/theme/chromium/win/tiles/Logo.png` and `SmallLogo.png` |
 | `linux/product_logo_32.xpm`, and `product_logo/product_logo_{24,48,64,128,256}.png` again | `chrome/app/theme/chromium/linux/`: the icons the Linux packages install |
+| `product_logo/scaled_100/product_logo_{16,32}.png` again | `chrome/app/theme/default_100_percent/chromium/linux/`: the packages' 16 and 32 px icons (`chrome/installer/linux/BUILD.gn`) |
 
 `BRANDING` holds the product name, the company line, the copyright and the macOS bundle id; its format is below.
 

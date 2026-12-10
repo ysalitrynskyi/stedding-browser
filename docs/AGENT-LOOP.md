@@ -168,8 +168,8 @@ research  →  spec  →  failing test  →  implement  →  build  →  test  �
 - **Size a timing test for the slow builds.** A test that measures speed asserts its clock
   only where `DCHECK_IS_ON()` and `ADDRESS_SANITIZER` are off, and makes less work there: the
   443-pin test ran a checks build out of time and an ASan run out of memory.
-- **Which leg runs it.** The browser suite runs four at a time on the Mac and two on Windows
-  (`STEDDING_BROWSER_JOBS`, trap 88), then `SERIAL_BROWSER_TESTS` one at a time: the real
+- **Which leg runs it.** The browser suite runs four at a time, two in a Windows checks or
+  ASan build (`STEDDING_BROWSER_JOBS`, trap 88), then `SERIAL_BROWSER_TESTS` one at a time: the real
   pointer, the active window, the clipboard, picture-in-picture, a page that must paint, a
   command bar held open, frames counted on screen, full screen, a minimised window. A new
   fixture of that kind goes on that list. `upstream` is Chromium's own suites over the code

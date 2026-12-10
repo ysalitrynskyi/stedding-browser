@@ -25,7 +25,9 @@ SH
 chmod +x "$out_dir/fake_tests"
 
 # shellcheck disable=SC2016  # expanded by the inner shell
-capture "$WORK/leg.out" env CHROMIUM_ROOT="$WORK/chromium" STEDDING_TEST_OUT=stand-in \
+# STEDDING_TEST_DISPLAY=native: on Linux run_test_binary would wrap the stand-in in
+# depot_tools' Xvfb runner, which CI's machine does not have.
+capture "$WORK/leg.out" env CHROMIUM_ROOT="$WORK/chromium" STEDDING_TEST_OUT=stand-in STEDDING_TEST_DISPLAY=native \
   "$TEST_BASH" -c 'cd "$1" && . ./dev-lib.sh && run_leg fake_tests "Fake.*" --test-launcher-jobs=4' \
   _ "$repo/tooling"
 [ "$RC" -eq 0 ] || fail "run_leg exited $RC: $(tail -5 "$WORK/leg.out")"

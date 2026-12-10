@@ -551,7 +551,7 @@ main() {
     esac
   done
   case "$SCHEME" in light|dark) ;; *) die "--scheme takes light or dark" ;; esac
-  case "$RECORDER" in auto|screencapture|ffmpeg) ;; *) die "--recorder takes auto, screencapture or ffmpeg" ;; esac
+  case "$RECORDER" in auto|window|screencapture|ffmpeg) ;; *) die "--recorder takes auto, window, screencapture or ffmpeg" ;; esac
   case "$IDLE_NEED" in ''|*[!0-9]*) die "--idle takes whole seconds" ;; esac
   case "$MAX_MB" in ''|*[!0-9]*) die "--max-mb takes whole megabytes" ;; esac
   case "$OFFSET" in ''|-[0-9]*|[0-9]*) ;; *) die "--offset takes seconds, e.g. -0.4" ;; esac

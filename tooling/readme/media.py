@@ -284,7 +284,7 @@ def render_caption(path: str, width: int, height: int, keys: str, text: str) -> 
         NSFontAttributeName, NSFontWeightMedium, NSFontWeightSemibold,
         NSForegroundColorAttributeName, NSGraphicsContext, NSMakeRect,
         NSMutableAttributedString, NSRectFill)
-    ground, keys, words = hex_color("#2F4858"), hex_color("#99F6E4"), hex_color("#F1F5F9")
+    ground, key_color, words = hex_color("#2F4858"), hex_color("#99F6E4"), hex_color("#F1F5F9")
     rep = NSBitmapImageRep.alloc().initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel_(  # noqa: E501
         None, width, height, 8, 4, True, False, NSDeviceRGBColorSpace, 0, 0)
     context = NSGraphicsContext.graphicsContextWithBitmapImageRep_(rep)
@@ -299,7 +299,7 @@ def render_caption(path: str, width: int, height: int, keys: str, text: str) -> 
             line.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
                 keys + " ", {
                     NSFontAttributeName: NSFont.systemFontOfSize_weight_(size, NSFontWeightSemibold),
-                    NSForegroundColorAttributeName: keys}))
+                    NSForegroundColorAttributeName: key_color}))
         if text:
             line.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
                 text, {

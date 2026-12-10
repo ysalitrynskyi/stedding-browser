@@ -154,7 +154,8 @@ No counts here: they go stale, and `docs/PROJECT-LOG.md` is the record. Read the
 | `docs/PROJECT-LOG.md` | What was built since 2026-10-15, round by round, with the evidence. History, not instructions |
 | `docs/VISION.md` | Why this exists, values, non-goals; the name, the brand and voice, the competitors |
 | `docs/PRODUCT.md` | The feature spec: sidebar, Spaces, split view, command bar, settings, import; the UI spec |
-| `docs/ARCHITECTURE.md` | Fork strategy, build system, patch management, updater, signing |
+| `docs/ARCHITECTURE.md` | Fork strategy, patch management, updater, signing |
+| `docs/dev/BUILD.md` | Building from source on each platform: prerequisites, disk, configurations, failure modes |
 | `docs/ROADMAP.md` | Milestones M0 through 1.0, with acceptance criteria; the quality bar |
 | `docs/PRIVACY.md` | Privacy principles and concrete defaults |
 | `docs/perf/` | How to measure the performance budgets. No current measurement |

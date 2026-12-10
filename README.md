@@ -249,7 +249,8 @@ milestones in [docs/ROADMAP.md](docs/ROADMAP.md), and every release's notes on t
 ## Building from source
 
 Stedding is a documented patch series on Chromium stable. `tooling/sync-chromium` will not
-start below 150 GB free. The first build takes a few hours.
+start below 150 GB free. The first build takes a few hours. The whole procedure, on macOS,
+Windows and Linux: [docs/dev/BUILD.md](docs/dev/BUILD.md).
 
 <details>
 <summary><b>The commands</b></summary>
@@ -274,7 +275,7 @@ tooling\win\package-installer.ps1
 ```
 
 `build.ps1` stops after 15 minutes if you leave the budget unset. Prerequisites:
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+[docs/dev/BUILD.md](docs/dev/BUILD.md).
 
 </details>
 

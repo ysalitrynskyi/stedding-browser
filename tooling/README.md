@@ -110,7 +110,7 @@ tooling/update-pin --apply        # take it, sync, check the series still applie
 tooling/field-trials --save DIR   # Chrome Stable's field trials against the new pin's code defaults
 ```
 
-[`.github/workflows/upstream.yml`](../.github/workflows/upstream.yml) runs `tooling/check-pin` daily, keeping one tracking issue open while the pin is not `current` (`behind` or `ahead`); it fails only when it cannot answer. A point release that keeps needing a manual merge means patches in the wrong layer ([docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md)). Prerequisites and disk floors: [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#build-system) (no wall-clock build times are recorded) and [Known failure modes](../docs/ARCHITECTURE.md#known-failure-modes).
+[`.github/workflows/upstream.yml`](../.github/workflows/upstream.yml) runs `tooling/check-pin` daily, keeping one tracking issue open while the pin is not `current` (`behind` or `ahead`); it fails only when it cannot answer. A point release that keeps needing a manual merge means patches in the wrong layer ([docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md)). Prerequisites and disk floors: [docs/dev/BUILD.md](../docs/dev/BUILD.md) (no wall-clock build times are recorded) and its [Known failure modes](../docs/dev/BUILD.md#known-failure-modes).
 
 ## Branding
 

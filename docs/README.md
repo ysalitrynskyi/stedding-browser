@@ -32,7 +32,8 @@ Everything under `docs/`, grouped by reader.
 | [PLATFORMS.md](PLATFORMS.md) | Which machine builds and tests what for macOS, Windows and Linux, when, and how the three run in parallel with few rebuilds |
 | [AGENT-LOOP.md](AGENT-LOOP.md) | How a change is made: what to ask first, which evidence to trust, how to run a long job, the loop for one change |
 | [PROJECT-LOG.md](PROJECT-LOG.md) | What was built since 2026-10-15, round by round, with the evidence. History, not instructions |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Fork strategy, the build, patch management, branding, the updater, signing, measured numbers |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Fork strategy, patch management, branding, the updater, signing |
+| [dev/BUILD.md](dev/BUILD.md) | Building from source on macOS, Windows and Linux: layout, prerequisites, disk, the configurations, known failure modes |
 | [features/](features/) | One specification per feature: each behaviour, its test, and whether it is built, partial or planned |
 | [features/acceptance.md](features/acceptance.md) | The scripts run on a real build before a release, the core loop first, with a table of every run |
 | [decisions/](decisions/) | Architecture decision records |

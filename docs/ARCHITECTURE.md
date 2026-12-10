@@ -404,8 +404,10 @@ Mac and a Windows PC, and no workflow builds or tests the browser. Hosted CI
 (`.github/workflows/`):
 
 - **`checks`**, on push and pull request: `tooling/check-shell` (shellcheck at
-  `tooling/shellcheck-version`, bash syntax), `tooling/check-repo`,
-  `tooling/check-pin --self-test`, `tooling/check-disclosure --self-test`.
+  `tooling/shellcheck-version`, bash syntax), `tooling/check-repo` (with every Python and
+  PowerShell file parsed, and again on Windows with PowerShell 5.1),
+  `tooling/check-pin --self-test`, `tooling/check-disclosure --self-test`, and
+  `tooling/tests/run`, the release and checkout scripts run on scratch repositories.
 - **`disclosure`**, on a pull request: `tooling/check-disclosure`
   ([CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **`series`**: `tooling/apply-patches --check` against the pinned tree at depth 1, cached

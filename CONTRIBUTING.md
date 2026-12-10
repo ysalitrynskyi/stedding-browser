@@ -38,12 +38,14 @@ Hosted CI does not build Chromium ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#c
 [BACKLOG.md](BACKLOG.md) S-49). `.github/workflows/` runs:
 
 - `checks`, on every push to `main` and every pull request: `tooling/check-shell`,
-  `tooling/check-repo`, `tooling/check-pin --self-test` and
-  `tooling/check-disclosure --self-test`.
+  `tooling/check-repo`, `tooling/check-pin --self-test`,
+  `tooling/check-disclosure --self-test`, `tooling/tests/run`, and
+  `tooling/check-repo parse` on Windows, for the PowerShell scripts.
 - `disclosure`, on every pull request: `tooling/check-disclosure` on the description and the
   commits, from the base branch's copy of the script ("AI tools" below).
-- `series`, when `patches/`, `tooling/chromium-version`, `tooling/apply-patches` or
-  `.github/workflows/series.yml` changes, and weekly: `tooling/apply-patches --check`.
+- `series`, when `patches/`, `tooling/chromium-version`, `tooling/apply-patches`,
+  `tooling/lib.sh` or `.github/workflows/series.yml` changes, and weekly:
+  `tooling/apply-patches --check`.
 - `upstream`, daily: `tooling/check-pin` against Chromium stable.
 
 ## Browser code

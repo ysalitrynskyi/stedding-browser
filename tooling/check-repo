@@ -5,6 +5,7 @@ Everything here is a rule this project has already written down somewhere, turne
 into something a machine can fail on:
 
   links    every relative markdown link resolves to a file that exists
+  parse    every Python and PowerShell file parses (PowerShell where it is installed)
   adrs     ADRs are numbered, unique, contiguous, and structurally complete
   paths    no absolute machine paths or personal data in tracked files
   ignored  nothing tracked that .gitignore says should not be
@@ -30,11 +31,14 @@ Exit status is the number of failures, capped at 125.
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -874,6 +878,76 @@ def check_tooling() -> None:
         fail("tooling/tests/run", f"exited {result.returncode}: {last[0]}")
 
 
+PS_PARSE = r"""
+$failed = 0
+foreach ($file in $args) {
+  $errors = $null
+  [void][System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$errors)
+  foreach ($e in $errors) {
+    Write-Output ("{0}:{1}: {2}" -f $file, $e.Extent.StartLineNumber, $e.Message)
+    $failed++
+  }
+}
+exit [int]($failed -gt 0)
+"""
+
+
+def check_parse() -> None:
+    """Every tracked Python file, and every script with a python shebang, parses; so
+    does every PowerShell file, when Windows PowerShell or pwsh is on PATH (CI runs this
+    check on Windows, with the 5.1 the scripts are written for). Only tooling/tests and
+    shellcheck ran any of it before, and a script nothing tests broke only when run."""
+    python: list[Path] = []
+    powershell: list[Path] = []
+    for path in tracked_files():
+        if not path.is_file():
+            continue
+        if path.suffix in (".ps1", ".psm1"):
+            powershell.append(path)
+            continue
+        if path.suffix == ".py":
+            python.append(path)
+            continue
+        if path.suffix == "" and path.parent.name != "branding":
+            try:
+                with path.open("rb") as handle:
+                    first = handle.readline(200)
+            except OSError:
+                continue
+            if first.startswith(b"#!") and b"python" in first:
+                python.append(path)
+    for path in python:
+        rel = path.relative_to(ROOT).as_posix()
+        try:
+            ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+        except SyntaxError as error:
+            fail(f"{rel}:{error.lineno}", f"does not parse: {error.msg}")
+        except UnicodeDecodeError as error:
+            fail(rel, f"is not UTF-8: {error}")
+    shell = shutil.which("powershell") or shutil.which("pwsh")
+    if not powershell or not shell:
+        return
+    with tempfile.TemporaryDirectory() as scratch:
+        script = Path(scratch) / "parse.ps1"
+        script.write_text(PS_PARSE, encoding="utf-8")
+        result = subprocess.run(
+            [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", str(script), *[str(p) for p in powershell]],
+            capture_output=True, text=True,
+        )
+    for line in result.stdout.splitlines():
+        if ":" in line:
+            where, _, message = line.partition(": ")
+            try:
+                where = Path(where.rsplit(":", 1)[0]).resolve().relative_to(ROOT.resolve()).as_posix() \
+                    + ":" + where.rsplit(":", 1)[1]
+            except ValueError:
+                pass
+            fail(where, f"does not parse: {message.strip()}")
+    if result.returncode != 0 and not result.stdout.strip():
+        fail(shell, f"exited {result.returncode}: {result.stderr.strip()[:200]}")
+
+
 def check_order() -> None:
     """tooling/series-order: no patch uses a file or a name only a later patch adds, but
     the findings listed in tooling/series-order-known (BACKLOG S-580, S-167)."""
@@ -893,6 +967,7 @@ def check_order() -> None:
 
 CHECKS = {
     "shell": check_shell,
+    "parse": check_parse,
     "links": check_links,
     "adrs": check_adrs,
     "paths": check_paths,

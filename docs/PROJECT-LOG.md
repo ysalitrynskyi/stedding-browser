@@ -7,6 +7,38 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-11 -- S-174: the nine surviving mutants, each seen red
+
+The first mutation pass left nine mutants alive. Each now has a test that fails with its break
+and passes without it, on the Mac's `release` build, one break at a time:
+
+- sd04 `SpaceDragTargetTest.EssentialsRestOnlyBetweenSpacesThatShowThem`
+  (space_drag_target_unittest.cc:153); sd05 `SpaceDragTargetTest.ARestKeepsTheDraggedTabOnScreen`
+  (:191).
+- fd04 `FolderDragTargetTest.AnEssentialAmongTheDroppedTabsStaysOut`
+  (folder_drag_target_unittest.cc:155); fd03 `FolderDragTargetTest.ATabDroppedOnAPinnedFolderIsItsPin`
+  (:178).
+- sm02 `RestoreTest.ABlankWindowSavesItsSpacesOrder` (restore_browsertest.cc:1452); sm04
+  `SpaceWindowTest.ATabShownDuringARunIsNoUse` (space_model_window_unittest.cc:1537); sm05
+  `SpaceModelTest.NotifiesObservers` (space_model_unittest.cc:283).
+- vc05 `FolderTabsTest.ASplitKeepsItsRowWhileAPaneIsAwake` (folder_tabs_browsertest.cc:944, the
+  drawn row; the checks before it passed).
+- TAB-8 `FolderViewTest.AFolderFreedBeforeItsNodeGivesNoFolder` (folder_view_unittest.cc:116); the
+  run then aborts reading the freed folder, which is the bug coming back.
+
+vc04 is equivalent: it removes a flag nothing reads.
+
+Two test faults were found on the way. The split-row test woke one pane of a sleeping split, but
+Stedding wakes a split whole and puts the rest of a split to sleep a turn after one pane sleeps
+(R42), so the test raced under load (the failure S-640 had put down to memory pressure). It now
+keeps one pane in use and puts the other to sleep alone, the state a user can reach (0112 holds
+the first form, 0229 the change, since keeping a tab awake arrives there). The Space observer test
+returned early on its failure and left a dead observer in the list; one expectation over the whole
+list reports the same failure and ends cleanly (0064).
+
+S-640: with memory pressure held calm, two 4-at-a-time runs of the eight files' tests and the
+memory tests passed 153 of 153 each on the Mac.
+
 ## 2026-12-10 -- S-174: tests that can fail, seen red, and Chromium's suites in the browser leg
 
 TST-25 (`docs/history/plan-2026-09-26.md`): four unit tests whose names claimed more than they

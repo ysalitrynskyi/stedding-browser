@@ -115,7 +115,22 @@ if ! { [ "$RC" -eq 1 ] && has "$WORK/7.out" '^Survived: misses\.diff: all 2 test
 fi
 same_code || fail "the checkout is not as it was after the mutation pass"
 
-# 7. Someone changes the file while the diff is in (a fold, an editor): the diff comes
+# 7. A browser test on the Mac waits for 300 s of quiet, read from ioreg, whose output
+# goes on long past the idle line: the read must not die of SIGPIPE under pipefail (it
+# did, exit 141, before any diff went in).
+stub_mac_uname
+stub ioreg <<'EOF2'
+printf '  |   "HIDIdleTime" = 900000000000\n'
+yes '  |   "Other" = 1' | head -n 200000
+EOF2
+ln -sf "$WORK/unit_tests" "$src/out/release/stedding_browser_tests"
+capture "$WORK/9.out" "$repo/tooling/seen-red" --browser FooTest.Bar "$WORK/breaks.diff"
+[ "$RC" -eq 0 ] || fail "a browser test after 900 s of quiet was not seen red, then green (exit $RC): $(tail -2 "$WORK/9.out")"
+has "$WORK/9.out" '^Seen red: FooTest\.Bar: breaks\.diff:' || fail "no Seen red line for the browser test"
+same_code || fail "the checkout is not as it was after the browser run"
+rm -f "$STUBS/ioreg" "$STUBS/uname"
+
+# 8. Someone changes the file while the diff is in (a fold, an editor): the diff comes
 # out, but the file is not as it was, and the run stops saying so.
 cat > "$repo/tooling/build-chromium" <<EOF
 #!/usr/bin/env bash

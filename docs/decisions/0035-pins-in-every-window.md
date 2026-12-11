@@ -1,6 +1,6 @@
 # 0035 — Pins and essentials in every window
 
-Status: Accepted, option B (2026-11-15). Proposed 2026-11-13 (BACKLOG S-94, GitHub issue 111). Built 2026-11-16 (`docs/features/windows.md` G2, G13-G22) and released in 0.6.0 (2026-11-18).
+Status: Accepted, option B (2026-11-15). Proposed 2026-11-13 (BACKLOG S-94, GitHub issue 111). Built 2026-11-16 (`docs/features/windows.md` G2, G13-G22) and released in 0.6.0 (2026-11-18). Amended by [ADR 0046](0046-one-list-of-loose-tabs.md) (2026-12-10): with "Every window shows the same tabs" on, the loose tabs are the profile's too.
 Date: 2026-11-13
 
 ## Context

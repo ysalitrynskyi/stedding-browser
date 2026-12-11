@@ -7,7 +7,8 @@
 #
 #   tooling/pc-round [--unit F] [--components F] [--browser F] [--suites F] [--repeat N]
 #                    [--targets "a b"] [--only "path ..."] [--disabled] [--no-build] [--no-sync]
-#                    [--config C] [--dry-run] [--sync-only] [--results DIR]
+#                    [--config C] [--dry-run] [--sync-only] [--results DIR] [--snapshot DIR]
+#   tooling/pc-round --snapshot-make DIR [--only "path ..."]
 #
 #   --unit F        unit_tests filter (gtest), run --repeat times
 #   --components F  components_unittests filter, run --repeat times
@@ -26,6 +27,13 @@
 #   --sync-only     move the PC's series and send the files, then stop: what reads the Mac's
 #                   working tree ends here, so agents sharing it can hold a lock on it for
 #                   this step alone, then build and test with --no-sync
+#   --snapshot-make DIR  take what a sync sends from the Mac's checkout into DIR, and stop:
+#                   its HEAD (the base), the files it changes (--only's) and their manifest.
+#                   Needs no PC. Agents sharing the checkout hold its lock for this alone
+#   --snapshot DIR  sync from DIR, not from the checkout: the PC's series to the snapshot's
+#                   base, from the Mac's git objects, then exactly its files, whatever the
+#                   checkout's HEAD and working tree hold by then. A base no branch of the
+#                   checkout holds any more (a fold rewrote it) is refused: make a new one
 #   --results DIR   copy each run's launcher summary (JSON: unit-1.json, browser-par-1.json,
 #                   ...) into DIR on the Mac when the round ends: each test's own result,
 #                   one that did not run included (tooling/seen-red reads them)
@@ -55,7 +63,8 @@
 
 main() {
   local unit="" components="" browser="" suites="" repeat=3 targets="" build=1 sync=1 dry=0
-  local sync_only=0 results=""
+  local sync_only=0 results="" snap_make=""
+  snapshot=""
   disabled=0
   only=""
   config=win-release
@@ -74,8 +83,10 @@ main() {
       --sync-only) sync_only=1 ;;
       --config) config="${2:?}"; shift ;;
       --results) results="${2:?}"; shift ;;
+      --snapshot-make) snap_make="${2:?}"; shift ;;
+      --snapshot) snapshot="$(absolute_path "${2:?}")"; shift ;;
       --disabled) disabled=1 ;;
-      -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,59p' "$0"; exit 0 ;;
       *) die "unknown option $1 (tooling/pc-round --help)" ;;
     esac
     shift
@@ -83,6 +94,17 @@ main() {
   case "$repeat" in ''|*[!0-9]*) die "--repeat takes a number" ;; esac
   case "$config" in win-release|win-checks|win-asan) ;; *) die "--config is win-release, win-checks or win-asan" ;; esac
   [ "$sync_only" = 0 ] || [ "$sync" = 1 ] || die "--sync-only and --no-sync leave nothing to do"
+  if [ -n "$snap_make" ]; then
+    [ -z "$snapshot" ] || die "--snapshot-make makes a snapshot; --snapshot sends one: one at a time"
+    snapshot_make "$snap_make"
+    exit 0
+  fi
+  if [ -n "$snapshot" ]; then
+    [ "$sync" = 1 ] || die "--snapshot is what a sync sends, and --no-sync sends nothing"
+    [ -z "$only" ] || die "--only belongs to --snapshot-make: the snapshot holds only those files"
+    # Before anything reaches the PC.
+    snapshot_check "$snapshot"
+  fi
   [ -n "$unit$components$browser$suites" ] || [ "$dry" = 1 ] || [ "$sync_only" = 1 ] ||
     die "name some tests: --unit, --components, --browser or --suites"
 
@@ -100,15 +122,19 @@ main() {
   # The same series on both sides, when this round syncs. --no-sync runs on what the PC has:
   # a fold between a round's --sync-only and its --no-sync moves the Mac's HEAD, and moving
   # the PC's series then put HEAD's version over the round's own files mid-round.
-  local mac_head pc_head
-  mac_head="$(git -C "$CHROMIUM_SRC" rev-parse HEAD)"
+  local mac_head pc_head ref=HEAD
+  if [ -n "$snapshot" ]; then
+    mac_head="$snap_base"; ref="$snap_ref"
+  else
+    mac_head="$(git -C "$CHROMIUM_SRC" rev-parse HEAD)"
+  fi
   pc_head="$(pc_bash "$host" "git -C '$psrc' rev-parse HEAD" | tr -d '\r' | tail -1)"
   if [ "$mac_head" = "$pc_head" ]; then
     log "both checkouts at ${mac_head:0:12}"
   elif [ "$sync" = 0 ]; then
     log "the PC at ${pc_head:0:12}, the Mac at ${mac_head:0:12}: --no-sync runs on what the PC has"
   else
-    move_series "$host" "$psrc" "$work" "$mac_head" || exit 1
+    move_series "$host" "$psrc" "$work" "$mac_head" "$ref" || exit 1
     log "both checkouts at ${mac_head:0:12}"
   fi
 
@@ -149,13 +175,15 @@ main() {
 # The PC's branch to the Mac's series commit: the series from the pin as a bundle, fetched there,
 # `git reset --mixed` to it (a fold rewrites commits, so the PC's commit is often no ancestor of
 # the Mac's), and the files the two commits differ in taken from the new one. The copy that
-# follows makes the rest equal.
+# follows makes the rest equal. A bundle carries refs, not bare commits: REF is the Mac's ref
+# that holds the commit (HEAD, or for a snapshot whatever branch still does).
+#   move_series <host> <psrc> <work> <commit> [<ref>]
 move_series() {
-  local host="$1" psrc="$2" work="$3" head="$4" pin
+  local host="$1" psrc="$2" work="$3" head="$4" ref="${5:-HEAD}" pin
   pin="$(sed -n 's/^CHROMIUM_COMMIT=//p' "$STEDDING_ROOT/tooling/chromium-version")"
   [ -n "$pin" ] || die "no CHROMIUM_COMMIT in tooling/chromium-version"
   log "moving the PC's series to ${head:0:12}"
-  git -C "$CHROMIUM_SRC" bundle create "$work/series.bundle" "$pin..HEAD" >/dev/null 2>&1 ||
+  git -C "$CHROMIUM_SRC" bundle create "$work/series.bundle" "$pin..$ref" >/dev/null 2>&1 ||
     die "could not bundle the series"
   pc_put "$host" "$work/series.bundle" 'stedding-pc-round/series.bundle'
   local out
@@ -165,8 +193,8 @@ move_series() {
   # new commit's content; the PC's own (chrome/VERSION, its icons) are not the series'.
   out="$(pc_bash "$host" "set -e; cd '$psrc'
 old=\$(git rev-parse HEAD)
-git fetch -q /tmp/stedding-pc-round/series.bundle +HEAD:refs/remotes/mac/series
-[ \"\$(git rev-parse refs/remotes/mac/series)\" = $head ]
+git fetch -q /tmp/stedding-pc-round/series.bundle +$ref:refs/remotes/mac/series
+git merge-base --is-ancestor $head refs/remotes/mac/series
 git reset -q --mixed $head
 git diff --name-only -z --diff-filter=d \$old $head | xargs -0 -r git checkout $head --
 git diff --name-only -z --diff-filter=D \$old $head | xargs -0 -r rm -f --
@@ -253,14 +281,79 @@ print('\n'.join(sorted(out)))
 PY
 }
 
-sync_files() {
-  local host="$1" psrc="$2" work="$3" dry="$4"
-  bash -c "$(list_changed_cmd "'$CHROMIUM_SRC'")" | sort > "$work/mac.tsv"
+# path<TAB>blob of each file the Mac's checkout changes, --only's alone when it is given.
+mac_changes() {
+  bash -c "$(list_changed_cmd "'$CHROMIUM_SRC'")" | sort > "$1"
   if [ -n "$only" ]; then
     local p keep=""
     for p in $only; do keep="$keep|^${p//./\\.}"; done
-    grep -E "${keep#|}" "$work/mac.tsv" > "$work/mac-only.tsv" || true
-    mv "$work/mac-only.tsv" "$work/mac.tsv"
+    grep -E "${keep#|}" "$1" > "$1.only" || true
+    mv "$1.only" "$1"
+  fi
+}
+
+# What a sync sends, taken from the Mac's checkout in one short step (--snapshot-make): the
+# checkout's HEAD, the files it changes and a manifest of their blobs, from copies, so what
+# is sent later is what was here now, whatever the checkout holds by then. The base is
+# written last: a folder without one holds no snapshot.
+snapshot_make() {
+  local dir="$1" base path blob n=0
+  if [ -d "$dir" ] && [ -n "$(ls -A "$dir")" ] && [ ! -f "$dir/manifest.tsv" ]; then
+    die "$dir holds something other than a snapshot: name a new folder"
+  fi
+  rm -rf "$dir"
+  mkdir -p "$dir/tree" || die "could not make $dir"
+  dir="$(absolute_path "$dir")"
+  base="$(git -C "$CHROMIUM_SRC" rev-parse HEAD)"
+  mac_changes "$dir/listed.tsv"
+  : > "$dir/manifest.tsv"
+  while IFS=$'\t' read -r path blob; do
+    [ -n "$path" ] || continue
+    if [ "$blob" != GONE ]; then
+      mkdir -p "$dir/tree/$(dirname "$path")"
+      cp -p "$CHROMIUM_SRC/$path" "$dir/tree/$path" || die "could not copy $path"
+      blob="$(git -C "$CHROMIUM_SRC" hash-object --path="$path" "$dir/tree/$path")"
+      n=$((n + 1))
+    fi
+    printf '%s\t%s\n' "$path" "$blob" >> "$dir/manifest.tsv"
+  done < "$dir/listed.tsv"
+  rm -f "$dir/listed.tsv"
+  [ "$(git -C "$CHROMIUM_SRC" rev-parse HEAD)" = "$base" ] ||
+    die "the checkout's HEAD moved while the snapshot was taken: take it again"
+  printf '%s\n' "$only" > "$dir/only"
+  printf '%s\n' "$base" > "$dir/base"
+  log "snapshot in $dir: $n file(s) on ${base:0:12}"
+}
+
+# A snapshot's base (snap_base), and the ref of the Mac's checkout the PC fetches it through
+# (snap_ref): HEAD, or a branch, that holds it. A base no branch holds any more, as after a
+# fold, is refused before anything reaches the PC.
+snapshot_check() {
+  local dir="$1" r path blob
+  [ -s "$dir/base" ] && [ -f "$dir/manifest.tsv" ] || die "no snapshot in $dir (tooling/pc-round --snapshot-make)"
+  snap_base="$(cat "$dir/base")"
+  snap_ref=""
+  if git -C "$CHROMIUM_SRC" merge-base --is-ancestor "$snap_base" HEAD 2>/dev/null; then
+    snap_ref=HEAD
+  else
+    r="$(git -C "$CHROMIUM_SRC" for-each-ref --contains "$snap_base" --format='%(refname)' refs/heads 2>/dev/null | head -1)"
+    snap_ref="$r"
+  fi
+  [ -n "$snap_ref" ] ||
+    die "the snapshot's base ${snap_base:0:12} is in no branch of the checkout now (a fold rewrote it?): make a new snapshot"
+  while IFS=$'\t' read -r path blob; do
+    [ -z "$path" ] || [ "$blob" = GONE ] || [ -f "$dir/tree/$path" ] || die "the snapshot has no $path"
+  done < "$dir/manifest.tsv"
+  log "snapshot of $(grep -vc $'\tGONE$' "$dir/manifest.tsv") file(s) on ${snap_base:0:12} (through $snap_ref)"
+}
+
+sync_files() {
+  local host="$1" psrc="$2" work="$3" dry="$4" from="$CHROMIUM_SRC"
+  if [ -n "${snapshot:-}" ]; then
+    sort "$snapshot/manifest.tsv" > "$work/mac.tsv"
+    from="$snapshot/tree"
+  else
+    mac_changes "$work/mac.tsv"
   fi
   pc_bash "$host" "$(list_changed_cmd "'$psrc'")" | tr -d '\r' | grep $'\t' | sort > "$work/pc.tsv"
   own_patterns > "$work/own.txt" || die "could not read the PC's own files from tooling/apply-branding"
@@ -297,7 +390,7 @@ PY
   [ "$nsend$nreset" = 00 ] && return 0
   if [ "$nsend" != 0 ]; then
     # COPYFILE_DISABLE: no AppleDouble "._" files beside each one (macOS tar).
-    COPYFILE_DISABLE=1 tar -C "$CHROMIUM_SRC" -cf "$work/files.tar" -T "$work/send.txt"
+    COPYFILE_DISABLE=1 tar -C "$from" -cf "$work/files.tar" -T "$work/send.txt"
     pc_put "$host" "$work/files.tar" 'stedding-pc-round/files.tar'
   fi
   pc_put "$host" "$work/reset.txt" 'stedding-pc-round/reset.txt'

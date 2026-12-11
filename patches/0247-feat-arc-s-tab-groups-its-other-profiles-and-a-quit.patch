@@ -1,0 +1,560 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 10 Dec 2026 22:10:04 -0500
+Subject: feat: Arc's tab groups, its other profiles and a quit during an
+ import (S-160)
+
+What patch 0146's hardening of the Arc importer left:
+
+- An item of kind tabGroup comes in as a folder, as a list does, named
+  by its group's title, else its own, with its children inside. Before,
+  it was counted as left out with everything in it. The shape is the
+  one public exporters of Arc's sidebar read.
+- History and passwords still come from Arc's Default profile only. The
+  result line now names the other profiles, as Arc's Local State lists
+  them, whose history and passwords were not read; nothing when neither
+  box was ticked or there is no other profile.
+- A quit no longer waits for an import: the reads of Arc's files run on
+  tasks a quit does not wait for, and their results are not written, so
+  nothing is half written. Before, a keychain question on the Mac held
+  the quit until it was answered. The next launch offers the import
+  again. The copies of Arc's files go into stedding-arc- folders in the
+  temporary folder, and one a quit left behind is deleted by the first
+  import a day or more later.
+
+Default chosen 2026-12-10, the owner may change it.
+
+Why: import I57-I59 (docs/features/import.md; BACKLOG S-160).
+Removable when: Chromium imports from Arc itself.
+---
+ chrome/app/stedding_strings.grdp              |  11 ++
+ chrome/browser/ui/spaces/BUILD.gn             |   2 +
+ chrome/browser/ui/spaces/arc_data_importer.cc |  42 +++++-
+ chrome/browser/ui/spaces/arc_data_importer.h  |  28 ++++
+ .../ui/spaces/arc_data_importer_unittest.cc   | 129 ++++++++++++++++++
+ .../browser/ui/spaces/arc_sidebar_importer.cc |  48 ++++++-
+ .../browser/ui/spaces/arc_sidebar_importer.h  |   4 +
+ .../spaces/arc_sidebar_importer_unittest.cc   |  32 +++++
+ 8 files changed, 287 insertions(+), 9 deletions(-)
+
+diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
+index 2586d22b7e73b..cc768c38f0410 100644
+--- a/chrome/app/stedding_strings.grdp
++++ b/chrome/app/stedding_strings.grdp
+@@ -156,6 +156,17 @@
+     Undo
+   </message>
+ 
++  <!-- import I59 (BACKLOG S-160): the end of an Arc import's result line. -->
++  <message name="IDS_STEDDING_ARC_IMPORT_OTHER_PROFILES" desc="The end of the line that says what an import from the Arc browser brought. Only the history and saved passwords of Arc's default profile come across; PROFILES lists the names of Arc's other profiles, joined by commas.">
++    history and passwords of Arc's other profiles not read: <ph name="PROFILES">$1<ex>Work, Play</ex></ph>
++  </message>
++  <message name="IDS_STEDDING_ARC_IMPORT_OTHER_PROFILES_HISTORY" desc="The end of the line that says what an import from the Arc browser brought, when its history was imported and its passwords were not. Only the history of Arc's default profile comes across; PROFILES lists the names of Arc's other profiles, joined by commas.">
++    history of Arc's other profiles not read: <ph name="PROFILES">$1<ex>Work, Play</ex></ph>
++  </message>
++  <message name="IDS_STEDDING_ARC_IMPORT_OTHER_PROFILES_PASSWORDS" desc="The end of the line that says what an import from the Arc browser brought, when its saved passwords were imported and its history was not. Only the passwords of Arc's default profile come across; PROFILES lists the names of Arc's other profiles, joined by commas.">
++    passwords of Arc's other profiles not read: <ph name="PROFILES">$1<ex>Work, Play</ex></ph>
++  </message>
++
+   <!-- Clear Site Cookies and Reload (docs/features/commandbar.md K24). -->
+   <message name="IDS_STEDDING_SITE_COOKIES_CLEARED_TOAST_BODY" desc="Toast text after the cookies of the site the tab shows were deleted and the page reloaded. SITE is the site's domain.">
+     Cookies cleared for <ph name="SITE">$1<ex>example.com</ex></ph>
+diff --git a/chrome/browser/ui/spaces/BUILD.gn b/chrome/browser/ui/spaces/BUILD.gn
+index 35e9beb3f7be4..900d7b1dd3968 100644
+--- a/chrome/browser/ui/spaces/BUILD.gn
++++ b/chrome/browser/ui/spaces/BUILD.gn
+@@ -170,6 +170,8 @@ source_set("spaces") {
+     "//sql",
+     "//chrome/browser/bookmarks",
+     "//chrome/app:command_ids",
++    # import I59: the words of the result line.
++    "//chrome/app:generated_resources",
+     "//chrome/browser/ui/archive:mark",
+     "//chrome/browser/ui/stedding:address_row",
+     "//chrome/browser/ui/stedding:sidebar_density",
+diff --git a/chrome/browser/ui/spaces/arc_data_importer.cc b/chrome/browser/ui/spaces/arc_data_importer.cc
+index 909374f19faa9..1407b5a46e1e0 100644
+--- a/chrome/browser/ui/spaces/arc_data_importer.cc
++++ b/chrome/browser/ui/spaces/arc_data_importer.cc
+@@ -14,6 +14,7 @@
+ #include "base/base64.h"
+ #include "base/base_paths.h"
+ #include "base/containers/span.h"
++#include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_temp_dir.h"
+ #include "base/json/json_reader.h"
+@@ -34,6 +35,7 @@
+ #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/spaces/arc_sidebar_importer.h"
++#include "chrome/browser/ui/spaces/chromium_family_importer.h"
+ #include "chrome/browser/ui/stedding/imported_bookmarks.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "components/history/core/browser/history_service.h"
+@@ -110,6 +112,7 @@ struct ReadOutcome {
+   std::vector<password_manager::PasswordForm> logins;
+   LoginsLeftOut logins_left_out;
+   bool keychain_denied = false;
++  std::vector<std::u16string> other_profiles;
+ };
+ 
+ ReadOutcome::ReadOutcome() = default;
+@@ -124,8 +127,19 @@ ReadOutcome ReadOnPool(std::optional<ArcDataPaths> given,
+   // lists the Store's packages, which the UI thread may not wait for.
+   const ArcDataPaths paths = given ? *given : DefaultArcDataPaths();
+   ReadOutcome out;
++  // I59: the history and the logins are Default's; Arc's other profiles are
++  // named, not read.
++  if (!paths.local_state.empty()) {
++    for (const ChromiumProfile& profile :
++         ListChromiumProfiles(paths.local_state.DirName())) {
++      if (profile.dir != base::FilePath(FILE_PATH_LITERAL("Default"))) {
++        out.other_profiles.push_back(profile.name);
++      }
++    }
++  }
++  base::FilePath temp_root;
+   base::ScopedTempDir temp;
+-  if (!temp.CreateUniqueTempDir()) {
++  if (!base::GetTempDir(&temp_root) || !MakeArcCopyFolder(temp_root, temp)) {
+     return out;
+   }
+   if (history) {
+@@ -168,6 +182,7 @@ void WriteOnUi(base::WeakPtr<Profile> profile,
+                ReadOutcome read) {
+   result.keychain_denied = read.keychain_denied;
+   result.passwords_past_the_cap = read.logins_left_out.past_the_cap;
++  result.other_profiles = std::move(read.other_profiles);
+   if (!profile) {
+     std::move(done).Run(result);
+     return;
+@@ -369,6 +384,27 @@ base::FilePath CopyChromiumFileForReading(const base::FilePath& source,
+   return copy;
+ }
+ 
++bool MakeArcCopyFolder(const base::FilePath& parent,
++                       base::ScopedTempDir& folder) {
++  if (parent.empty()) {
++    return false;
++  }
++  constexpr base::FilePath::CharType kPrefix[] =
++      FILE_PATH_LITERAL("stedding-arc-");
++  const base::Time stale = base::Time::Now() - base::Days(1);
++  base::FileEnumerator left(
++      parent, /*recursive=*/false, base::FileEnumerator::DIRECTORIES,
++      base::FilePath::StringType(kPrefix) + FILE_PATH_LITERAL("*"));
++  for (base::FilePath path = left.Next(); !path.empty(); path = left.Next()) {
++    if (left.GetInfo().GetLastModifiedTime() < stale) {
++      base::DeletePathRecursively(path);
++    }
++  }
++  base::FilePath made;
++  return base::CreateTemporaryDirInDir(parent, kPrefix, &made) &&
++         folder.Set(made);
++}
++
+ ArcDataPaths ArcDataPathsFor(const base::FilePath& user_data_dir) {
+   ArcDataPaths paths;
+   if (user_data_dir.empty()) {
+@@ -710,13 +746,15 @@ void ImportArcDataAsync(Profile* profile,
+     std::move(done).Run(result);
+     return;
+   }
++  result.history_asked = history;
++  result.passwords_asked = passwords;
+   // I22: nor a visit older than the history keeps, which a first import, with
+   // no mark yet, read from the start of Arc's history.
+   const base::Time history_after = std::max(
+       profile->GetPrefs()->GetTime(stedding::prefs::kArcImportedHistoryThrough),
+       stedding::OldestKeptVisit(base::Time::Now()));
+   base::ThreadPool::PostTaskAndReplyWithResult(
+-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++      FROM_HERE, kArcReadTraits,
+       base::BindOnce(&ReadOnPool, std::move(paths), history, passwords,
+                      history_after),
+       base::BindOnce(&WriteOnUi, profile->GetWeakPtr(), result,
+diff --git a/chrome/browser/ui/spaces/arc_data_importer.h b/chrome/browser/ui/spaces/arc_data_importer.h
+index 1d0b06914f51f..177c8e36aa6e2 100644
+--- a/chrome/browser/ui/spaces/arc_data_importer.h
++++ b/chrome/browser/ui/spaces/arc_data_importer.h
+@@ -15,12 +15,17 @@
+ #include "base/containers/span.h"
+ #include "base/files/file_path.h"
+ #include "base/functional/callback.h"
++#include "base/task/task_traits.h"
+ #include "base/time/time.h"
+ #include "components/history/core/browser/url_row.h"
+ #include "components/password_manager/core/browser/password_form.h"
+ 
+ class Profile;
+ 
++namespace base {
++class ScopedTempDir;
++}
++
+ namespace spaces {
+ 
+ // Phase two of the Arc import (docs/features/import.md I6, I21-I23): Arc's
+@@ -39,6 +44,23 @@ struct ArcDataPaths {
+   base::FilePath local_state;
+ };
+ 
++// import I58 (BACKLOG S-160): how every read of Arc's files is posted. A quit
++// does not wait for one: a read may copy a large history or wait on the
++// keychain's question, and the browser closed only once it ended (WEB-L99 of
++// the 2026-09-26 audit). Its reply then never runs, so nothing it would have
++// brought is written, and the next import brings it.
++inline constexpr base::TaskTraits kArcReadTraits = {
++    base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++    base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN};
++
++// import I58: makes `folder` a new folder under `parent` (the system's
++// temporary folder), named "stedding-arc-" and more, for the copies a read of
++// Arc's files makes. They go with it when the read ends; a quit during a read
++// leaves them, so the folders of that name more than a day old are deleted
++// first. Blocking.
++bool MakeArcCopyFolder(const base::FilePath& parent,
++                       base::ScopedTempDir& folder);
++
+ // <user data dir>/Default/History and Login Data.
+ ArcDataPaths ArcDataPathsFor(const base::FilePath& user_data_dir);
+ // "User Data" in ArcFolder(): on the Mac and in Arc's Windows package (I27).
+@@ -142,6 +164,12 @@ struct ArcDataResult {
+   // because a policy turns that part off (stedding::AllowedImports).
+   bool history_blocked = false;
+   bool passwords_blocked = false;
++  // I59 (BACKLOG S-160): what was read, history or passwords, comes from
++  // Arc's Default profile only. Its other profiles, by the names Arc's Local
++  // State gives them, are named on the result line.
++  bool history_asked = false;
++  bool passwords_asked = false;
++  std::vector<std::u16string> other_profiles;
+ };
+ using ArcDataDoneCallback = base::OnceCallback<void(ArcDataResult)>;
+ 
+diff --git a/chrome/browser/ui/spaces/arc_data_importer_unittest.cc b/chrome/browser/ui/spaces/arc_data_importer_unittest.cc
+index b105c4943fcfe..1d9c5240b6cf0 100644
+--- a/chrome/browser/ui/spaces/arc_data_importer_unittest.cc
++++ b/chrome/browser/ui/spaces/arc_data_importer_unittest.cc
+@@ -13,9 +13,16 @@
+ 
+ #include "base/containers/span.h"
+ #include "base/files/file_path.h"
++#include "base/files/file_util.h"
+ #include "base/files/scoped_temp_dir.h"
+ #include "base/strings/string_number_conversions.h"
++#include "base/synchronization/atomic_flag.h"
++#include "base/synchronization/waitable_event.h"
++#include "base/task/thread_pool.h"
++#include "base/task/thread_pool/thread_pool_instance.h"
++#include "base/test/bind.h"
+ #include "base/test/test_future.h"
++#include "base/test/test_timeouts.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/history/history_service_factory.h"
+@@ -541,6 +548,128 @@ TEST(ArcDataImporterTest, DescribeCountsHistoryAndPasswords) {
+ #endif
+ }
+ 
++// import I59 (BACKLOG S-160): the history and the logins are Default's. Arc's
++// other profiles, the ones its Local State names whose folder is there, are
++// named by the names Arc gives them, and the result line says they were not
++// read.
++TEST(ArcDataImporterTest, TheOtherProfilesAreNamedNotRead) {
++  content::BrowserTaskEnvironment task_environment;
++  base::ScopedTempDir user_data;
++  ASSERT_TRUE(user_data.CreateUniqueTempDir());
++  const ArcDataPaths paths = ArcDataPathsFor(user_data.GetPath());
++  ASSERT_TRUE(base::CreateDirectory(paths.history.DirName()));
++  ASSERT_NO_FATAL_FAILURE(WriteArcHistory(
++      paths.history,
++      {{"https://one.example/",
++        ChromiumMicroseconds(base::Time::Now() - base::Days(1))}}));
++  ASSERT_TRUE(base::CreateDirectory(
++      user_data.GetPath().Append(FILE_PATH_LITERAL("Profile 1"))));
++  ASSERT_TRUE(base::CreateDirectory(
++      user_data.GetPath().Append(FILE_PATH_LITERAL("Profile 3"))));
++  ASSERT_TRUE(base::WriteFile(paths.local_state, R"json({"profile": {
++      "info_cache": {"Default": {"name": "Me"}, "Profile 1": {"name": "Work"},
++                     "Profile 2": {"name": "Gone"},
++                     "Profile 3": {"name": "Play"}}}})json"));
++  TestingProfile::Builder builder;
++  builder.AddTestingFactory(HistoryServiceFactory::GetInstance(),
++                            HistoryServiceFactory::GetDefaultFactory());
++  std::unique_ptr<TestingProfile> profile = builder.Build();
++
++  base::test::TestFuture<ArcDataResult> done;
++  ImportArcDataAsync(profile.get(), /*history=*/true, /*passwords=*/false,
++                     done.GetCallback(), paths);
++  const ArcDataResult& data = done.Get();
++  EXPECT_EQ(1u, data.history) << "Default's history did not come";
++  EXPECT_EQ((std::vector<std::u16string>{u"Work", u"Play"}),
++            data.other_profiles)
++      << "a profile with no folder is no profile";
++
++  ArcImportResult result;
++  result.spaces = 1;
++  result.history = data.history;
++  result.history_asked = data.history_asked;
++  result.passwords_asked = data.passwords_asked;
++  result.other_profiles = data.other_profiles;
++  EXPECT_EQ(
++      u"Imported 1 Space, 0 tabs, 0 folders, 1 history entry \u00B7 history "
++      u"of Arc's other profiles not read: Work, Play",
++      DescribeArcImportResult(result));
++  result.passwords_asked = true;
++  EXPECT_EQ(
++      u"Imported 1 Space, 0 tabs, 0 folders, 1 history entry \u00B7 history "
++      u"and passwords of Arc's other profiles not read: Work, Play",
++      DescribeArcImportResult(result));
++  result.history_asked = false;
++  result.history = 0;
++  EXPECT_EQ(
++      u"Imported 1 Space, 0 tabs, 0 folders \u00B7 passwords of Arc's other "
++      u"profiles not read: Work, Play",
++      DescribeArcImportResult(result));
++  result.passwords_asked = false;
++  EXPECT_EQ(u"Imported 1 Space, 0 tabs, 0 folders",
++            DescribeArcImportResult(result))
++      << "neither was asked for, so nothing went unread";
++
++  history::HistoryService* const history = HistoryServiceFactory::GetForProfile(
++      profile.get(), ServiceAccessType::EXPLICIT_ACCESS);
++  ASSERT_TRUE(history);
++  history::BlockUntilHistoryProcessesPendingRequests(history);
++}
++
++// import I58 (BACKLOG S-160, WEB-L99 of the 2026-09-26 audit): a quit does not
++// wait for a read of Arc's files, which can wait on the keychain's question
++// for as long as nobody answers it.
++TEST(ArcDataImporterTest, AQuitDoesNotWaitForARead) {
++  base::ThreadPoolInstance::Create("ArcQuit");
++  base::ThreadPoolInstance::Get()->StartWithDefaultParams();
++  base::WaitableEvent reading;
++  base::WaitableEvent answered;
++  base::AtomicFlag read_ended;
++  base::ThreadPool::PostTask(
++      FROM_HERE, kArcReadTraits, base::BindLambdaForTesting([&] {
++        reading.Signal();
++        answered.TimedWait(TestTimeouts::action_timeout());
++        read_ended.Set();
++      }));
++  reading.Wait();
++  base::ThreadPoolInstance::Get()->Shutdown();
++  EXPECT_FALSE(read_ended.IsSet()) << "the quit waited for the read to end";
++  answered.Signal();
++  base::ThreadPoolInstance::Get()->JoinForTesting();
++  base::ThreadPoolInstance::Set(nullptr);
++}
++
++// import I58: a read's copies go in a folder of their own, and those a quit
++// left more than a day ago are deleted when the next one is made.
++TEST(ArcDataImporterTest, CopiesAQuitLeftGoADayLater) {
++  base::ScopedTempDir parent;
++  ASSERT_TRUE(parent.CreateUniqueTempDir());
++  const base::FilePath old_copy =
++      parent.GetPath().Append(FILE_PATH_LITERAL("stedding-arc-old"));
++  const base::FilePath new_copy =
++      parent.GetPath().Append(FILE_PATH_LITERAL("stedding-arc-new"));
++  const base::FilePath other =
++      parent.GetPath().Append(FILE_PATH_LITERAL("someone-else"));
++  for (const base::FilePath& folder : {old_copy, new_copy, other}) {
++    ASSERT_TRUE(base::CreateDirectory(folder));
++  }
++  ASSERT_TRUE(
++      base::WriteFile(old_copy.Append(FILE_PATH_LITERAL("History")), "rows"));
++  const base::Time two_days_ago = base::Time::Now() - base::Days(2);
++  ASSERT_TRUE(base::TouchFile(old_copy, two_days_ago, two_days_ago));
++  ASSERT_TRUE(base::TouchFile(other, two_days_ago, two_days_ago));
++  {
++    base::ScopedTempDir folder;
++    ASSERT_TRUE(MakeArcCopyFolder(parent.GetPath(), folder));
++    EXPECT_EQ(parent.GetPath(), folder.GetPath().DirName());
++    EXPECT_TRUE(folder.GetPath().BaseName().value().starts_with(
++        FILE_PATH_LITERAL("stedding-arc-")));
++    EXPECT_FALSE(base::PathExists(old_copy)) << "a copy a quit left stayed";
++    EXPECT_TRUE(base::PathExists(new_copy)) << "a read under way lost its copy";
++    EXPECT_TRUE(base::PathExists(other)) << "another app's folder went";
++  }
++}
++
+ TEST(ArcDataImporterTest, PathsSitUnderTheProfile) {
+   const ArcDataPaths paths =
+       ArcDataPathsFor(base::FilePath(FILE_PATH_LITERAL("/x/User Data")));
+diff --git a/chrome/browser/ui/spaces/arc_sidebar_importer.cc b/chrome/browser/ui/spaces/arc_sidebar_importer.cc
+index 92fe422a55c84..da500287006bf 100644
+--- a/chrome/browser/ui/spaces/arc_sidebar_importer.cc
++++ b/chrome/browser/ui/spaces/arc_sidebar_importer.cc
+@@ -59,6 +59,7 @@
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/grit/generated_resources.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/prefs/scoped_user_pref_update.h"
+ #include "components/sessions/content/content_serialized_navigation_builder.h"
+@@ -78,6 +79,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_switches.h"
+ #include "content/public/common/referrer.h"
++#include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/window_open_disposition.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
+ #include "ui/base/page_transition_types.h"
+@@ -336,6 +338,18 @@ std::optional<ArcItem> ParseItem(const base::DictValue& dict) {
+     }
+     return item;
+   }
++  // I57 (BACKLOG S-160): a tab group is a folder of its tabs, named by the
++  // group's own title, else the item's, as arc-exporter reads it.
++  if (data->contains("tabGroup")) {
++    item.kind = ArcItem::Kind::kList;
++    if (const base::DictValue* const group = data->FindDict("tabGroup")) {
++      const std::string name = StringAt(*group, "title");
++      if (!name.empty()) {
++        item.title = base::UTF8ToUTF16(name);
++      }
++    }
++    return item;
++  }
+   if (data->contains("list")) {
+     item.kind = ArcItem::Kind::kList;
+     if (const base::DictValue* const stedding = dict.FindDict("stedding")) {
+@@ -1777,9 +1791,11 @@ std::optional<std::string> ReadArcSidebar(const base::FilePath& path,
+   }
+   // A copy first: Arc rewrites the file while it runs (I9), and a read of
+   // the copy sees one version.
++  base::FilePath temp_root;
+   base::ScopedTempDir temp;
+   base::FilePath copy;
+-  if (temp.CreateUniqueTempDir()) {
++  // I58: in a folder a quit cannot leave behind for long.
++  if (base::GetTempDir(&temp_root) && MakeArcCopyFolder(temp_root, temp)) {
+     copy = temp.GetPath().Append(FILE_PATH_LITERAL("StorableSidebar.json"));
+     if (!base::CopyFile(path, copy)) {
+       copy.clear();
+@@ -2344,6 +2360,10 @@ void ApplyWhenTheListIsRead(base::WeakPtr<BrowserWindowInterface> browser,
+                            // I40: the parts a policy turned off.
+                            result.history_blocked = data.history_blocked;
+                            result.passwords_blocked = data.passwords_blocked;
++                           // I59.
++                           result.history_asked = data.history_asked;
++                           result.passwords_asked = data.passwords_asked;
++                           result.other_profiles = data.other_profiles;
+                            std::move(done).Run(result);
+                          },
+                          result, std::move(done)));
+@@ -2416,8 +2436,7 @@ void PrimeArcSidebarPresence() {
+   }
+   asked = true;
+   base::ThreadPool::PostTaskAndReplyWithResult(
+-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+-      base::BindOnce([] {
++      FROM_HERE, kArcReadTraits, base::BindOnce([] {
+         return base::PathExists(ArcSidebarPath()) ||
+                ArcDataPresent(DefaultArcDataPaths());
+       }),
+@@ -2433,9 +2452,9 @@ void SetArcSidebarPresentForTesting(bool present) {
+ }
+ 
+ void LoadArcSidebarInfo(ArcSidebarInfoCallback callback) {
+-  base::ThreadPool::PostTaskAndReplyWithResult(
+-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+-      base::BindOnce(&LoadInfoOnPool), std::move(callback));
++  base::ThreadPool::PostTaskAndReplyWithResult(FROM_HERE, kArcReadTraits,
++                                               base::BindOnce(&LoadInfoOnPool),
++                                               std::move(callback));
+ }
+ 
+ void ImportFromArcAsync(BrowserWindowInterface* browser,
+@@ -2446,7 +2465,7 @@ void ImportFromArcAsync(BrowserWindowInterface* browser,
+     return;
+   }
+   base::ThreadPool::PostTaskAndReplyWithResult(
+-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++      FROM_HERE, kArcReadTraits,
+       // The file is read and parsed on the pool: a large sidebar parses for
+       // long enough to stall the window. I27: where Arc is is found there too:
+       // on Windows that lists the Store's packages, which the UI thread may
+@@ -2536,6 +2555,21 @@ std::u16string DescribeArcImportResult(const ArcImportResult& result) {
+     text += u" \u00B7 passwords skipped: the keychain said no";
+ #endif
+   }
++  // I59: Arc's profiles other than Default, whose history and passwords
++  // stayed where they are.
++  if (!result.other_profiles.empty() &&
++      (result.history_asked || result.passwords_asked)) {
++    const int message =
++        !result.passwords_asked
++            ? IDS_STEDDING_ARC_IMPORT_OTHER_PROFILES_HISTORY
++            : (!result.history_asked
++                   ? IDS_STEDDING_ARC_IMPORT_OTHER_PROFILES_PASSWORDS
++                   : IDS_STEDDING_ARC_IMPORT_OTHER_PROFILES);
++    text += base::StrCat(
++        {u" \u00B7 ",
++         l10n_util::GetStringFUTF16(
++             message, base::JoinString(result.other_profiles, u", "))});
++  }
+   // I40: a part a policy turned off, as the imports from Dia and Safari name
+   // it.
+   if (result.history_blocked) {
+diff --git a/chrome/browser/ui/spaces/arc_sidebar_importer.h b/chrome/browser/ui/spaces/arc_sidebar_importer.h
+index 8dd02cf3b02ba..1221cee22345c 100644
+--- a/chrome/browser/ui/spaces/arc_sidebar_importer.h
++++ b/chrome/browser/ui/spaces/arc_sidebar_importer.h
+@@ -264,6 +264,10 @@ struct ArcImportResult {
+   bool sidebar_unreadable = false;
+   // I11: Arc's favorites past the twelve.
+   size_t essentials_left_out = 0;
++  // I59: as ArcDataResult says.
++  bool history_asked = false;
++  bool passwords_asked = false;
++  std::vector<std::u16string> other_profiles;
+ };
+ 
+ // Applies `plan` to `browser`'s window (I3): Spaces, essentials (capped at
+diff --git a/chrome/browser/ui/spaces/arc_sidebar_importer_unittest.cc b/chrome/browser/ui/spaces/arc_sidebar_importer_unittest.cc
+index f366438d91e10..c6bd8b9eae5d0 100644
+--- a/chrome/browser/ui/spaces/arc_sidebar_importer_unittest.cc
++++ b/chrome/browser/ui/spaces/arc_sidebar_importer_unittest.cc
+@@ -248,6 +248,38 @@ TEST(ArcSidebarImporterTest, ManySpacesNamingOneContainerMakeOneTree) {
+   EXPECT_EQ(2u, plan->pinned_tab_count());
+ }
+ 
++// import I57 (BACKLOG S-160): a tab group is a folder of its tabs, as
++// arc-exporter reads it: named by the group's own title, else the item's.
++TEST(ArcSidebarImporterTest, ATabGroupComesAsAFolder) {
++  constexpr char kItems[] = R"json(,
++    "group-a", {"id": "group-a", "childrenIds": ["tab-g", "tab-h"],
++      "title": null, "data": {"tabGroup": {"title": "Reading"}}},
++    "tab-g", {"id": "tab-g", "childrenIds": [], "title": null,
++      "data": {"tab": {"savedURL": "https://g.example/", "savedTitle": "G"}}},
++    "tab-h", {"id": "tab-h", "childrenIds": [], "title": null,
++      "data": {"tab": {"savedURL": "https://h.example/", "savedTitle": "H"}}},
++    "group-b", {"id": "group-b", "childrenIds": ["tab-i"],
++      "title": "Named on the item", "data": {"tabGroup": {}}},
++    "tab-i", {"id": "tab-i", "childrenIds": [], "title": null,
++      "data": {"tab": {"savedURL": "https://i.example/", "savedTitle": "I"}}})json";
++  const std::optional<ArcImportPlan> plan =
++      ParseArcSidebar(BareSidebar(R"("group-a", "group-b")", kItems));
++  ASSERT_TRUE(plan.has_value());
++  const ArcImportPlan::Space& work = plan->spaces[0];
++  ASSERT_EQ(2u, work.pinned.size());
++  EXPECT_EQ(ArcImportPlan::Node::Kind::kFolder, work.pinned[0].kind);
++  EXPECT_EQ(u"Reading", work.pinned[0].title);
++  ASSERT_EQ(2u, work.pinned[0].children.size());
++  EXPECT_EQ(u"G", work.pinned[0].children[0].title);
++  EXPECT_EQ(u"H", work.pinned[0].children[1].title);
++  EXPECT_EQ(ArcImportPlan::Node::Kind::kFolder, work.pinned[1].kind);
++  EXPECT_EQ(u"Named on the item", work.pinned[1].title);
++  ASSERT_EQ(1u, work.pinned[1].children.size());
++  EXPECT_EQ(2u, plan->folder_count());
++  EXPECT_EQ(3u, plan->pinned_tab_count());
++  EXPECT_EQ(0u, plan->entries_left_out) << "a tab group was left out";
++}
++
+ // I1: what is named and cannot come across is counted. A note, an easel and a
+ // kind nobody knows, with what they hold; a page that cannot be opened; a name
+ // with nothing behind it; an entry with no id, and a second of one id; a Space

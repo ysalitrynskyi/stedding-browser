@@ -348,15 +348,16 @@ The live checks [site-controls.md](site-controls.md) Si11 and Si12 wait on, and 
 | `sc_clear` | On the signed-in site in Work, press Clear site data…, read the question, press Clear and Reload. Then show the same site in Home. | The question is "Clear data for <site>?" and begins "You will be signed out of <site> in Work." The page reloads signed out, with the toast "Site data cleared for <site>"; Home is still signed in (Si8). |
 | `sc_dark` | Turn "Dark pages" on in the panel, then turn "Darken <site>" off. Press ⌥⇧⌘D (Ctrl+Alt+Shift+D) with the panel open. | The moon turns on with the switch; the page darkens, then stays light. The chord turns "Dark pages" off and the "Darken <site>" row goes (Si9). |
 | `sc_extensions` | Press Extensions in the panel and pin the extension. Hide the row and do it again from View Site Information. | The menu opens from the extensions button; the pinned button shows in the row at once; with the row hidden, the menu opens at the card's top left (Si10). |
-| `sc_look` | Look at the panel in Light and Dark (Settings → Appearance), on a page with a coloured top. Capture it by window id (`tooling/capture-windows`). | Page info's own colours; the strip's buttons hover and press as page info's rows do; no page colour in the panel (Si12). |
+| `sc_look` | Look at the panel in Light and Dark (Settings → Appearance), on a page with a coloured top. Capture it by window id (`tooling/capture-windows`). | Page info's own colours; the strip's buttons hover and press as Chromium's icon buttons do; no page colour in the panel (Si12). |
 | `sc_voice` | With VoiceOver or Narrator on, Tab through the panel; press Escape. | Each strip button read by its action, the zoom as "Reset zoom, 100%", each switch as a toggle named for what it turns, the session row once with the mark's meaning; Escape closes the panel and the page has the focus (Si11). |
 
 ### Runs
 
-None recorded.
+– is a check left out of a run; — is the other platform's check.
 
 | Date | Build | Platform | `sc_open` | `sc_strip` | `sc_media` | `sc_zoom` | `sc_camera` | `sc_session` | `sc_clear` | `sc_dark` | `sc_extensions` | `sc_look` | `sc_voice` | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-11 | `win-release` of the series after 0.7.9 beta 1 (Chromium 159.0.8154.59), not installed | Windows | – | – | – | – | – | – | – | – | – | P | – | `sc_look` alone, through `tooling\win\drive.ps1` with the real pointer, captured by window handle in light and dark, on a page with a coloured top: page info's own colours and no page colour in the panel. The strip's buttons hover and press with Chromium's icon-button ink, which in light is darker than the rows' |
 
 ## Sidebar panels
 
@@ -384,10 +385,11 @@ The live checks [sidebar-panels.md](sidebar-panels.md) cite: what the browser te
 
 ### Runs
 
-None recorded.
+– is a check left out of a run; — is the other platform's check.
 
 | Date | Build | Platform | `sp_keys` | `sp_glass` | `sp_look` | `sp_caption` | `sp_open_show` | `sp_trash` | `sp_drag` | `sp_nudge` | `sp_reader` | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-11 | `win-release` of the series after 0.7.9 beta 1 (Chromium 159.0.8154.59), not installed | Windows | P | — | P | P | P | P | P | TBD | TBD | `tooling\win\drive.ps1`, the real pointer and keyboard. Pn4 on Windows: with the sidebar set to 250 DIP, the open panel's edge is 342 DIP from the window's left. `sp_drag` dropped onto Explorer's folder view. `sp_nudge`: the motion-on half passes, two bobs in 24 frames; the PC has animation effects on, and the off half was not run. `sp_reader`: Narrator not run; by UI Automation, F6 reached the panel in two presses with the focus on "Search history", and the rows give their titles |
 
 ## Shortcuts the user changes
 
@@ -1482,10 +1484,11 @@ The live checks of [drm-notice.md](drm-notice.md): the bar on the real sites it 
 
 ### Runs
 
-None recorded.
+– is a check left out of a run; — is the other platform's check.
 
 | Date | Build | Platform | `drm_bar` | `drm_button` | `drm_once` | `drm_dont_show` | `drm_windows` | `drm_keys` | Notes |
 |---|---|---|---|---|---|---|---|---|---|
+| 2026-12-11 | `win-release` of the series after 0.7.9 beta 1 (Chromium 159.0.8154.59), not installed | Windows | – | P | – | – | – | – | `drm_button` alone, through `tooling\win\drive.ps1` with the real pointer: on netflix.com, moved to its sign-in page and pressed Open in Edge. Edge started with that address and showed it, the bar closed, and the tab stayed. The bar's captures wait for its new layout |
 
 ## Translate
 

@@ -186,6 +186,18 @@ function Drive-Find([string]$Profile) {
   return [IntPtr]::Zero
 }
 
+# One command line from separate arguments, each quoted the way the launched program reads its
+# command line back (CommandLineToArgvW). Windows PowerShell's Start-Process joins an argument
+# array with spaces and quotes nothing, so an argument with a space reached the browser as several:
+# "--host-resolver-rules=MAP * 127.0.0.1" opened a tab at "*" (2026-12-11). Give each argument as
+# it should arrive, never quoted by hand.
+function Drive-CommandLine([string[]]$Arguments) {
+  ($Arguments | ForEach-Object {
+    if ($_ -ne '' -and $_ -notmatch '[\s"]') { $_ }
+    else { '"' + (($_ -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
+  }) -join ' '
+}
+
 # A fresh profile (under the temp folder unless -Profile is a path) and a browser on it, waited for.
 # -Seed is a hashtable written as Preferences, -LocalState one written as Local State; -Urls open as
 # tabs; -Extra are more switches.
@@ -200,7 +212,7 @@ function Drive-Launch([string]$Profile = 'scratch', [string[]]$Urls = @(), [hash
     [IO.File]::WriteAllText((Join-Path $dir 'Local State'), ($LocalState | ConvertTo-Json -Compress -Depth 8), (New-Object Text.UTF8Encoding $false))
   }
   $argv = @("--user-data-dir=$dir", "--remote-debugging-port=$($script:Drive.Port)") + $Extra + $Urls
-  $null = Start-Process -FilePath $script:Drive.Exe -ArgumentList $argv -PassThru
+  $null = Start-Process -FilePath $script:Drive.Exe -ArgumentList (Drive-CommandLine $argv) -PassThru
   $h = [IntPtr]::Zero
   for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 500; $h = Drive-Find $dir }
   if ($h -eq [IntPtr]::Zero) { throw "no window for the browser started on $dir" }

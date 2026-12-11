@@ -22,7 +22,16 @@ EOF2
 
 # shellcheck disable=SC2016  # expanded by the bash that sources common.sh
 capture "$WORK/out" "$TEST_BASH" -c '. "$1/tooling/readme/common.sh"; wait_for_empty_chair 610' _ "$repo"
-[ "$RC" -eq 0 ] || fail "--idle 610 was never met: $(tail -1 "$WORK/out")"
-[ "$(cat "$WORK/looks")" = 610 ] || fail "met after $(cat "$WORK/looks") looks, not 610"
+# A failure says why: the status, and the run's last line, or that its output is gone. With
+# no output at all it had been a folder deleted under the running test (tooling/leftovers
+# --clean beside tooling/tests/run, c26).
+if [ "$RC" -ne 0 ]; then
+  if [ -s "$WORK/out" ]; then
+    fail "--idle 610 was never met (status $RC): $(tail -1 "$WORK/out")"
+  else
+    fail "--idle 610 was never met (status $RC), and the run left no output$([ -d "$repo" ] || echo ': its folder was deleted')"
+  fi
+fi
+[ "$(cat "$WORK/looks" 2>/dev/null)" = 610 ] || fail "met after $(cat "$WORK/looks" 2>/dev/null) looks, not 610"
 
 finish

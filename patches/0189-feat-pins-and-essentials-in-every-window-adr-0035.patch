@@ -31,6 +31,17 @@ each sidebar, merging the same pin found in two windows (G19). Sync sees
 one item per pin whatever the number of windows, an import reaches every
 window (G20), and a deleted Space's pins move once (G21).
 
+The backups go through the sync ledger's WriteBackups, which keeps every
+backup of its batch, also beside a backup named later than now, made
+while the wall clock ran ahead: the batch's last write had deleted its
+first. A backup made in the same second as another is named
+before-sync-<UTC>-<n>.json, in the order made, and two threads writing
+at once never take one name (sidebar-file Sf9, BACKLOG S-497); the backup
+just written is always kept (Sf35, BACKLOG S-507). Tests:
+SidebarSyncLedgerTest.EveryBackupOfABatchIsKept,
+.BackupsInOneSecondAreNamedInTheOrderMade,
+.TwoWritersInOneSecondNeverShareAName and .TheBackupJustWrittenIsKept.
+
 A window with many records to make (more than 40) makes them a Space at
 a time, a task each, the essentials and the Space on screen first. Each
 Space pin comes in already filed, as a restored tab does, at its place
@@ -47,9 +58,12 @@ Why: GitHub issue 111; option B of ADR 0035 was chosen
 Removable when: never; Stedding's own model of pins.
 ---
  ...hrome_browser_main_extra_parts_profiles.cc |    4 +
+ chrome/browser/ui/archive/archived_tabs.cc    |   23 +-
+ chrome/browser/ui/archive/archived_tabs.h     |    6 +
+ .../ui/archive/archived_tabs_unittest.cc      |   50 +
  .../ui/archive/tab_archiver_unittest.cc       |   17 +
  .../ui/browser_window/internal/BUILD.gn       |    1 +
- .../internal/browser_window_features.cc       |    8 +
+ .../internal/browser_window_features.cc       |    4 +
  .../public/browser_window_features.h          |    4 +
  chrome/browser/ui/navigator/BUILD.gn          |    4 +
  .../browser/ui/navigator/browser_navigator.cc |   41 +-
@@ -63,7 +77,10 @@ Removable when: never; Stedding's own model of pins.
  chrome/browser/ui/spaces/pin_store_factory.h  |   53 +
  .../browser/ui/spaces/pin_store_unittest.cc   |  649 ++++++++
  .../ui/spaces/sidebar_backup_unittest.cc      |   13 +
+ .../browser/ui/spaces/sidebar_sync_ledger.cc  |  184 ++-
+ .../browser/ui/spaces/sidebar_sync_ledger.h   |   10 +-
  .../browser/ui/spaces/sidebar_sync_tracker.cc |    9 +-
+ .../ui/spaces/sidebar_sync_unittest.cc        |  153 +-
  chrome/browser/ui/spaces/space_model.cc       |   51 +-
  chrome/browser/ui/spaces/space_model.h        |   29 +
  chrome/browser/ui/spaces/unloaded_tab.cc      |  112 +-
@@ -85,7 +102,7 @@ Removable when: never; Stedding's own model of pins.
  .../test/stedding/command_bar_browsertest.cc  |   38 +-
  chrome/test/stedding/import_browsertest.cc    |   36 +-
  .../stedding/pins_every_window_browsertest.cc | 1346 ++++++++++++++++
- 39 files changed, 5291 insertions(+), 28 deletions(-)
+ 45 files changed, 5677 insertions(+), 64 deletions(-)
  create mode 100644 chrome/browser/ui/navigator/stedding_tab_elsewhere.h
  create mode 100644 chrome/browser/ui/spaces/pin_mirror.cc
  create mode 100644 chrome/browser/ui/spaces/pin_mirror.h
@@ -118,6 +135,141 @@ index 5afc24d9514ec..bea6c86555953 100644
    // sidebar-file Sf14, Sf39: made with the profile; with sync off it only
    // watches its preference.
    spaces::SidebarSyncServiceFactory::GetInstance();
+diff --git a/chrome/browser/ui/archive/archived_tabs.cc b/chrome/browser/ui/archive/archived_tabs.cc
+index 350fc4f69789d..8cf02a1247612 100644
+--- a/chrome/browser/ui/archive/archived_tabs.cc
++++ b/chrome/browser/ui/archive/archived_tabs.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/archive/archived_tabs.h"
+ 
+ #include <algorithm>
++#include <functional>
+ #include <memory>
+ #include <utility>
+ #include <variant>
+@@ -31,6 +32,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/spaces/pin_store_factory.h"
+ #include "chrome/browser/ui/spaces/space.h"
+ #include "chrome/browser/ui/spaces/space_colors.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+@@ -586,6 +588,11 @@ void PopulateArchiveExtraData(tabs::TabInterface* tab,
+   if (std::string folders = FolderPathForTab(tab); !folders.empty()) {
+     (*extra_data)[kArchiveFolderPathKey] = std::move(folders);
+   }
++  // windows G2, G16: a tab of one of the profile's pins or essentials, which
++  // the profile keeps whatever this window does.
++  if (spaces::IsTabOfPinRecord(tab)) {
++    (*extra_data)[kArchiveProfilePinKey] = "1";
++  }
+   const spaces::SpaceModel* const model =
+       spaces::SpaceModel::From(tab->GetBrowserWindowInterface());
+   const std::optional<spaces::SpaceId> space =
+@@ -909,9 +916,23 @@ std::vector<ArchivedTab> ListArchivedTabs(
+         // in its archive.
+         const char* const closed_with =
+             IsLittleWindowClose(window) ? "little" : "window";
++        // windows G16: the window's tab of one of the profile's pins or
++        // essentials. Every other window still has that pin, and a new
++        // window gets it, so the close closed none of it. Nor does the count
++        // on the window's rows take it in (A9): a window of two tabs of its
++        // own beside fifteen pins said "in a closed window of 17 tabs".
++        const auto of_a_profile_pin =
++            [](const std::unique_ptr<sessions::tab_restore::Tab>& tab) {
++              return tab->extra_data.contains(kArchiveProfilePinKey);
++            };
++        const size_t own_tabs = static_cast<size_t>(
++            std::ranges::count_if(window.tabs, std::not_fn(of_a_profile_pin)));
+         for (const std::unique_ptr<sessions::tab_restore::Tab>& tab :
+              window.tabs) {
+-          add(*tab, time_of(*tab, closed), closed_with, window.tabs.size());
++          if (of_a_profile_pin(tab)) {
++            continue;
++          }
++          add(*tab, time_of(*tab, closed), closed_with, own_tabs);
+         }
+         break;
+       }
+diff --git a/chrome/browser/ui/archive/archived_tabs.h b/chrome/browser/ui/archive/archived_tabs.h
+index 642befdfc3571..4f82228baf228 100644
+--- a/chrome/browser/ui/archive/archived_tabs.h
++++ b/chrome/browser/ui/archive/archived_tabs.h
+@@ -43,6 +43,12 @@ namespace stedding {
+ // park the path on the tab and the next session restore would build a second
+ // folder with the same id.
+ inline constexpr char kArchiveFolderPathKey[] = "stedding.archive.folderpath";
++// windows G2, G16 (ADR 0035): the tab was its window's tab of one of the
++// profile's pins or essentials. Every other window has a tab of that pin and
++// every new window gets one, so a window's close closes none of it: the tab
++// of a closed window that carries this is no row (A9). A pin closed on its
++// own is a real close and stays a row.
++inline constexpr char kArchiveProfilePinKey[] = "stedding.archive.profile_pin";
+ // The mark of a closed window the next launch opens again, kArchiveReopensKey
+ // (A13), is in archive_mark.h: ⇧⌘T and the menus read it too.
+ 
+diff --git a/chrome/browser/ui/archive/archived_tabs_unittest.cc b/chrome/browser/ui/archive/archived_tabs_unittest.cc
+index a9eaaa5783d0e..217435b770f12 100644
+--- a/chrome/browser/ui/archive/archived_tabs_unittest.cc
++++ b/chrome/browser/ui/archive/archived_tabs_unittest.cc
+@@ -226,6 +226,56 @@ TEST(ArchivePageTest, AClosedWindowsAndSplitsTabsAreRows) {
+       << "the retention reads the close's time";
+ }
+ 
++// A9, windows G16: a closed window's tabs of the profile's pins and
++// essentials are no rows, and its line counts only the tabs it closed. The
++// count took in every pin, so a window of two tabs of its own beside two
++// pins said "in a closed window of 4 tabs", and a window of one tab of its
++// own never said "in a closed window".
++TEST(ArchivePageTest, AClosedWindowCountsOnlyTheTabsItClosed) {
++  const base::Time now = base::Time::Now();
++  const auto of_a_pin = [](std::unique_ptr<sessions::tab_restore::Tab> tab) {
++    tab->extra_data[kArchiveProfilePinKey] = "1";
++    return tab;
++  };
++  sessions::TabRestoreService::Entries entries;
++  auto two = std::make_unique<sessions::tab_restore::Window>();
++  two->id = SessionID::FromSerializedValue(10);
++  two->timestamp = now - base::Hours(1);
++  two->tabs.push_back(of_a_pin(ClosedTab(11, "https://mail.example/", u"Mail",
++                                         base::Time(), nullptr)));
++  two->tabs.push_back(ClosedTab(12, "https://w1.example/", u"W1",
++                                base::Time(), nullptr));
++  two->tabs.push_back(of_a_pin(ClosedTab(13, "https://cal.example/", u"Cal",
++                                         base::Time(), nullptr)));
++  two->tabs.push_back(ClosedTab(14, "https://w2.example/", u"W2",
++                                base::Time(), nullptr));
++  entries.push_back(std::move(two));
++  auto one = std::make_unique<sessions::tab_restore::Window>();
++  one->id = SessionID::FromSerializedValue(20);
++  one->timestamp = now - base::Hours(2);
++  one->tabs.push_back(of_a_pin(ClosedTab(21, "https://mail.example/", u"Mail",
++                                         base::Time(), nullptr)));
++  one->tabs.push_back(ClosedTab(22, "https://w3.example/", u"W3",
++                                base::Time(), nullptr));
++  entries.push_back(std::move(one));
++
++  const std::vector<ArchivedTab> shown =
++      ListArchivedTabs(entries, now, base::Days(30));
++  ASSERT_EQ(3u, shown.size()) << "a pin's tab of a closed window is a row";
++  EXPECT_EQ(u"W1", shown[0].title);
++  EXPECT_EQ(2, shown[0].closed_count);
++  EXPECT_EQ(u"W2", shown[1].title);
++  EXPECT_EQ(2, shown[1].closed_count);
++  EXPECT_EQ(u"W3", shown[2].title);
++  EXPECT_EQ("window", shown[2].closed_with);
++  EXPECT_EQ(1, shown[2].closed_count)
++      << "a window of one tab of its own counted the pin beside it";
++  const std::optional<int> closed_count =
++      ArchivedTabToValue(shown[2]).FindInt("closedCount");
++  ASSERT_TRUE(closed_count);
++  EXPECT_EQ(1, *closed_count);
++}
++
+ // A17 (BACKLOG S-159): a link closed in a little window is a row that says
+ // so, as Arc keeps Little Arc's links in its archive; a plain popup's close
+ // stays a closed window's.
 diff --git a/chrome/browser/ui/archive/tab_archiver_unittest.cc b/chrome/browser/ui/archive/tab_archiver_unittest.cc
 index 35dc026fb654e..a8fbb48cd5a88 100644
 --- a/chrome/browser/ui/archive/tab_archiver_unittest.cc
@@ -180,7 +332,7 @@ index c97efcf427ab7..cae402a1a3b28 100644
        "//chrome/browser/ui/bookmarks",
        "//chrome/browser/ui/browser_active_state_manager",
 diff --git a/chrome/browser/ui/browser_window/internal/browser_window_features.cc b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
-index 7b8ccc0356ce9..fd66b89e85840 100644
+index 7b8ccc0356ce9..b90fe6dab3b85 100644
 --- a/chrome/browser/ui/browser_window/internal/browser_window_features.cc
 +++ b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
 @@ -95,6 +95,7 @@
@@ -191,7 +343,7 @@ index 7b8ccc0356ce9..fd66b89e85840 100644
  #include "chrome/browser/ui/spaces/space_model.h"
  #include "chrome/browser/ui/stedding/little_mark.h"
  #include "chrome/browser/ui/stedding/private_window.h"
-@@ -303,7 +304,14 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
+@@ -303,6 +304,9 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
      closed_tabs_undo_ = std::make_unique<stedding::ClosedTabsUndo>(*browser);
      folder_session_ = std::make_unique<stedding::FolderSessionService>(
          *browser);
@@ -199,13 +351,8 @@ index 7b8ccc0356ce9..fd66b89e85840 100644
 +    // it waits for.
 +    pin_mirror_ = std::make_unique<spaces::PinMirror>(*browser, *space_model_);
    } else if (browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
-+    // sidebar Y1, Y2, settings T41-T43: the sidebar's density and text size
-+    // and the window's look, which a normal window's Space model reads. A
-+    // process whose windows were all private or Guest never read them.
-+    spaces::SpaceModel::EnsureWindowMetricsInstalled();
      // docs/features/private.md V9 (PLAN.md WIN-6): the Space model owns the
      // page's colour for the address row; a private or a Guest window has
-     // none, and its row sat on the bare ground, Back, Forward and Reload with
 diff --git a/chrome/browser/ui/browser_window/public/browser_window_features.h b/chrome/browser/ui/browser_window/public/browser_window_features.h
 index 57a5482bc568c..f5c88582d054f 100644
 --- a/chrome/browser/ui/browser_window/public/browser_window_features.h
@@ -3759,11 +3906,264 @@ index ec7821d09ba3c..6fa278e06f614 100644
  };
  
  TEST_F(SidebarNoBackupTest, AnHourOfAWindowWritesNoBackup) {
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_ledger.cc b/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
+index 150f380cc3054..f25020660ae58 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
+@@ -11,13 +11,16 @@
+ #include <string_view>
+ #include <utility>
+ 
++#include "base/files/file.h"
+ #include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/files/important_file_writer.h"
+ #include "base/json/json_reader.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
++#include "base/synchronization/lock.h"
+ 
+ namespace spaces::sidebar_sync {
+ 
+@@ -350,9 +353,75 @@ void DeleteLedger(const base::FilePath& profile_dir) {
+   base::DeletePathRecursively(LedgerDir(profile_dir));
+ }
+ 
+-base::FilePath WriteBackup(const base::FilePath& profile_dir,
+-                           const std::string& json,
+-                           base::Time now) {
++namespace {
++
++// How many names in one second a backup tries before it gives up.
++constexpr int kBackupNameTries = 100;
++
++// Stedding (docs/features/sidebar-file.md Sf9, BACKLOG S-497): one backup at
++// a time in the browser. A writer that counted the backups before another
++// writer's rotation deleted the oldest could claim a deleted name again, one
++// already handed back for a backup that is gone, so two backups came back
++// with one path (SidebarSyncLedgerTest.TwoWritersInOneSecondNeverShareAName
++// on Windows, 2026-12-09). The claim, the write and the rotation now happen
++// with no other writer between them.
++base::Lock& BackupsLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
++// Stedding (docs/features/sidebar-file.md Sf9, Sf35, BACKLOG S-497): the
++// name of the `nth` backup made in the UTC second `time`:
++// "before-sync-<time>.json" for the first, "before-sync-<time>-<nth>.json"
++// for each after it.
++std::string BackupName(const std::string& time, int nth) {
++  return nth > 1 ? base::StringPrintf("%s%s-%d.json", kBackupPrefix,
++                                      time.c_str(), nth)
++                 : base::StringPrintf("%s%s.json", kBackupPrefix, time.c_str());
++}
++
++// Stedding (docs/features/sidebar-file.md Sf35, BACKLOG S-353, S-497): a
++// backup's second and its place among the backups made in that second, from
++// its name; the pair orders the backups by when they were made. A backup an
++// older version made in the same second as another is "<time> (<k>).json"
++// (base::GetUniquePath), the (k+1)th.
++std::pair<std::string, int> BackupOrder(const base::FilePath& path) {
++  const std::string name = path.BaseName().AsUTF8Unsafe();
++  std::string time =
++      name.substr(strlen(kBackupPrefix),
++                  name.size() - strlen(kBackupPrefix) - strlen(".json"));
++  int nth = 0;
++  if (const size_t open = time.find(" (");
++      open != std::string::npos && time.back() == ')' &&
++      base::StringToInt(
++          std::string_view(time).substr(open + 2, time.size() - open - 3),
++          &nth) &&
++      nth > 0) {
++    time.resize(open);
++    return {std::move(time), nth + 1};
++  }
++  // The second is "<date>-<clock>": a second dash starts the count.
++  if (const size_t clock = time.find('-'); clock != std::string::npos) {
++    if (const size_t count = time.find('-', clock + 1);
++        count != std::string::npos &&
++        base::StringToInt(std::string_view(time).substr(count + 1), &nth) &&
++        nth > 1) {
++      time.resize(count);
++      return {std::move(time), nth};
++    }
++  }
++  return {std::move(time), 1};
++}
++
++// Sf35: one backup, and the newest `keep` kept. `written` holds the backups
++// written before it by the same call of WriteBackups (windows G19), and this
++// one is added; all of them are kept, whatever the others' names say.
++base::FilePath WriteBackupKeeping(const base::FilePath& profile_dir,
++                                  const std::string& json,
++                                  base::Time now,
++                                  size_t keep,
++                                  std::vector<base::FilePath>& written) {
++  base::AutoLock one_at_a_time(BackupsLock());
+   const base::FilePath dir =
+       LedgerDir(profile_dir).AppendASCII(kBackupsFolder);
+   if (!base::CreateDirectory(dir)) {
+@@ -360,21 +429,87 @@ base::FilePath WriteBackup(const base::FilePath& profile_dir,
+   }
+   base::Time::Exploded exploded;
+   now.UTCExplode(&exploded);
+-  const base::FilePath path = base::GetUniquePath(dir.AppendASCII(
+-      base::StringPrintf("%s%04d%02d%02d-%02d%02d%02d.json", kBackupPrefix,
+-                         exploded.year, exploded.month, exploded.day_of_month,
+-                         exploded.hour, exploded.minute, exploded.second)));
+-  if (path.empty() ||
+-      !base::ImportantFileWriter::WriteFileAtomically(path, json)) {
++  const std::string time = base::StringPrintf(
++      "%04d%02d%02d-%02d%02d%02d", exploded.year, exploded.month,
++      exploded.day_of_month, exploded.hour, exploded.minute, exploded.second);
++  // Stedding (docs/features/sidebar-file.md Sf9, Sf35, BACKLOG S-497): a
++  // name is claimed before anything is written to it, by making the file
++  // only where none is. A join's backup and a first launch's backup of every
++  // window (windows G19) are written on different threads and can fall in
++  // the same second; each took the first name free in that second and then
++  // wrote, so both could take the same name and the later replace the
++  // earlier. The count starts past the last backup made in that second: a
++  // name the rotation freed was taken again, and the newest backup was
++  // listed as the oldest of its second.
++  int nth = 1;
++  for (const base::FilePath& backup : ListBackups(profile_dir)) {
++    const auto [made, place] = BackupOrder(backup);
++    if (made == time) {
++      nth = std::max(nth, place + 1);
++    }
++  }
++  base::FilePath path;
++  for (int tries = 0; path.empty() && tries < kBackupNameTries; ++tries) {
++    const base::FilePath name = dir.AppendASCII(BackupName(time, nth++));
++    base::File claim(name, base::File::FLAG_CREATE | base::File::FLAG_WRITE);
++    if (claim.IsValid()) {
++      path = name;
++    } else if (claim.error_details() != base::File::FILE_ERROR_EXISTS) {
++      return base::FilePath();
++    }
++  }
++  if (path.empty()) {
++    return base::FilePath();
++  }
++  if (!base::ImportantFileWriter::WriteFileAtomically(path, json)) {
++    base::DeleteFile(path);
+     return base::FilePath();
+   }
+-  const std::vector<base::FilePath> backups = ListBackups(profile_dir);
+-  for (size_t i = kBackupsKept; i < backups.size(); ++i) {
+-    base::DeleteFile(backups[i]);
++  // Sf35 (bug hunt 2026-11-16): the backup just written is always one of
++  // those kept. Kept by their names' times alone, it was deleted at once when
++  // five others carried a later time, the wall clock having run ahead when
++  // they were made, and its path still came back as written. So are the
++  // backups written before it in the same batch: a later write of the batch
++  // deleted the first when the others and a backup named later than `now`
++  // filled `keep`.
++  written.push_back(path);
++  size_t kept = written.size();
++  for (const base::FilePath& backup : ListBackups(profile_dir)) {
++    if (std::ranges::contains(written, backup)) {
++      continue;
++    }
++    if (kept < keep) {
++      ++kept;
++      continue;
++    }
++    base::DeleteFile(backup);
+   }
+   return path;
+ }
+ 
++}  // namespace
++
++base::FilePath WriteBackup(const base::FilePath& profile_dir,
++                           const std::string& json,
++                           base::Time now) {
++  std::vector<base::FilePath> written;
++  return WriteBackupKeeping(profile_dir, json, now, kBackupsKept, written);
++}
++
++size_t WriteBackups(const base::FilePath& profile_dir,
++                    const std::vector<std::string>& jsons,
++                    base::Time now) {
++  // windows G19: one after another, so each finds the names the earlier ones
++  // took (two in one second are "<time>.json" and "<time>-2.json"), and none
++  // of them is rotated out by the others.
++  const size_t keep = std::max(kBackupsKept, jsons.size());
++  std::vector<base::FilePath> written;
++  for (const std::string& json : jsons) {
++    WriteBackupKeeping(profile_dir, json, now, keep, written);
++  }
++  return written.size();
++}
++
+ std::vector<base::FilePath> ListBackups(const base::FilePath& profile_dir) {
+   std::vector<base::FilePath> backups;
+   base::FileEnumerator files(
+@@ -389,26 +524,11 @@ std::vector<base::FilePath> ListBackups(const base::FilePath& profile_dir) {
+     }
+   }
+   // Newest first. The names sort by time, but a backup made in the same
+-  // second as another is "<time> (N).json" (base::GetUniquePath), newer the
+-  // larger N, and as text " (1)" sorts below ".json": that put the newer one
+-  // after the older, and the rotation deleted it (BACKLOG S-353).
+-  const auto made = [](const base::FilePath& path) {
+-    std::string name = path.BaseName().AsUTF8Unsafe();
+-    name = name.substr(strlen(kBackupPrefix),
+-                       name.size() - strlen(kBackupPrefix) - strlen(".json"));
+-    int copy = 0;
+-    if (const size_t open = name.find(" (");
+-        open != std::string::npos && name.back() == ')' &&
+-        base::StringToInt(
+-            std::string_view(name).substr(open + 2, name.size() - open - 3),
+-            &copy)) {
+-      name.resize(open);
+-    } else {
+-      copy = 0;
+-    }
+-    return std::make_pair(std::move(name), copy);
+-  };
+-  std::ranges::sort(backups, std::ranges::greater(), made);
++  // second as another is "<time>-N.json" ("<time> (N).json" before BACKLOG
++  // S-497), newer the larger N, and as text "-2" and " (1)" sort below
++  // ".json": that put the newer one after the older, and the rotation deleted
++  // it (BACKLOG S-353).
++  std::ranges::sort(backups, std::ranges::greater(), BackupOrder);
+   return backups;
+ }
+ 
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_ledger.h b/chrome/browser/ui/spaces/sidebar_sync_ledger.h
+index b06fd72c60580..e47e03d6242ef 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_ledger.h
++++ b/chrome/browser/ui/spaces/sidebar_sync_ledger.h
+@@ -148,10 +148,18 @@ bool WriteLedgerJson(const base::FilePath& profile_dir,
+ void DeleteLedger(const base::FilePath& profile_dir);
+ 
+ // Sf9, Sf22, Sf35: writes `json` (an Export all Spaces file) as
+-// backups/before-sync-<UTC>.json and keeps the newest kBackupsKept. Blocking.
++// backups/before-sync-<UTC>.json, or before-sync-<UTC>-<n>.json for the nth
++// in the same second (BACKLOG S-497), and keeps the newest kBackupsKept.
++// Blocking.
+ base::FilePath WriteBackup(const base::FilePath& profile_dir,
+                            const std::string& json,
+                            base::Time now);
++// windows G19: writes each of `jsons` as WriteBackup does, one after another
++// with the same `now`, and keeps the newest kBackupsKept or every one of
++// these, whichever is more. Returns how many were written. Blocking.
++size_t WriteBackups(const base::FilePath& profile_dir,
++                    const std::vector<std::string>& jsons,
++                    base::Time now);
+ // The backups, newest first. Blocking.
+ std::vector<base::FilePath> ListBackups(const base::FilePath& profile_dir);
+ 
 diff --git a/chrome/browser/ui/spaces/sidebar_sync_tracker.cc b/chrome/browser/ui/spaces/sidebar_sync_tracker.cc
-index fee85058b04e6..bde06655e766d 100644
+index 314f70b061740..6c442f2e140e8 100644
 --- a/chrome/browser/ui/spaces/sidebar_sync_tracker.cc
 +++ b/chrome/browser/ui/spaces/sidebar_sync_tracker.cc
-@@ -124,8 +124,11 @@ LocalView BuildLocalView(Profile* profile,
+@@ -129,8 +129,11 @@ LocalView BuildLocalView(Profile* profile,
                                  BrowserWindowInterface* b) {
      return a->GetSessionID().id() < b->GetSessionID().id();
    });
@@ -3776,7 +4176,7 @@ index fee85058b04e6..bde06655e766d 100644
      SpaceModel* const model = SpaceModel::From(window);
      TabStripModel* const strip = window->GetTabStripModel();
      for (int i = 0; i < strip->count(); ++i) {
-@@ -167,8 +170,8 @@ LocalView BuildLocalView(Profile* profile,
+@@ -172,8 +175,8 @@ LocalView BuildLocalView(Profile* profile,
        } else {
          continue;
        }
@@ -3787,6 +4187,196 @@ index fee85058b04e6..bde06655e766d 100644
        std::string token = stedding::EnsureTabToken(tab);
        if (!tokens.insert(token).second) {
          token = stedding::NewTabToken();
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_unittest.cc b/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
+index fccfed63f8fdb..afb8f3450c420 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
+@@ -5,18 +5,26 @@
+ // docs/features/sidebar-file.md Sf10-Sf41: the folder sync's merge, its
+ // files and its ledger, without a browser.
+ 
++#include <algorithm>
++#include <array>
+ #include <map>
+ #include <optional>
+ #include <set>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
++#include "base/barrier_closure.h"
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_temp_dir.h"
+ #include "base/json/json_reader.h"
++#include "base/run_loop.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
++#include "base/task/thread_pool.h"
++#include "base/test/bind.h"
+ #include "base/test/icu_test_util.h"
++#include "base/test/task_environment.h"
+ #include "base/time/time.h"
+ #include "base/token.h"
+ #include "chrome/browser/ui/spaces/arc_sidebar_importer.h"
+@@ -1076,8 +1084,9 @@ TEST(SidebarSyncLedgerTest, BackupsRotateAtFive) {
+ }
+ 
+ // Sf35 (BACKLOG S-353): of two backups made in the same second, the second is
+-// "<time> (1).json" and the newer. As text " (1)" sorts below ".json", so it
+-// was listed as the older of the two and the rotation deleted it.
++// "<time>-2.json" ("<time> (1).json" before BACKLOG S-497) and the newer. As
++// text "-2" and " (1)" sort below ".json", so it was listed as the older of
++// the two and the rotation deleted it.
+ TEST(SidebarSyncLedgerTest, TheRotationKeepsTheNewerOfTwoBackupsInOneSecond) {
+   base::ScopedTempDir profile;
+   ASSERT_TRUE(profile.CreateUniqueTempDir());
+@@ -1098,6 +1107,146 @@ TEST(SidebarSyncLedgerTest, TheRotationKeepsTheNewerOfTwoBackupsInOneSecond) {
+   EXPECT_FALSE(base::PathExists(older));
+ }
+ 
++// Sf9, Sf35 (BACKLOG S-497): backups made in the same second are named in the
++// order they were made, "<time>.json", "<time>-2.json", "<time>-3.json" and
++// on, past one an older version named "<time> (1).json", and the rotation
++// keeps the newest. Each took the first name free in its second: once the
++// rotation had deleted "<time>.json", the next backup in that second was
++// named so again, listed as the oldest, and deleted by the one after it.
++TEST(SidebarSyncLedgerTest, BackupsInOneSecondAreNamedInTheOrderMade) {
++  const base::Time when = base::Time::UnixEpoch() + base::Days(20000);
++  const std::string stem = "before-sync-20241004-000000";
++  {
++    SCOPED_TRACE("a run of backups in one second");
++    base::ScopedTempDir profile;
++    ASSERT_TRUE(profile.CreateUniqueTempDir());
++    std::vector<base::FilePath> written;
++    for (size_t i = 0; i < kBackupsKept + 3; ++i) {
++      const base::FilePath path =
++          WriteBackup(profile.GetPath(),
++                      "{\"backup\":" + base::NumberToString(i) + "}", when);
++      ASSERT_FALSE(path.empty());
++      EXPECT_EQ(i == 0 ? stem + ".json"
++                       : stem + "-" + base::NumberToString(i + 1) + ".json",
++                path.BaseName().AsUTF8Unsafe());
++      written.push_back(path);
++    }
++    std::vector<base::FilePath> newest(
++        written.end() - static_cast<ptrdiff_t>(kBackupsKept), written.end());
++    std::ranges::reverse(newest);
++    EXPECT_EQ(newest, ListBackups(profile.GetPath()));
++  }
++  {
++    SCOPED_TRACE("after a second named by an older version");
++    base::ScopedTempDir profile;
++    ASSERT_TRUE(profile.CreateUniqueTempDir());
++    const base::FilePath dir =
++        profile.GetPath().AppendASCII(kLedgerFolderName).AppendASCII("backups");
++    ASSERT_TRUE(base::CreateDirectory(dir));
++    const base::FilePath first = dir.AppendASCII(stem + ".json");
++    const base::FilePath second = dir.AppendASCII(stem + " (1).json");
++    ASSERT_TRUE(base::WriteFile(first, "{}"));
++    ASSERT_TRUE(base::WriteFile(second, "{}"));
++    const base::FilePath third = WriteBackup(profile.GetPath(), "{}", when);
++    EXPECT_EQ(stem + "-3.json", third.BaseName().AsUTF8Unsafe());
++    EXPECT_EQ((std::vector<base::FilePath>{third, second, first}),
++              ListBackups(profile.GetPath()));
++  }
++}
++
++// Sf9 (BACKLOG S-497): a join's backup and a first launch's backups of every
++// window (windows G19) are written on different threads, in the same second
++// at times; no two backups are given the same name. Each took the first name
++// free and then wrote, so two could take one name, and the later replaced
++// the earlier's file.
++TEST(SidebarSyncLedgerTest, TwoWritersInOneSecondNeverShareAName) {
++  base::test::TaskEnvironment task_environment;
++  base::ScopedTempDir profile;
++  ASSERT_TRUE(profile.CreateUniqueTempDir());
++  const base::FilePath profile_dir = profile.GetPath();
++  const base::Time when = base::Time::UnixEpoch() + base::Days(20000);
++  constexpr int kEach = 10;
++  std::array<std::vector<base::FilePath>, 2> written;
++  base::RunLoop run_loop;
++  const base::RepeatingClosure done =
++      base::BarrierClosure(written.size(), run_loop.QuitClosure());
++  for (std::vector<base::FilePath>& paths : written) {
++    base::ThreadPool::PostTaskAndReply(
++        FROM_HERE, {base::MayBlock()},
++        base::BindLambdaForTesting([&paths, profile_dir, when] {
++          for (int i = 0; i < kEach; ++i) {
++            paths.push_back(WriteBackup(profile_dir, "{}", when));
++          }
++        }),
++        done);
++  }
++  run_loop.Run();
++  std::set<base::FilePath> names;
++  for (const std::vector<base::FilePath>& paths : written) {
++    for (const base::FilePath& path : paths) {
++      EXPECT_FALSE(path.empty());
++      EXPECT_TRUE(names.insert(path).second) << path << " was given twice";
++    }
++  }
++  EXPECT_EQ(written.size() * kEach, names.size());
++}
++
++// Sf35 (bug hunt 2026-11-16): the backup just written is kept, whatever the
++// others' names say. Five made while the wall clock ran ahead sorted first,
++// so the rotation deleted each new one at once, and its path still came back
++// as written.
++TEST(SidebarSyncLedgerTest, TheBackupJustWrittenIsKept) {
++  base::ScopedTempDir profile;
++  ASSERT_TRUE(profile.CreateUniqueTempDir());
++  const base::Time now = base::Time::UnixEpoch() + base::Days(20000);
++  for (int i = 0; i < static_cast<int>(kBackupsKept); ++i) {
++    ASSERT_FALSE(WriteBackup(profile.GetPath(), "{}",
++                             now + base::Days(365) + base::Minutes(i))
++                     .empty());
++  }
++  for (int i = 0; i < 2; ++i) {
++    const base::FilePath path =
++        WriteBackup(profile.GetPath(), "{\"made\":\"now\"}",
++                    now + base::Minutes(i));
++    ASSERT_FALSE(path.empty());
++    EXPECT_TRUE(base::PathExists(path)) << "the backup just written is gone";
++    const std::vector<base::FilePath> backups = ListBackups(profile.GetPath());
++    EXPECT_EQ(kBackupsKept, backups.size());
++    EXPECT_TRUE(std::ranges::contains(backups, path));
++  }
++}
++
++// windows G19, Sf35: every backup one batch writes is kept, however many
++// windows there are. One backup named later than now, made while the wall
++// clock ran ahead, outranked the batch's own, and the batch's last write
++// deleted its first: one window's backup of six was gone.
++TEST(SidebarSyncLedgerTest, EveryBackupOfABatchIsKept) {
++  base::ScopedTempDir profile;
++  ASSERT_TRUE(profile.CreateUniqueTempDir());
++  const base::Time now = base::Time::UnixEpoch() + base::Days(20000);
++  ASSERT_FALSE(
++      WriteBackup(profile.GetPath(), "{\"made\":\"ahead\"}",
++                  now + base::Days(365))
++          .empty());
++  std::vector<std::string> jsons;
++  for (int i = 0; i < static_cast<int>(kBackupsKept) + 1; ++i) {
++    jsons.push_back("{\"window\":" + base::NumberToString(i) + "}");
++  }
++  ASSERT_EQ(jsons.size(), WriteBackups(profile.GetPath(), jsons, now));
++
++  std::vector<std::string> kept;
++  for (const base::FilePath& backup : ListBackups(profile.GetPath())) {
++    std::string json;
++    ASSERT_TRUE(base::ReadFileToString(backup, &json));
++    kept.push_back(std::move(json));
++  }
++  EXPECT_EQ(jsons.size(), kept.size()) << "more were kept than G19 keeps";
++  for (const std::string& json : jsons) {
++    EXPECT_TRUE(std::ranges::contains(kept, json))
++        << json << " was deleted by its own batch";
++  }
++}
++
+ TEST(SidebarSyncLedgerTest, BackupNamesMatchNoSidebarPattern) {
+   base::ScopedTempDir profile;
+   ASSERT_TRUE(profile.CreateUniqueTempDir());
 diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
 index 03946a6d70455..6541c8d972aed 100644
 --- a/chrome/browser/ui/spaces/space_model.cc
@@ -4708,7 +5298,7 @@ index 70cab54616a94..88cd9b9be294e 100644
    action_ = action_ == TabSearchCloseAction::kCloseTab
                  ? TabSearchCloseAction::kSwitchTabAndCloseTab
 diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
-index 4ac41e367d0ff..b47c548f3682a 100644
+index b453b2abb8a7e..24e00f36fc4ac 100644
 --- a/chrome/test/stedding/BUILD.gn
 +++ b/chrome/test/stedding/BUILD.gn
 @@ -60,6 +60,7 @@ test("stedding_browser_tests") {
@@ -4719,7 +5309,7 @@ index 4ac41e367d0ff..b47c548f3682a 100644
      "privacy_defaults_browsertest.cc",
      "private_coat_browsertest.cc",
      "quiet_start_browsertest.cc",
-@@ -210,6 +211,7 @@ test("stedding_browser_tests") {
+@@ -212,6 +213,7 @@ test("stedding_browser_tests") {
      "//chrome/browser/ui/stedding/theme",
      "//chrome/browser/ui/spaces",
      # sidebar-file Sf7-Sf41: sync through a folder.

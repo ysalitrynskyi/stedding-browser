@@ -14,6 +14,19 @@
 #                                           for a file someone else is changing too, <dir>
 #                                           holds HEAD's version with only your change; the
 #                                           working tree keeps theirs, unfolded
+#   STEDDING_FOLD_UNTIL=<later commit> STEDDING_FOLD_FROM=<dir> tooling/fold-fix <commit> <file>...
+#                                           <dir>/<file> holds <commit>'s version of the file
+#                                           with the fix; it is folded into <commit> and the
+#                                           commits after it up to, not including, <later
+#                                           commit>, which keeps the file as it has it, as do
+#                                           the commits after it. The tip's tree does not
+#                                           change. This moves code from the patch that first
+#                                           has it to a later one that owns it (BACKLOG S-580):
+#                                           the fix takes the code out where the patches
+#                                           before the owner could not build it
+#   STEDDING_FOLD_UNTIL_MESSAGE=<file>      with STEDDING_FOLD_UNTIL: the later commit's
+#                                           message replaced by the file's, when the code it
+#                                           now brings changes what that patch says
 #
 # The series is amended with `git commit --fixup=<sha>` and `git rebase --autosquash`
 # (docs/HANDOFF.md, "The loop that works"). That rebase checks out every commit from the
@@ -40,6 +53,12 @@
 # older commit (an include among other includes), the fix is applied by exact match
 # instead: each changed run of lines must appear exactly once in that commit's version,
 # or the run stops as for any conflict.
+#
+# With STEDDING_FOLD_UNTIL the change is <commit>'s blob to the folder's file, applied the
+# same way to every commit from <commit> up to the later commit; the later commit and the
+# ones after it keep their trees, so the new tip's tree must be the old tip's, and the
+# index and the working tree are left alone. A file <commit> does not have is added to
+# those commits; one it has and the folder does not is taken out of them.
 #
 # Each commit's tree is rewritten along the fixed files' paths alone (`git mktree` on the
 # few trees between the root and each file), not read whole into an index: on Chromium's
@@ -129,6 +148,23 @@ main() {
   # Where the fixed files are read from: the working tree, or a folder.
   local from="${STEDDING_FOLD_DRY_RUN:-${STEDDING_FOLD_FROM:-}}"
   [ -z "$from" ] || [ -d "$from" ] || die "no folder $from"
+  # The commit the fix is read against: the tip, or with STEDDING_FOLD_UNTIL the target,
+  # and the later commit from which the files are left as they are.
+  local against=HEAD until=""
+  if [ -n "${STEDDING_FOLD_UNTIL:-}" ]; then
+    until="$(git rev-parse --verify "$STEDDING_FOLD_UNTIL^{commit}")" ||
+      die "no commit '$STEDDING_FOLD_UNTIL'"
+    [ -n "$from" ] || die "STEDDING_FOLD_UNTIL reads <commit>'s files with the fix from STEDDING_FOLD_FROM or STEDDING_FOLD_DRY_RUN"
+    if [ "$until" = "$target" ] || ! git merge-base --is-ancestor "$target" "$until"; then
+      die "$STEDDING_FOLD_UNTIL is not after $(git rev-parse --short=10 "$target")"
+    fi
+    git merge-base --is-ancestor "$until" "$old_tip" || die "$STEDDING_FOLD_UNTIL is not below HEAD"
+    against="$target"
+  fi
+  if [ -n "${STEDDING_FOLD_UNTIL_MESSAGE:-}" ]; then
+    [ -n "$until" ] || die "STEDDING_FOLD_UNTIL_MESSAGE goes with STEDDING_FOLD_UNTIL"
+    [ -s "$STEDDING_FOLD_UNTIL_MESSAGE" ] || die "STEDDING_FOLD_UNTIL_MESSAGE is not a file with a message"
+  fi
 
   work="$(mktemp -d)"
   # shellcheck disable=SC2064  # expand $work now, not at trap time
@@ -136,30 +172,32 @@ main() {
   new_files=" "
   removed_files=" "
   for f in "${files[@]}"; do
-    if git cat-file -e "HEAD:$f" 2>/dev/null && [ ! -e "${from:+$from/}$f" ]; then
+    if git cat-file -e "$against:$f" 2>/dev/null && [ ! -e "${from:+$from/}$f" ]; then
       removed_files="$removed_files$f "
       continue
     fi
-    if ! git cat-file -e "HEAD:$f" 2>/dev/null; then
-      [ -f "${from:+$from/}$f" ] || die "$f is neither in HEAD nor in ${from:-the working tree}"
+    if ! git cat-file -e "$against:$f" 2>/dev/null; then
+      [ -f "${from:+$from/}$f" ] || die "$f is neither in $against nor in ${from:-the working tree}"
       new_files="$new_files$f "
       continue
     fi
     mkdir -p "$work/base/$(dirname "$f")" "$work/fixed/$(dirname "$f")"
-    git show "HEAD:$f" > "$work/base/$f" || die "$f is not in HEAD"
+    git show "$against:$f" > "$work/base/$f" || die "$f is not in $against"
     cp "${from:+$from/}$f" "$work/fixed/$f" || die "cannot read $f"
     if cmp -s "$work/base/$f" "$work/fixed/$f"; then
-      die "$f is unchanged against HEAD"
+      die "$f is unchanged against $against"
     fi
   done
 
   prev="$(git rev-parse "$target^")"
   EMPTY_TREE="$(git hash-object -t tree /dev/null)"
   count=0
-  local tree blob changed an ae ad cn ce cd
+  local tree blob changed an ae ad cn ce cd fixing=1
   for c in $(git rev-list --reverse "$target^..$old_tip"); do
     tree="$(git rev-parse "$c^{tree}")"
+    [ "$c" != "$until" ] || fixing=0
     for f in "${files[@]}"; do
+      [ "$fixing" -eq 1 ] || break
       case "$new_files" in
         *" $f "*)
           tree="$(set_path "$tree" "$f" 100644 \
@@ -180,8 +218,9 @@ main() {
         continue
       fi
       git cat-file blob "$c:$f" > "$work/cur"
-      # A commit whose file is still the tip's takes the fixed file whole, so a
-      # picture, which merge-file refuses as binary, folds too.
+      # A commit whose file is still the tip's (with STEDDING_FOLD_UNTIL, the target's)
+      # takes the fixed file whole, so a picture, which merge-file refuses as binary,
+      # folds too.
       if cmp -s "$work/cur" "$work/base/$f"; then
         cp "$work/fixed/$f" "$work/merged"
       elif ! git merge-file -p "$work/cur" "$work/base/$f" "$work/fixed/$f" > "$work/merged" &&
@@ -205,6 +244,8 @@ main() {
     done <<<"$changed"
     if [ "$c" = "$target" ] && [ -n "${STEDDING_FOLD_MESSAGE:-}" ]; then
       cp "$STEDDING_FOLD_MESSAGE" "$work/message"
+    elif [ "$c" = "$until" ] && [ -n "${STEDDING_FOLD_UNTIL_MESSAGE:-}" ]; then
+      cp "$STEDDING_FOLD_UNTIL_MESSAGE" "$work/message"
     else
       git cat-file commit "$c" | sed '1,/^$/d' > "$work/message"
     fi
@@ -216,8 +257,20 @@ main() {
     )"
     count=$((count + 1))
   done
+  if [ -n "$until" ] && [ "$(git rev-parse "$prev^{tree}")" != "$(git rev-parse "$old_tip^{tree}")" ]; then
+    die "tree identity failed: the new tip's tree is not the old tip's; nothing moved"
+  fi
   if [ -n "${STEDDING_FOLD_DRY_RUN:-}" ]; then
     log "dry run: rewrote $count commit(s), new tip $(git rev-parse --short=10 "$prev"); nothing moved"
+    return 0
+  fi
+  if [ -n "$until" ]; then
+    # The tip's files are as they were: the index and the working tree stay as they are.
+    git update-ref -m "fold a fix into $(git rev-parse --short=10 "$target") until $(git rev-parse --short=10 "$until")" \
+      "refs/heads/$branch" "$prev" "$old_tip"
+    log "folded into $(git log -1 --format='%h %s' "$target"), up to $(git log -1 --format='%h %s' "$until")"
+    log "rewrote $count commit(s): $branch $(git rev-parse --short=10 "$old_tip") -> $(git rev-parse --short=10 "$prev")"
+    log "next: tooling/update-patches, then tooling/check-repo"
     return 0
   fi
   if [ -n "${STEDDING_FOLD_FROM:-}" ]; then

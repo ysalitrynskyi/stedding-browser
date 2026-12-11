@@ -350,8 +350,10 @@ extension that sets Chromium's WebRTC IP-handling policy can apply them.
 
 Stedding sends the GPC signal (`Sec-GPC: 1` and `navigator.globalPrivacyControl`) by
 default, a legally meaningful opt-out in several jurisdictions. Settings › Stedding ›
-Privacy › **Send Global Privacy Control** turns it off. A change takes effect after a
-restart (`features/privacy.md` Q4).
+Privacy › **Send Global Privacy Control** turns it off. The setting is for every profile,
+and a change takes effect after a restart. A value you set for Chromium's
+`GlobalPrivacyControlForce` flag in chrome://flags or on the command line stays in force
+(`features/privacy.md` Q4).
 
 ## Links you open
 
@@ -429,7 +431,7 @@ Full Chrome extension compatibility is a core feature, with privacy consequences
 | Google sync | Not available | — |
 | Sidebar sync (a folder, or WebDAV or S3 storage) | Off. "Sync" says what the files hold | Settings › Stedding › Sync and import |
 | WebRTC local IPs | Hidden (mDNS) | Stricter policies through an extension |
-| Global Privacy Control | On | Turn off. Takes effect after a restart |
+| Global Privacy Control | On, in every profile | Turn off. Takes effect after a restart |
 | Tracking parameters on links you open | Left as written. Nothing fetched | Turn on, in Settings or the welcome flow: they are removed and known redirect pages skipped. Keep a site's links in Settings |
 | Ad and tracker blocking | Off. Nothing fetched | Turn on (lists from easylist.to). Then off or on for any site |
 | Boosts (zapped elements, a site's own CSS) | None. Nothing fetched or sent | Zap an element or type a site's CSS; kept on this computer, never sent. Off for a site or everywhere in Settings |

@@ -81,6 +81,10 @@ installs and updates the same way, from the same feed.
 3. Stedding installs for the current user, into
    `%LOCALAPPDATA%\Stedding\Application`, with no administrator prompt.
 
+A machine-wide install (the installer run with `--system-level` by an administrator)
+replaces a per-user one: your own copy uninstalls itself the next time it starts, moves
+your shortcuts and taskbar pin to the machine-wide copy, and opens it on the same profile.
+
 A sideways scroll on a touchpad moves one Space; the list does not follow your fingers
 as it does on the Mac. Ctrl with the wheel over the sidebar moves one Space too
 (`TAB-31` in [history/plan-2026-09-26.md](history/plan-2026-09-26.md)).

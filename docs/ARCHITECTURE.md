@@ -141,7 +141,7 @@ Paths are relative to the Chromium source root.
 |---|---|---|
 | Product name, company, bundle id, copyright | `chrome/app/theme/chromium/BRANDING` | asset replacement |
 | macOS app icon | `chrome/app/theme/chromium/mac/` (`app.icns`, `AppIcon.icon`, `Assets.car`) | asset replacement |
-| Product name in UI strings | `IDS_PRODUCT_NAME` in `chrome/app/chromium_strings.grd`, its siblings, and each locale's `.xtb` | `tooling/brand/product_name.py`, from `tooling/apply-branding` |
+| Product name in UI strings | `IDS_PRODUCT_NAME` in `chrome/app/chromium_strings.grd`, its siblings, the unbranded tables whose messages name the browser (a private window's new tab page, the crashed page), and each locale's `.xtb` | `tooling/brand/product_name.py`, from `tooling/apply-branding` |
 | Windows app, document and PDF icons, and the tiles | `chrome/app/theme/chromium/win/` | asset replacement |
 | Windows install mode: paths, app id, ProgIDs, GUIDs, sandbox prefix | `chrome/install_static/chromium_install_modes.h` | patch 0041 ([ADR 0018](decisions/0018-windows-installer.md)) |
 | Version | `chrome/VERSION` | The pin, on the Mac. On Windows `tooling/win/build.ps1` writes Stedding's version and keeps Chromium's on `CHROMIUM_VERSION` (patch 0073, S-72). Never by hand. |

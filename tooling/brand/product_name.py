@@ -10,8 +10,10 @@ patch, so it never conflicts on a rebase.
 
 What is rewritten: the word "Chromium" inside message bodies of the branded
 tables (chrome/app/chromium_strings.grd and its .grdp siblings, components'
-and extensions' branded tables) and inside every locale's translations of
-them (the .xtb files), since the name is a proper noun in every language.
+and extensions' branded tables), of the unbranded tables whose messages name
+the browser as well (a private window's new tab page, the crashed page), and
+inside every locale's translations of them (the .xtb files), since the name
+is a proper noun in every language.
 It is rewritten where it is part of a longer word too -- a Finnish
 "Chromiumin", a Korean "Chromium이", a Chinese "装Chromium" -- which a match
 on word boundaries left alone in some twenty languages -- and where Hindi and
@@ -58,6 +60,23 @@ TABLES = {
     "extensions/strings/extensions_chromium_strings.grdp":
         "extensions/strings/extensions_strings_*.xtb",
 }
+# Unbranded tables whose messages name the browser too, where a Chrome build
+# says "Chrome": a private window's new tab page ("Chromium won't save"), the
+# crashed page ("Restart Chromium"), the certificate, clock and password
+# pages (BACKLOG S-170). Each shares its translation files with messages that
+# do not change, so only its rewritten messages get translations of their own,
+# as the extensions' part above does.
+for _part in ("autofill_payments_strings", "autofill_strings",
+              "management_strings", "new_or_sad_tab_strings",
+              "page_info_strings", "password_manager_strings",
+              "reset_password_strings", "search_engine_choice_strings",
+              "security_interstitials_strings", "ssl_errors_strings"):
+    TABLES[f"components/{_part}.grdp"] = (
+        "components/strings/components_strings_*.xtb")
+TABLES["chrome/app/password_manager_ui_strings.grdp"] = (
+    "chrome/app/resources/generated_resources_*.xtb")
+TABLES["components/privacy_sandbox_strings.grd"] = (
+    "components/strings/privacy_sandbox_strings_*.xtb")
 # Translation files that hold branded messages alone: every translation in
 # them is rewritten.
 BRANDED_ONLY = (
@@ -167,13 +186,21 @@ def plan(src: pathlib.Path, name: str):
             def translate(m):
                 nonlocal moved
                 fingerprint = m.group(2)
-                if fingerprint in moves:
-                    moved += 1
-                    fingerprint = moves[fingerprint]
-                elif not branded:
-                    return m.group(0)
-                return (m.group(1) + fingerprint + m.group(3) +
-                        rewrite_text(m.group(4), name) + m.group(5))
+                if fingerprint not in moves:
+                    if not branded:
+                        return m.group(0)
+                    return (m.group(1) + fingerprint + m.group(3) +
+                            rewrite_text(m.group(4), name) + m.group(5))
+                moved += 1
+                new = (m.group(1) + moves[fingerprint] + m.group(3) +
+                       rewrite_text(m.group(4), name) + m.group(5))
+                if branded:
+                    return new
+                # These files also translate messages that are not rewritten,
+                # and one of them may have the old text: its translation
+                # stays, and the rewritten message gets its own beside it.
+                # grit ignores a translation no message asks for.
+                return m.group(0) + "\n" + new
 
             out[rel] = TRANSLATION.sub(translate, before)
     return out, moved

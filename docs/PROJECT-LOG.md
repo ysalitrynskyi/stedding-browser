@@ -7,6 +7,41 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-11 -- The tree after the round stopped: two folds in, five held
+
+The 0.7.9 round stopped at 02:40 with the Chromium checkout folded further than `main`: 36
+patch files and 12 feature specs changed and not committed, and six new patches at the tip
+(0247 to 0252). Each fold was sorted by its evidence: a test seen red, a pass on a release build
+of the series as it is, and its spec row.
+
+Committed:
+
+- S-98 Pn12 and Pn16 (0099, 0108; 0211's context): on the Mac a finished download dragged out of
+  the Downloads panel was offered with every operation and the Finder moved it; it is now offered
+  as a copy or a link only. Chromium's own Downloads page and bubble share that drag and are fixed
+  with it. An empty panel says so under its field. Seen red and passing on the Mac's release build.
+- S-160 (0247): an Arc `tabGroup` comes in as a folder, the result line names Arc's other profiles
+  whose history and passwords were not read, and a quit no longer waits for an import. Four unit
+  tests seen red on the Mac, passing on the Mac and on win-release.
+- S-174's dead pinned-run flag (642dd76), from before the stop.
+
+Held, with the checkout keeping them:
+
+- S-156's screenshot fold into 0094: `ScreenshotCaptureTest.ALongPageHoldsTheUIThreadNoTaskPast100Ms`
+  fails with the change in, on the Mac and on win-release (a UI-thread task of 0.3 to 0.4 s on the
+  PC against the 0.1 s it allows). The other four tests are seen red and pass. `main` keeps 0094's
+  earlier form.
+- S-90 (0248): both `SecondPressBrowserTest` tests time out on win-release, three runs of three;
+  the "Press again" note never shows. The unit tests pass.
+- S-169 (0249): built, never run and never seen red.
+- S-61's Sc2 and Fc3 (0250, 0251) and S-572 step 3 (0252) are finished, each seen red and passing on
+  a release build (win-release for all three), and wait only for 0248 and 0249 below them,
+  since the series has no gaps.
+
+S-572 step 4 (extensions see each shared page once, windows G42 to G46) passed its round on
+win-release, unit, browser and suites twice each, with its eight new tests seen red, minutes before
+the stop.
+
 ## 2026-12-11 -- S-174: the nine surviving mutants, each seen red
 
 The first mutation pass left nine mutants alive. Each now has a test that fails with its break

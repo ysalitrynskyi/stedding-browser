@@ -732,7 +732,7 @@ None recorded.
 
 ## Hide Other Spaces
 
-The live checks of [share-coat.md](share-coat.md): the switcher, in the open sidebar and in the rail, and the command bar as they look while Hide Other Spaces is on. Sc2 is planned: sharing a window or a screen does not turn it on, so no check shares one. Every built row has a check.
+The live checks of [share-coat.md](share-coat.md): the switcher, in the open sidebar and in the rail, and the command bar as they look while Hide Other Spaces is on, and the coat a shared window or screen puts on (Sc2). Every built row has a check.
 
 ### Before the run
 
@@ -740,19 +740,21 @@ The live checks of [share-coat.md](share-coat.md): the switcher, in the open sid
 - The core loop's fixture: Home holds Page A, a folder holding Page B, Page C and Page D; Work holds Page E; Play holds Page F.
 - Local pages, so nothing waits on the network: Page A to Page H on `a.test`.
 - An archived row of Work: in Work, pin Page E (Pin to This Space), open Page G and clear the Space with ⇧⌘K (Ctrl+Shift+K); Page E stays as a pin and Page G goes to the archive.
+- For `sc_share`: `a.test/share.html`, a page whose Share button calls `navigator.mediaDevices.getDisplayMedia()` and whose Share This Tab button calls it with `preferCurrentTab: true`. On the Mac, Stedding needs Screen Recording in System Settings › Privacy & Security, which the operator grants.
 
 ### The checks
 
 | Id | Do | Expect |
 |---|---|---|
 | `sc_coat` | In Home, open the command bar with ⇧⌘P (Ctrl+Shift+P), type "hide" and choose Hide Other Spaces; look at the switcher in the open sidebar and in the rail, collapsing to it with ⌘S (Ctrl+S). Press ⌘T (Ctrl+T) and type "Page E", then "Page G". Open the bar again and choose Show Other Spaces. | Only Home's chip is drawn, with no "+" and no other Space's name. The bar lists no tab or archived row of Work: neither Page E nor Page G, only Home's rows. Show Other Spaces brings the chips back, and the bar lists Work's rows again (Sc1, Sc3). |
+| `sc_share` | In Home, open `a.test/share.html`, press Share and choose another app's window in the picker; then stop the share from the bar the browser shows. Share again, choosing the entire screen, and stop it. Press Share This Tab and share it, then stop it. Turn on Hide Other Spaces from the command bar, share a window and stop it. Last, turn off "Hide other Spaces while sharing a window or screen" in Settings › Stedding › Spaces and share a window. | While a window or the screen is shared, only Home's chip is drawn, as in `sc_coat`, and the chips come back when the share stops. Sharing the tab changes nothing. A coat turned on by hand stays on when the share stops. With the setting off, a share changes nothing (Sc2, settings T91). |
 
 ### Runs
 
 None recorded.
 
-| Date | Build | Platform | `sc_coat` | Notes |
-|---|---|---|---|---|
+| Date | Build | Platform | `sc_coat` | `sc_share` | Notes |
+|---|---|---|---|---|---|
 
 ## Throwaway Space
 

@@ -55,7 +55,7 @@ its code (patches/README.md, the round-patch exception).
  .../ui/spaces/tab_space_restore_data.h        |   6 +
  chrome/browser/ui/stedding/BUILD.gn           |   1 +
  .../ui/stedding/privacy_defaults_unittest.cc  |  10 ++
- .../ui/tabs/tab_strip_model_unittest.cc       |  38 ++++
+ .../ui/tabs/tab_strip_model_unittest.cc       |  72 ++++++++
  .../ui/views/commandbar/command_bar_view.cc   | 168 +++++++++++++++---
  .../ui/views/commandbar/command_bar_view.h    |   4 +
  .../commandbar/command_bar_view_unittest.cc   | 134 ++++++++++++++
@@ -66,8 +66,8 @@ its code (patches/README.md, the round-patch exception).
  .../stedding/sidebar_forms_browsertest.cc     |  15 ++
  chrome/test/stedding/space_jar_browsertest.cc |  80 +++++++++
  .../core/common/autofill_debug_features.cc    |   7 +-
- components/tabs/impl/tab_strip_collection.cc  |  20 +++
- 27 files changed, 852 insertions(+), 44 deletions(-)
+ components/tabs/impl/tab_strip_collection.cc  |  59 +++++-
+ 27 files changed, 921 insertions(+), 48 deletions(-)
 
 diff --git a/chrome/browser/ui/archive/closed_folder.cc b/chrome/browser/ui/archive/closed_folder.cc
 index aefa393bbfaa8..96ab6da7b2c06 100644
@@ -684,10 +684,10 @@ index ffeef4865906f..50fd0b31bcdbe 100644
    EXPECT_EQ("GlobalPrivacyControlForce",
              EnableFeaturesWithGlobalPrivacyControl("", "", true));
 diff --git a/chrome/browser/ui/tabs/tab_strip_model_unittest.cc b/chrome/browser/ui/tabs/tab_strip_model_unittest.cc
-index be46337d99a05..61222b2aa74c9 100644
+index be46337d99a05..ab3a43dd4cef5 100644
 --- a/chrome/browser/ui/tabs/tab_strip_model_unittest.cc
 +++ b/chrome/browser/ui/tabs/tab_strip_model_unittest.cc
-@@ -7414,6 +7414,44 @@ TEST_F(TabStripModelTest, AddToNewFolderKeepsTabsAndNests) {
+@@ -7414,6 +7414,78 @@ TEST_F(TabStripModelTest, AddToNewFolderKeepsTabsAndNests) {
        << "the nested tab still counts inside the outer folder";
  }
  
@@ -726,6 +726,40 @@ index be46337d99a05..61222b2aa74c9 100644
 +  EXPECT_EQ(folder, a->GetParentCollection());
 +  EXPECT_EQ(nested, c->GetParentCollection());
 +  EXPECT_GT(tabstrip()->GetIndexOfTab(b), tabstrip()->GetIndexOfTab(c))
++      << "the group comes after the folder";
++}
++
++// Stedding folders (ADR 0013, BACKLOG S-579): a whole group moved to an index
++// strictly inside a folder -- chrome.tabGroups.move, a group header dropped
++// there -- was put into the folder and failed AddCollection's CHECK, taking
++// the browser down. The group lands right after the folder, and the folder
++// keeps its tabs.
++TEST_F(TabStripModelTest, AGroupMovedIntoAFolderLandsAfterIt) {
++  ASSERT_NO_FATAL_FAILURE(
++      PrepareTabstripForSelectionTest(tabstrip(), 6, 0, {0}));
++  tabs::TabInterface* const first = tabstrip()->GetTabAtIndex(0);
++  tabs::TabInterface* const second = tabstrip()->GetTabAtIndex(1);
++  tabs::TabInterface* const a = tabstrip()->GetTabAtIndex(2);
++  tabs::TabInterface* const b = tabstrip()->GetTabAtIndex(3);
++  tabs::TabInterface* const c = tabstrip()->GetTabAtIndex(4);
++  tabs::FolderTabCollection* const folder =
++      tabstrip()->AddToNewFolder({2, 3, 4});
++  ASSERT_NE(nullptr, folder);
++  const tab_groups::TabGroupId group = tabstrip()->AddToNewGroup({0, 1});
++
++  // Without the group's two tabs the folder spans 0 to 2: 1 is inside it.
++  tabstrip()->MoveGroupTo(group, 1);
++  EXPECT_EQ(6, tabstrip()->count());
++  EXPECT_EQ(folder, a->GetParentCollection());
++  EXPECT_EQ(folder, b->GetParentCollection());
++  EXPECT_EQ(folder, c->GetParentCollection());
++  ASSERT_TRUE(first->GetGroup().has_value());
++  EXPECT_EQ(group, *first->GetGroup());
++  EXPECT_EQ(group, second->GetGroup());
++  EXPECT_NE(tabs::TabCollection::Type::FOLDER,
++            first->GetParentCollection()->GetParentCollection()->type())
++      << "the group was put inside a folder";
++  EXPECT_GT(tabstrip()->GetIndexOfTab(first), tabstrip()->GetIndexOfTab(c))
 +      << "the group comes after the folder";
 +}
 +
@@ -1446,10 +1480,38 @@ index 6acf5c60ef7d4..63b173f8aa380 100644
  // When set to a non-zero value, the value is attached as an experiment ID to
  // all predictions requests to the Autofill server, as if it were an active GWS
 diff --git a/components/tabs/impl/tab_strip_collection.cc b/components/tabs/impl/tab_strip_collection.cc
-index d612e22d749f9..c5f4948429ed4 100644
+index d612e22d749f9..73cb58871c1ad 100644
 --- a/components/tabs/impl/tab_strip_collection.cc
 +++ b/components/tabs/impl/tab_strip_collection.cc
-@@ -457,6 +457,26 @@ void TabStripCollection::MoveTabsRecursiveImpl(
+@@ -209,13 +209,16 @@ size_t RemainingTabs(const Child& child,
+ 
+ // Where something lands in `collection` when it is to sit at `index`, counted
+ // in the tabs that stay (`count` holds the tabs already passed). Nullopt when
+-// `index` is beyond this collection.
++// `index` is beyond this collection. With `into_folders` false, for a group,
++// which a folder cannot hold (ADR 0013), an index strictly inside a folder
++// lands right after the outermost one.
+ std::optional<TabCollection::Position> FolderTransparentPosition(
+     TabCollection* collection,
+     size_t index,
+     size_t& count,
+     const std::set<TabInterface*>& tabs_moved,
+-    const std::set<TabCollection*>& collections_moved) {
++    const std::set<TabCollection*>& collections_moved,
++    bool into_folders = true) {
+   size_t direct = 0;
+   for (const Child& child : collection->GetChildren()) {
+     if (count == index) {
+@@ -225,7 +228,7 @@ std::optional<TabCollection::Position> FolderTransparentPosition(
+     if (const auto* holder = std::get_if<std::unique_ptr<TabCollection>>(&child);
+         holder && count < index && index < count + size) {
+       TabCollection* const nested = holder->get();
+-      if (nested->type() == TabCollection::Type::FOLDER) {
++      if (into_folders && nested->type() == TabCollection::Type::FOLDER) {
+         return FolderTransparentPosition(nested, index, count, tabs_moved,
+                                          collections_moved);
+       }
+@@ -457,6 +460,26 @@ void TabStripCollection::MoveTabsRecursiveImpl(
    if (new_group_id.has_value() &&
        !GetTabGroupCollection(new_group_id.value())) {
      TabCollection::Position group_insertion_details = move_position;
@@ -1476,3 +1538,60 @@ index d612e22d749f9..c5f4948429ed4 100644
  
      AddTabCollectionImpl(PopDetachedGroupCollection(new_group_id.value()),
                           group_insertion_details);
+@@ -542,9 +565,16 @@ TabCollection::Position TabStripCollection::GetMovePosition(
+       curr_insertion_index +=
+           RemainingTabs(child, tabs_moved, collections_moved);
+     }
++    // Stedding (folders, ADR 0013): a whole group moved to an index inside a
++    // folder -- chrome.tabGroups.move, a group header dropped there -- went
++    // into the folder and failed AddCollection's CHECK (BACKLOG S-579).
++    const bool moves_a_group = std::ranges::any_of(
++        collections_moved, [](const TabCollection* collection) {
++          return collection->type() == TabCollection::Type::GROUP;
++        });
+     return FolderTransparentPosition(unpinned_collection_, destination_index,
+                                      curr_insertion_index, tabs_moved,
+-                                     collections_moved)
++                                     collections_moved, !moves_a_group)
+         .value();
+   }
+   std::optional<TabCollection::Position> move_position =
+@@ -703,6 +733,16 @@ void TabStripCollection::InsertTabCollectionAt(
+     std::optional<tab_groups::TabGroupId> parent_group) {
+   TabCollection::Position insertion_details =
+       GetInsertionDetails(index, pinned, parent_group);
++  // Stedding (folders, ADR 0013): a group from another window inserted at an
++  // index inside a folder goes right after the folder (BACKLOG S-579).
++  if (collection->type() == TabCollection::Type::GROUP && !pinned &&
++      !parent_group.has_value()) {
++    size_t count = pinned_collection_->TabCountRecursive();
++    insertion_details =
++        FolderTransparentPosition(unpinned_collection_, index, count, {}, {},
++                                  /*into_folders=*/false)
++            .value();
++  }
+ 
+   CHECK(insertion_details.parent_handle.Get());
+   AddTabCollectionImpl(std::move(collection), insertion_details);
+@@ -710,10 +750,21 @@ void TabStripCollection::InsertTabCollectionAt(
+ 
+ std::unique_ptr<TabCollection> TabStripCollection::RemoveTabCollection(
+     TabCollection* collection) {
++  TabCollection* const parent = collection->GetParentCollection();
+   // Removed collection can be nullptr in the case of group. Return from
+   // detached collection instead in that case.
+   std::unique_ptr<TabCollection> removed_collection =
+       RemoveTabCollectionImpl(collection);
++  // Stedding folders: a split or folder taken to another window out of a
++  // folder it was the only row of leaves no empty folder behind, as a removed
++  // tab and a move do (BACKLOG S-579).
++  for (TabCollection* emptied = parent;
++       emptied && emptied->type() == TabCollection::Type::FOLDER &&
++       emptied->TabCountRecursive() == 0;) {
++    TabCollection* const above = emptied->GetParentCollection();
++    RemoveTabCollectionImpl(emptied);
++    emptied = above;
++  }
+ 
+   if (collection->type() == TabCollection::Type::GROUP) {
+     return PopDetachedGroupCollection(

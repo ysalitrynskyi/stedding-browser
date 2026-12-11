@@ -16,22 +16,27 @@
 #   --repeat N      runs of each new-test filter (default 3)
 #   --targets "..." what to build (default: the binaries the filters need)
 #   --only "..."    send only the changed files under these paths (other work in progress
-#                   stays on the Mac)
+#                   stays on the Mac, and goes back to HEAD on the PC)
 #   --disabled      the browser filters' DISABLED_ tests run too, each alone (a temporary
 #                   render or capture test); without it they are skipped
 #   --no-build      run what the PC has built
 #   --no-sync       leave the PC's files as they are
 #   --config C      the build: win-release (the default), win-checks or win-asan
-#   --dry-run       list the files that would go to the PC, and stop
+#   --dry-run       list the files that would go to the PC and back to HEAD there, and stop
 #   --sync-only     move the PC's series and send the files, then stop: what reads the Mac's
 #                   working tree ends here, so agents sharing it can hold a lock on it for
 #                   this step alone, then build and test with --no-sync
 #
 # The PC's series follows the Mac's: a different HEAD there is moved to the Mac's commit
-# (a bundle of the series and `git reset --mixed`, its files left as they are). Only files whose content differs between the two working trees are sent,
-# so the branding both checkouts carry (tooling/apply-branding) is never touched. A file an
-# earlier round sent that the Mac no longer changes goes back to HEAD on the PC; the PC's own
-# changes (its chrome/VERSION, its Windows icons) are left alone.
+# (a bundle of the series and `git reset --mixed`, its files left as they are). Only files
+# whose content differs between the two working trees are sent, so the branding both
+# checkouts carry (tooling/apply-branding) is never touched. A sync leaves the PC's checkout
+# as HEAD, plus this round's files, plus the PC's own changes: every other file there that
+# differs from HEAD goes back to it, an earlier round's or an agent's own copy, since a .cc
+# left there without its new .h breaks every later build (2026-12-10). The PC's own are the
+# files tooling/apply-branding writes (its asset list and tooling/brand/product_name.py's
+# tables), chrome/VERSION (tooling/win/build.ps1) and reclient's reproxy.* (gclient's hooks).
+# What goes back is first kept in %TEMP%\stedding-pc-round\foreign-<time>.tar on the PC.
 #
 # The PC is named in .stedding-local (local state, never committed), one KEY=value per line:
 #   STEDDING_PC_HOST        ssh host, as in ~/.ssh/config
@@ -66,7 +71,7 @@ main() {
       --sync-only) sync_only=1 ;;
       --config) config="${2:?}"; shift ;;
       --disabled) disabled=1 ;;
-      -h|--help) sed -n '2,43p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,48p' "$0"; exit 0 ;;
       *) die "unknown option $1 (tooling/pc-round --help)" ;;
     esac
     shift
@@ -207,6 +212,34 @@ list_changed_cmd() {
   printf 'cd %s && { git diff --name-only HEAD -- %s; git ls-files --others --exclude-standard -- %s; } | sort -u | while IFS= read -r f; do if [ -f "$f" ]; then printf "%%s\\t%%s\\n" "$f" "$(git hash-object -- "$f")"; else printf "%%s\\tGONE\\n" "$f"; fi; done' "$1" "$CHANGED_DIRS" "$CHANGED_DIRS"
 }
 
+# The files a checkout changes of its own and keeps, as fnmatch patterns, one a line: what
+# tooling/apply-branding writes (its asset list, and the tables of
+# tooling/brand/product_name.py), chrome/VERSION (tooling/win/build.ps1, BACKLOG S-72) and
+# reclient's reproxy.* (gclient's hooks). Read from those scripts, so a new asset needs no
+# second list here.
+own_patterns() {
+  python3 -I - "$STEDDING_ROOT/tooling/apply-branding" "$STEDDING_ROOT/tooling/brand/product_name.py" <<'PY'
+import importlib.util, re, sys
+text = open(sys.argv[1]).read()
+theme = re.search(r'^\s*THEME_DIR="([^"]+)"', text, re.M)
+assets = re.search(r'^\s*ASSETS="\n(.*?)^"', text, re.M | re.S)
+if not theme or not assets:
+    sys.exit("no THEME_DIR or ASSETS in " + sys.argv[1])
+out = {'chrome/VERSION', 'reproxy.*', '*/reproxy.*'}
+for line in assets.group(1).splitlines():
+    if '|' in line:
+        dst = line.split('|', 1)[1].strip().replace('$THEME_DIR', theme.group(1))
+        # An asset may be a folder (AppIcon.icon): everything in it.
+        out.update((dst, dst + '/*'))
+spec = importlib.util.spec_from_file_location('product_name', sys.argv[2])
+names = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(names)
+for table, translations in names.TABLES.items():
+    out.update((table, translations))
+print('\n'.join(sorted(out)))
+PY
+}
+
 sync_files() {
   local host="$1" psrc="$2" work="$3" dry="$4"
   bash -c "$(list_changed_cmd "'$CHROMIUM_SRC'")" | sort > "$work/mac.tsv"
@@ -217,12 +250,11 @@ sync_files() {
     mv "$work/mac-only.tsv" "$work/mac.tsv"
   fi
   pc_bash "$host" "$(list_changed_cmd "'$psrc'")" | tr -d '\r' | grep $'\t' | sort > "$work/pc.tsv"
-  # Files whose content differs between the two working trees.
-  # What earlier rounds sent: only those may go back to HEAD on the PC. Changes the PC has
-  # of its own (its chrome/VERSION and Windows icons from tooling/apply-branding) stay.
-  pc_bash "$host" 'cat /tmp/stedding-pc-round/sent.txt 2>/dev/null' | tr -d '\r' > "$work/sent-before.txt"
-  python3 - "$work/mac.tsv" "$work/pc.tsv" "$work/sent-before.txt" "$work/send.txt" "$work/reset.txt" "$work/sent.txt" <<'PY'
-import sys
+  own_patterns > "$work/own.txt" || die "could not read the PC's own files from tooling/apply-branding"
+  # Sent: the files whose content differs between the two working trees. Back to HEAD: every
+  # other file the PC changes, but its own, so the PC builds HEAD and this round's files alone.
+  python3 -I - "$work/mac.tsv" "$work/pc.tsv" "$work/own.txt" "$work/send.txt" "$work/reset.txt" "$work/foreign.txt" <<'PY'
+import fnmatch, sys
 def load(p):
     out = {}
     for line in open(p):
@@ -231,27 +263,19 @@ def load(p):
             out[path] = blob
     return out
 mac, pc = load(sys.argv[1]), load(sys.argv[2])
-before = {l.strip() for l in open(sys.argv[3]) if l.strip()}
+own = [l.strip() for l in open(sys.argv[3]) if l.strip()]
 send = sorted(p for p, b in mac.items() if b != 'GONE' and pc.get(p) != b)
-# Only what earlier rounds sent goes back: a file the Mac's branding deletes and the PC's
-# branding keeps is each machine's own.
-reset = sorted(p for p in pc if p in before and mac.get(p, 'GONE') == 'GONE')
-sent = sorted(p for p, b in mac.items() if b != 'GONE')
-open(sys.argv[4], 'w').write(''.join(p + '\n' for p in send))
-open(sys.argv[5], 'w').write(''.join(p + '\n' for p in reset))
-open(sys.argv[6], 'w').write(''.join(p + '\n' for p in sent))
+this_round = {p for p, b in mac.items() if b != 'GONE'}
+reset = sorted(p for p in pc
+               if p not in this_round and not any(fnmatch.fnmatchcase(p, o) for o in own))
+# What is kept before it goes: the files the PC has (a file it deleted has nothing to keep).
+foreign = [p for p in reset if pc[p] != 'GONE']
+for path, names in ((sys.argv[4], send), (sys.argv[5], reset), (sys.argv[6], foreign)):
+    open(path, 'w').write(''.join(p + '\n' for p in names))
 PY
-  if [ -n "$only" ]; then
-    # Outside --only nothing goes back to HEAD, and what earlier rounds sent there is
-    # still recorded as sent.
-    local q re=""
-    for q in $only; do re="$re|^${q//./\\.}"; done
-    grep -E "${re#|}" "$work/reset.txt" > "$work/reset-only.txt" || true
-    mv "$work/reset-only.txt" "$work/reset.txt"
-    grep -vE "${re#|}" "$work/sent-before.txt" >> "$work/sent.txt" || true
-  fi
-  local nsend nreset
+  local nsend nreset stamp
   nsend="$(wc -l < "$work/send.txt" | tr -d ' ')"; nreset="$(wc -l < "$work/reset.txt" | tr -d ' ')"
+  stamp="$(date +%Y%m%d-%H%M%S)"
   log "to the PC: $nsend file(s) from the Mac, $nreset back to HEAD there"
   if [ "$dry" = 1 ]; then
     sed 's/^/  send  /' "$work/send.txt"; sed 's/^/  reset /' "$work/reset.txt"
@@ -264,10 +288,12 @@ PY
     pc_put "$host" "$work/files.tar" 'stedding-pc-round/files.tar'
   fi
   pc_put "$host" "$work/reset.txt" 'stedding-pc-round/reset.txt'
-  pc_put "$host" "$work/sent.txt" 'stedding-pc-round/sent.txt'
+  pc_put "$host" "$work/foreign.txt" 'stedding-pc-round/foreign.txt'
   local out
   # shellcheck disable=SC2016  # runs on the PC
   out="$(pc_bash "$host" "set -e; cd '$psrc'; J=/tmp/stedding-pc-round
+# What goes back to HEAD is kept first, so another round's work is never lost.
+[ ! -s \"\$J/foreign.txt\" ] || tar -cf \"\$J/foreign-$stamp.tar\" -T \"\$J/foreign.txt\"
 while IFS= read -r f; do [ -n \"\$f\" ] || continue
   if git cat-file -e \"HEAD:\$f\" 2>/dev/null; then git checkout -q HEAD -- \"\$f\"; else rm -f -- \"\$f\"; fi
 done < \"\$J/reset.txt\"
@@ -275,15 +301,24 @@ done < \"\$J/reset.txt\"
 # PC's last build of what includes it looks older than those objects, which then are
 # not rebuilt (a header's new members against objects built for the old: 2026-12-09).
 [ $nsend = 0 ] || tar -xmf \"\$J/files.tar\"
-rm -f \"\$J/files.tar\"
+rm -f \"\$J/files.tar\" \"\$J/sent.txt\"
 echo SYNCED")"
   printf '%s' "$out" | grep -q SYNCED || die "the PC's files were not updated: $out"
+  [ "$(wc -l < "$work/foreign.txt" | tr -d ' ')" = 0 ] ||
+    log "what went back to HEAD is kept on the PC in %TEMP%\\stedding-pc-round\\foreign-$stamp.tar"
   # The PC now has the Mac's content for every file sent.
   pc_bash "$host" "$(list_changed_cmd "'$psrc'")" | tr -d '\r' | grep $'\t' | sort > "$work/pc2.tsv"
   # Every file the Mac changes now has the Mac's content on the PC.
   local missing
   missing="$(grep -v $'\tGONE$' "$work/mac.tsv" | grep -vxF -f "$work/pc2.tsv" || true)"
   [ -z "$missing" ] || { printf '%s\n' "$missing" | head -5 >&2; die "after the copy these files still differ on the PC"; }
+  # And nothing else differs from HEAD there but the PC's own.
+  local left
+  left="$(cut -f1 "$work/pc2.tsv" | grep -vxF -f <(cut -f1 "$work/mac.tsv" | grep .; echo /) |
+    python3 -I -c 'import fnmatch, sys
+own = [l.strip() for l in open(sys.argv[1]) if l.strip()]
+print("".join(p for p in sys.stdin if not any(fnmatch.fnmatchcase(p.strip(), o) for o in own)), end="")' "$work/own.txt" || true)"
+  [ -z "$left" ] || { printf '%s\n' "$left" | head -5 >&2; die "after the sync these files still differ from HEAD on the PC"; }
   log "the PC's working tree matches the Mac's"
 }
 

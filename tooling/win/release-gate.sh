@@ -60,7 +60,7 @@ exec >"$LOG" 2>&1
 win() { cygpath -w "$1"; }
 mark() { echo "== $* $(date +%T)"; }
 
-PICK='==> [a-z_]+: [0-9]+ tests|wall time|SUCCESS|tests? (failed|crashed|timed out)|^\[  FAILED  \]|^    [A-Za-z]+Test\.|Tests took|again alone|fails alone|passed alone|DCHECK|dangling|AddressSanitizer|Check failed'
+PICK='==> [a-z_]+: [0-9]+ tests|wall time|SUCCESS|tests? (failed|crashed|timed out|skipped|not run|had unknown result)|did not run|^\[  FAILED  \]|^    [A-Za-z]+Test\.|Tests took|again alone|fails alone|passed alone|DCHECK|dangling|AddressSanitizer|Check failed'
 
 mark "gate $from -> $version, tree $(git -C "$CHROMIUM_SRC" rev-parse 'HEAD^{tree}')"
 if [ -n "$tree" ] && [ "$(git -C "$CHROMIUM_SRC" rev-parse 'HEAD^{tree}')" != "$tree" ]; then

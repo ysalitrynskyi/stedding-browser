@@ -34,8 +34,12 @@
 #
 # The result is one line per test, for the footer of the commit that adds it:
 #   Seen red: Suite.Name: <diff>: <the first line of its failure>
-# Exit status: 0 when every test was red and then green (with --any: the mutant was
-# killed), 1 when one was not, 2 for a usage or setup error (nothing was changed).
+# Each test's result is its own in the launcher's JSON summary, the PC's brought back by
+# tooling/pc-round --results. A test with none is "NOT RUN", neither red nor green: when one
+# test of a batch crashes, the launcher skips the rest of it, and with no retries they never
+# run. Exit status: 0 when every test was red and then green (with --any: the mutant was
+# killed), 1 when one was not, 2 for a usage or setup error (nothing was changed), 3 when
+# the only gap is a test that did not run: run it alone.
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=./lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
@@ -53,7 +57,7 @@ main() {
       --pc) pc=1 ;;
       --no-green) green=0 ;;
       --any) any=1 ;;
-      -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
       -*) usage "unknown option $1" ;;
       *) diffs+=("$(absolute_path "$1")") ;;
     esac
@@ -200,22 +204,41 @@ mac_run() {
   "$binary" --gtest_filter="$filter" --test-launcher-retry-limit=0 \
     --test-launcher-jobs="$jobs" --test-launcher-summary-output="$work/$phase-$name.json" \
     > "$work/$phase-$name.out" 2>&1 || true
-  python3 -I - "$work/$phase-$name.json" >> "$work/$phase.tsv" <<'PY'
+  results_tsv "$work/$phase-$name.json" >> "$work/$phase.tsv"
+}
+
+# Each test's result in the launcher's JSON summaries (--test-launcher-summary-output),
+# test<TAB>status<TAB>why. A test the launcher has no result for is NOT RUN, neither red
+# nor green: NOTRUN or SKIPPED when a test before it in its batch crashed (with no
+# retries it never runs), UNKNOWN when it ended without one. On 2026-12-10 the PC's result
+# lines called such a test passed, and the Mac's NOTRUN counted as red.
+results_tsv() {
+  python3 -I - "$@" <<'PY'
 import json, sys
-try:
-    data = json.load(open(sys.argv[1]))
-except (OSError, ValueError):
-    sys.exit(0)
-for iteration in data.get('per_iteration_data', []):
-    for test, runs in iteration.items():
-        run = runs[-1]
-        lines = [l.strip() for l in run.get('output_snippet', '').splitlines()]
-        why = next((l for l in lines if 'Failure' in l or 'Check failed' in l or
-                    'NOTREACHED' in l or 'ERROR: AddressSanitizer' in l), '')
-        if why.endswith('Failure'):
-            after = lines[lines.index(why) + 1:]
-            why = (why + ' ' + next((l for l in after if l), '')).strip()
-        print(f"{test}\t{run.get('status', '?')}\t{why}")
+NO_RESULT = {
+    'NOTRUN': 'no result: a test before it in its batch crashed, or the run ended first',
+    'SKIPPED': 'no result: a test before it in its batch crashed',
+    'UNKNOWN': 'no result: it ended without one',
+}
+for path in sys.argv[1:]:
+    try:
+        data = json.load(open(path))
+    except (OSError, ValueError):
+        continue
+    for iteration in data.get('per_iteration_data', []):
+        for test, runs in iteration.items():
+            run = runs[-1]
+            status = run.get('status', '?')
+            if status in NO_RESULT:
+                print(f"{test}\tNOT RUN\t{NO_RESULT[status]}")
+                continue
+            lines = [l.strip() for l in run.get('output_snippet', '').splitlines()]
+            why = next((l for l in lines if 'Failure' in l or 'Check failed' in l or
+                        'NOTREACHED' in l or 'ERROR: AddressSanitizer' in l), '')
+            if why.endswith('Failure'):
+                after = lines[lines.index(why) + 1:]
+                why = (why + ' ' + next((l for l in after if l), '')).strip()
+            print(f"{test}\t{status}\t{why}")
 PY
 }
 
@@ -271,33 +294,22 @@ pc_round() {
   [ -z "$components" ] || args+=(--components "$components")
   [ -z "$browser" ] || args+=(--browser "$browser")
   log "$phase: a PC round ($config)"
-  "$STEDDING_ROOT/tooling/pc-round" --no-sync --config "$config" --repeat 1 "${args[@]}" \
-    > "$work/$phase-round.log" 2>&1 || true
+  rm -rf "$work/$phase-results"
+  "$STEDDING_ROOT/tooling/pc-round" --no-sync --config "$config" --repeat 1 \
+    --results "$work/$phase-results" "${args[@]}" > "$work/$phase-round.log" 2>&1 || true
   grep -q 'ROUND_DONE' "$work/$phase-round.log" || {
     tail -8 "$work/$phase-round.log" >&2; printf 'seen-red: the %s round did not finish\n' "$phase" >&2; exit 2; }
   grep -q 'BUILD FAILED' "$work/$phase-round.log" && {
     grep -A15 'BUILD FAILED' "$work/$phase-round.log" >&2; printf 'seen-red: the %s build failed\n' "$phase" >&2; exit 2; }
-  # The round prints each failed test, and the first lines of the failures after them.
+  # Each test's result from the launcher's summaries the round brought back, never from
+  # the lines of its log: a test that did not run prints no failure there. One with no
+  # summary is NOT RUN.
   printf '%s' "$unit:$components:$browser" | tr ':' '\n' | grep . >> "$work/wanted.txt"
-  python3 -I - "$work/$phase-round.log" "$work/wanted.txt" >> "$work/$phase.tsv" <<'PY'
-import re, sys
-log = open(sys.argv[1], errors='replace').read().splitlines()
-wanted = {l.strip() for l in open(sys.argv[2]) if l.strip()}
-failed = {}
-for line in log:
-    m = re.search(r'\[  FAILED  \] ([\w/.]+)', line)
-    if m:
-        failed.setdefault(m.group(1), 'FAILURE')
-    m = re.search(r'\] ([\w/.]+) \((CRASHED|TIMED OUT)\)', line)
-    if m:
-        failed[m.group(1)] = 'CRASH' if m.group(2) == 'CRASHED' else 'TIMEOUT'
-# The round prints the first lines of its failures, not whose they are: named only when
-# one test failed.
-why = next((l.strip() for l in log if re.search(r'error|Check failed|NOTREACHED', l)), '')
-for test in sorted(wanted):
-    status = failed.get(test, 'SUCCESS')
-    print(f"{test}\t{status}\t{why if status != 'SUCCESS' and len(failed) == 1 else ''}")
-PY
+  local f summaries=()
+  for f in "$work/$phase-results"/*.json; do
+    [ ! -f "$f" ] || summaries+=("$f")
+  done
+  [ "${#summaries[@]}" = 0 ] || results_tsv "${summaries[@]}" >> "$work/$phase.tsv"
 }
 
 # --- The verdict ---------------------------------------------------------------------
@@ -318,31 +330,51 @@ def load(path):
         pass
     return out
 red, green, check_green, diffs = load(sys.argv[2]), load(sys.argv[3]), sys.argv[4] == '1', sys.argv[6].strip()
-bad = 0
+NONE = ('NOT RUN', 'no result: the launcher did not run it')
+bad, unrun = 0, []
+def not_run(test, when, why):
+    print(f'NOT RUN: {test} {when}: {why}')
+    if test not in unrun:
+        unrun.append(test)
 if not wanted:
     print('seen-red: the filters named no test'); sys.exit(1)
 if sys.argv[5] == '1':
-    killers = [t for t in wanted if red.get(t, ('NOT RUN', ''))[0] not in ('SUCCESS', 'NOT RUN')]
-    unfit = [t for t in wanted if check_green and green.get(t, ('NOT RUN', ''))[0] != 'SUCCESS']
-    for test in unfit:
-        print(f'NOT GREEN: {test} with the diffs out')
+    killers = [t for t in wanted if red.get(t, NONE)[0] not in ('SUCCESS', 'NOT RUN')]
+    for test in wanted:
+        gstatus, gwhy = green.get(test, NONE)
+        if check_green and gstatus == 'NOT RUN':
+            not_run(test, 'with the diffs out', gwhy)
+        elif check_green and gstatus != 'SUCCESS':
+            print(f'NOT GREEN: {test} with the diffs out'); bad += 1
     if killers:
         more = f' (and {len(killers) - 1} more)' if len(killers) > 1 else ''
         status, why = red[killers[0]]
         print(f'Killed: {diffs}: {killers[0]}{more}: {status.lower()}' + (f': {why}' if why else ''))
     else:
-        print(f'Survived: {diffs}: all {len(wanted)} tests passed')
-    sys.exit(0 if killers and not unfit else 1)
-for test in wanted:
-    status, why = red.get(test, ('NOT RUN', ''))
-    if status == 'SUCCESS':
-        print(f'NOT RED: {test} passed with {diffs} in'); bad += 1; continue
-    if status == 'NOT RUN':
-        print(f'NOT RED: {test} did not run'); bad += 1; continue
-    if check_green and green.get(test, ('NOT RUN', ''))[0] != 'SUCCESS':
-        print(f'NOT GREEN: {test} {green.get(test, ("NOT RUN", ""))[0].lower()} with the diffs out'); bad += 1; continue
-    print(f'Seen red: {test}: {diffs}: {status.lower()}' + (f': {why}' if why else ''))
-sys.exit(1 if bad else 0)
+        # A test with no result may have been the one to notice the mutant.
+        for test in wanted:
+            if red.get(test, NONE)[0] == 'NOT RUN':
+                not_run(test, f'with {diffs} in', red.get(test, NONE)[1])
+        if unrun:
+            print(f'Not decided: {diffs}: {len(unrun)} of {len(wanted)} tests did not run')
+        else:
+            print(f'Survived: {diffs}: all {len(wanted)} tests passed'); bad += 1
+else:
+    for test in wanted:
+        status, why = red.get(test, NONE)
+        if status == 'SUCCESS':
+            print(f'NOT RED: {test} passed with {diffs} in'); bad += 1; continue
+        if status == 'NOT RUN':
+            not_run(test, f'with {diffs} in', why); continue
+        gstatus, gwhy = green.get(test, NONE)
+        if check_green and gstatus == 'NOT RUN':
+            not_run(test, 'with the diffs out', gwhy); continue
+        if check_green and gstatus != 'SUCCESS':
+            print(f'NOT GREEN: {test} {gstatus.lower()} with the diffs out'); bad += 1; continue
+        print(f'Seen red: {test}: {diffs}: {status.lower()}' + (f': {why}' if why else ''))
+if unrun:
+    print(f"seen-red: no result for {len(unrun)} test(s); run them alone: {':'.join(unrun)}")
+sys.exit(1 if bad else 3 if unrun else 0)
 PY
 }
 

@@ -130,8 +130,10 @@ research  →  spec  →  failing test  →  implement  →  build  →  test  �
    `Seen red: Suite.Name: what was broken, where it ran, how it failed`. For a test written
    after its fix, `tooling/seen-red --unit <test> <diff>` takes the fix out with a diff,
    builds, sees the test fail, puts the fix back, sees it pass and prints that line (`--pc`
-   does it on the Windows PC, `--config` in a checks or ASan build). A test that cannot be
-   made to fail on purpose, one that only renders, gets `Not seen red: Suite.Name: why`.
+   does it on the Windows PC, `--config` in a checks or ASan build). A test the launcher did
+   not run, because one before it in its batch crashed, is `NOT RUN`, neither red nor green,
+   and the tool exits 3: run it alone. A test that cannot be made to fail on purpose, one
+   that only renders, gets `Not seen red: Suite.Name: why`.
    `tooling/check-seen-red` holds every new commit to this, in CI too.
 4. **Implement** the smallest change that turns it green: new files in Stedding's
    directories, an upstream hunk only at the seam (`docs/ARCHITECTURE.md`, "Where patches

@@ -7,7 +7,7 @@
 #
 #   tooling/pc-round [--unit F] [--components F] [--browser F] [--suites F] [--repeat N]
 #                    [--targets "a b"] [--only "path ..."] [--disabled] [--no-build] [--no-sync]
-#                    [--config C] [--dry-run] [--sync-only]
+#                    [--config C] [--dry-run] [--sync-only] [--results DIR]
 #
 #   --unit F        unit_tests filter (gtest), run --repeat times
 #   --components F  components_unittests filter, run --repeat times
@@ -26,6 +26,9 @@
 #   --sync-only     move the PC's series and send the files, then stop: what reads the Mac's
 #                   working tree ends here, so agents sharing it can hold a lock on it for
 #                   this step alone, then build and test with --no-sync
+#   --results DIR   copy each run's launcher summary (JSON: unit-1.json, browser-par-1.json,
+#                   ...) into DIR on the Mac when the round ends: each test's own result,
+#                   one that did not run included (tooling/seen-red reads them)
 #
 # The PC's series follows the Mac's: a different HEAD there is moved to the Mac's commit
 # (a bundle of the series and `git reset --mixed`, its files left as they are). Only files
@@ -52,7 +55,7 @@
 
 main() {
   local unit="" components="" browser="" suites="" repeat=3 targets="" build=1 sync=1 dry=0
-  local sync_only=0
+  local sync_only=0 results=""
   disabled=0
   only=""
   config=win-release
@@ -70,8 +73,9 @@ main() {
       --dry-run) dry=1 ;;
       --sync-only) sync_only=1 ;;
       --config) config="${2:?}"; shift ;;
+      --results) results="${2:?}"; shift ;;
       --disabled) disabled=1 ;;
-      -h|--help) sed -n '2,48p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
       *) die "unknown option $1 (tooling/pc-round --help)" ;;
     esac
     shift
@@ -136,7 +140,10 @@ main() {
   pc_ps "$host" "& '$repo\\tooling\\win\\run-in-session.ps1' -Script \"\$env:TEMP\\stedding-pc-round\\round.sh\" -Name stedding-pc-round" >/dev/null ||
     die "the PC did not start the round"
   log "round started on the PC; waiting for it (its log: %TEMP%\\stedding-pc-round\\round.log)"
-  wait_for_round "$host"
+  local rc=0
+  wait_for_round "$host" || rc=$?
+  [ -z "$results" ] || fetch_results "$host" "$results"
+  return "$rc"
 }
 
 # The PC's branch to the Mac's series commit: the series from the pin as a bundle, fetched there,
@@ -345,6 +352,8 @@ write_job() {
 # Written by tooling/pc-round on the Mac.
 J=/tmp/stedding-pc-round
 exec > "\$J/round.log" 2>&1
+# An earlier round's launcher summaries are never read as this one's.
+rm -f "\$J"/*.json
 cd '$psrc' || exit 1
 echo "== start \$(date +%T) head \$(git rev-parse --short=12 HEAD)"
 SERIAL='$serial'
@@ -361,8 +370,14 @@ esac
 D=''; [ $disabled = 1 ] && D='--gtest_also_run_disabled_tests'
 summary() {
   grep -aE '^\[  FAILED  \] [A-Za-z]|^\[[0-9]+/[0-9]+\] [A-Za-z].* \((CRASHED|TIMED OUT)\)|tests? (failed|crashed|timed out)|SUCCESS: all tests passed' "\$1" | sort -u | head -20
+  # The tests the launcher has no result for, by name: a crash skips the rest of its batch,
+  # and with no retries those never run, so no failure line names them (2026-12-10).
+  tr -d '\r' < "\$1" | awk '/^[0-9]+ tests? (skipped|not run|had unknown result):/ { print; l = 1; next }
+    l && /^    [A-Za-z]/ { print; next } { l = 0 }' | head -20
   grep -aE '_(browser)?test\.cc\([0-9]+\): error|_unittest\.cc\([0-9]+\): error|Check failed|timed out\.' "\$1" | head -6
 }
+# Each run's launcher summary, named for tooling/pc-round --results to copy back.
+results() { [ ! -s "\$J/\$1" ] || echo "== results \$1"; }
 if [ $build = 1 ]; then
   echo "== build $targets \$(date +%T)"
   powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "\\\$env:STEDDING_DEPOT_TOOLS='$depot'; \\\$env:STEDDING_VPYTHON_ROOT='$vpy'; \\\$env:STEDDING_CHROMIUM_SRC='$wsrc'; & '$repo\\tooling\\win\\build-until-done.ps1' -Config $config -Jobs 0 -ChunkMinutes 60 -MaxChunks 3 -Src '$wsrc' -Targets '${targets// /,}'" 2>&1 | tail -2
@@ -404,21 +419,24 @@ browser_runs() {
   for i in \$(seq 1 "\$n"); do
     if [ -s "\$J/par.txt" ]; then
       park
-      out/$config/stedding_browser_tests.exe --test-launcher-filter-file="\$(cygpath -w "\$J/par.txt")" --test-launcher-jobs=2 \$R \$X \$SCALE > "\$J/\$name-par-\$i.out" 2>&1
-      echo "== \$name parallel run \$i exit=\$? \$(date +%T)"; summary "\$J/\$name-par-\$i.out"
+      out/$config/stedding_browser_tests.exe --test-launcher-filter-file="\$(cygpath -w "\$J/par.txt")" --test-launcher-jobs=2 \$R \$X \$SCALE \
+        --test-launcher-summary-output="\$(cygpath -w "\$J/\$name-par-\$i.json")" > "\$J/\$name-par-\$i.out" 2>&1
+      echo "== \$name parallel run \$i exit=\$? \$(date +%T)"; summary "\$J/\$name-par-\$i.out"; results "\$name-par-\$i.json"
     fi
     if [ -s "\$J/ser.txt" ]; then
       park
-      out/$config/stedding_browser_tests.exe --test-launcher-filter-file="\$(cygpath -w "\$J/ser.txt")" --test-launcher-jobs=1 \$R \$D \$X \$SCALE > "\$J/\$name-ser-\$i.out" 2>&1
-      echo "== \$name alone run \$i exit=\$? \$(date +%T)"; summary "\$J/\$name-ser-\$i.out"
+      out/$config/stedding_browser_tests.exe --test-launcher-filter-file="\$(cygpath -w "\$J/ser.txt")" --test-launcher-jobs=1 \$R \$D \$X \$SCALE \
+        --test-launcher-summary-output="\$(cygpath -w "\$J/\$name-ser-\$i.json")" > "\$J/\$name-ser-\$i.out" 2>&1
+      echo "== \$name alone run \$i exit=\$? \$(date +%T)"; summary "\$J/\$name-ser-\$i.out"; results "\$name-ser-\$i.json"
     fi
   done
 }
 gtest_runs() {
   local name="\$1" binary="\$2" filter="\$3" n="\$4" i
   for i in \$(seq 1 "\$n"); do
-    out/$config/\$binary.exe --gtest_filter="\$filter" --test-launcher-jobs=6 \$R \$X > "\$J/\$name-\$i.out" 2>&1
-    echo "== \$name run \$i exit=\$? \$(date +%T)"; summary "\$J/\$name-\$i.out"
+    out/$config/\$binary.exe --gtest_filter="\$filter" --test-launcher-jobs=6 \$R \$X \
+      --test-launcher-summary-output="\$(cygpath -w "\$J/\$name-\$i.json")" > "\$J/\$name-\$i.out" 2>&1
+    echo "== \$name run \$i exit=\$? \$(date +%T)"; summary "\$J/\$name-\$i.out"; results "\$name-\$i.json"
   done
 }
 [ -z '$unit' ] || gtest_runs unit unit_tests '$unit' $repeat
@@ -446,6 +464,20 @@ wait_for_round() {
   done
   printf '%s' "$log" | grep -qE 'exit=[1-9]|BUILD FAILED|^== CURSOR NOT PARKED' && return 1
   return 0
+}
+
+# Copies the round's launcher summaries, each named on a "== results" line of its log, into
+# a folder on the Mac (--results).
+fetch_results() {
+  local host="$1" dir="$2" f
+  mkdir -p "$dir"
+  # shellcheck disable=SC2016  # PowerShell expands it on the PC
+  pc_ps "$host" 'Get-Content "$env:TEMP\stedding-pc-round\round.log" -ErrorAction SilentlyContinue' | tr -d '\r' |
+    sed -n 's/^== results \([A-Za-z0-9._-]*\.json\)$/\1/p' |
+    while IFS= read -r f; do
+      scp -q "$host:AppData/Local/Temp/stedding-pc-round/$f" "$dir/$f" </dev/null 2>/dev/null ||
+        warn "could not copy $f from the PC"
+    done
 }
 
 main "$@"

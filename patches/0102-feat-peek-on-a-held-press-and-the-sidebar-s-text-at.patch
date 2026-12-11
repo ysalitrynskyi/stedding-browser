@@ -29,8 +29,8 @@ Removable when: never.
 ---
  .../api/settings_private/prefs_util.cc        |   2 +
  .../stedding_page/stedding_page.html.ts       |  18 +-
- .../resources/stedding_welcome/app.css        |  26 ++-
- .../browser/resources/stedding_welcome/app.ts |  67 ++++++-
+ .../resources/stedding_welcome/app.css        |  26 +-
+ .../browser/resources/stedding_welcome/app.ts |  67 ++++-
  chrome/browser/ui/stedding/sidebar_density.cc |   4 +-
  chrome/browser/ui/stedding/stedding_prefs.cc  |   2 +
  chrome/browser/ui/stedding/stedding_prefs.h   |   9 +
@@ -42,16 +42,16 @@ Removable when: never.
  chrome/browser/ui/views/peek/BUILD.gn         |  11 +-
  .../ui/views/peek/peek_navigation_throttle.cc |  32 ++-
  .../ui/views/peek/peek_navigation_throttle.h  |   9 +
- chrome/browser/ui/views/peek/peek_press.cc    | 137 +++++++++++++
- chrome/browser/ui/views/peek/peek_press.h     |  85 ++++++++
- chrome/browser/ui/views/peek/peek_unittest.cc |  28 ++-
+ chrome/browser/ui/views/peek/peek_press.cc    | 137 ++++++++++
+ chrome/browser/ui/views/peek/peek_press.h     |  85 ++++++
+ chrome/browser/ui/views/peek/peek_unittest.cc |  28 +-
  .../common/stedding_tab_row_rules_unittest.cc |  10 +-
  .../browser/ui/webui/settings/settings_ui.cc  |  11 +-
- .../stedding_welcome_handler.cc               |  57 +++++-
- .../stedding_welcome_handler_unittest.cc      |  65 +++++++
- chrome/test/stedding/peek_browsertest.cc      |  53 +++++
- chrome/test/stedding/welcome_browsertest.cc   | 183 ++++++++++++++++--
- 24 files changed, 779 insertions(+), 55 deletions(-)
+ .../stedding_welcome_handler.cc               |  98 ++++++-
+ .../stedding_welcome_handler_unittest.cc      |  65 +++++
+ chrome/test/stedding/peek_browsertest.cc      |  53 ++++
+ chrome/test/stedding/welcome_browsertest.cc   | 253 ++++++++++++++++--
+ 24 files changed, 879 insertions(+), 66 deletions(-)
  create mode 100644 chrome/browser/ui/views/peek/peek_press.cc
  create mode 100644 chrome/browser/ui/views/peek/peek_press.h
 
@@ -880,7 +880,7 @@ index 78d0e8a959780..bcc7ac1ac6375 100644
    html_source->AddString("steddingPrivacyTitle", "Privacy");
    html_source->AddString(
 diff --git a/chrome/browser/ui/webui/stedding_welcome/stedding_welcome_handler.cc b/chrome/browser/ui/webui/stedding_welcome/stedding_welcome_handler.cc
-index e6ef49278243c..f363d87b5f63d 100644
+index e6ef49278243c..d3308602724d2 100644
 --- a/chrome/browser/ui/webui/stedding_welcome/stedding_welcome_handler.cc
 +++ b/chrome/browser/ui/webui/stedding_welcome/stedding_welcome_handler.cc
 @@ -14,6 +14,7 @@
@@ -891,24 +891,78 @@ index e6ef49278243c..f363d87b5f63d 100644
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/search_engine_choice/search_engine_choice_dialog_service.h"
  #include "chrome/browser/search_engine_choice/search_engine_choice_dialog_service_factory.h"
-@@ -572,6 +573,16 @@ void WelcomeHandler::HandleSetSearchEngine(const base::ListValue& args) {
-   if (!choice_recorded) {
-     if (SearchEngineChoiceDialogService* const service =
-             SearchEngineChoiceDialogServiceFactory::GetForProfile(profile)) {
-+      // Only an engine of the list the tiles are drawn from: the service
-+      // stops the browser on any other id (a CHECK), and on any id before
-+      // the list was read. GetSearchEngines reads it.
-+      if (std::ranges::none_of(service->GetSearchEngines(),
-+                               [prepopulate_id](const auto& engine) {
-+                                 return engine->prepopulate_id() ==
-+                                        prepopulate_id;
-+                               })) {
-+        return;
+@@ -557,6 +558,36 @@ void WelcomeHandler::HandleSetSearchEngine(const base::ListValue& args) {
+   }
+   const int prepopulate_id = args[0].GetInt();
+   Profile* const profile = Profile::FromWebUI(web_ui());
++  SearchEngineChoiceDialogService* const service =
++      SearchEngineChoiceDialogServiceFactory::GetForProfile(profile);
++  TemplateURLService* const template_urls =
++      TemplateURLServiceFactory::GetForProfile(profile);
++  // welcome W2: only an engine of the list the step's tiles are drawn from
++  // (HandleGetSearchEngines), on every path. Only the first pick with a
++  // chooser was checked: a later pick, or any pick where the region has no
++  // chooser, took the first engine of a matching id, 0 among them (an engine
++  // the user added, or one of the starter pack's). Reading the chooser's list
++  // here also reads it before NotifyChoiceMade, which stops the browser on an
++  // id given before the list was read (a CHECK).
++  const auto on_the_list = [prepopulate_id](const auto& engines) {
++    return std::ranges::any_of(engines, [prepopulate_id](const auto& engine) {
++      return engine->prepopulate_id() == prepopulate_id;
++    });
++  };
++  if (prepopulate_id <= 0) {
++    return;
++  }
++  if (service) {
++    if (!on_the_list(service->GetSearchEngines())) {
++      return;
++    }
++  } else {
++    const std::unique_ptr<search_engines::ChoiceScreenData> data =
++        template_urls ? template_urls->GetChoiceScreenData() : nullptr;
++    if (!data || !on_the_list(data->search_engines())) {
++      return;
++    }
++  }
+   // welcome W2: the step records one choice, its first pick. A later pick
+   // (another tile, or the step on a profile that chose before) changes the
+   // engine as Settings does: the choice service keeps the first record, and
+@@ -569,23 +600,22 @@ void WelcomeHandler::HandleSetSearchEngine(const base::ListValue& args) {
+       choice_recorded
+           ? search_engines::ChoiceMadeLocation::kSearchEngineSettings
+           : search_engines::ChoiceMadeLocation::kChoiceScreen;
+-  if (!choice_recorded) {
+-    if (SearchEngineChoiceDialogService* const service =
+-            SearchEngineChoiceDialogServiceFactory::GetForProfile(profile)) {
+-      service->NotifyChoiceMade(
+-          prepopulate_id, /*save_guest_mode_selection=*/false,
+-          SearchEngineChoiceDialogService::EntryPoint::kFirstRunExperience);
+-      return;
+-    }
++  if (!choice_recorded && service) {
++    // The id is on the service's list, checked above: it stops the browser
++    // on any other (a CHECK).
++    service->NotifyChoiceMade(
++        prepopulate_id, /*save_guest_mode_selection=*/false,
++        SearchEngineChoiceDialogService::EntryPoint::kFirstRunExperience);
++    return;
+   }
+-  TemplateURLService* const template_urls =
+-      TemplateURLServiceFactory::GetForProfile(profile);
+   if (!template_urls) {
+     return;
+   }
+   for (TemplateURL* const turl : template_urls->GetTemplateURLs()) {
+     if (turl->prepopulate_id() == prepopulate_id) {
+-      template_urls->SetUserSelectedDefaultSearchProvider(turl, location);
++      if (template_urls->CanMakeDefault(turl)) {
++        template_urls->SetUserSelectedDefaultSearchProvider(turl, location);
 +      }
-       service->NotifyChoiceMade(
-           prepopulate_id, /*save_guest_mode_selection=*/false,
-           SearchEngineChoiceDialogService::EntryPoint::kFirstRunExperience);
-@@ -639,6 +650,18 @@ void WelcomeHandler::HandleGetBehaviour(const base::ListValue& args) {
+       return;
+     }
+   }
+@@ -639,6 +669,18 @@ void WelcomeHandler::HandleGetBehaviour(const base::ListValue& args) {
                  pref_service->GetInteger(prefs::kSidebarClosedForm));
    behaviour.Set("sleepMinutes",
                  pref_service->GetInteger(prefs::kSpaceSleepMinutes));
@@ -927,7 +981,7 @@ index e6ef49278243c..f363d87b5f63d 100644
    ResolveJavascriptCallback(args[0], behaviour);
  }
  
-@@ -655,6 +678,27 @@ void WelcomeHandler::HandleSetBehaviour(const base::ListValue& args) {
+@@ -655,6 +697,27 @@ void WelcomeHandler::HandleSetBehaviour(const base::ListValue& args) {
    // The values Settings › Stedding, the command bar and the step offer, and
    // nothing else: auto-archive (archive A6), the closed sidebar (sidebar
    // Y19) and the Space sleep timer (tabs R6).
@@ -955,7 +1009,7 @@ index e6ef49278243c..f363d87b5f63d 100644
    const char* pref = nullptr;
    bool offered = false;
    if (*name == "archiveHours") {
-@@ -672,7 +716,7 @@ void WelcomeHandler::HandleSetBehaviour(const base::ListValue& args) {
+@@ -672,7 +735,7 @@ void WelcomeHandler::HandleSetBehaviour(const base::ListValue& args) {
    }
    // The archiver, the sidebar and the Space model watch these preferences,
    // so the choice takes effect now, as the appearance step's do.
@@ -964,7 +1018,7 @@ index e6ef49278243c..f363d87b5f63d 100644
  }
  
  void WelcomeHandler::HandleGetDefaultBrowserState(const base::ListValue& args) {
-@@ -716,7 +760,18 @@ void WelcomeHandler::HandleFinish(const base::ListValue& args) {
+@@ -716,7 +779,18 @@ void WelcomeHandler::HandleFinish(const base::ListValue& args) {
    // Before the flow is marked seen: the tab helper asks for a choice on the
    // next page once it is (search_engine_choice_tab_helper.cc).
    KeepTheDefaultEngineIfNoneWasChosen(*profile);
@@ -1164,7 +1218,7 @@ index 08cd911f9b0b3..2a08d448bc92f 100644
  // keeps the page in that window.
  IN_PROC_BROWSER_TEST_F(PeekTest, APeekFromAPrivateWindowStaysPrivate) {
 diff --git a/chrome/test/stedding/welcome_browsertest.cc b/chrome/test/stedding/welcome_browsertest.cc
-index 72bbf41928182..aa3f936ab33ba 100644
+index 72bbf41928182..73244b7311b66 100644
 --- a/chrome/test/stedding/welcome_browsertest.cc
 +++ b/chrome/test/stedding/welcome_browsertest.cc
 @@ -10,6 +10,7 @@
@@ -1432,3 +1486,80 @@ index 72bbf41928182..aa3f936ab33ba 100644
  // welcome, import: the "Bookmarks HTML File" row asks for the file, in a file
  // dialog of the welcome window. Sent as a browser's import it read no file
  // and said it had imported; sent as Settings sends it, the page's handler
+@@ -938,6 +1081,76 @@ IN_PROC_BROWSER_TEST_P(WelcomeChooserTest, AnIdOffTheListIsDropped) {
+       << "the tile did not set the engine";
+ }
+ 
++// welcome W2: the same once the choice is recorded. A later pick changes the
++// engine as Settings does, and took the first engine of any matching id: 0
++// made an engine the user added the default, whatever the step listed.
++IN_PROC_BROWSER_TEST_P(WelcomeChooserTest, ALaterIdOffTheListIsDropped) {
++  Profile* const profile = browser()->GetProfile();
++  TemplateURLService* const template_urls =
++      TemplateURLServiceFactory::GetForProfile(profile);
++  ASSERT_TRUE(template_urls);
++  search_test_utils::WaitForTemplateURLServiceToLoad(template_urls);
++  content::WebContents* const page = OpenWelcome(*browser());
++  ASSERT_TRUE(page);
++  ASSERT_TRUE(PastTheWelcomeScreen(page));
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return content::EvalJs(page,
++                           "document.querySelectorAll('main .tile').length")
++               .ExtractInt() > 0;
++  }));
++  const auto default_id = [&]() {
++    const TemplateURL* const current =
++        template_urls->GetDefaultSearchProvider();
++    return current ? current->prepopulate_id() : -1;
++  };
++  const std::string ids = content::EvalJs(page, R"(
++      [...document.querySelectorAll('main .tile')]
++          .map(tile => tile.dataset.focus.replace('engine-', ''))
++          .join(','))")
++                              .ExtractString();
++  int pick = -1;
++  for (const std::string& id : base::SplitString(
++           ids, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
++    int value = 0;
++    if (base::StringToInt(id, &value) && value != default_id()) {
++      pick = value;
++      break;
++    }
++  }
++  ASSERT_GT(pick, 0) << ids;
++  ASSERT_TRUE(content::ExecJs(
++      page, content::JsReplace(
++                "document.querySelector("
++                "    'main [data-focus=\"engine-' + $1 + '\"]').click()",
++                pick)));
++  ASSERT_TRUE(base::test::RunUntil([&]() { return default_id() == pick; }))
++      << "the tile did not set the engine";
++
++  // An engine the user added has no prepopulated id: 0.
++  TemplateURLData added;
++  added.SetShortName(u"Added");
++  added.SetKeyword(u"added.test");
++  added.SetURL("https://added.test/?q={searchTerms}");
++  ASSERT_TRUE(template_urls->Add(std::make_unique<TemplateURL>(added)));
++  // setAppearance after it, from the same page, marks when the browser has
++  // read the id: the messages are handled in order.
++  ThemeService* const theme = ThemeServiceFactory::GetForProfile(profile);
++  ASSERT_TRUE(theme);
++  const ThemeService::BrowserColorScheme marker =
++      theme->GetBrowserColorScheme() == ThemeService::BrowserColorScheme::kDark
++          ? ThemeService::BrowserColorScheme::kLight
++          : ThemeService::BrowserColorScheme::kDark;
++  ASSERT_TRUE(content::ExecJs(
++      page, content::JsReplace("chrome.send('setSearchEngine', [0]);"
++                               "chrome.send('setAppearance', [$1]);",
++                               marker == ThemeService::BrowserColorScheme::kDark
++                                   ? "dark"
++                                   : "light")));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return theme->GetBrowserColorScheme() == marker; }));
++  EXPECT_EQ(pick, default_id()) << "an id off the list set the engine";
++}
++
+ INSTANTIATE_TEST_SUITE_P(, WelcomeChooserTest, testing::Values("FR", "CN"));
+ 
+ // welcome W9: the first window carries no "Google API keys are missing"

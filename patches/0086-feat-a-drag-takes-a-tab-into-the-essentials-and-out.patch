@@ -37,24 +37,66 @@ Why: Arc users move tabs into and out of their Favorites by dragging, and
 asked for it, then for Arc's way of showing it (GitHub issue 16).
 Removable when: never; it is product behaviour.
 ---
+ chrome/browser/ui/tabs/tab_strip_model.cc     |  12 +
+ chrome/browser/ui/tabs/tab_strip_model.h      |   6 +
  chrome/browser/ui/views/tabs/common/BUILD.gn  |   2 +
- .../tabs/common/essentials_drag_ghost.cc      | 252 ++++++++++
+ .../tabs/common/essentials_drag_ghost.cc      | 252 +++++++++
  .../views/tabs/common/essentials_drag_ghost.h |  96 ++++
- .../tabs/common/pinned_tab_container_view.cc  | 234 ++++++++++
+ .../tabs/common/pinned_tab_container_view.cc  | 234 ++++++++
  .../tabs/common/pinned_tab_container_view.h   |  49 ++
- ...nned_tab_container_view_vertical_layout.cc | 205 ++++-----
+ ...nned_tab_container_view_vertical_layout.cc | 205 +++----
  ...tab_collection_animating_layout_manager.cc |  23 +-
  .../tab_collection_animating_layout_manager.h |   7 +
- .../ui/views/tabs/common/tab_drag_handler.cc  | 432 +++++++++++++++++-
+ .../ui/views/tabs/common/tab_drag_handler.cc  | 499 +++++++++++++++++-
  .../ui/views/tabs/common/tab_drag_handler.h   |  34 ++
- .../common/unpinned_tab_container_view.cc     | 157 +++++++
- .../tabs/common/unpinned_tab_container_view.h |  51 +++
- ...nned_tab_container_view_vertical_layout.cc |  54 ++-
- .../test/stedding/pinned_run_browsertest.cc   | 131 ++++++
- 14 files changed, 1588 insertions(+), 139 deletions(-)
+ .../common/unpinned_tab_container_view.cc     | 157 ++++++
+ .../tabs/common/unpinned_tab_container_view.h |  51 ++
+ ...nned_tab_container_view_vertical_layout.cc |  54 +-
+ .../test/stedding/pinned_run_browsertest.cc   | 131 +++++
+ 16 files changed, 1673 insertions(+), 139 deletions(-)
  create mode 100644 chrome/browser/ui/views/tabs/common/essentials_drag_ghost.cc
  create mode 100644 chrome/browser/ui/views/tabs/common/essentials_drag_ghost.h
 
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
+index ea61cbab687e3..09c5b71f72888 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -1573,6 +1573,18 @@ int TabStripModel::SetTabPinned(int index, bool pinned) {
+   return SetTabPinnedImpl(index, pinned);
+ }
+ 
++void TabStripModel::SetSplitPinned(const split_tabs::SplitTabId& split_id,
++                                   bool pinned) {
++  ReentrancyCheck reentrancy_check(&reentrancy_guard_);
++  tabs::SplitTabCollection* const split =
++      contents_data_->GetSplitTabCollection(split_id);
++  CHECK(split);
++  if (split->GetTabAtIndexRecursive(0)->IsPinned() == pinned) {
++    return;
++  }
++  SetSplitPinnedImpl(split, pinned);
++}
++
+ bool TabStripModel::IsTabPinned(int index) const {
+   CHECK(ContainsIndex(index)) << index;
+   return index < IndexOfFirstNonPinnedTab();
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.h b/chrome/browser/ui/tabs/tab_strip_model.h
+index 9fe36ea516928..b25e2d0096519 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.h
++++ b/chrome/browser/ui/tabs/tab_strip_model.h
+@@ -515,6 +515,12 @@ class TabStripModel {
+   // tabstrip).)
+   int SetTabPinned(int index, bool pinned);
+ 
++  // Stedding (pins H27): pins or unpins the split `split_id` whole, as the
++  // tab menu's Pin does a split: it moves to the end of the pinned tabs, or
++  // to the first place after them, and stays a split. SetTabPinned on one
++  // pane takes that pane out of its split.
++  void SetSplitPinned(const split_tabs::SplitTabId& split_id, bool pinned);
++
+   // Returns true if the tab at `index` is pinned.
+   // See description above class for details on pinned tabs.
+   bool IsTabPinned(int index) const;
 diff --git a/chrome/browser/ui/views/tabs/common/BUILD.gn b/chrome/browser/ui/views/tabs/common/BUILD.gn
 index 3f0979b84fa49..6b1087f08e5e4 100644
 --- a/chrome/browser/ui/views/tabs/common/BUILD.gn
@@ -1104,10 +1146,14 @@ index c4b2a6911a2b1..b7549f3ff951a 100644
 +
  #endif  // CHROME_BROWSER_UI_VIEWS_TABS_COMMON_TAB_COLLECTION_ANIMATING_LAYOUT_MANAGER_H_
 diff --git a/chrome/browser/ui/views/tabs/common/tab_drag_handler.cc b/chrome/browser/ui/views/tabs/common/tab_drag_handler.cc
-index 80796284b85d1..05c55b9d4e164 100644
+index 80796284b85d1..9350b5e93a3a6 100644
 --- a/chrome/browser/ui/views/tabs/common/tab_drag_handler.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_drag_handler.cc
-@@ -10,19 +10,27 @@
+@@ -7,22 +7,31 @@
+ #include <algorithm>
+ #include <memory>
+ #include <optional>
++#include <set>
  #include <vector>
  
  #include "base/check_deref.h"
@@ -1135,7 +1181,7 @@ index 80796284b85d1..05c55b9d4e164 100644
  #include "chrome/browser/ui/views/tabs/common/split_tab_view.h"
  #include "chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.h"
  #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
-@@ -53,10 +61,12 @@
+@@ -53,10 +62,12 @@
  #include "ui/base/dragdrop/os_exchange_data.h"
  #include "ui/base/metadata/metadata_impl_macros.h"
  #include "ui/base/models/list_selection_model.h"
@@ -1148,7 +1194,7 @@ index 80796284b85d1..05c55b9d4e164 100644
  #include "ui/views/controls/scroll_view.h"
  #include "ui/views/interaction/element_tracker_views.h"
  #include "ui/views/view_targeter.h"
-@@ -113,6 +123,139 @@ void SettleDroppedPins(const std::vector<tabs::TabHandle>& dropped,
+@@ -113,6 +124,205 @@ void SettleDroppedPins(const std::vector<tabs::TabHandle>& dropped,
    }
  }
  
@@ -1241,13 +1287,79 @@ index 80796284b85d1..05c55b9d4e164 100644
 +  bool over_line = false;
 +};
 +
++// The index of the first tab of the card or row `tab` is in: a split's
++// first pane for a split, which a move may not cut.
++int FirstIndexOfCard(const TabStripModel& model,
++                     const tabs::TabInterface* tab) {
++  int index = model.GetIndexOfTab(tab);
++  if (const std::optional<split_tabs::SplitTabId> split = tab->GetSplit()) {
++    while (index > 0 && model.GetTabAtIndex(index - 1)->GetSplit() == split) {
++      --index;
++    }
++  }
++  return index;
++}
++
++// Pins H27: a split whose panes all move goes across as one and stays a
++// split. Pinned pane by pane, it came apart into two tabs.
++void MoveSplitAcrossTheEssentials(TabStripModel& model,
++                                  BrowserWindowInterface& window,
++                                  const split_tabs::SplitTabId& split,
++                                  const EssentialsMove& move) {
++  tabs::TabInterface* const before = move.before ? move.before->Get() : nullptr;
++  const bool before_is_here =
++      before && model.GetIndexOfTab(before) != TabStripModel::kNoTab &&
++      before->GetSplit() != split;
++  model.SetSplitPinned(split, move.into);
++  const gfx::Range range = model.GetSplitData(split)->GetIndexRange();
++  const int from = static_cast<int>(range.start());
++  const int count = static_cast<int>(range.length());
++  if (move.into) {
++    // At the end of the essentials; before the card the grid made room in
++    // front of, when there is one.
++    if (before_is_here && before->IsPinned()) {
++      const int to = FirstIndexOfCard(model, before);
++      if (to < from) {
++        model.MoveSplitTo(split, to, /*pinned=*/true, std::nullopt);
++      }
++    }
++    return;
++  }
++  int to = before_is_here && !before->IsPinned()
++               ? FirstIndexOfCard(model, before)
++               : model.count();
++  if (from < to) {
++    to -= count;
++  }
++  if (to != from) {
++    model.MoveSplitTo(split, to, /*pinned=*/false, std::nullopt);
++  }
++  if (move.over_line) {
++    if (spaces::SpaceModel* const spaces = spaces::SpaceModel::From(&window)) {
++      spaces->SetSpacePinnedInPlace(model.GetTabAtIndex(to), true);
++    }
++  }
++}
++
 +void MoveAcrossTheEssentials(const EssentialsMove& move) {
++  std::set<split_tabs::SplitTabId> splits_moved;
 +  for (const tabs::TabHandle& handle : move.tabs) {
 +    tabs::TabInterface* const tab = handle.Get();
 +    BrowserWindowInterface* const window =
 +        tab ? tab->GetBrowserWindowInterface() : nullptr;
 +    TabStripModel* const model = window ? window->GetTabStripModel() : nullptr;
 +    if (!model || model->GetIndexOfTab(tab) == TabStripModel::kNoTab) {
++      continue;
++    }
++    if (const std::optional<split_tabs::SplitTabId> split = tab->GetSplit();
++        split && std::ranges::all_of(model->GetSplitData(*split)->ListTabs(),
++                                     [&](const tabs::TabInterface* pane) {
++                                       return std::ranges::contains(
++                                           move.tabs, pane->GetHandle());
++                                     })) {
++      if (splits_moved.insert(*split).second) {
++        MoveSplitAcrossTheEssentials(*model, *window, *split, move);
++      }
 +      continue;
 +    }
 +    tabs::TabInterface* const before =
@@ -1288,7 +1400,7 @@ index 80796284b85d1..05c55b9d4e164 100644
  // Stedding: the strip range of a folder's tabs. They sit together in the
  // strip, and an emptied folder leaves the tree, so there is a first tab.
  gfx::Range GetFolderRange(const TabCollectionNode& folder_node,
-@@ -394,9 +537,208 @@ bool TabDragHandler::ContinueDrag(views::View& event_source_view,
+@@ -394,9 +604,208 @@ bool TabDragHandler::ContinueDrag(views::View& event_source_view,
      ResetDragState();
      return false;
    }
@@ -1497,7 +1609,7 @@ index 80796284b85d1..05c55b9d4e164 100644
  void TabDragHandler::EndDrag(EndDragReason reason) {
    // Note: we avoid ending the SystemDnD if the `EndDragReason` is "capture
    // lost" because some window managers on Wayland don't send exit events to tab
-@@ -414,10 +756,76 @@ void TabDragHandler::EndDrag(EndDragReason reason) {
+@@ -414,10 +823,76 @@ void TabDragHandler::EndDrag(EndDragReason reason) {
    // on, the side the line was drawn on during the drag
    // (UnpinnedTabContainerView::dragged_rows_pinned()). Read before the drag
    // ends, which clears its state; set once the release is done.
@@ -1576,7 +1688,7 @@ index 80796284b85d1..05c55b9d4e164 100644
        drag_controller_->GetSessionData().dragging_groups.empty()) {
      const DragSessionData& session = drag_controller_->GetSessionData();
      // The side is the layout's, and the last move's layout may still be
-@@ -425,8 +833,8 @@ void TabDragHandler::EndDrag(EndDragReason reason) {
+@@ -425,8 +900,8 @@ void TabDragHandler::EndDrag(EndDragReason reason) {
      if (views::Widget* const widget = tab_strip_region_view_->GetWidget()) {
        widget->LayoutRootViewIfNecessary();
      }
@@ -1587,7 +1699,7 @@ index 80796284b85d1..05c55b9d4e164 100644
        const auto* const container =
            row ? views::AsViewClass<UnpinnedTabContainerView>(row->parent())
                : nullptr;
-@@ -457,6 +865,19 @@ void TabDragHandler::EndDrag(EndDragReason reason) {
+@@ -457,6 +932,19 @@ void TabDragHandler::EndDrag(EndDragReason reason) {
          FROM_HERE,
          base::BindOnce(&SettleDroppedPins, std::move(dropped), *pinned));
    }
@@ -1607,7 +1719,7 @@ index 80796284b85d1..05c55b9d4e164 100644
  }
  
  void TabDragHandler::HandleDraggedTabsIntoNode(const TabCollectionNode& node) {
-@@ -1082,6 +1503,9 @@ void TabDragHandler::ResetDragState() {
+@@ -1082,6 +1570,9 @@ void TabDragHandler::ResetDragState() {
    if (had_drag) {
      stedding_press_drag::ReleaseHeldPage(&tab_strip_region_view_.get());
    }

@@ -10,8 +10,14 @@ limit: Automatic is a quarter of the physical memory and never under
 4 GB, and Settings sets another or turns it off. Essentials, rows on
 screen and the tabs Stedding already keeps awake are passed over.
 
+Every Stedding browser test runs with the pressure signal held at none
+(memory_signal_calm.cc, BACKLOG S-640): under the load of a parallel run
+the computer reports pressure, and the sleep took tabs that tests
+expected awake. The memory tests let the signal through and set the
+levels themselves.
+
 Why: tabs R71-R74, settings T88 (docs/features/tabs.md, settings.md;
-BACKLOG S-624).
+BACKLOG S-624, S-640).
 Removable when: Chromium's own discarding keeps Stedding's sleep and
 caps the browser's total, which it does not.
 ---
@@ -33,20 +39,24 @@ caps the browser's total, which it does not.
  .../commandbar/command_bar_view_unittest.cc   |  38 ++
  chrome/browser/ui/webui/settings/BUILD.gn     |   2 +
  .../settings/stedding_settings_strings.cc     |  39 ++
- chrome/test/stedding/BUILD.gn                 |   4 +
- .../stedding/memory_limits_browsertest.cc     | 284 +++++++++++
+ chrome/test/stedding/BUILD.gn                 |   7 +
+ .../stedding/memory_limits_browsertest.cc     | 322 ++++++++++++
+ chrome/test/stedding/memory_signal_calm.cc    |  55 ++
+ chrome/test/stedding/memory_signal_calm.h     |  23 +
  .../stedding/settings_spaces_browsertest.cc   |  42 ++
- 21 files changed, 1479 insertions(+), 1 deletion(-)
+ 23 files changed, 1598 insertions(+), 1 deletion(-)
  create mode 100644 chrome/browser/ui/stedding/memory_limits.cc
  create mode 100644 chrome/browser/ui/stedding/memory_limits.h
  create mode 100644 chrome/browser/ui/stedding/memory_limits_unittest.cc
  create mode 100644 chrome/test/stedding/memory_limits_browsertest.cc
+ create mode 100644 chrome/test/stedding/memory_signal_calm.cc
+ create mode 100644 chrome/test/stedding/memory_signal_calm.h
 
 diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
-index 80aa6e13aac26..e98e6ef15ab4c 100644
+index d55aa90ac3cff..81039512892f7 100644
 --- a/chrome/app/stedding_strings.grdp
 +++ b/chrome/app/stedding_strings.grdp
-@@ -1538,6 +1538,22 @@
+@@ -1541,6 +1541,22 @@
    <message name="IDS_STEDDING_SETTINGS_TABS_IDLE_SLEEP4H" desc="In Settings › Stedding, a choice of the setting “Put tabs to sleep after”.">
      4 hours
    </message>
@@ -1428,19 +1438,22 @@ index 65656cbe662db..b8d3e907d7f31 100644
    // search terms, not text on the page (find_words.cc).
    for (const FindWords& place : FindWordsTable()) {
 diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
-index 1a34a39cba51b..6299b4c19a8bb 100644
+index f4234613e29bb..07e658f52d060 100644
 --- a/chrome/test/stedding/BUILD.gn
 +++ b/chrome/test/stedding/BUILD.gn
-@@ -116,6 +116,8 @@ test("stedding_browser_tests") {
+@@ -116,6 +116,11 @@ test("stedding_browser_tests") {
      "make_app_browsertest.cc",
      "make_app_quiet_browsertest.cc",
      "media_keys_browsertest.cc",
 +    # tabs R71-R74 (BACKLOG S-624): memory pressure and the memory limit.
 +    "memory_limits_browsertest.cc",
++    # BACKLOG S-640: the memory pressure signal held calm for every test.
++    "memory_signal_calm.cc",
++    "memory_signal_calm.h",
      "mini_player_browsertest.cc",
      # player Mp1, Mp12-Mp16 (BACKLOG S-95): the video in the sidebar's card.
      "mini_player_card_browsertest.cc",
-@@ -372,6 +374,8 @@ test("stedding_browser_tests") {
+@@ -377,6 +382,8 @@ test("stedding_browser_tests") {
      # shortcuts Z5-Z22 (BACKLOG S-91).
      "//chrome/browser/ui/stedding:shortcuts",
      "//chrome/browser/ui/stedding:sleep_tabs",
@@ -1451,10 +1464,10 @@ index 1a34a39cba51b..6299b4c19a8bb 100644
      "//chrome/browser/ui/stedding:startup_load",
 diff --git a/chrome/test/stedding/memory_limits_browsertest.cc b/chrome/test/stedding/memory_limits_browsertest.cc
 new file mode 100644
-index 0000000000000..62367e350accb
+index 0000000000000..c8f52b281e337
 --- /dev/null
 +++ b/chrome/test/stedding/memory_limits_browsertest.cc
-@@ -0,0 +1,284 @@
+@@ -0,0 +1,322 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1477,7 +1490,9 @@ index 0000000000000..62367e350accb
 +#include "base/byte_size.h"
 +#include "base/memory/memory_pressure_level.h"
 +#include "base/memory/raw_ptr.h"
++#include "base/memory_coordinator/memory_pressure_source.h"
 +#include "base/memory_coordinator/scoped_memory_pressure_level_override.h"
++#include "base/run_loop.h"
 +#include "base/system/sys_info.h"
 +#include "base/test/run_until.h"
 +#include "chrome/browser/browser_process.h"
@@ -1489,6 +1504,7 @@ index 0000000000000..62367e350accb
 +#include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
 +#include "chrome/test/base/in_process_browser_test.h"
 +#include "chrome/test/base/ui_test_utils.h"
++#include "chrome/test/stedding/memory_signal_calm.h"
 +#include "components/performance_manager/public/resource_attribution/queries.h"
 +#include "components/prefs/pref_service.h"
 +#include "components/split_tabs/split_tab_visual_data.h"
@@ -1521,6 +1537,8 @@ index 0000000000000..62367e350accb
 +    : public VerticalTabsBrowserTestMixin<InProcessBrowserTest> {
 + protected:
 +  void SetUpOnMainThread() override {
++    // These tests set the pressure levels themselves (BACKLOG S-640).
++    stedding::test::LetTheMemorySignalThrough();
 +    VerticalTabsBrowserTestMixin::SetUpOnMainThread();
 +    ASSERT_TRUE(embedded_test_server()->Start());
 +    ASSERT_TRUE(keeper()) << "the browser keeps no memory limits";
@@ -1738,7 +1756,130 @@ index 0000000000000..62367e350accb
 +  EXPECT_EQ(automatic, keeper()->limit());
 +}
 +
++// BACKLOG S-640: the computer's own memory pressure puts no tab to sleep in a
++// test that does not ask for it. Under the load of a parallel run the system
++// reported pressure, and a test that expected a tab awake found it asleep.
++using MemorySignalCalmTest = InProcessBrowserTest;
++
++IN_PROC_BROWSER_TEST_F(MemorySignalCalmTest,
++                       TheComputersPressurePutsNoTabToSleep) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  MemoryLimits* const keeper = MemoryLimits::Get();
++  ASSERT_TRUE(keeper) << "the browser keeps no memory limits";
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/title1.html")));
++  TabStripModel* const tabs = browser()->GetTabStripModel();
++  tabs::TabInterface* const off_screen = tabs->GetActiveTab();
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), embedded_test_server()->GetURL("/title2.html"),
++      WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  ASSERT_NE(off_screen, tabs->GetActiveTab());
++
++  // The computer's monitor reports pressure, and a step of the keeper runs.
++  base::MemoryPressureSource::Get().SetMemoryPressureLevel(
++      base::MEMORY_PRESSURE_LEVEL_CRITICAL);
++  base::RunLoop().RunUntilIdle();
++  keeper->PressureStepForTesting();
++  base::RunLoop().RunUntilIdle();
++
++  EXPECT_EQ(MemoryPressure::kNone, keeper->pressure())
++      << "the keeper heard the computer's pressure";
++  EXPECT_FALSE(off_screen->GetContents()->WasDiscarded())
++      << "the computer's pressure put a tab to sleep";
++}
++
 +}  // namespace
+diff --git a/chrome/test/stedding/memory_signal_calm.cc b/chrome/test/stedding/memory_signal_calm.cc
+new file mode 100644
+index 0000000000000..f6cbce5a2298a
+--- /dev/null
++++ b/chrome/test/stedding/memory_signal_calm.cc
+@@ -0,0 +1,55 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/test/stedding/memory_signal_calm.h"
++
++#include <utility>
++
++#include "base/debug/leak_annotations.h"
++#include "base/memory/memory_pressure_level.h"
++#include "base/memory_coordinator/memory_pressure_source.h"
++#include "base/memory_coordinator/scoped_memory_pressure_level_override.h"
++#include "chrome/test/base/in_process_browser_test.h"
++
++namespace stedding::test {
++
++namespace {
++
++// The running test's hold, or null once the test let the signal through.
++base::ScopedMemoryPressureLevelOverride*& Hold() {
++  static base::ScopedMemoryPressureLevelOverride* hold = nullptr;
++  return hold;
++}
++
++// InProcessBrowserTest runs this once the first browser is up, before the
++// fixture's SetUpOnMainThread().
++bool HoldTheMemorySignalCalm(const BrowserWindowInterface*) {
++  if (Hold() && !base::MemoryPressureSource::AreNotificationsSuppressed()) {
++    // An earlier test's hold, in the same process (--single-process-tests):
++    // the source it held has gone with that test's browser, and letting it
++    // go now would take a count from this test's source.
++    ANNOTATE_LEAKING_OBJECT_PTR(Hold());
++    Hold() = nullptr;
++  }
++  if (!Hold()) {
++    Hold() = new base::ScopedMemoryPressureLevelOverride();
++  }
++  Hold()->SetLevel(base::MEMORY_PRESSURE_LEVEL_NONE);
++  return true;
++}
++
++// Installed as the binary loads, so that every test has it.
++[[maybe_unused]] const bool g_installed = [] {
++  InProcessBrowserTest::set_global_browser_set_up_function(
++      &HoldTheMemorySignalCalm);
++  return true;
++}();
++
++}  // namespace
++
++void LetTheMemorySignalThrough() {
++  delete std::exchange(Hold(), nullptr);
++}
++
++}  // namespace stedding::test
+diff --git a/chrome/test/stedding/memory_signal_calm.h b/chrome/test/stedding/memory_signal_calm.h
+new file mode 100644
+index 0000000000000..4e84fc20ae26a
+--- /dev/null
++++ b/chrome/test/stedding/memory_signal_calm.h
+@@ -0,0 +1,23 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_TEST_STEDDING_MEMORY_SIGNAL_CALM_H_
++#define CHROME_TEST_STEDDING_MEMORY_SIGNAL_CALM_H_
++
++namespace stedding::test {
++
++// BACKLOG S-640: every test of stedding_browser_tests runs with the memory
++// pressure signal held at none from its first browser on, so the computer's
++// own memory, short under the load of a parallel run, puts no tab to sleep
++// that a test expects awake (tabs R42, R71). The hold starts before the
++// fixture's SetUpOnMainThread() and lasts the test. A test that has no first
++// browser runs without it.
++//
++// A test of memory pressure lets the signal through first, from its
++// fixture's SetUpOnMainThread(), and then sets the levels it needs itself.
++void LetTheMemorySignalThrough();
++
++}  // namespace stedding::test
++
++#endif  // CHROME_TEST_STEDDING_MEMORY_SIGNAL_CALM_H_
 diff --git a/chrome/test/stedding/settings_spaces_browsertest.cc b/chrome/test/stedding/settings_spaces_browsertest.cc
 index 7a40d98b7cd88..7f23c64aeca6f 100644
 --- a/chrome/test/stedding/settings_spaces_browsertest.cc

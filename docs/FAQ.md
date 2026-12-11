@@ -402,6 +402,15 @@ when that tab is already split, pinned, or outside the active Space. Settings �
 → Peek and little windows turns little windows off. On Windows the little window keeps
 Windows’ own title bar.
 
+**How do I remove an app I made from a page?**
+In the app’s own window, open the menu in its title bar and choose **Uninstall** with the
+app’s name. Or choose **Manage Apps** in the command bar, right-click the app on the page
+it opens, and choose **Uninstall**. Either way the app goes with its launcher: on the Mac
+the one in `~/Applications/Stedding Apps` and the Dock tile Stedding added, on Windows
+its Start menu entry and desktop shortcut. Deleting the launcher yourself, or moving it
+to the Trash, does not remove the app: it stays on the Manage Apps page until you
+uninstall it there.
+
 **Why does ⌥⌘N open Arc?**
 While Arc runs it takes ⌥⌘N from every app for Little Arc. ⌥⌘N still splits in
 Stedding when Arc is not running. ⌃⌘N splits either way, and so does the tab menu’s

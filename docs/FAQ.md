@@ -90,6 +90,15 @@ tabs, folders, tabs, history and passwords from Arc’s files on your disk. Pass
 one keychain prompt on a Mac and none on Windows. Run it again from Settings → Stedding
 → Sync and import → **Import from Arc**; a second run adds only what Arc gained.
 
+**Do I stay signed in to sites when I move from Chrome, Edge or Brave?**
+Mostly. Their blocks on the welcome flow's import step bring the cookies with the
+bookmarks, history and passwords, so the sites you are signed in to there stay signed in
+here, and a site you already signed in to in Stedding keeps that sign-in. On a Mac this
+takes the same one keychain prompt as the passwords. On Windows, Chrome, Edge and Brave
+can seal their cookies so that only they can read them; the import step counts those and
+says so, and you sign in again on those sites. Quit the browser first on Windows: while it
+runs, its cookies file cannot be copied.
+
 **Can the sidebar get out of the way completely?**
 Yes. Settings → Stedding → Sidebar → **When the sidebar closes: Hide it completely**.
 ⌘S (Ctrl+S) then gives the page the whole window. Rest the pointer on the window’s edge

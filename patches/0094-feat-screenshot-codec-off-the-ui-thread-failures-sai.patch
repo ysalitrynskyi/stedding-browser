@@ -25,45 +25,61 @@ longer copied after it closed.
 
 Screenshot C11: the toast's "Show in Finder" reveals the path carried in
 its own toast data instead of one process-wide last path.
-Screenshot C12: little windows and peeks have no toasts; their captures
-are saved and copied. C1, C3, C5 and C8 corrected to match.
+Screenshot C12: a capture in a little window, and so in a peek, shows
+its toast in that window, not in the one it came from; a popup has no
+toasts, and its captures are saved and copied. C1, C3, C5 and C8
+corrected to match.
+
+Screenshot C3 (S-156, default chosen 2026-12-10, the owner may change
+it): a full page past the capture budget is cut to it, saved and not
+copied ("Saved the top of the page to Downloads · Too large to copy"),
+since Chromium's clipboard encodes its picture again on the UI thread.
+On a 30,000 px page no UI-thread task from the shortcut to the toast
+takes 100 ms. That needed one change in content: DevTools'
+Page.captureScreenshot cropped and PNG-encoded its picture on the UI
+thread (PageHandler::ScreenshotCaptured): 184 ms for the 1642x16384
+picture on the Mac, the one UI-thread task of 20 ms or more (the
+test's longest task on the Windows PC was 0.41 s, not broken down).
+The crop and the encode now run on the thread pool, as a screencast
+frame's encode already did, and the answer is sent when they finish;
+the page's size, emulation and preferences are still put back first.
 
 Tests: ScreenshotCodecTest.*, ScreenshotToastTest.*, and
 ScreenshotCaptureTest.TheCodecRunsOffTheUIThreadInOrder,
 AFailedCaptureSaysSo, EachToastRevealsItsOwnFile,
-ACaptureInALittleWindowIsSavedWithoutAToast. The fixture now drains
-the writer before the test clipboard goes.
+ALittleWindowsCaptureHasItsToastThere, ALongPageIsCutToTheBudgetAndSaysSo,
+ALongPageHoldsTheUIThreadNoTaskPast100Ms. The fixture now drains the
+writer before the test clipboard goes.
 
 Why: plan WIN-14; a tall full page paused the window during our own
 codec work, every failure ended silently, and two windows' toasts
 revealed the same file.
-Removable when: never; the remaining WIN-14 work (area cap, the
-clipboard's own UI-thread encode, the 100 ms test) stays in BACKLOG
-S-156.
+Removable when: never.
 ---
- chrome/app/stedding_strings.grdp              |  13 +
+ chrome/app/stedding_strings.grdp              |  16 +
  chrome/browser/ui/stedding/BUILD.gn           |   2 +
  .../browser/ui/stedding/screenshot/BUILD.gn   |  38 +-
- .../stedding/screenshot/screenshot_capture.cc | 570 ++++++++++++++----
+ .../stedding/screenshot/screenshot_capture.cc | 573 ++++++++++++++----
  .../stedding/screenshot/screenshot_capture.h  |  45 +-
- .../stedding/screenshot/screenshot_codec.cc   | 197 ++++++
- .../ui/stedding/screenshot/screenshot_codec.h | 124 ++++
- .../screenshot/screenshot_codec_unittest.cc   | 399 ++++++++++++
+ .../stedding/screenshot/screenshot_codec.cc   | 202 ++++++
+ .../ui/stedding/screenshot/screenshot_codec.h | 128 ++++
+ .../screenshot/screenshot_codec_unittest.cc   | 423 +++++++++++++
  chrome/browser/ui/toasts/api/toast_id.cc      |   2 +
  chrome/browser/ui/toasts/api/toast_id.h       |   5 +-
  chrome/browser/ui/toasts/toast_service.cc     |  33 +-
  .../test/stedding/command_bar_browsertest.cc  |  54 ++
- .../test/stedding/screenshot_browsertest.cc   | 417 ++++++++++++-
- 13 files changed, 1754 insertions(+), 145 deletions(-)
+ .../test/stedding/screenshot_browsertest.cc   | 496 ++++++++++++++-
+ .../browser/devtools/protocol/page_handler.cc |  60 +-
+ 14 files changed, 1911 insertions(+), 166 deletions(-)
  create mode 100644 chrome/browser/ui/stedding/screenshot/screenshot_codec.cc
  create mode 100644 chrome/browser/ui/stedding/screenshot/screenshot_codec.h
  create mode 100644 chrome/browser/ui/stedding/screenshot/screenshot_codec_unittest.cc
 
 diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
-index e4968f81b049f..3325d32cbcdb3 100644
+index e4968f81b049f..0d5989edc1ffe 100644
 --- a/chrome/app/stedding_strings.grdp
 +++ b/chrome/app/stedding_strings.grdp
-@@ -119,6 +119,19 @@
+@@ -119,6 +119,22 @@
        Show in folder
      </message>
    </if>
@@ -79,6 +95,9 @@ index e4968f81b049f..3325d32cbcdb3 100644
 +  </message>
 +  <message name="IDS_STEDDING_CAPTURE_CROPPED_TOAST_BODY" desc="Toast text after a full-page screenshot of a page too long for one picture: only the top of the page was captured, copied to the clipboard and saved to the Downloads folder. The toast's button reveals the saved file.">
 +    Copied the top of the page · Saved to Downloads
++  </message>
++  <message name="IDS_STEDDING_CAPTURE_CROPPED_NOT_COPIED_TOAST_BODY" desc="Toast text after a full-page screenshot of a page too long for one picture: only the top of the page was captured and saved to the Downloads folder, and it was too large to copy to the clipboard. The toast's button reveals the saved file.">
++    Saved the top of the page to Downloads · Too large to copy
 +  </message>
    <message name="IDS_STEDDING_ROUTED_TOAST_BODY" desc="Toast text after a new tab was moved to the Space its site is routed to. SPACE is that Space's name.">
      Opened in <ph name="SPACE">$1<ex>Work</ex></ph>
@@ -172,7 +191,7 @@ index 1c7d9937f0c13..1799bde07399c 100644
 +  ]
 +}
 diff --git a/chrome/browser/ui/stedding/screenshot/screenshot_capture.cc b/chrome/browser/ui/stedding/screenshot/screenshot_capture.cc
-index b04720b24c39f..588990ad355cf 100644
+index b04720b24c39f..90ff4518745bc 100644
 --- a/chrome/browser/ui/stedding/screenshot/screenshot_capture.cc
 +++ b/chrome/browser/ui/stedding/screenshot/screenshot_capture.cc
 @@ -11,16 +11,19 @@
@@ -509,7 +528,7 @@ index b04720b24c39f..588990ad355cf 100644
 +        base::BindOnce(&ReadWriteAndDecode,
 +                       std::string(base::as_string_view(message)),
 +                       kCaptureRequestId, destination_.directory,
-+                       destination_.name),
++                       destination_.name, /*cropped=*/clip_.has_value()),
 +        base::BindOnce(&FullPageCapturer::OnRead, weak_factory_.GetWeakPtr(),
 +                       destination_.off_the_record, clip_.has_value(),
 +                       contents_));
@@ -867,7 +886,7 @@ index b04720b24c39f..588990ad355cf 100644
      Finish();
    }
  
-@@ -466,8 +743,55 @@ void CaptureScreenshot(BrowserWindowInterface* browser, CaptureMode mode) {
+@@ -466,8 +743,58 @@ void CaptureScreenshot(BrowserWindowInterface* browser, CaptureMode mode) {
    CaptureJob::Run(contents, mode, std::move(destination), {});
  }
  
@@ -880,8 +899,11 @@ index b04720b24c39f..588990ad355cf 100644
 +    ToastParams params(ToastId::kSteddingCaptureSaved);
 +    params.action_button_callback_data = base::FilePathToValue(path);
 +    if (!copied) {
-+      params.body_string_override =
-+          l10n_util::GetStringUTF16(IDS_STEDDING_CAPTURE_NOT_COPIED_TOAST_BODY);
++      // C3 (BACKLOG S-156): the top of a page past the budget is saved and
++      // not copied, and the toast says why.
++      params.body_string_override = l10n_util::GetStringUTF16(
++          cropped ? IDS_STEDDING_CAPTURE_CROPPED_NOT_COPIED_TOAST_BODY
++                  : IDS_STEDDING_CAPTURE_NOT_COPIED_TOAST_BODY);
 +    } else if (cropped) {
 +      params.body_string_override =
 +          l10n_util::GetStringUTF16(IDS_STEDDING_CAPTURE_CROPPED_TOAST_BODY);
@@ -997,10 +1019,10 @@ index b445120c6e563..8e0040e80ae15 100644
  
 diff --git a/chrome/browser/ui/stedding/screenshot/screenshot_codec.cc b/chrome/browser/ui/stedding/screenshot/screenshot_codec.cc
 new file mode 100644
-index 0000000000000..597f4ce7ea31e
+index 0000000000000..0fd49a03fedad
 --- /dev/null
 +++ b/chrome/browser/ui/stedding/screenshot/screenshot_codec.cc
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,202 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1084,7 +1106,8 @@ index 0000000000000..597f4ce7ea31e
 +
 +CaptureOutcome WriteThenDecode(std::vector<uint8_t> png,
 +                               const base::FilePath& directory,
-+                               const base::FilePath& name) {
++                               const base::FilePath& name,
++                               bool decode = true) {
 +  CaptureOutcome outcome;
 +  if (png.empty()) {
 +    return outcome;
@@ -1095,7 +1118,7 @@ index 0000000000000..597f4ce7ea31e
 +  // No second bitmap past the budget (BACKLOG S-344): the capture asks for no
 +  // more than it, but a page can grow between its size and its picture.
 +  const std::optional<gfx::Size> size = PngSize(png);
-+  if (size && FitsCaptureBudget(size->width(), size->height())) {
++  if (decode && size && FitsCaptureBudget(size->width(), size->height())) {
 +    outcome.bitmap = gfx::PNGCodec::Decode(png);
 +  }
 +  return outcome;
@@ -1179,7 +1202,8 @@ index 0000000000000..597f4ce7ea31e
 +FullPageResult ReadWriteAndDecode(std::string message,
 +                                  int request_id,
 +                                  const base::FilePath& directory,
-+                                  const base::FilePath& name) {
++                                  const base::FilePath& name,
++                                  bool cropped) {
 +  BeginStep();
 +  FullPageResult result;
 +  CaptureReply reply = ReadReply(message, request_id);
@@ -1188,7 +1212,10 @@ index 0000000000000..597f4ce7ea31e
 +  std::string().swap(message);
 +  result.kind = reply.kind;
 +  if (reply.kind == ReplyKind::kPicture) {
-+    result.outcome = WriteThenDecode(std::move(reply.png), directory, name);
++    // C3 (BACKLOG S-156): no picture of a page cut to the budget for the
++    // clipboard.
++    result.outcome = WriteThenDecode(std::move(reply.png), directory, name,
++                                     /*decode=*/!cropped);
 +  }
 +  return result;
 +}
@@ -1200,10 +1227,10 @@ index 0000000000000..597f4ce7ea31e
 +}  // namespace stedding
 diff --git a/chrome/browser/ui/stedding/screenshot/screenshot_codec.h b/chrome/browser/ui/stedding/screenshot/screenshot_codec.h
 new file mode 100644
-index 0000000000000..fa37683553c88
+index 0000000000000..0a9b5c8467011
 --- /dev/null
 +++ b/chrome/browser/ui/stedding/screenshot/screenshot_codec.h
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,128 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1309,7 +1336,10 @@ index 0000000000000..fa37683553c88
 +                              const base::FilePath& name);
 +
 +// The full page's whole step, one task: ReadCaptureReply, then, when the
-+// message is the reply and holds a picture, WriteAndDecode.
++// message is the reply and holds a picture, WriteAndDecode. A page cut to the
++// budget (`cropped`) is saved and not decoded: the clipboard takes no picture
++// of it, whose copy Chromium makes on the UI thread (screenshot C3, BACKLOG
++// S-156; default chosen 2026-12-10, the owner may change it).
 +struct FullPageResult {
 +  ReplyKind kind = ReplyKind::kNotTheReply;
 +  // Empty unless `kind` is kPicture.
@@ -1318,7 +1348,8 @@ index 0000000000000..fa37683553c88
 +FullPageResult ReadWriteAndDecode(std::string message,
 +                                  int request_id,
 +                                  const base::FilePath& directory,
-+                                  const base::FilePath& name);
++                                  const base::FilePath& name,
++                                  bool cropped = false);
 +
 +// Runs `observer` at the start of each step above, on the thread the step
 +// runs on (screenshot C9). Tests only; a null callback clears it. Set it
@@ -1330,10 +1361,10 @@ index 0000000000000..fa37683553c88
 +#endif  // CHROME_BROWSER_UI_STEDDING_SCREENSHOT_SCREENSHOT_CODEC_H_
 diff --git a/chrome/browser/ui/stedding/screenshot/screenshot_codec_unittest.cc b/chrome/browser/ui/stedding/screenshot/screenshot_codec_unittest.cc
 new file mode 100644
-index 0000000000000..cd37f75b241f1
+index 0000000000000..ee844922e3335
 --- /dev/null
 +++ b/chrome/browser/ui/stedding/screenshot/screenshot_codec_unittest.cc
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,423 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1561,6 +1592,26 @@ index 0000000000000..cd37f75b241f1
 +      << "only the picture was saved";
 +}
 +
++// screenshot C3 (BACKLOG S-156): the top of a page cut to the budget is saved
++// as the page sent it, and no bitmap is made of it for the clipboard, which
++// Chromium copies on the UI thread.
++TEST_F(ScreenshotCodecTest, ACutPageIsSavedAndNotCopied) {
++  const std::vector<uint8_t> png = TwoByTwoPng();
++  const FullPageResult cut =
++      ReadWriteAndDecode(Reply(png), kRequestId, Downloads(),
++                         base::FilePath(kName), /*cropped=*/true);
++  EXPECT_EQ(ReplyKind::kPicture, cut.kind);
++  ASSERT_FALSE(cut.outcome.path.empty());
++  EXPECT_EQ(png, ReadBytes(cut.outcome.path)) << "the page's own bytes";
++  EXPECT_TRUE(cut.outcome.bitmap.drawsNothing())
++      << "a page cut to the budget was decoded for the clipboard";
++
++  const FullPageResult whole =
++      ReadWriteAndDecode(Reply(png), kRequestId, Downloads(),
++                         base::FilePath(kName), /*cropped=*/false);
++  ExpectTwoByTwo(whole.outcome.bitmap);
++}
++
 +// BACKLOG S-344: a full page's PNG with more pixels than the budget is saved
 +// as it came, but no second bitmap is made of it for the clipboard. 16,385
 +// pixels wide and one tall is past the side limit and still cheap to make.
@@ -1676,13 +1727,17 @@ index 0000000000000..cd37f75b241f1
 +    EXPECT_EQ(path, base::ValueToFilePath(*params.action_button_callback_data));
 +  }
 +  {
++    // C3 (BACKLOG S-156): the top of a page past the budget is not copied.
 +    SCOPED_TRACE("the top of a long page, saved, not copied");
 +    const ToastParams params =
 +        CaptureToastParams(/*copied=*/false, path, /*cropped=*/true);
-+    EXPECT_EQ(
-+        l10n_util::GetStringUTF16(IDS_STEDDING_CAPTURE_NOT_COPIED_TOAST_BODY),
-+        params.body_string_override)
-+        << "what failed comes first";
++    EXPECT_EQ(ToastId::kSteddingCaptureSaved, params.toast_id);
++    EXPECT_EQ(l10n_util::GetStringUTF16(
++                  IDS_STEDDING_CAPTURE_CROPPED_NOT_COPIED_TOAST_BODY),
++              params.body_string_override)
++        << "the toast does not say why the top of the page was not copied";
++    ASSERT_TRUE(params.action_button_callback_data);
++    EXPECT_EQ(path, base::ValueToFilePath(*params.action_button_callback_data));
 +  }
 +  {
 +    SCOPED_TRACE("copied, not saved");
@@ -1890,10 +1945,10 @@ index 723379840141c..2166b1fdc71cf 100644
  // from the bar in a window that shows the bookmark bar and the star, makes a
  // Space pin of the bookmark, and the bar and the star leave the window at
 diff --git a/chrome/test/stedding/screenshot_browsertest.cc b/chrome/test/stedding/screenshot_browsertest.cc
-index a6c311cc82c91..f5da2c3f52403 100644
+index a6c311cc82c91..16287dc5957f5 100644
 --- a/chrome/test/stedding/screenshot_browsertest.cc
 +++ b/chrome/test/stedding/screenshot_browsertest.cc
-@@ -5,49 +5,97 @@
+@@ -5,49 +5,135 @@
  // The screenshot commands on a real page (docs/features/screenshot.md,
  // PLAN.md WIN-2): a capture writes its PNG, and a tab or a private window
  // that goes away while a capture runs leaves the capture nothing to touch.
@@ -1916,10 +1971,13 @@ index a6c311cc82c91..f5da2c3f52403 100644
 +#include "base/functional/bind.h"
  #include "base/functional/callback.h"
  #include "base/location.h"
++#include "base/pending_task.h"
  #include "base/run_loop.h"
 +#include "base/strings/stringprintf.h"
 +#include "base/strings/utf_string_conversions.h"
++#include "base/task/current_thread.h"
  #include "base/task/single_thread_task_runner.h"
++#include "base/task/task_observer.h"
  #include "base/test/run_until.h"
 +#include "base/test/scoped_run_loop_timeout.h"
  #include "base/threading/thread_restrictions.h"
@@ -1930,6 +1988,7 @@ index a6c311cc82c91..f5da2c3f52403 100644
  #include "chrome/browser/ui/browser_tabstrip.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
  #include "chrome/browser/ui/stedding/dark_pages.h"
++#include "chrome/browser/ui/stedding/little_window.h"
  #include "chrome/browser/ui/stedding/screenshot/screenshot_capture.h"
 +#include "chrome/browser/ui/stedding/screenshot/screenshot_codec.h"
  #include "chrome/browser/ui/tabs/tab_enums.h"
@@ -1989,10 +2048,44 @@ index a6c311cc82c91..f5da2c3f52403 100644
 +      height));
 +}
 +
++// The longest task the UI thread ran while it watched, and where it was
++// posted from. A task that runs a loop of its own counts its time to the end.
++class LongestUiTask : public base::TaskObserver {
++ public:
++  LongestUiTask() { base::CurrentThread::Get()->AddTaskObserver(this); }
++  ~LongestUiTask() override {
++    base::CurrentThread::Get()->RemoveTaskObserver(this);
++  }
++
++  void WillProcessTask(const base::PendingTask& task,
++                       bool was_blocked_or_low_priority) override {
++    starts_.push_back(base::TimeTicks::Now());
++  }
++  void DidProcessTask(const base::PendingTask& task) override {
++    if (starts_.empty()) {
++      return;  // the task that was running when watching began
++    }
++    const base::TimeDelta took = base::TimeTicks::Now() - starts_.back();
++    starts_.pop_back();
++    if (took > longest_) {
++      longest_ = took;
++      where_ = task.posted_from.ToString();
++    }
++  }
++
++  base::TimeDelta longest() const { return longest_; }
++  const std::string& where() const { return where_; }
++
++ private:
++  std::vector<base::TimeTicks> starts_;
++  base::TimeDelta longest_;
++  std::string where_;
++};
++
  class ScreenshotCaptureTest : public InProcessBrowserTest {
   protected:
    // A capture's pixels are read. Off the Mac, a browser test draws nothing
-@@ -70,10 +118,118 @@ class ScreenshotCaptureTest : public InProcessBrowserTest {
+@@ -70,10 +156,118 @@ class ScreenshotCaptureTest : public InProcessBrowserTest {
    }
  
    void TearDownOnMainThread() override {
@@ -2111,7 +2204,7 @@ index a6c311cc82c91..f5da2c3f52403 100644
    void UseTemporaryDownloads(Profile* profile) {
      profile->GetPrefs()->SetFilePath(prefs::kDownloadDefaultDirectory,
                                       downloads_.GetPath());
-@@ -101,6 +257,12 @@ class ScreenshotCaptureTest : public InProcessBrowserTest {
+@@ -101,6 +295,12 @@ class ScreenshotCaptureTest : public InProcessBrowserTest {
    }
  
    base::ScopedTempDir downloads_;
@@ -2124,7 +2217,7 @@ index a6c311cc82c91..f5da2c3f52403 100644
  };
  
  // A capture writes its PNG, two close together stay two files, and a tab or
-@@ -213,4 +375,257 @@ IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest, ACaptureOfADarkenedPageIsDark) {
+@@ -213,4 +413,298 @@ IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest, ACaptureOfADarkenedPageIsDark) {
    EXPECT_NEAR(0x12, static_cast<int>(SkColorGetB(middle)), 3);
  }
  
@@ -2297,6 +2390,7 @@ index a6c311cc82c91..f5da2c3f52403 100644
 +    width = copied.width();
 +  }
 +  {
++    // BACKLOG S-156: saved, and not copied.
 +    SCOPED_TRACE("a page past the limit is cut to it");
 +    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), PageThisLong(20000)));
 +    const float scale = browser()
@@ -2304,21 +2398,45 @@ index a6c311cc82c91..f5da2c3f52403 100644
 +                            ->GetActiveWebContents()
 +                            ->GetRenderWidgetHostView()
 +                            ->GetDeviceScaleFactor();
++    ClearClipboard();
 +    stedding::CaptureScreenshot(browser(), stedding::CaptureMode::kFullPage);
-+    ASSERT_NO_FATAL_FAILURE(WaitForToast(
-+        browser(), ToastId::kSteddingCaptureSaved,
-+        l10n_util::GetStringUTF16(IDS_STEDDING_CAPTURE_CROPPED_TOAST_BODY)));
-+    const SkBitmap copied = ClipboardPicture();
-+    ASSERT_FALSE(copied.drawsNothing());
-+    EXPECT_EQ(width, copied.width()) << "the page's whole width";
-+    EXPECT_LE(copied.height(), stedding::kMaxCaptureSide);
-+    EXPECT_GE(copied.height(),
++    ASSERT_NO_FATAL_FAILURE(
++        WaitForToast(browser(), ToastId::kSteddingCaptureSaved,
++                     l10n_util::GetStringUTF16(
++                         IDS_STEDDING_CAPTURE_CROPPED_NOT_COPIED_TOAST_BODY)));
++    EXPECT_TRUE(ClipboardPicture().drawsNothing())
++        << "the top of a page past the budget was copied";
++    int tallest = 0;
++    for (const SkBitmap& picture : Pictures()) {
++      if (picture.height() > tallest) {
++        tallest = picture.height();
++        EXPECT_EQ(width, picture.width()) << "the page's whole width";
++      }
++    }
++    EXPECT_GE(tallest,
 +              stedding::kMaxCaptureSide - static_cast<int>(std::ceil(scale)))
 +        << "as much of the page as the limit allows";
 +  }
 +  for (const SkBitmap& picture : Pictures()) {
 +    EXPECT_LE(picture.height(), stedding::kMaxCaptureSide);
 +  }
++}
++
++// screenshot C3, C9 (BACKLOG S-156): a full page of a document 30,000 pixels
++// long, cut to the budget, holds the UI thread for no task longer than 100 ms
++// from the keys to its toast.
++IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest,
++                       ALongPageHoldsTheUIThreadNoTaskPast100Ms) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), PageThisLong(30000)));
++  LongestUiTask longest;
++  stedding::CaptureScreenshot(browser(), stedding::CaptureMode::kFullPage);
++  ASSERT_NO_FATAL_FAILURE(
++      WaitForToast(browser(), ToastId::kSteddingCaptureSaved,
++                   l10n_util::GetStringUTF16(
++                       IDS_STEDDING_CAPTURE_CROPPED_NOT_COPIED_TOAST_BODY)));
++  EXPECT_LT(longest.longest(), base::Milliseconds(100))
++      << "a task posted from " << longest.where() << " took "
++      << longest.longest().InMilliseconds() << " ms";
 +}
 +
 +// screenshot C11: each toast's button reveals the file that toast announced,
@@ -2363,22 +2481,116 @@ index a6c311cc82c91..f5da2c3f52403 100644
 +  }
 +}
 +
-+// screenshot C12: a little window (and a peek) has no toasts. Its capture is
-+// still saved and copied, and asks for no toast it cannot show.
++// screenshot C12 (BACKLOG S-156): a little window's capture is saved and
++// copied, and its toast shows in that little window. A page's own popup has
++// no toasts: its capture is saved and copied, and asks for no toast.
 +IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest,
-+                       ACaptureInALittleWindowIsSavedWithoutAToast) {
-+  BrowserWindowInterface* const little =
++                       ALittleWindowsCaptureHasItsToastThere) {
++  BrowserWindowInterface* const little = stedding::OpenLittleWindow(
++      browser()->GetProfile(), embedded_test_server()->GetURL("/title1.html"),
++      /*anchor=*/nullptr, /*untrusted_launch=*/false);
++  ASSERT_TRUE(little);
++  ASSERT_TRUE(stedding::IsLittleWindow(little));
++  ASSERT_TRUE(content::WaitForLoadStop(
++      little->GetTabStripModel()->GetActiveWebContents()));
++  ClearClipboard();
++  stedding::CaptureScreenshot(little, stedding::CaptureMode::kVisible);
++  ASSERT_NO_FATAL_FAILURE(
++      WaitForToast(little, ToastId::kSteddingCaptureSaved,
++                   l10n_util::GetStringUTF16(IDS_STEDDING_CAPTURE_TOAST_BODY)));
++  EXPECT_FALSE(ClipboardPicture().drawsNothing());
++  EXPECT_FALSE(ToastController::From(browser())->IsShowingToast())
++      << "the little window's toast showed in the main window too";
++
++  BrowserWindowInterface* const popup =
 +      CreateBrowserForPopup(browser()->GetProfile());
 +  ASSERT_TRUE(ui_test_utils::NavigateToURL(
-+      little, embedded_test_server()->GetURL("/title1.html")));
-+  EXPECT_FALSE(ToastController::From(little))
-+      << "little windows have toasts now: show the capture's there";
++      popup, embedded_test_server()->GetURL("/title1.html")));
++  EXPECT_FALSE(ToastController::From(popup));
 +  ClearClipboard();
 +  const int before = PngCount();
-+  stedding::CaptureScreenshot(little, stedding::CaptureMode::kVisible);
++  stedding::CaptureScreenshot(popup, stedding::CaptureMode::kVisible);
 +  ASSERT_TRUE(base::test::RunUntil([&]() { return PngCount() == before + 1; }));
 +  FlushCaptures();
 +  EXPECT_FALSE(ClipboardPicture().drawsNothing());
 +}
 +
  }  // namespace
+diff --git a/content/browser/devtools/protocol/page_handler.cc b/content/browser/devtools/protocol/page_handler.cc
+index 5a2a450ea5a3f..8b87bf8a69078 100644
+--- a/content/browser/devtools/protocol/page_handler.cc
++++ b/content/browser/devtools/protocol/page_handler.cc
+@@ -164,6 +164,19 @@ GetEncoder(const std::string& format, int quality, bool optimize_for_speed) {
+   return protocol::Response::InvalidParams("Invalid image format");
+ }
+ 
++// Stedding (BACKLOG S-156): a screenshot cut to `crop_to`, when it is not
++// empty, and encoded, on the thread pool (PageHandler::ScreenshotCaptured).
++std::optional<std::vector<uint8_t>> CropAndEncode(
++    const SkBitmap& bitmap,
++    const gfx::Size& crop_to,
++    const BitmapEncoder& encoder) {
++  if (crop_to.IsEmpty()) {
++    return encoder.Run(bitmap);
++  }
++  return encoder.Run(SkBitmapOperations::CreateTiledBitmap(
++      bitmap, 0, 0, crop_to.width(), crop_to.height()));
++}
++
+ // Returns the time at which |frame| was expected to be displayed, which the
+ // capturer records as |reference_time|.
+ base::TimeTicks ScreencastFrameTimestamp(const media::VideoFrame& frame) {
+@@ -2148,27 +2161,32 @@ void PageHandler::ScreenshotCaptured(
+     return;
+   }
+ 
+-  std::optional<std::vector<uint8_t>> encoded_bitmap;
+-  const SkBitmap& bitmap = *image.ToSkBitmap();
+-
+-  if (!request->requested_image_size.IsEmpty() &&
+-      (image.Width() != request->requested_image_size.width() ||
+-       image.Height() != request->requested_image_size.height())) {
+-    SkBitmap cropped = SkBitmapOperations::CreateTiledBitmap(
+-        bitmap, 0, 0, request->requested_image_size.width(),
+-        request->requested_image_size.height());
+-    encoded_bitmap = request->encoder.Run(cropped);
+-  } else {
+-    encoded_bitmap = request->encoder.Run(bitmap);
+-  }
+-
+-  if (encoded_bitmap) {
+-    request->callback->sendSuccess(
+-        Binary::fromVector(std::move(encoded_bitmap).value()));
+-    return;
+-  }
+-  request->callback->sendFailure(
+-      Response::ServerError("Unable to encode screenshot"));
++  // Stedding (BACKLOG S-156, screenshot C9): the crop and the encode run on
++  // the thread pool, as a screencast frame's encode does, and the answer comes
++  // back here. A full page cut to 16,384 px held the UI thread for 0.2 to
++  // 0.4 s in its PNG encode. The view, the emulation and the preferences were
++  // put back above, before the answer, as before.
++  const gfx::Size crop_to =
++      !request->requested_image_size.IsEmpty() &&
++              (image.Width() != request->requested_image_size.width() ||
++               image.Height() != request->requested_image_size.height())
++          ? request->requested_image_size
++          : gfx::Size();
++  auto send = [](std::unique_ptr<CaptureScreenshotCallback> callback,
++                 std::optional<std::vector<uint8_t>> encoded) {
++    if (encoded) {
++      callback->sendSuccess(Binary::fromVector(std::move(encoded).value()));
++      return;
++    }
++    callback->sendFailure(Response::ServerError("Unable to encode screenshot"));
++  };
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE,
++      {base::TaskPriority::USER_BLOCKING,
++       base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
++      base::BindOnce(&CropAndEncode, *image.ToSkBitmap(), crop_to,
++                     request->encoder),
++      base::BindOnce(send, std::move(request->callback)));
+ }
+ 
+ Response PageHandler::StopLoading() {

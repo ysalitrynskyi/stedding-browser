@@ -124,6 +124,7 @@ The tab-group chords are not bound, and their rows are absent from the short tab
 
 ## Notes
 
+- **A site or an installed app that uses one of Stedding's keys** gets the first press, as Chromium gives it in a tab and in an app's window. If the page keeps that press, press the same keys again within a second and Stedding runs its command; the page never sees the second press. The first time a site or an app keeps one, a message says **Press again for Stedding**. This holds only for the keys Stedding binds itself (the sidebar's ⌘S and Ctrl+S, Copy Link, and every command Stedding adds); Chromium's own keys, Find among them, stay the page's.
 - **macOS:** Once a second desktop exists, ⌃1–⌃9 are Mission Control's Switch to Desktop, and macOS takes them first. Turn them off under System Settings → Keyboard → Keyboard Shortcuts → Mission Control, or choose other number keys under Jump to Space. The Spaces menu in the menu bar keeps the commands reachable.
 - **macOS:** Muting a tab is ⌃M. ⌘M still minimizes the window.
 - **macOS:** ⌘Q quits once it is held, as in Chrome. Settings → Stedding → Pages and menus → **Hold ⌘Q to quit**, or the Stedding menu's **Warn Before Quitting (⌘Q)**, makes it quit at once.

@@ -278,10 +278,15 @@ still open is a BACKLOG row naming its id.
 48. Decided on 2026-12-10, after v0.7.9-beta.1: decision 43 stands, so 0.7.9 waits for all six
     steps, S-572 included. No more betas before it: 0.7.9 follows beta 1 directly, and its feed
     items go to every copy at once, with no phased rollout.
-49. Decided on 2026-12-14, after 0.7.9: Boosts travel with sync, as an option. A site's zapped
-    elements and CSS, and Boosts' switch, become a third box of sync beside Settings and
-    Extensions (sidebar-file Sf58), so they leave this computer only when the person ticks it;
-    this ends the "until carrying them is decided" of Sf59 and boosts Bo9 (S-648).
+49. Decided on 2026-12-14, after 0.7.9: Boosts travel with sync, on by default and possible to
+    turn off. A site's zapped elements and CSS, and Boosts' switch, become a third box of sync
+    beside Settings and Extensions (sidebar-file Sf58), ticked by default; the same holds for
+    whatever else sync comes to carry where it makes sense. This ends the "until carrying them is
+    decided" of Sf59 and boosts Bo9 (S-648). What an update does on computers already syncing
+    is the owner's next choice.
+50. Decided on 2026-12-14: the pin stays on Chromium 159 for now. Chromium 160 reached 0.5% of
+    Mac and Windows stable users that day; the move waits a week or two for it to settle, then
+    goes ahead without a further word, as its own step of 0.7.10 or the release after.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

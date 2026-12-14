@@ -10,6 +10,8 @@
 #     flags come before -C and the directory is relative (T03-06);
 #   - `capture --assert` left its capture in the temporary folder when the assertion failed
 #     (T03-07).
+# The bash -c bodies are single-quoted on purpose: "$1" and "$*" expand in the child.
+# shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=./lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
@@ -25,12 +27,13 @@ case "${1:-}" in -m) echo x86_64 ;; *) echo Linux ;; esac
 EOF2
 
 # T03-03: on Linux the person's data folders are under ~/.config.
-capture "$WORK/dirs.out" env CHROMIUM_ROOT="$WORK/chromium" "$TEST_BASH" -c \
+# A runner may set XDG_CONFIG_HOME (GitHub's do); the default is what is tested here.
+capture "$WORK/dirs.out" env -u XDG_CONFIG_HOME CHROMIUM_ROOT="$WORK/chromium" "$TEST_BASH" -c \
   'cd "$1" && . ./dev-lib.sh && person_data_dirs' _ "$repo/tooling"
 has "$WORK/dirs.out" "$HOME/.config/stedding\$" || fail "no ~/.config/stedding among: $(cat "$WORK/dirs.out")"
 if has "$WORK/dirs.out" 'Library'; then fail "Linux looks in a Mac folder: $(cat "$WORK/dirs.out")"; fi
 mkdir -p "$HOME/.config/stedding/scoped_dir123"
-capture "$WORK/left.out" env CHROMIUM_ROOT="$WORK/chromium" "$TEST_BASH" -c \
+capture "$WORK/left.out" env -u XDG_CONFIG_HOME CHROMIUM_ROOT="$WORK/chromium" "$TEST_BASH" -c \
   'cd "$1" && . ./dev-lib.sh && test_leftovers' _ "$repo/tooling"
 has "$WORK/left.out" 'scoped_dir123$' || fail "a test's leftover in ~/.config/stedding is not seen: $(cat "$WORK/left.out")"
 

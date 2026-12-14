@@ -6,6 +6,8 @@
 # link to chromium.org read Stedding. The name elsewhere still becomes Stedding.
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=./lib.sh
+# The locales' own quotation marks are the text under test, not shell quotes.
+# shellcheck disable=SC1111
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
 
 mkdir -p "$WORK/brand"

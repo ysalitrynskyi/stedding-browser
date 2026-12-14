@@ -1,0 +1,1926 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Fri, 11 Dec 2026 02:04:56 -0500
+Subject: feat: a stand-in chosen brings its page to the window (S-572)
+
+The third step of S-572 (GitHub issue 111). While every window shows
+the same tabs, choosing a stand-in's row moves the page's own tab into
+that window, in the row's place, with its history, scroll, typed text,
+focus and sound; nothing reloads. The window it left keeps a stand-in
+in the page's place and shows the page's picture if it showed the page.
+
+- The choices tell the list through spaces::TabChosen, a small target
+  with no model behind it: a click or Enter on a row in the sidebar or
+  the top strip (a click on the row already on screen too), Command-1
+  to 9, the next and previous tab's keys, Ctrl+Tab at its release, the
+  command bar, Switch to this tab and Chromium's tab search. Nothing
+  else moves a page: a Space switch, a window coming to the front, a
+  close nearby, an extension (PLAN decision 36).
+- The move is posted a turn later, outside the strip's activation, and
+  skipped while a drag is under way. Neither window takes it for a
+  change of the list.
+- A split comes whole; the window it left gets a stand-in for each pane.
+- A page asleep and on screen in no window goes to the window that
+  shows one of its stand-ins, however it came on screen there.
+- The picture's Show Here takes the page.
+- G12's question is never asked for a loose tab of the list: the
+  command bar lists it once, as this window's row, and Switch to this
+  tab brings it here (spaces::ListRowOf, beside G17's OwnTabOfRecord).
+- New Window opens on its Space's page while the list is on, as Arc's
+  opens with no tab: a New Tab would be a row of every window.
+- The picture with no copy of the page draws an empty page's ground,
+  greyed and veiled, and the page's icon at its own size in the middle
+  of a tile, never a small bitmap scaled up.
+
+Why: windows G35-G41 (docs/features/windows.md; BACKLOG S-572; ADR 0046).
+Removable when: Chromium shares one tab across windows itself.
+---
+ chrome/browser/ui/BUILD.gn                    |   4 +
+ chrome/browser/ui/browser_commands.cc         |  22 +-
+ chrome/browser/ui/navigator/BUILD.gn          |   1 +
+ .../browser/ui/navigator/browser_navigator.cc |  20 +
+ chrome/browser/ui/spaces/BUILD.gn             |  12 +
+ chrome/browser/ui/spaces/pin_store_factory.cc |  29 ++
+ chrome/browser/ui/spaces/pin_store_factory.h  |   7 +
+ chrome/browser/ui/spaces/space_model.cc       |   3 +
+ chrome/browser/ui/spaces/stand_ins.cc         |  14 +
+ chrome/browser/ui/spaces/stand_ins.h          |   8 +-
+ chrome/browser/ui/spaces/tab_choice.cc        |  35 ++
+ chrome/browser/ui/spaces/tab_choice.h         |  31 ++
+ chrome/browser/ui/spaces/tab_list_mirror.cc   | 192 ++++++++
+ chrome/browser/ui/spaces/tab_list_mirror.h    |  23 +
+ chrome/browser/ui/views/commandbar/BUILD.gn   |   2 +
+ .../ui/views/commandbar/command_bar_view.cc   |  34 +-
+ .../ui/views/spaces/stand_in_picture_view.cc  |  80 +++-
+ .../ui/views/spaces/stand_in_picture_view.h   |   9 +
+ chrome/browser/ui/views/tabs/BUILD.gn         |   1 +
+ .../tabs/browser_tab_strip_controller.cc      |   8 +
+ chrome/browser/ui/views/tabs/common/BUILD.gn  |   1 +
+ .../common/tab_strip_collection_controller.cc |  11 +
+ chrome/browser/ui/webui/tab_search/BUILD.gn   |   1 +
+ .../tab_search/tab_search_page_handler.cc     |   4 +
+ .../test/stedding/command_bar_browsertest.cc  |  62 +++
+ .../test/stedding/shared_tabs_browsertest.cc  | 443 +++++++++++++++++-
+ 26 files changed, 1017 insertions(+), 40 deletions(-)
+ create mode 100644 chrome/browser/ui/spaces/tab_choice.cc
+ create mode 100644 chrome/browser/ui/spaces/tab_choice.h
+
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+index d573c13efc611..fc6367908c294 100644
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -1054,6 +1054,10 @@ if (!is_android) {
+       "//ui/gfx/geometry",
+       # gn check (BACKLOG S-335): what this target's files include.
+       "//chrome/browser/ui/spaces",
++      # windows G35 (BACKLOG S-572): a new window on its Space's page.
++      "//chrome/browser/ui/spaces:tab_choice",
++      "//chrome/browser/ui/spaces:tab_list_mirror",
++      "//chrome/browser/ui/stedding:empty_space",
+       "//chrome/browser/ui/stedding:address_row",
+       "//chrome/browser/ui/stedding:copy_link",
+       "//chrome/browser/ui/stedding:little_window",
+diff --git a/chrome/browser/ui/browser_commands.cc b/chrome/browser/ui/browser_commands.cc
+index dcdbbe58f0be5..567454a1c53c5 100644
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -116,10 +116,13 @@
+ #include "chrome/browser/ui/spaces/new_tab_space.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/spaces/tab_choice.h"
++#include "chrome/browser/ui/spaces/tab_list_mirror.h"
+ #include "chrome/browser/ui/startup/startup_tab.h"
+ #include "chrome/browser/ui/status_bubble.h"
+ #include "chrome/browser/ui/stedding/address_row.h"
+ #include "chrome/browser/ui/stedding/copy_link.h"
++#include "chrome/browser/ui/stedding/empty_space.h"
+ #include "chrome/browser/ui/stedding/pin_lifecycle.h"
+ #include "chrome/browser/ui/stedding/little_window.h"
+ #include "chrome/browser/ui/stedding/peek.h"
+@@ -1006,7 +1009,14 @@ BrowserWindowInterface* OpenEmptyWindow(Profile* profile,
+   // Startup tabs could be created during browser creation. Add an empty tab
+   // only if no tabs are created.
+   if (browser->GetTabStripModel()->empty()) {
+-    AddTabAt(browser, GURL(), -1, true);
++    // Stedding (docs/features/windows.md G35, BACKLOG S-572): while every
++    // window shows the same tabs, a new window shows its Space's page, as
++    // Arc's opens with no tab: a New Tab would be a row of every window.
++    if (spaces::TabListMirror::OpensOnTheSpacesPage(browser)) {
++      stedding::OpenEmptySpace(browser->GetTabStripModel());
++    } else {
++      AddTabAt(browser, GURL(), -1, true);
++    }
+   }
+ 
+   browser->GetWindow()->Show();
+@@ -1623,12 +1633,16 @@ void SelectNextTab(BrowserWindowInterface* browser,
+                    TabStripUserGestureDetails gesture_detail) {
+   base::RecordAction(UserMetricsAction("SelectNextTab"));
+   browser->GetTabStripModel()->SelectNextTab(gesture_detail);
++  // Stedding windows G36 (BACKLOG S-572): the row the key chose.
++  spaces::TabChosen(browser->GetTabStripModel()->GetActiveTab());
+ }
+ 
+ void SelectPreviousTab(BrowserWindowInterface* browser,
+                        TabStripUserGestureDetails gesture_detail) {
+   base::RecordAction(UserMetricsAction("SelectPrevTab"));
+   browser->GetTabStripModel()->SelectPreviousTab(gesture_detail);
++  // Stedding windows G36 (BACKLOG S-572): the row the key chose.
++  spaces::TabChosen(browser->GetTabStripModel()->GetActiveTab());
+ }
+ 
+ bool IsCtrlTabMruEnabled(BrowserWindowInterface* browser) {
+@@ -1640,6 +1654,8 @@ void CycleToMruTab(BrowserWindowInterface* browser,
+                    TabStripUserGestureDetails gesture_detail) {
+   if (tabs::TabInterface* mru_tab = GetMruTab(browser)) {
+     ActivateTab(mru_tab, gesture_detail);
++    // Stedding windows G36 (BACKLOG S-572): the row the key chose.
++    spaces::TabChosen(browser->GetTabStripModel()->GetActiveTab());
+   }
+ }
+ 
+@@ -1690,6 +1706,8 @@ void SelectNumberedTab(BrowserWindowInterface* browser,
+   base::RecordAction(UserMetricsAction("SelectNumberedTab"));
+   model->ActivateTab(PaneForNumberKey(browser, numbered[index]),
+                      gesture_detail);
++  // Stedding windows G36 (BACKLOG S-572): the row the key chose.
++  spaces::TabChosen(model->GetActiveTab());
+ }
+ 
+ void SelectLastTab(BrowserWindowInterface* browser,
+@@ -1703,6 +1721,8 @@ void SelectLastTab(BrowserWindowInterface* browser,
+   base::RecordAction(UserMetricsAction("SelectLastTab"));
+   model->ActivateTab(PaneForNumberKey(browser, numbered.back()),
+                      gesture_detail);
++  // Stedding windows G36 (BACKLOG S-572): the row the key chose.
++  spaces::TabChosen(model->GetActiveTab());
+ }
+ 
+ void DuplicateTab(BrowserWindowInterface* browser) {
+diff --git a/chrome/browser/ui/navigator/BUILD.gn b/chrome/browser/ui/navigator/BUILD.gn
+index a6e5705e1eff5..c15dfffabaf56 100644
+--- a/chrome/browser/ui/navigator/BUILD.gn
++++ b/chrome/browser/ui/navigator/BUILD.gn
+@@ -104,6 +104,7 @@ source_set("impl") {
+       "//chrome/browser/ui/browser_window",
+       "//chrome/browser/ui/location_bar",
+       "//chrome/browser/ui/spaces",
++      "//chrome/browser/ui/spaces:tab_choice",
+       "//chrome/browser/ui/tabs:features",
+       "//chrome/browser/ui/tabs:tab_strip",
+       "//chrome/browser/ui/waap:window_creation",
+diff --git a/chrome/browser/ui/navigator/browser_navigator.cc b/chrome/browser/ui/navigator/browser_navigator.cc
+index f170d18698f5f..f83fa8e82690d 100644
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -47,6 +47,7 @@
+ #include "chrome/browser/ui/spaces/pin_store_factory.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/spaces/tab_choice.h"
+ #include "chrome/browser/ui/status_bubble.h"
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+@@ -1368,8 +1369,15 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+           }
+         }
+       }
++      tabs::TabInterface* const switched_to =
++          params->browser->GetTabStripModel()->GetTabAtIndex(singleton_index);
+       params->browser->GetTabStripModel()->ActivateTabAt(
+           singleton_index, TabStripUserGestureDetails(gesture_type));
++      // Stedding windows G41 (BACKLOG S-572): "Switch to tab" chose the row.
++      if (params->disposition ==
++          ui::mojom::WindowOpenDisposition::kSwitchToTab) {
++        spaces::TabChosen(switched_to);
++      }
+       // Close tab after switch so index remains correct.
+       if (should_close_this_tab) {
+         params->source_contents->Close();
+@@ -1472,6 +1480,18 @@ bool ShowTabOfAnotherWindow(BrowserWindowInterface* window,
+     strip->ActivateTabAt(strip->GetIndexOfTab(own));
+     return true;
+   }
++  // windows G41 (BACKLOG S-572): a loose tab of the list every window shows
++  // is a row of this window too; its page comes into that row, unasked.
++  if (tabs::TabInterface* const row = spaces::ListRowOf(window, tab)) {
++    spaces::SpaceModel* const model = spaces::SpaceModel::From(window);
++    if (model) {
++      model->SetActiveSpace(model->SpaceForTab(row), row);
++    }
++    TabStripModel* const strip = window->GetTabStripModel();
++    strip->ActivateTabAt(strip->GetIndexOfTab(row));
++    spaces::TabChosen(row);
++    return true;
++  }
+   spaces::AskWhereToShowTab(window, tab);
+   return true;
+ }
+diff --git a/chrome/browser/ui/spaces/BUILD.gn b/chrome/browser/ui/spaces/BUILD.gn
+index 59e19ca33e1df..cfe36c8434552 100644
+--- a/chrome/browser/ui/spaces/BUILD.gn
++++ b/chrome/browser/ui/spaces/BUILD.gn
+@@ -16,6 +16,14 @@ source_set("router") {
+   ]
+ }
+ 
++# windows G36 (BACKLOG S-572): a row the user chose, told to the list of tabs
++# from the tab strips, the sidebar and the commands, with no model behind it.
++source_set("tab_choice") {
++  public = [ "tab_choice.h" ]
++  sources = [ "tab_choice.cc" ]
++  deps = [ "//base" ]
++}
++
+ # sessions S32: the mark of a Space with an Independent session, its glyph and
+ # its words, with no model behind them, so the tab strip's menu and the toasts
+ # draw it without a cycle.
+@@ -155,6 +163,8 @@ source_set("spaces") {
+   ]
+ 
+   deps = [
++    # windows G36 (BACKLOG S-572): Ctrl+Tab's run chooses a row.
++    ":tab_choice",
+     # folders F31: Alphabetize compares names with the locale's collator.
+     "//base:i18n",
+     "//third_party/icu",
+@@ -468,6 +478,8 @@ source_set("tab_list_mirror") {
+     ":mirror_rows",
+     ":sidebar_sync",
+     ":stand_ins",
++    # windows G36 (BACKLOG S-572): the rows the user chose.
++    ":tab_choice",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/sessions",
+     "//chrome/browser/tab_list",
+diff --git a/chrome/browser/ui/spaces/pin_store_factory.cc b/chrome/browser/ui/spaces/pin_store_factory.cc
+index 66948eb94bc9a..bf4839224eb72 100644
+--- a/chrome/browser/ui/spaces/pin_store_factory.cc
++++ b/chrome/browser/ui/spaces/pin_store_factory.cc
+@@ -12,6 +12,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/spaces/pin_store.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "components/tabs/public/tab_interface.h"
+@@ -72,6 +73,34 @@ tabs::TabInterface* OwnTabOfRecord(BrowserWindowInterface* window,
+   return nullptr;
+ }
+ 
++tabs::TabInterface* ListRowOf(BrowserWindowInterface* window,
++                              const tabs::TabInterface* tab) {
++  if (!window || !tab || !tab->GetContents() ||
++      tab->GetBrowserWindowInterface() == window) {
++    return nullptr;
++  }
++  const SpaceModel* const model = SpaceModel::From(window);
++  const std::string id = stedding::TabToken(tab->GetContents());
++  if (!model || !model->follows_registry() || id.empty()) {
++    return nullptr;
++  }
++  // One of the two is a stand-in: a record's id is in two windows only as a
++  // pin's (G17) or as the list's.
++  TabStripModel* const strip = window->GetTabStripModel();
++  for (int i = 0; i < strip->count(); ++i) {
++    tabs::TabInterface* const own = strip->GetTabAtIndex(i);
++    if (own->IsPinned() || model->IsSpacePinned(own) ||
++        stedding::TabToken(own->GetContents()) != id) {
++      continue;
++    }
++    if (stedding::IsPageStandIn(own->GetContents()) ||
++        stedding::IsPageStandIn(tab->GetContents())) {
++      return own;
++    }
++  }
++  return nullptr;
++}
++
+ bool IsTabOfPinRecord(tabs::TabInterface* tab) {
+   BrowserWindowInterface* const window =
+       tab ? tab->GetBrowserWindowInterface() : nullptr;
+diff --git a/chrome/browser/ui/spaces/pin_store_factory.h b/chrome/browser/ui/spaces/pin_store_factory.h
+index a50f1c40b9bab..47b651f3d42b5 100644
+--- a/chrome/browser/ui/spaces/pin_store_factory.h
++++ b/chrome/browser/ui/spaces/pin_store_factory.h
+@@ -42,6 +42,13 @@ class PinStoreFactory : public ProfileKeyedServiceFactory {
+ tabs::TabInterface* OwnTabOfRecord(BrowserWindowInterface* window,
+                                    const tabs::TabInterface* tab);
+ 
++// windows G41 (BACKLOG S-572): `window`'s row of the loose tab `tab`, another
++// window's tab of the list every window shows (ADR 0046): `window`'s stand-in
++// of the page `tab` is, or the page itself when `tab` is a stand-in. Null
++// when `tab` is no such tab or `window` lists none of it.
++tabs::TabInterface* ListRowOf(BrowserWindowInterface* window,
++                              const tabs::TabInterface* tab);
++
+ // windows G2, G16 (ADR 0035): whether `tab` is its window's tab of a record
+ // of the profile's store: an essential or a Space pin, in a window that shows
+ // the store's records. Every other such window of the profile has a tab of
+diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
+index f4a1010744a41..137d41999bdad 100644
+--- a/chrome/browser/ui/spaces/space_model.cc
++++ b/chrome/browser/ui/spaces/space_model.cc
+@@ -48,6 +48,7 @@
+ #include "chrome/browser/ui/spaces/space_router.h"
+ #include "chrome/browser/ui/spaces/new_tab_space.h"
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/spaces/tab_choice.h"
+ #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
+ #include "chrome/browser/ui/spaces/unloaded_tab.h"
+ #include "chrome/browser/ui/stedding/agent_marks.h"
+@@ -2436,6 +2437,8 @@ void SpaceModel::EndCycle() {
+       tab_strip_model_->ActivateTabAt(
+           index, TabStripUserGestureDetails(
+                      TabStripUserGestureDetails::GestureType::kKeyboard));
++      // windows G36 (BACKLOG S-572): the row Ctrl+Tab's run chose.
++      TabChosen(tab_strip_model_->GetActiveTab());
+     }
+   }
+   RecordActivation(tab_strip_model_->GetActiveTab());
+diff --git a/chrome/browser/ui/spaces/stand_ins.cc b/chrome/browser/ui/spaces/stand_ins.cc
+index 488b56eba2948..061f005d33da0 100644
+--- a/chrome/browser/ui/spaces/stand_ins.cc
++++ b/chrome/browser/ui/spaces/stand_ins.cc
+@@ -47,6 +47,13 @@ namespace {
+ // screenshot's copy, screenshot C10); its hover card's picture is taken then.
+ constexpr base::TimeDelta kCopyTimeout = base::Seconds(2);
+ 
++base::RepeatingCallback<void(content::WebContents&)>& ShowHere() {
++  static base::NoDestructor<
++      base::RepeatingCallback<void(content::WebContents&)>>
++      callback;
++  return *callback;
++}
++
+ base::RepeatingCallback<void(content::WebContents&)>& ShowHereForTesting() {
+   static base::NoDestructor<base::RepeatingCallback<void(content::WebContents&)>>
+       callback;
+@@ -203,9 +210,16 @@ void TakePagePicture(content::WebContents* page, PagePictureCallback done) {
+ void ShowStandInHere(content::WebContents& stand_in) {
+   if (ShowHereForTesting()) {
+     ShowHereForTesting().Run(stand_in);
++  } else if (ShowHere()) {
++    ShowHere().Run(stand_in);
+   }
+ }
+ 
++void SetShowStandInHere(
++    base::RepeatingCallback<void(content::WebContents&)> callback) {
++  ShowHere() = std::move(callback);
++}
++
+ void SetShowStandInHereForTesting(
+     base::RepeatingCallback<void(content::WebContents&)> callback) {
+   ShowHereForTesting() = std::move(callback);
+diff --git a/chrome/browser/ui/spaces/stand_ins.h b/chrome/browser/ui/spaces/stand_ins.h
+index a66f937486c51..9b85f0134200e 100644
+--- a/chrome/browser/ui/spaces/stand_ins.h
++++ b/chrome/browser/ui/spaces/stand_ins.h
+@@ -54,10 +54,12 @@ tabs::TabInterface* MakeStandIn(TabStripModel* strip,
+ using PagePictureCallback = base::OnceCallback<void(const gfx::ImageSkia&)>;
+ void TakePagePicture(content::WebContents* page, PagePictureCallback done);
+ 
+-// G24: the picture's Show Here, for `stand_in`. Taking the page into this
+-// window is the next step of S-572; until then it does nothing, but for the
+-// callback a test sets.
++// G24, G40: the picture's Show Here, for `stand_in`: the list of tabs takes
++// the page into the stand-in's window (TabListMirror, which sets the
++// callback, above this target), or a test's callback runs instead.
+ void ShowStandInHere(content::WebContents& stand_in);
++void SetShowStandInHere(
++    base::RepeatingCallback<void(content::WebContents&)> callback);
+ void SetShowStandInHereForTesting(
+     base::RepeatingCallback<void(content::WebContents&)> callback);
+ 
+diff --git a/chrome/browser/ui/spaces/tab_choice.cc b/chrome/browser/ui/spaces/tab_choice.cc
+new file mode 100644
+index 0000000000000..e6e30b1d7db27
+--- /dev/null
++++ b/chrome/browser/ui/spaces/tab_choice.cc
+@@ -0,0 +1,35 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/spaces/tab_choice.h"
++
++#include <utility>
++
++#include "base/functional/callback.h"
++#include "base/no_destructor.h"
++
++namespace spaces {
++
++namespace {
++
++base::RepeatingCallback<void(tabs::TabInterface*)>& Handler() {
++  static base::NoDestructor<base::RepeatingCallback<void(tabs::TabInterface*)>>
++      handler;
++  return *handler;
++}
++
++}  // namespace
++
++void TabChosen(tabs::TabInterface* tab) {
++  if (tab && Handler()) {
++    Handler().Run(tab);
++  }
++}
++
++void SetTabChosenHandler(
++    base::RepeatingCallback<void(tabs::TabInterface*)> handler) {
++  Handler() = std::move(handler);
++}
++
++}  // namespace spaces
+diff --git a/chrome/browser/ui/spaces/tab_choice.h b/chrome/browser/ui/spaces/tab_choice.h
+new file mode 100644
+index 0000000000000..f594d9af2eca3
+--- /dev/null
++++ b/chrome/browser/ui/spaces/tab_choice.h
+@@ -0,0 +1,31 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_SPACES_TAB_CHOICE_H_
++#define CHROME_BROWSER_UI_SPACES_TAB_CHOICE_H_
++
++#include "base/functional/callback_forward.h"
++
++namespace tabs {
++class TabInterface;
++}
++
++namespace spaces {
++
++// docs/features/windows.md G36 (BACKLOG S-572, D5 of the plan; PLAN.md
++// decision 36): `tab` is on screen as the user's own choice of its row: a
++// click or Enter on the row, in the sidebar or the top strip, Command-1 to 9,
++// the next or the previous tab's key, Ctrl+Tab at its release. Each of those
++// calls it once the tab is active; nothing else does, so a Space switch, a
++// window coming to the front, a close nearby or an extension moves nothing.
++// A stand-in chosen so takes its page into its window (TabListMirror, which
++// sets the handler, above this target).
++void TabChosen(tabs::TabInterface* tab);
++
++void SetTabChosenHandler(
++    base::RepeatingCallback<void(tabs::TabInterface*)> handler);
++
++}  // namespace spaces
++
++#endif  // CHROME_BROWSER_UI_SPACES_TAB_CHOICE_H_
+diff --git a/chrome/browser/ui/spaces/tab_list_mirror.cc b/chrome/browser/ui/spaces/tab_list_mirror.cc
+index 52869f0a19a90..67b1b1540fb02 100644
+--- a/chrome/browser/ui/spaces/tab_list_mirror.cc
++++ b/chrome/browser/ui/spaces/tab_list_mirror.cc
+@@ -6,7 +6,10 @@
+ 
+ #include <algorithm>
+ #include <optional>
++#include <set>
+ #include <utility>
++#include <variant>
++#include <vector>
+ 
+ #include "base/auto_reset.h"
+ #include "base/functional/bind.h"
+@@ -24,6 +27,7 @@
+ #include "chrome/browser/ui/spaces/mirror_rows.h"
+ #include "chrome/browser/ui/spaces/sidebar_sync_tracker.h"
+ #include "chrome/browser/ui/spaces/stand_ins.h"
++#include "chrome/browser/ui/spaces/tab_choice.h"
+ #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
+ #include "chrome/browser/ui/spaces/unloaded_tab.h"
+ #include "chrome/browser/ui/stedding/empty_space.h"
+@@ -34,6 +38,7 @@
+ #include "chrome/browser/ui/tabs/stedding_folder_path.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
++#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+ #include "components/tabs/public/folder_tab_collection.h"
+@@ -265,6 +270,9 @@ TabListMirror::TabListMirror(BrowserWindowInterface& window, SpaceModel& model)
+     return;
+   }
+   model_->AddObserver(this);
++  // G36, G40: a row chosen, and the picture's Show Here, take the page.
++  SetTabChosenHandler(base::BindRepeating(&TabListMirror::TakeChosenPage));
++  SetShowStandInHere(base::BindRepeating(&TabListMirror::TakePageOf));
+   setting_.Init(window_->GetProfile()->GetPrefs());
+   setting_.Add(stedding::prefs::kEveryWindowSameTabs,
+                base::BindRepeating(&TabListMirror::OnSettingChanged,
+@@ -366,6 +374,187 @@ tabs::TabInterface* TabListMirror::FindPage(Profile* profile,
+   return nullptr;
+ }
+ 
++// static
++bool TabListMirror::OpensOnTheSpacesPage(BrowserWindowInterface* window) {
++  const TabListMirror* const mirror = From(window);
++  return mirror && mirror->store_ && mirror->model_ &&
++         mirror->model_->follows_registry() && !g_disabled_for_testing &&
++         IsOn(window->GetProfile());
++}
++
++// static
++void TabListMirror::TakePageOf(content::WebContents& stand_in) {
++  tabs::TabInterface* const tab =
++      tabs::TabInterface::MaybeGetFromContents(&stand_in);
++  TabListMirror* const mirror =
++      tab ? From(tab->GetBrowserWindowInterface()) : nullptr;
++  if (mirror) {
++    mirror->TakePage(tab);
++  }
++}
++
++// static
++void TabListMirror::TakeChosenPage(tabs::TabInterface* tab) {
++  TabListMirror* const mirror =
++      tab && stedding::IsPageStandIn(tab->GetContents())
++          ? From(tab->GetBrowserWindowInterface())
++          : nullptr;
++  if (mirror) {
++    mirror->TakePage(tab);
++  }
++}
++
++void TabListMirror::TakePage(tabs::TabInterface* stand_in) {
++  if (!stand_in || !Active()) {
++    return;
++  }
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(&TabListMirror::TakePageNow, weak_factory_.GetWeakPtr(),
++                     stand_in->GetHandle()));
++}
++
++void TabListMirror::TakePageNow(tabs::TabHandle handle) {
++  tabs::TabInterface* const stand_in = handle.Get();
++  TabStripModel* const strip = window_->GetTabStripModel();
++  if (!stand_in || !Active() || DragUnderWay() ||
++      strip->GetIndexOfTab(stand_in) == TabStripModel::kNoTab ||
++      !stedding::IsPageStandIn(stand_in->GetContents())) {
++    return;
++  }
++  tabs::TabInterface* const page = FindPage(
++      window_->GetProfile(), stedding::TabToken(stand_in->GetContents()));
++  BrowserWindowInterface* const there =
++      page ? page->GetBrowserWindowInterface() : nullptr;
++  if (!there || there == &window_.get()) {
++    return;
++  }
++  TabStripModel* const from = there->GetTabStripModel();
++  TabListMirror* const other = From(there);
++  if (!other || !other->model_ || from->closing_all()) {
++    return;
++  }
++  // G39: a split goes whole, as the one row it is.
++  std::vector<tabs::TabInterface*> pages = {page};
++  if (const std::optional<split_tabs::SplitTabId> split = page->GetSplit()) {
++    pages = from->GetSplitData(*split)->ListTabs();
++  }
++  std::set<std::string> ids;
++  for (tabs::TabInterface* const pane : pages) {
++    ids.insert(stedding::TabToken(pane->GetContents()));
++  }
++  const bool shown_there = std::ranges::contains(pages, from->GetActiveTab());
++  const std::optional<SpaceId> space = model_->FindSpaceForTab(stand_in);
++
++  std::vector<int> indices;
++  for (tabs::TabInterface* const pane : pages) {
++    indices.push_back(from->GetIndexOfTab(pane));
++  }
++  std::ranges::sort(indices);
++  tabs::TabInterface* left = nullptr;
++  {
++    // Neither window takes the move for a change of the list: no row is
++    // closed or added, and this window publishes the order it makes.
++    base::AutoReset<bool> reconciling(&reconciling_, true);
++    base::AutoReset<bool> reconciling_there(&other->reconciling_, true);
++    SpaceModel::ScopedRoutingPause pause(model_.get());
++    SpaceModel::ScopedRoutingPause pause_there(other->model_.get());
++    // The window the page leaves keeps a stand-in in its place, with the
++    // picture of the page on screen there (G25): one for each pane of a
++    // split, which that window's next reconcile splits as the page's split
++    // is. The window is never left empty.
++    int after = indices.back() + 1;
++    for (const int index : indices) {
++      tabs::TabInterface* const pane = from->GetTabAtIndex(index);
++      const std::string id = stedding::TabToken(pane->GetContents());
++      tabs::TabInterface* const made =
++          MakeStandIn(from, there->GetProfile(), *pane,
++                      other->model_->FindSpaceForTab(pane), after++);
++      if (!made) {
++        continue;
++      }
++      stedding::SetTabToken(made, id);
++      if (!left || pane == from->GetActiveTab()) {
++        left = made;
++      }
++    }
++    // In before the stand-in, or before the split of stand-ins it is a pane
++    // of: nothing goes into a split from outside it.
++    tabs::TabInterface* before = stand_in;
++    if (const std::optional<split_tabs::SplitTabId> split =
++            stand_in->GetSplit()) {
++      before = strip->GetSplitData(*split)->ListTabs().front();
++    }
++    int at = strip->GetIndexOfTab(before);
++    for (auto& item : from->DetachTabsAndCollectionsForInsertion(indices)) {
++      if (auto* tab = std::get_if<std::unique_ptr<DetachedTab>>(&item)) {
++        strip->InsertDetachedTabAt(at++, std::move((*tab)->tab),
++                                   AddTabTypes::ADD_NONE);
++      } else if (auto* collection =
++                     std::get_if<std::unique_ptr<DetachedTabCollection>>(
++                         &item)) {
++        strip->InsertDetachedSplitTabAt(std::move(*collection), at,
++                                        /*pinned=*/false);
++        at += static_cast<int>(pages.size());
++      }
++    }
++    for (tabs::TabInterface* const pane : pages) {
++      if (space && model_->FindSpaceForTab(pane) != space) {
++        model_->SetSpaceForTab(pane, *space);
++      }
++    }
++    // On screen first, so no other row is shown on the way; then its
++    // stand-ins here go, with no trace: the page is here now.
++    if (const int index = strip->GetIndexOfTab(page);
++        index != TabStripModel::kNoTab) {
++      strip->ActivateTabAt(index);
++    }
++    std::vector<tabs::TabInterface*> gone;
++    for (int i = 0; i < strip->count(); ++i) {
++      tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
++      if (stedding::IsPageStandIn(tab->GetContents()) &&
++          ids.contains(stedding::TabToken(tab->GetContents()))) {
++        gone.push_back(tab);
++      }
++    }
++    for (tabs::TabInterface* const tab : gone) {
++      CloseQuietly(tab);
++    }
++  }
++  // The window it left shows the picture where it showed the page.
++  if (left && shown_there) {
++    if (const int index = from->GetIndexOfTab(left);
++        index != TabStripModel::kNoTab) {
++      from->ActivateTabAt(index);
++    }
++  }
++  SchedulePublish();
++  for (TabListMirror* const mirror : {this, other}) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&TabListMirror::Reconcile,
++                                  mirror->weak_factory_.GetWeakPtr()));
++  }
++}
++
++void TabListMirror::OnActivated(const TabStripSelectionChange& selection) {
++  // A row chosen takes its page through spaces::TabChosen (G36); a Space
++  // switch, a window coming to the front, a close nearby or an extension
++  // only show the picture (G37, PLAN decision 36). But a page asleep, and on
++  // screen nowhere, goes where it is shown: no one sees it go (G38).
++  tabs::TabInterface* const shown = selection.new_tab;
++  if (!shown || !stedding::IsPageStandIn(shown->GetContents())) {
++    return;
++  }
++  tabs::TabInterface* const page =
++      FindPage(window_->GetProfile(), stedding::TabToken(shown->GetContents()));
++  BrowserWindowInterface* const there =
++      page ? page->GetBrowserWindowInterface() : nullptr;
++  if (there && there != &window_.get() && mirror_rows::Asleep(page) &&
++      there->GetTabStripModel()->GetActiveTab() != page) {
++    TakePage(shown);
++  }
++}
++
+ TabListRecord TabListMirror::RecordOf(tabs::TabInterface* tab) const {
+   TabListRecord record;
+   record.id = stedding::EnsureTabToken(tab);
+@@ -565,6 +754,9 @@ void TabListMirror::OnTabStripModelChanged(
+   if (!Active()) {
+     return;
+   }
++  if (selection.active_tab_changed()) {
++    OnActivated(selection);
++  }
+   switch (change.type()) {
+     case TabStripModelChange::kRemoved: {
+       std::vector<std::string> left;
+diff --git a/chrome/browser/ui/spaces/tab_list_mirror.h b/chrome/browser/ui/spaces/tab_list_mirror.h
+index 04758b36a1c68..477c1471a0621 100644
+--- a/chrome/browser/ui/spaces/tab_list_mirror.h
++++ b/chrome/browser/ui/spaces/tab_list_mirror.h
+@@ -77,6 +77,24 @@ class TabListMirror : public TabListStore::Observer,
+   // when none holds it.
+   static tabs::TabInterface* FindPage(Profile* profile, const std::string& id);
+ 
++  // windows G35 (D3 of the plan): whether `window`, a window being opened
++  // with New Window, shows its Space's page (tabs R66) rather than a New
++  // Tab, which would be a row of every window. Arc's opens with no tab.
++  static bool OpensOnTheSpacesPage(BrowserWindowInterface* window);
++
++  // windows G36, G39 (D5 of the plan): takes the page `stand_in`, a stand-in
++  // of this window, stands in for: the page's tab, with its history and its
++  // state, comes into the stand-in's place, a split whole. The window it
++  // leaves keeps a stand-in in its place, which it shows if it showed the
++  // page. A turn later: a choice comes inside the strip's activation.
++  void TakePage(tabs::TabInterface* stand_in);
++
++  // G40: Show Here on `stand_in`'s picture, in the window that holds it.
++  static void TakePageOf(content::WebContents& stand_in);
++
++  // G36: `tab`'s row chosen (spaces::TabChosen); a stand-in takes its page.
++  static void TakeChosenPage(tabs::TabInterface* tab);
++
+   // A test's: no mirror made while set takes part, and one taking part
+   // stops following the store.
+   static void SetDisabledForTesting(bool disabled);
+@@ -120,6 +138,11 @@ class TabListMirror : public TabListStore::Observer,
+   void OnCollectionDataChanged(
+       const tabs::TabCollection::Handle& changed) override;
+ 
++  // G38: a stand-in shown here of a page asleep and on screen nowhere takes
++  // its page, however it came on screen.
++  void OnActivated(const TabStripSelectionChange& selection);
++  void TakePageNow(tabs::TabHandle stand_in);
++
+   void OnSettingChanged();
+   void OnSessionRestored(Profile* profile, int tab_count);
+   void Settle();
+diff --git a/chrome/browser/ui/views/commandbar/BUILD.gn b/chrome/browser/ui/views/commandbar/BUILD.gn
+index a8006758508c1..8bbcd99534d84 100644
+--- a/chrome/browser/ui/views/commandbar/BUILD.gn
++++ b/chrome/browser/ui/views/commandbar/BUILD.gn
+@@ -45,6 +45,8 @@ source_set("commandbar") {
+     "//chrome/app:command_ids",
+     "//chrome/browser/ui:browser_actions",
+     "//chrome/browser/ui/spaces",
++    "//chrome/browser/ui/spaces:tab_choice",
++    "//chrome/browser/ui/stedding:page_stand_in",
+     "//chrome/browser/ui/stedding:prefs",
+     "//chrome/browser/ui/stedding:sleep_tabs",
+     "//chrome/browser/ui/stedding:audio_strip",
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view.cc b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+index 4ba4e8d20c24f..0974b234aedd2 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+@@ -47,6 +47,7 @@
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/ui/singleton_tabs.h"
++#include "chrome/browser/ui/spaces/tab_choice.h"
+ #include "chrome/browser/ui/stedding/find_words.h"
+ #include "chrome/browser/ui/spaces/arc_sidebar_importer.h"
+ #include "chrome/browser/ui/spaces/folder_commands.h"
+@@ -57,6 +58,7 @@
+ #include "chrome/browser/ui/spaces/pin_store_factory.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/views/spaces/edit_space_view.h"
+ #include "chrome/browser/ui/views/spaces/space_dialogs.h"
+@@ -163,6 +165,20 @@
+ namespace stedding {
+ namespace {
+ 
++// windows G41 (BACKLOG S-572): what a row of `tab` shows, its name, title,
++// icon and address: a stand-in's are its page's, as its sidebar row's are
++// (windows G22).
++tabs::TabInterface* ShownTab(tabs::TabInterface* tab) {
++  const stedding::PageStandIn* const mark =
++      tab ? stedding::PageStandIn::FromWebContents(tab->GetContents())
++          : nullptr;
++  tabs::TabInterface* const page =
++      mark && mark->page()
++          ? tabs::TabInterface::MaybeGetFromContents(mark->page())
++          : nullptr;
++  return page ? page : tab;
++}
++
+ constexpr int kBarWidth = 720;
+ // The room the bar leaves between itself and the page card's edge when the
+ // card is narrower than the bar (backlog S-68).
+@@ -2442,9 +2458,10 @@ void CommandBarView::UpdateResults(const std::u16string& query,
+       }
+       // The user's name for the tab (tabs R15), else the page title: a named
+       // tab is drawn, and found, by its name alone.
+-      std::u16string title = stedding::TabName(tab->GetContents());
++      tabs::TabInterface* const shown = ShownTab(tab);
++      std::u16string title = stedding::TabName(shown->GetContents());
+       if (title.empty()) {
+-        title = tab->GetTitle();
++        title = shown->GetTitle();
+       }
+       if (!title_query.empty() && !Matches(title, title_query)) {
+         continue;
+@@ -2502,6 +2519,13 @@ void CommandBarView::UpdateResults(const std::u16string& query,
+           for (int i = 0; i < others->count() && tab_rows < kMaxTabResults;
+                ++i) {
+             tabs::TabInterface* const tab = others->GetTabAtIndex(i);
++            // windows G41 (BACKLOG S-572): a loose tab of the list every
++            // window shows is listed once, as this window's row, and a
++            // stand-in is never a row of its own.
++            if (stedding::IsPageStandIn(tab->GetContents()) ||
++                spaces::ListRowOf(browser_, tab)) {
++              continue;
++            }
+             if (pins && pins->ready() &&
+                 (tab->IsPinned() || (spaces::SpaceModel::From(window) &&
+                                      spaces::SpaceModel::From(window)
+@@ -3039,7 +3063,7 @@ ui::ImageModel CommandBarView::RowIcon(const Row& row) {
+   switch (row.kind) {
+     case RowKind::kTab: {
+       // The icon the sidebar draws for the tab, a sleeping one's included.
+-      tabs::TabInterface* const tab = row.tab.Get();
++      tabs::TabInterface* const tab = ShownTab(row.tab.Get());
+       TabUIHelper* const helper = tab ? TabUIHelper::From(tab) : nullptr;
+       const ui::ImageModel favicon =
+           helper ? helper->GetFavicon() : ui::ImageModel();
+@@ -3341,6 +3365,8 @@ void CommandBarView::GoToTab(const tabs::TabHandle& handle) {
+     spaces->SetActiveSpace(spaces->SpaceForTab(tab), tab);
+   }
+   strip->ActivateTabAt(strip->GetIndexOfTab(tab));
++  // windows G41 (BACKLOG S-572): a stand-in chosen here takes its page.
++  spaces::TabChosen(tab);
+   Close();
+ }
+ 
+@@ -3755,7 +3781,7 @@ std::u16string CommandBarView::EditTextFor(const Row& row) const {
+     case RowKind::kTab: {
+       // A tab closed since the row was drawn has nothing (K2); a sleeping
+       // tab its last page.
+-      tabs::TabInterface* const tab = row.tab.Get();
++      tabs::TabInterface* const tab = ShownTab(row.tab.Get());
+       content::WebContents* const contents = tab ? tab->GetContents() : nullptr;
+       if (!contents) {
+         return std::u16string();
+diff --git a/chrome/browser/ui/views/spaces/stand_in_picture_view.cc b/chrome/browser/ui/views/spaces/stand_in_picture_view.cc
+index 6421521323d93..da54556dc661b 100644
+--- a/chrome/browser/ui/views/spaces/stand_in_picture_view.cc
++++ b/chrome/browser/ui/views/spaces/stand_in_picture_view.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/views/spaces/stand_in_picture_view.h"
+ 
++#include <algorithm>
+ #include <cmath>
+ #include <memory>
+ #include <string>
+@@ -21,6 +22,7 @@
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/web_contents.h"
++#include "skia/ext/image_operations.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/accessibility/ax_enums.mojom.h"
+ #include "ui/base/l10n/l10n_util.h"
+@@ -28,13 +30,18 @@
+ #include "ui/base/models/image_model.h"
+ #include "ui/color/color_id.h"
+ #include "ui/color/color_provider.h"
++#include "ui/compositor/compositor.h"
+ #include "ui/compositor/layer.h"
+ #include "ui/gfx/canvas.h"
++#include "ui/gfx/color_utils.h"
+ #include "ui/gfx/favicon_size.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/image/image.h"
++#include "ui/gfx/image/image_skia_operations.h"
++#include "ui/gfx/image/image_skia_rep.h"
+ #include "ui/gfx/text_elider.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/background.h"
+@@ -44,6 +51,7 @@
+ #include "ui/views/layout/box_layout.h"
+ #include "ui/views/layout/box_layout_view.h"
+ #include "ui/views/style/typography.h"
++#include "ui/views/widget/widget.h"
+ 
+ namespace {
+ 
+@@ -53,18 +61,25 @@ constexpr float kSaturation = 0.45f;
+ // page, not the page.
+ constexpr SkAlpha kVeilAlpha = 0x4D;
+ 
++// The icon at most this size, never more than its own; on a tile.
+ constexpr int kIconSize = 32;
++constexpr int kTileSize = 48;
++constexpr int kTileRadius = 12;
+ constexpr int kCardRadius = 12;
+ constexpr int kCardPadding = 20;
+ constexpr int kCardSpacing = 10;
+ constexpr int kTitleMaxWidth = 360;
+ 
+ // Desaturates to kSaturation, by the luma weights of Rec. 709.
++constexpr float kGreyR = 0.2126f * (1 - kSaturation);
++constexpr float kGreyG = 0.7152f * (1 - kSaturation);
++constexpr float kGreyB = 0.0722f * (1 - kSaturation);
++
+ sk_sp<cc::ColorFilter> Greyed() {
+   constexpr float s = kSaturation;
+-  constexpr float r = 0.2126f * (1 - s);
+-  constexpr float g = 0.7152f * (1 - s);
+-  constexpr float b = 0.0722f * (1 - s);
++  constexpr float r = kGreyR;
++  constexpr float g = kGreyG;
++  constexpr float b = kGreyB;
+   constexpr float kMatrix[20] = {
+       r + s, g,     b,     0, 0,  //
+       r,     g + s, b,     0, 0,  //
+@@ -75,16 +90,27 @@ sk_sp<cc::ColorFilter> Greyed() {
+ }
+ 
+ // The icon of the page's entry, else of the stand-in's own (history's icon
+-// for the address, windows G22), else Chromium's default.
++// for the address, windows G22), else Chromium's default. A bitmap is never
++// drawn larger than it is: a 16 px icon stays 16 px, on its tile.
+ ui::ImageModel IconOf(content::WebContents* page,
+-                      content::WebContents* stand_in) {
++                      content::WebContents* stand_in,
++                      float scale) {
+   for (content::WebContents* const contents : {page, stand_in}) {
+     content::NavigationEntry* const entry =
+         contents ? contents->GetController().GetLastCommittedEntry() : nullptr;
+-    if (entry && entry->GetFavicon().valid &&
+-        !entry->GetFavicon().image.IsEmpty()) {
+-      return ui::ImageModel::FromImage(entry->GetFavicon().image);
++    if (!entry || !entry->GetFavicon().valid ||
++        entry->GetFavicon().image.IsEmpty()) {
++      continue;
+     }
++    const gfx::ImageSkia image = entry->GetFavicon().image.AsImageSkia();
++    const gfx::ImageSkiaRep& rep = image.GetRepresentation(scale);
++    const int native = rep.is_null()
++                           ? gfx::kFaviconSize
++                           : static_cast<int>(rep.pixel_width() / rep.scale());
++    const int size = std::clamp(native, gfx::kFaviconSize, kIconSize);
++    return ui::ImageModel::FromImageSkia(
++        gfx::ImageSkiaOperations::CreateResizedImage(
++            image, skia::ImageOperations::RESIZE_BEST, gfx::Size(size, size)));
+   }
+   return favicon::GetDefaultFaviconModel(ui::kColorDialogBackground);
+ }
+@@ -111,8 +137,11 @@ StandInPictureView::StandInPictureView() {
+   card->SetBackground(views::CreateRoundedRectBackground(
+       ui::kColorDialogBackground, kCardRadius));
+ 
++  // The icon on a tile of its own, at the size the page gave it.
+   icon_ = card->AddChildView(std::make_unique<views::ImageView>());
+-  icon_->SetImageSize(gfx::Size(kIconSize, kIconSize));
++  icon_->SetPreferredSize(gfx::Size(kTileSize, kTileSize));
++  icon_->SetBackground(
++      views::CreateRoundedRectBackground(kColorToolbar, kTileRadius));
+ 
+   title_ = card->AddChildView(std::make_unique<views::Label>(
+       std::u16string(), views::style::CONTEXT_DIALOG_TITLE));
+@@ -185,6 +214,23 @@ void StandInPictureView::SetCornerRadii(const gfx::RoundedCornersF& radii) {
+   layer()->SetIsFastRoundedCorner(true);
+ }
+ 
++// static
++SkColor StandInPictureView::EmptyPageColor(const ui::ColorProvider& colors) {
++  const SkColor page = colors.GetColor(kColorWebContentsBackground);
++  const float r = SkColorGetR(page);
++  const float g = SkColorGetG(page);
++  const float b = SkColorGetB(page);
++  // Greyed(), applied to one colour.
++  const float grey = kGreyR * r + kGreyG * g + kGreyB * b;
++  const auto channel = [grey](float own) {
++    return static_cast<U8CPU>(
++        std::clamp(std::lround(grey + kSaturation * own), 0L, 255L));
++  };
++  const SkColor greyed = SkColorSetRGB(channel(r), channel(g), channel(b));
++  return color_utils::AlphaBlend(colors.GetColor(kColorToolbar), greyed,
++                                 kVeilAlpha);
++}
++
+ void StandInPictureView::OnPaint(gfx::Canvas* canvas) {
+   const gfx::Rect bounds = GetLocalBounds();
+   if (bounds.IsEmpty()) {
+@@ -194,6 +240,9 @@ void StandInPictureView::OnPaint(gfx::Canvas* canvas) {
+   const SkColor ground = GetColorProvider()->GetColor(kColorToolbar);
+   canvas->DrawColor(ground);
+   if (picture_.isNull() || picture_.width() <= 0) {
++    // No picture: an empty page's ground, so the card sits on the page as it
++    // does over a picture.
++    canvas->DrawColor(EmptyPageColor(*GetColorProvider()));
+     return;
+   }
+   // The page as it was, from its top left, across the pane's width.
+@@ -263,7 +312,18 @@ void StandInPictureView::UpdateText() {
+   title_->SetVisible(no_picture);
+   icon_->SetVisible(no_picture);
+   if (no_picture) {
+-    icon_->SetImage(IconOf(page, stand_in));
++    float scale = 1.0f;
++    if (const views::Widget* const widget = GetWidget();
++        widget && widget->GetCompositor()) {
++      scale = widget->GetCompositor()->device_scale_factor();
++    }
++    const ui::ImageModel icon = IconOf(page, stand_in, scale);
++    icon_->SetImage(icon);
++    // An ImageView places its image again only when its preferred size
++    // changes, and the tile's never does: without this a new icon keeps the
++    // place worked out for the one before it, and with none before, its
++    // corner lands on the tile's middle.
++    icon_->SetImageSize(icon.Size());
+   }
+   GetViewAccessibility().SetName(
+       l10n_util::GetStringFUTF16(IDS_STEDDING_STAND_IN_ACCESSIBLE_NAME, title));
+diff --git a/chrome/browser/ui/views/spaces/stand_in_picture_view.h b/chrome/browser/ui/views/spaces/stand_in_picture_view.h
+index a1279c9ee349b..305ee361b0f7d 100644
+--- a/chrome/browser/ui/views/spaces/stand_in_picture_view.h
++++ b/chrome/browser/ui/views/spaces/stand_in_picture_view.h
+@@ -9,6 +9,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "content/public/browser/web_contents_observer.h"
++#include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+ #include "ui/gfx/image/image_skia.h"
+@@ -18,6 +19,10 @@ namespace content {
+ class WebContents;
+ }  // namespace content
+ 
++namespace ui {
++class ColorProvider;
++}
++
+ namespace views {
+ class ImageView;
+ class Label;
+@@ -54,6 +59,10 @@ class StandInPictureView : public views::View,
+   // shows the page's icon and title instead.
+   const gfx::ImageSkia& picture() const { return picture_; }
+ 
++  // G25: what the view shows with no picture, an empty page's ground greyed
++  // and veiled as a picture is, in `colors`.
++  static SkColor EmptyPageColor(const ui::ColorProvider& colors);
++
+   views::ImageView* icon_for_testing() { return icon_; }
+   views::Label* title_for_testing() { return title_; }
+   views::Label* note_for_testing() { return note_; }
+diff --git a/chrome/browser/ui/views/tabs/BUILD.gn b/chrome/browser/ui/views/tabs/BUILD.gn
+index 38096a783d1e6..9a5e2111ba7bb 100644
+--- a/chrome/browser/ui/views/tabs/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/BUILD.gn
+@@ -437,6 +437,7 @@ source_set("tab_strip_impl") {
+     "//chrome/browser/ui/color:color_headers",
+     "//chrome/browser/ui/navigator",
+     "//chrome/browser/ui/spaces",
++    "//chrome/browser/ui/spaces:tab_choice",
+     "//chrome/browser/ui/stedding:pin_lifecycle",
+     "//chrome/browser/ui/stedding:tab_menu_verbs",
+     "//chrome/browser/ui/tabs",
+diff --git a/chrome/browser/ui/views/tabs/browser_tab_strip_controller.cc b/chrome/browser/ui/views/tabs/browser_tab_strip_controller.cc
+index 2760fa8b317d8..fae81465b4f3b 100644
+--- a/chrome/browser/ui/views/tabs/browser_tab_strip_controller.cc
++++ b/chrome/browser/ui/views/tabs/browser_tab_strip_controller.cc
+@@ -35,6 +35,7 @@
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/ui/spaces/space_id.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/spaces/tab_choice.h"
+ #include "chrome/browser/ui/stedding/pin_lifecycle.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/tab_menu_verbs.h"
+@@ -434,7 +435,14 @@ void BrowserTabStripController::SelectTab(int model_index,
+       content::PeakGpuMemoryTrackerFactory::Create(
+           viz::PeakGpuMemoryTracker::Usage::CHANGE_TAB);
+ 
++  // Stedding windows G36 (BACKLOG S-572): a row chosen. A click on the row
++  // already on screen chooses it too: it may show a page's picture.
++  const bool chosen = model_index != model_->active_index() ||
++                      event.IsMouseEvent() || event.IsGestureEvent();
+   model_->ActivateTabAt(model_index, GetGestureDetail(event));
++  if (chosen) {
++    spaces::TabChosen(model_->GetActiveTab());
++  }
+ 
+   tabstrip_->GetWidget()
+       ->GetCompositor()
+diff --git a/chrome/browser/ui/views/tabs/common/BUILD.gn b/chrome/browser/ui/views/tabs/common/BUILD.gn
+index 56adc09f1019e..abe914a92f46d 100644
+--- a/chrome/browser/ui/views/tabs/common/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/common/BUILD.gn
+@@ -136,6 +136,7 @@ source_set("impl") {
+     "//chrome/browser/glic",
+     "//components/vector_icons",
+     "//chrome/browser/ui/spaces",
++    "//chrome/browser/ui/spaces:tab_choice",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/ui/stedding:local_pages",
+     "//chrome/browser/ui/stedding:menu_rules",
+diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc b/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
+index eb72a676b0840..34aff2fc9603e 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
+@@ -32,6 +32,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/spaces/folder_commands.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/spaces/tab_choice.h"
+ #include "chrome/browser/ui/stedding/pin_lifecycle.h"
+ #include "chrome/browser/ui/startup/startup_browser_creator.h"
+ #include "chrome/browser/ui/stedding/tab_menu_verbs.h"
+@@ -353,7 +354,17 @@ void TabStripCollectionController::SelectTab(
+         viz::PeakGpuMemoryTracker::Usage::CHANGE_TAB);
+   }
+ 
++  // Stedding windows G36 (BACKLOG S-572): a row chosen. A click on the row
++  // already on screen chooses it too: it may show a page's picture. The
++  // strip's own reselection of the active row (kOther) chooses nothing.
++  const bool chosen =
++      model_->active_index() != tab_index.value() ||
++      gesture_detail.type == TabStripUserGestureDetails::GestureType::kMouse ||
++      gesture_detail.type == TabStripUserGestureDetails::GestureType::kTouch;
+   model_->ActivateTabAt(tab_index.value(), gesture_detail);
++  if (chosen) {
++    spaces::TabChosen(model_->GetActiveTab());
++  }
+ 
+   if (tracker) {
+     if (views::Widget* post_activate_widget =
+diff --git a/chrome/browser/ui/webui/tab_search/BUILD.gn b/chrome/browser/ui/webui/tab_search/BUILD.gn
+index 94d0c33250c72..0bd26a0544ac6 100644
+--- a/chrome/browser/ui/webui/tab_search/BUILD.gn
++++ b/chrome/browser/ui/webui/tab_search/BUILD.gn
+@@ -54,6 +54,7 @@ source_set("tab_search") {
+     "//chrome/browser/ui:ui_features",
+     "//chrome/browser/ui/interaction",
+     "//chrome/browser/ui/navigator",
++    "//chrome/browser/ui/spaces:tab_choice",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/tabs/alert:tab_alert",
+     "//chrome/browser/ui/tabs/organizer",
+diff --git a/chrome/browser/ui/webui/tab_search/tab_search_page_handler.cc b/chrome/browser/ui/webui/tab_search/tab_search_page_handler.cc
+index 88cd9b9be294e..8770e431cc2d8 100644
+--- a/chrome/browser/ui/webui/tab_search/tab_search_page_handler.cc
++++ b/chrome/browser/ui/webui/tab_search/tab_search_page_handler.cc
+@@ -36,6 +36,7 @@
+ #include "chrome/browser/ui/interaction/browser_elements.h"
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/stedding_tab_elsewhere.h"
++#include "chrome/browser/ui/spaces/tab_choice.h"
+ #include "chrome/browser/ui/tab_ui_helper.h"
+ #include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
+ #include "chrome/browser/ui/tabs/features.h"
+@@ -381,6 +382,9 @@ void TabSearchPageHandler::SwitchToTab(
+   const auto result =
+       service->ActivateTab(tabs_api::NodeId::FromTabHandle(tab->GetHandle()));
+   CHECK(result.has_value(), base::NotFatalUntil::M162);
++  // Stedding (windows G41, BACKLOG S-572): a stand-in chosen here takes its
++  // page.
++  spaces::TabChosen(tab);
+ 
+   // Tab search shows tabs from other windows in the profile. So if a user
+   // selects a tab in another window, we need to manually activate it so
+diff --git a/chrome/test/stedding/command_bar_browsertest.cc b/chrome/test/stedding/command_bar_browsertest.cc
+index c4e402f2fd090..5045fc9cf4160 100644
+--- a/chrome/test/stedding/command_bar_browsertest.cc
++++ b/chrome/test/stedding/command_bar_browsertest.cc
+@@ -1363,6 +1363,68 @@ IN_PROC_BROWSER_TEST_F(CommandBarActionsTest,
+   EXPECT_EQ(tab, browser()->GetTabStripModel()->GetActiveTab());
+ }
+ 
++// windows G41 (BACKLOG S-572): while every window shows the same tabs, a
++// loose tab of another window is listed once, as this window's row, and
++// choosing it brings its page here, asking nothing.
++IN_PROC_BROWSER_TEST_F(CommandBarActionsTest,
++                       ASharedTabIsListedOnceAndTakenUnasked) {
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, true);
++  BrowserWindowInterface* const other = CreateBrowser(browser()->GetProfile());
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      other, embedded_test_server()->GetURL("/title2.html")));
++  tabs::TabInterface* const page = other->GetTabStripModel()->GetActiveTab();
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return spaces::ListRowOf(browser(), page) != nullptr;
++  })) << "this window lists no row of the other window's page";
++  const std::u16string title = page->GetTitle();
++  browser()->GetWindow()->Activate();
++  stedding::CommandBarView* const bar = OpenBar();
++  ASSERT_TRUE(bar);
++  Type(bar, title);
++  std::vector<size_t> rows;
++  for (size_t row = 0; row < bar->row_count_for_testing(); ++row) {
++    if (bar->row_title_for_testing(row) == title &&
++        (bar->row_detail_for_testing(row) == u"Switch to Tab" ||
++         bar->row_detail_for_testing(row) == u"In Another Window")) {
++      rows.push_back(row);
++    }
++  }
++  ASSERT_EQ(1u, rows.size()) << "the tab is listed " << rows.size() << " times";
++  EXPECT_EQ(u"Switch to Tab", bar->row_detail_for_testing(rows.front()));
++  for (size_t i = 0; i < rows.front(); ++i) {
++    Press(bar, ui::VKEY_DOWN);
++  }
++  ASSERT_EQ(rows.front(), bar->selected_row_for_testing());
++  Press(bar, ui::VKEY_RETURN);
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    return page->GetBrowserWindowInterface() == browser() &&
++           browser()->GetTabStripModel()->GetActiveTab() == page;
++  })) << "the page did not come to this window";
++}
++
++// windows G41: Chromium's "Switch to tab" for a loose tab of the list brings
++// the page here, asking nothing.
++IN_PROC_BROWSER_TEST_F(CommandBarActionsTest,
++                       SwitchToTabTakesASharedTabUnasked) {
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, true);
++  BrowserWindowInterface* const other = CreateBrowser(browser()->GetProfile());
++  const GURL url = embedded_test_server()->GetURL("/title2.html");
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(other, url));
++  tabs::TabInterface* const page = other->GetTabStripModel()->GetActiveTab();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return spaces::ListRowOf(browser(), page) != nullptr; }));
++  browser()->GetWindow()->Activate();
++  NavigateParams params(browser(), url, ui::PAGE_TRANSITION_LINK);
++  params.disposition = WindowOpenDisposition::kSwitchToTab;
++  Navigate(&params);
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    return page->GetBrowserWindowInterface() == browser() &&
++           browser()->GetTabStripModel()->GetActiveTab() == page;
++  })) << "the page did not come to this window";
++}
++
+ // windows G12 (BACKLOG S-94): Chromium's tab search, which lists the tabs of
+ // every window, asks the same question for a tab of another window, and
+ // moves nothing until it is answered. It jumped to that window.
+diff --git a/chrome/test/stedding/shared_tabs_browsertest.cc b/chrome/test/stedding/shared_tabs_browsertest.cc
+index feb5d39c388b9..1f2bd6aa391b1 100644
+--- a/chrome/test/stedding/shared_tabs_browsertest.cc
++++ b/chrome/test/stedding/shared_tabs_browsertest.cc
+@@ -25,6 +25,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/ref_counted_memory.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/process/process_metrics.h"
+ #include "base/run_loop.h"
+ #include "base/strings/strcat.h"
+@@ -43,6 +44,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/tab_restore_service_factory.h"
+ #include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/browser_tabstrip.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+@@ -57,6 +59,7 @@
+ #include "chrome/browser/ui/stedding/extension_visible_page.h"
+ #include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/stedding/screenshot/screenshot_capture.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/startup_load.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
+@@ -71,10 +74,12 @@
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/spaces/stand_in_picture_view.h"
++#include "chrome/browser/ui/views/tabs/common/tab_view.h"
+ #include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
+ #include "chrome/common/pref_names.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
++#include "chrome/test/stedding/sidebar_test_util.h"
+ #include "components/performance_manager/public/graph/page_node.h"
+ #include "components/performance_manager/public/performance_manager.h"
+ #include "components/prefs/pref_service.h"
+@@ -166,6 +171,8 @@ class SharedTabsPictureTest
+ 
+   GURL Page(const char* path) { return embedded_test_server()->GetURL(path); }
+ 
++  // A window opened with New Window (windows G35: on its Space's page
++  // while every window shows the same tabs).
+   BrowserWindowInterface* OpenWindow() {
+     ui_test_utils::BrowserCreatedObserver opened;
+     chrome::ExecuteCommand(browser(), IDC_NEW_WINDOW);
+@@ -175,6 +182,16 @@ class SharedTabsPictureTest
+     return window;
+   }
+ 
++  // The same, and a New Tab made in it: a tab of its own, on screen.
++  BrowserWindowInterface* OpenWindowWithANewTab() {
++    BrowserWindowInterface* const window = OpenWindow();
++    if (window) {
++      chrome::AddTabAt(window, GURL(), -1, /*foreground=*/true);
++      base::RunLoop().RunUntilIdle();
++    }
++    return window;
++  }
++
+   // Opens `url` in a tab of the first window behind its page on screen.
+   content::WebContents* OpenInBackground(const GURL& url) {
+     NavigateParams params(browser(), url, ui::PAGE_TRANSITION_TYPED);
+@@ -319,7 +336,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest, AStandInOnScreenLoadsNothing) {
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title2.html")));
+   content::WebContents* const page =
+       browser()->GetTabStripModel()->GetActiveWebContents();
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   content::WebContents* const stand_in = StandInFor(second, page);
+   ASSERT_TRUE(stand_in);
+ 
+@@ -372,7 +389,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest,
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title2.html")));
+   content::WebContents* const page =
+       browser()->GetTabStripModel()->GetActiveWebContents();
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   content::WebContents* const stand_in = StandInFor(second, page);
+   ASSERT_TRUE(stand_in);
+ 
+@@ -427,7 +444,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest, ThePictureIsThePageAsItLeft) {
+       browser()->GetTabStripModel()->GetActiveWebContents();
+   content::WaitForCopyableViewInWebContents(page);
+   ASSERT_TRUE(WaitUntilPaintedRed(page));
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   content::WebContents* const stand_in = StandInFor(second, page);
+   ASSERT_TRUE(stand_in);
+   stedding::PageStandIn* const mark =
+@@ -487,7 +504,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest,
+   content::WebContents* const page = OpenInBackground(Page("/title2.html"));
+   ASSERT_TRUE(page);
+   ASSERT_EQ(u"Title Of Awesomeness", page->GetTitle());
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   content::WebContents* const stand_in = StandInFor(second, page);
+   ASSERT_TRUE(stand_in);
+ 
+@@ -508,10 +525,13 @@ IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest,
+   EXPECT_EQ(u"Title Of Awesomeness, open in another window",
+             view->GetViewAccessibility().GetCachedName());
+ 
+-  // The ground is the window's own, not a page's white.
++  // The ground is an empty page's, greyed and veiled as a picture is, so
++  // the card sits on a page, not on the window's own colour.
+   const SkBitmap shown = views::test::PaintViewToBitmap(view);
+   ASSERT_FALSE(shown.drawsNothing());
+-  EXPECT_EQ(view->GetColorProvider()->GetColor(kColorToolbar),
++  EXPECT_EQ(StandInPictureView::EmptyPageColor(*view->GetColorProvider()),
++            shown.getColor(2, 2));
++  EXPECT_NE(view->GetColorProvider()->GetColor(kColorToolbar),
+             shown.getColor(2, 2));
+ 
+   // Show Here reaches the step that moves the page; it loads nothing yet.
+@@ -527,6 +547,44 @@ IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest,
+   ExpectNothingLoaded(stand_in);
+ }
+ 
++// windows G25: the icon sits in the middle of its tile, at its own size, also
++// on a tile laid out before, empty, while the picture was hidden, that keeps
++// its place: an ImageView places its image again only when its own size or
++// place changes.
++IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest, TheIconSitsInTheMiddleOfItsTile) {
++  // A title narrower than the note, so the card keeps its width.
++  content::WebContents* const page = OpenInBackground(Page("/simple.html"));
++  ASSERT_TRUE(page);
++  ASSERT_EQ(u"OK", page->GetTitle());
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  content::WebContents* const stand_in = StandInFor(second, page);
++  ASSERT_TRUE(stand_in);
++  // The window is laid out before a row is chosen, as one on screen is: the
++  // hidden picture with it.
++  views::test::RunScheduledLayout(
++      BrowserView::GetBrowserViewForBrowser(second)->GetWidget());
++  const views::ImageView* const before = Panes(second)
++                                             ->GetActiveContentsContainerView()
++                                             ->stedding_stand_in_picture()
++                                             ->icon_for_testing();
++  const gfx::Rect tile = before->bounds();
++  ASSERT_FALSE(tile.IsEmpty()) << "the hidden tile was not laid out";
++
++  Activate(second, stand_in);
++  LetItRun();
++  ContentsContainerView* const pane = PaneShowing(second, stand_in);
++  ASSERT_TRUE(pane);
++  StandInPictureView* const view = pane->stedding_stand_in_picture();
++  views::test::RunScheduledLayout(view->GetWidget());
++  views::ImageView* const icon = view->icon_for_testing();
++  ASSERT_EQ(before, icon);
++  ASSERT_TRUE(icon->GetVisible());
++  ASSERT_EQ(tile, icon->bounds()) << "the tile moved";
++  EXPECT_EQ(icon->GetImageModel().Size(), icon->GetImageBounds().size());
++  EXPECT_EQ(icon->GetContentsBounds().CenterPoint(),
++            icon->GetImageBounds().CenterPoint());
++}
++
+ // windows G26: neither the hover card, nor the launch's loading of the tabs
+ // restored, nor a tab's load on demand, nor coming on screen, nor the
+ // screenshot, nor Performance Manager's loader loads a stand-in.
+@@ -535,7 +593,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest,
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title2.html")));
+   content::WebContents* const page =
+       browser()->GetTabStripModel()->GetActiveWebContents();
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   content::WebContents* const stand_in = StandInFor(second, page);
+   ASSERT_TRUE(stand_in);
+   tabs::TabInterface* const tab = tabs::TabInterface::GetFromContents(stand_in);
+@@ -593,7 +651,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsPictureTest, TheMemoryOfOneStandIn) {
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title2.html")));
+   content::WebContents* const page =
+       browser()->GetTabStripModel()->GetActiveWebContents();
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   ASSERT_TRUE(StandInFor(second, page));
+   LetItRun();
+ 
+@@ -661,6 +719,65 @@ class SharedTabsTest : public SharedTabsPictureTest {
+     return window->GetTabStripModel()->GetActiveWebContents();
+   }
+ 
++  // A click on `contents`' row in `window`'s sidebar, handed to the drawn
++  // row as the window hands it a real one.
++  static void Choose(BrowserWindowInterface* window,
++                     content::WebContents* contents) {
++    tabs::TabInterface* const tab = TabOf(contents);
++    ASSERT_TRUE(tab);
++    ASSERT_TRUE(base::test::RunUntil([&] {
++      return stedding::test::FindDrawnRow(
++                 BrowserView::GetBrowserViewForBrowser(window)
++                     ->GetWidget()
++                     ->GetRootView(),
++                 tab) != nullptr;
++    })) << "no drawn row";
++    views::View* const row = stedding::test::FindDrawnRow(
++        BrowserView::GetBrowserViewForBrowser(window)
++            ->GetWidget()
++            ->GetRootView(),
++        tab);
++    const gfx::Point centre = row->GetLocalBounds().CenterPoint();
++    const ui::MouseEvent press(ui::EventType::kMousePressed, centre, centre,
++                               ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
++                               ui::EF_LEFT_MOUSE_BUTTON);
++    const ui::MouseEvent release(
++        ui::EventType::kMouseReleased, centre, centre, ui::EventTimeForNow(),
++        ui::EF_LEFT_MOUSE_BUTTON, ui::EF_LEFT_MOUSE_BUTTON);
++    row->OnMousePressed(press);
++    row->OnMouseReleased(release);
++  }
++
++  // Until `window` shows `page` itself.
++  [[nodiscard]] static bool WaitUntilShownIn(BrowserWindowInterface* window,
++                                             content::WebContents* page) {
++    return base::test::RunUntil([&] { return ActiveContents(window) == page; });
++  }
++
++  // Until `window` shows its stand-in for `page`.
++  [[nodiscard]] static bool WaitUntilPictureIn(BrowserWindowInterface* window,
++                                               content::WebContents* page) {
++    return base::test::RunUntil([&] {
++      content::WebContents* const shown = ActiveContents(window);
++      return stedding::IsPageStandIn(shown) && PageOf(shown) == page;
++    });
++  }
++
++  // Until `script` is true in `contents`, for about ten seconds.
++  [[nodiscard]] static bool WaitForScript(content::WebContents* contents,
++                                          const std::string& script) {
++    for (int i = 0; i < 40; ++i) {
++      if (content::EvalJs(contents, script) == true) {
++        return true;
++      }
++      base::RunLoop run;
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE, run.QuitClosure(), base::Milliseconds(250));
++      run.Run();
++    }
++    return false;
++  }
++
+   static tabs::TabInterface* TabOf(content::WebContents* contents) {
+     return tabs::TabInterface::GetFromContents(contents);
+   }
+@@ -866,7 +983,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest, ANewWindowListsEveryLooseTabAsStandIns) {
+   const std::vector<content::WebContents*> before = Rows(browser());
+   ASSERT_EQ(3u, before.size());
+ 
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   content::WebContents* const own = ActiveContents(second);
+   ASSERT_TRUE(WaitForTheSameRows(browser(), second, 4u));
+   std::vector<content::WebContents*> expected = before;
+@@ -888,7 +1005,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest, ANewWindowListsEveryLooseTabAsStandIns) {
+ IN_PROC_BROWSER_TEST_F(SharedTabsTest,
+                        ANewTabInOneWindowIsListedInEveryWindow) {
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   ASSERT_TRUE(WaitForTheSameRows(browser(), second, 2u));
+ 
+   content::WebContents* const made = OpenIn(second, Page("/title2.html"));
+@@ -908,7 +1025,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest, ClosingATabClosesItInEveryWindowOnce) {
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
+   content::WebContents* const page = OpenIn(browser(), Page("/title2.html"));
+   content::WebContents* const other = OpenIn(browser(), Page("/title3.html"));
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   ASSERT_TRUE(WaitForTheSameRows(browser(), second, 4u));
+   const size_t entries = RecentlyClosed();
+ 
+@@ -938,7 +1055,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest, AReorderReachesEveryWindow) {
+   content::WebContents* const first = ActiveContents(browser());
+   OpenIn(browser(), Page("/title2.html"));
+   content::WebContents* const third = OpenIn(browser(), Page("/title3.html"));
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   ASSERT_TRUE(WaitForTheSameRows(browser(), second, 4u));
+ 
+   TabStripModel* const strip = second->GetTabStripModel();
+@@ -959,7 +1076,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest, AMoveToAnotherSpaceReachesEveryWindow) {
+   const spaces::SpaceId other = model->AddSpace("Other", SK_ColorBLUE)->id();
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
+   content::WebContents* const page = OpenIn(browser(), Page("/title2.html"));
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   spaces::SpaceModel* const second_model = spaces::SpaceModel::From(second);
+   ASSERT_TRUE(second_model);
+   ASSERT_TRUE(base::test::RunUntil(
+@@ -984,7 +1101,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest, ALooseFolderIsTheSameInEveryWindow) {
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
+   content::WebContents* const two = OpenIn(browser(), Page("/title2.html"));
+   content::WebContents* const three = OpenIn(browser(), Page("/title3.html"));
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   ASSERT_TRUE(WaitForTheSameRows(browser(), second, 4u));
+   content::WebContents* const stand_in_two = StandInFor(second, two);
+   content::WebContents* const stand_in_three = StandInFor(second, three);
+@@ -1015,7 +1132,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest, ASplitIsOneRowInEveryWindow) {
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
+   content::WebContents* const first = ActiveContents(browser());
+   content::WebContents* const two = OpenIn(browser(), Page("/title2.html"));
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
+   content::WebContents* const stand_in_first = StandInFor(second, first);
+   content::WebContents* const stand_in_two = StandInFor(second, two);
+@@ -1049,7 +1166,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest,
+                        AStandInsRowFollowsThePagesTitleAndIcon) {
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
+   content::WebContents* const page = ActiveContents(browser());
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   ASSERT_TRUE(WaitForTheSameRows(browser(), second, 2u));
+   content::WebContents* const stand_in = StandInFor(second, page);
+   tabs::TabInterface* const row = TabOf(stand_in);
+@@ -1078,7 +1195,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest,
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
+   content::WebContents* const grouped = OpenIn(browser(), Page("/title2.html"));
+   content::WebContents* const agents = OpenIn(browser(), Page("/title3.html"));
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   ASSERT_TRUE(WaitForTheSameRows(browser(), second, 4u));
+   TabStripModel* const strip = browser()->GetTabStripModel();
+ 
+@@ -1117,7 +1234,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest, TheEmptySpacesPageIsNoRow) {
+   ASSERT_TRUE(model);
+   const spaces::SpaceId empty = model->AddSpace("Empty", SK_ColorGREEN)->id();
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   ASSERT_TRUE(WaitForTheSameRows(browser(), second, 2u));
+ 
+   ASSERT_TRUE(model->SetActiveSpace(empty));
+@@ -1152,7 +1269,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest, BlankAndPrivateWindowsKeepTheirOwnTabs) {
+   EXPECT_EQ(0, StandIns(browser()));
+   EXPECT_EQ(1u, Rows(browser()).size());
+ 
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   ASSERT_TRUE(WaitForTheSameRows(browser(), second, 2u));
+   LetItRun();
+   EXPECT_FALSE(HasStandInFor(second, blank_page));
+@@ -1167,7 +1284,7 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest, BlankAndPrivateWindowsKeepTheirOwnTabs) {
+ IN_PROC_BROWSER_TEST_F(SharedTabsTest, EachSpaceKeepsItsOwnPins) {
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
+   content::WebContents* const pinned = OpenIn(browser(), Page("/title2.html"));
+-  BrowserWindowInterface* const second = OpenWindow();
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
+   ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
+   spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
+   spaces::SpaceModel* const second_model = spaces::SpaceModel::From(second);
+@@ -1239,6 +1356,276 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest,
+   EXPECT_EQ(1, second->GetTabStripModel()->count());
+ }
+ 
++// windows G35, D3 of the plan: a window opened while every window shows the
++// same tabs lists them all and shows its Space's page, as Arc's opens with
++// no tab: no New Tab of it becomes a row of every window.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, ANewWindowOpensOnItsSpacesPage) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  OpenIn(browser(), Page("/title2.html"));
++  const std::vector<content::WebContents*> before = Rows(browser());
++  ASSERT_EQ(2u, before.size());
++
++  BrowserWindowInterface* const second = OpenWindow();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 2u));
++  LetItRun();
++  EXPECT_EQ(before, Rows(browser()));
++  EXPECT_EQ(before, Rows(second));
++  EXPECT_TRUE(
++      stedding::IsEmptySpaceStandIn(second->GetTabStripModel()->GetActiveTab()))
++      << Describe(second);
++  for (content::WebContents* const row : RowContents(second)) {
++    ExpectNothingLoaded(row);
++  }
++}
++
++// windows G36, D5 of the plan: a row chosen in one window brings its page
++// there, the same page with its history, into the row's place; the window
++// it left shows the page's picture where it showed the page.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest,
++                       ClickingAStandInBringsThePageWithItsHistory) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title2.html")));
++  content::WebContents* const page = ActiveContents(browser());
++  OpenIn(browser(), Page("/title3.html"));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++  const int entries = page->GetController().GetEntryCount();
++  ASSERT_GE(entries, 2);
++
++  Choose(second, StandInFor(second, page));
++  ASSERT_TRUE(WaitUntilShownIn(second, page)) << Describe(second);
++  EXPECT_EQ(entries, page->GetController().GetEntryCount());
++  EXPECT_EQ(Page("/title2.html"), page->GetLastCommittedURL());
++  EXPECT_TRUE(page->GetController().CanGoBack());
++  EXPECT_TRUE(page->GetPrimaryMainFrame()->IsRenderFrameLive());
++  ASSERT_TRUE(WaitUntilPictureIn(browser(), page)) << Describe(browser());
++  ExpectNothingLoaded(ActiveContents(browser()));
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++  EXPECT_EQ(page, Rows(second).front());
++  EXPECT_FALSE(HasStandInFor(second, page));
++}
++
++// windows G36 (Arc A8): the page keeps where it was scrolled to and what was
++// typed into it, and the field keeps the focus.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, ThePageKeepsItsScrollAndTypedText) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = ActiveContents(browser());
++  ASSERT_TRUE(content::ExecJs(
++      page,
++      "document.body.innerHTML = '<input id=field>"
++      "<div style=\"height: 4000px\"></div>';"
++      "const field = document.getElementById('field');"
++      "field.focus(); field.value = 'typed here'; window.scrollTo(0, 600);"));
++  OpenIn(browser(), Page("/title2.html"));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++
++  Choose(second, StandInFor(second, page));
++  ASSERT_TRUE(WaitUntilShownIn(second, page));
++  EXPECT_EQ("typed here",
++            content::EvalJs(page, "document.getElementById('field').value"));
++  EXPECT_EQ(600, content::EvalJs(page, "Math.round(window.scrollY)"));
++  EXPECT_EQ("field", content::EvalJs(page, "document.activeElement.id"));
++}
++
++// windows G36 (Arc A9): a page playing goes on playing as it moves, with no
++// restart.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, APlayingPageKeepsPlayingWhenTaken) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = ActiveContents(browser());
++  ASSERT_TRUE(content::ExecJs(
++      page,
++      "const video = document.createElement('video');"
++      "video.src = '/media/bigbuck.webm'; video.loop = true;"
++      "video.muted = true; document.body.appendChild(video); video.play();"));
++  ASSERT_TRUE(
++      WaitForScript(page, "document.querySelector('video').currentTime > 0.3"));
++  ASSERT_TRUE(content::ExecJs(page, "window.steddingMark = 572;"));
++  OpenIn(browser(), Page("/title2.html"));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++
++  Choose(second, StandInFor(second, page));
++  ASSERT_TRUE(WaitUntilShownIn(second, page));
++  EXPECT_EQ(572, content::EvalJs(page, "window.steddingMark"))
++      << "the page was loaded again";
++  const double at =
++      content::EvalJs(page, "document.querySelector('video').currentTime")
++          .ExtractDouble();
++  EXPECT_GT(at, 0.3) << "the video started again";
++  EXPECT_TRUE(WaitForScript(
++      page, base::StringPrintf("!document.querySelector('video').paused && "
++                               "document.querySelector('video').currentTime "
++                               "> %f",
++                               at + 0.5)))
++      << "the video stopped";
++}
++
++// windows G37, D5 of the plan (PLAN decision 36): a window coming to the
++// front moves nothing, even one showing a stand-in.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, FocusingAWindowMovesNothing) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = ActiveContents(browser());
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 2u));
++  content::WebContents* const stand_in = StandInFor(second, page);
++  ASSERT_TRUE(stand_in);
++  // A page taken closes its stand-in: a failure, not a read of freed memory.
++  const base::WeakPtr<content::WebContents> kept = stand_in->GetWeakPtr();
++  Activate(second, stand_in);
++
++  second->GetWindow()->Activate();
++  LetItRun();
++  browser()->GetWindow()->Activate();
++  LetItRun();
++  second->GetWindow()->Activate();
++  LetItRun();
++  EXPECT_EQ(browser(), TabOf(page)->GetBrowserWindowInterface());
++  ASSERT_TRUE(kept) << "the stand-in was closed: its page moved";
++  EXPECT_EQ(stand_in, ActiveContents(second));
++  ExpectNothingLoaded(stand_in);
++}
++
++// windows G37: a Space switch that brings a stand-in on screen shows its
++// picture and moves nothing.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest,
++                       ASpaceSwitchShowsThePictureAndMovesNothing) {
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  ASSERT_TRUE(model);
++  const spaces::SpaceId home = model->active_id();
++  const spaces::SpaceId other = model->AddSpace("Other", SK_ColorBLUE)->id();
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = ActiveContents(browser());
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 2u));
++  spaces::SpaceModel* const second_model = spaces::SpaceModel::From(second);
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return second_model->GetSpace(other) != nullptr; }));
++  content::WebContents* const stand_in = StandInFor(second, page);
++  Activate(second, stand_in);
++
++  ASSERT_TRUE(second_model->SetActiveSpace(other));
++  LetItRun();
++  ASSERT_TRUE(second_model->SetActiveSpace(home));
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return ActiveContents(second) == stand_in;
++  })) << Describe(second);
++  LetItRun();
++  EXPECT_EQ(browser(), TabOf(page)->GetBrowserWindowInterface());
++  ExpectNothingLoaded(stand_in);
++}
++
++// windows G36 (Arc A5): Command-1 to 9, the next tab's key and Ctrl+Tab at
++// its release each take the page they choose.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, NumberKeysNextTabAndCtrlTabTakeThePage) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const one = ActiveContents(browser());
++  content::WebContents* const two = OpenIn(browser(), Page("/title2.html"));
++  content::WebContents* const three = OpenIn(browser(), Page("/title3.html"));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 4u));
++  content::WebContents* const own = ActiveContents(second);
++  content::WebContents* const stand_in_three = StandInFor(second, three);
++
++  chrome::ExecuteCommand(second, IDC_SELECT_TAB_0);
++  ASSERT_TRUE(WaitUntilShownIn(second, one)) << Describe(second);
++  chrome::ExecuteCommand(second, IDC_SELECT_NEXT_TAB);
++  ASSERT_TRUE(WaitUntilShownIn(second, two)) << Describe(second);
++
++  // Ctrl+Tab walks back to the stand-in shown before the window's own tab,
++  // and takes its page as Ctrl is let go.
++  Activate(second, stand_in_three);
++  Activate(second, own);
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(second);
++  ASSERT_TRUE(model->CycleRecent(1));
++  LetItRun();
++  EXPECT_EQ(browser(), TabOf(three)->GetBrowserWindowInterface())
++      << "the page moved before Ctrl was let go";
++  model->EndCycle();
++  ASSERT_TRUE(WaitUntilShownIn(second, three)) << Describe(second);
++}
++
++// windows G40: Show Here on the picture takes the page.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, ShowHereOnThePictureTakesThePage) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = ActiveContents(browser());
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 2u));
++  content::WebContents* const stand_in = StandInFor(second, page);
++  Activate(second, stand_in);
++  PaneShowing(second, stand_in);
++  LetItRun();
++  ASSERT_EQ(browser(), TabOf(page)->GetBrowserWindowInterface());
++
++  spaces::ShowStandInHere(*stand_in);
++  ASSERT_TRUE(WaitUntilShownIn(second, page)) << Describe(second);
++  ASSERT_TRUE(WaitUntilPictureIn(browser(), page)) << Describe(browser());
++  ExpectNothingLoaded(ActiveContents(browser()));
++}
++
++// windows G39 (Arc A10): a split chosen by one pane comes whole, a split
++// there; the window it left keeps a split of stand-ins.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, ASplitIsTakenWhole) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const one = ActiveContents(browser());
++  content::WebContents* const two = OpenIn(browser(), Page("/title2.html"));
++  OpenIn(browser(), Page("/title3.html"));
++  TabStripModel* const strip = browser()->GetTabStripModel();
++  strip->AddToNewSplit(
++      {strip->GetIndexOfWebContents(one), strip->GetIndexOfWebContents(two)},
++      split_tabs::SplitTabVisualData(),
++      split_tabs::SplitTabCreatedSource::kTabContextMenu);
++  ASSERT_TRUE(TabOf(one)->GetSplit());
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 4u));
++  content::WebContents* const stand_in_one = StandInFor(second, one);
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return TabOf(stand_in_one)->GetSplit().has_value(); }));
++
++  Choose(second, stand_in_one);
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return TabOf(one)->GetBrowserWindowInterface() == second &&
++           TabOf(two)->GetBrowserWindowInterface() == second;
++  })) << Describe(second);
++  ASSERT_TRUE(TabOf(one)->GetSplit());
++  EXPECT_EQ(TabOf(one)->GetSplit(), TabOf(two)->GetSplit());
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    if (!HasStandInFor(browser(), one) || !HasStandInFor(browser(), two)) {
++      return false;
++    }
++    const std::optional<split_tabs::SplitTabId> split =
++        TabOf(StandInFor(browser(), one))->GetSplit();
++    return split && split == TabOf(StandInFor(browser(), two))->GetSplit();
++  })) << Describe(browser());
++  ExpectNothingLoaded(StandInFor(browser(), one));
++  ExpectNothingLoaded(StandInFor(browser(), two));
++  EXPECT_TRUE(WaitForTheSameRows(browser(), second, 4u));
++}
++
++// windows G38: a page asleep, on screen nowhere, goes to the window that
++// shows its row, however it came on screen there.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest,
++                       APageAsleepEverywhereGoesWhereItIsShown) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const asleep = OpenIn(browser(), Page("/title2.html"));
++  tabs::TabInterface* const tab = TabOf(asleep);
++  stedding::SleepTabList({tab});
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return tab->GetContents()->WasDiscarded() ||
++           tab->GetContents()->GetController().NeedsReload();
++  }));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++
++  Activate(second, StandInFor(second, tab->GetContents()));
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return tab->GetBrowserWindowInterface() == second;
++  })) << Describe(second);
++  EXPECT_TRUE(WaitUntilShownIn(second, tab->GetContents()));
++  EXPECT_FALSE(HasStandInFor(second, tab->GetContents()));
++  EXPECT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++}
++
+ // docs/features/windows.md G24, G28 (BACKLOG S-572, D8 of the plan): renders
+ // two windows of one list from a real build, light or dark, for the owner's
+ // review of the stand-in's look. Not a check.
+@@ -1389,10 +1776,12 @@ IN_PROC_BROWSER_TEST_F(SharedTabsCaptureTest, DISABLED_Capture) {
+   content::WaitForCopyableViewInWebContents(page);
+   LetItRun();
+ 
++  // A new window: the same rows, on its Space's page (G35).
+   BrowserWindowInterface* const second = OpenWindow();
+   Place(second, gfx::Rect(60, 60, 1280, 820));
+-  ASSERT_TRUE(
+-      WaitForTheSameRows(browser(), second, std::size(kCapturePages) + 1));
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, std::size(kCapturePages)));
++  LetItRun();
++  Shoot(second, "s572-0-a-new-window");
+   content::WebContents* const stand_in = StandInFor(second, page);
+   ASSERT_TRUE(stand_in);
+   stedding::PageStandIn* const mark =
+@@ -1410,6 +1799,16 @@ IN_PROC_BROWSER_TEST_F(SharedTabsCaptureTest, DISABLED_Capture) {
+   ASSERT_TRUE(unseen);
+   Activate(second, unseen);
+   Shoot(second, "s572-3-a-stand-in-with-no-picture");
++
++  // Show Here: the page comes to the second window, and the first shows its
++  // picture where it showed the page (G36, G40).
++  spaces::ShowStandInHere(*stand_in);
++  ASSERT_TRUE(
++      base::test::RunUntil([&] { return ActiveContents(second) == page; }));
++  content::WaitForCopyableViewInWebContents(page);
++  LetItRun();
++  Shoot(second, "s572-4-the-page-taken");
++  Shoot(browser(), "s572-5-the-window-it-left");
+ }
+ 
+ }  // namespace

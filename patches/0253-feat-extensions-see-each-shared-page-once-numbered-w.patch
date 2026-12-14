@@ -1,0 +1,958 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Fri, 11 Dec 2026 15:26:00 -0500
+Subject: feat: extensions see each shared page once, numbered with no gaps
+ (S-572)
+
+The fourth step of S-572 (GitHub issue 111). While every window shows
+the same tabs, each page of the list is one tab to extensions, in the
+window that holds it; its stand-ins are hidden as the empty Space's
+page is (tabs R68), so an extension that closes duplicate tabs finds
+none.
+
+- Every index extensions read or give counts only the tabs they see:
+  ExtensionTabUtil::ToExtensionIndex and FromExtensionIndex, used by
+  the tab object's index, tabs.query and its index, tabs.highlight,
+  tabs.move, tabs.create, and the positions of onMoved, onAttached and
+  onDetached. A move past only hidden pages sends no onMoved. Before
+  this a stand-in or the empty Space's page left a gap, and an index
+  given by an extension could name one of them.
+- A page taken keeps its id: an onDetached from the window it leaves
+  and an onAttached to the one that takes it, at their places among
+  the tabs extensions see.
+- tabs.remove on a page closes it in every window, as Command-W does;
+  a stand-in's id names no tab.
+- A window showing a picture has no active tab to extensions.
+- A window on its way out takes no page and gives none: while it asks
+  its pages whether they may close, closes its tabs or is closing, and
+  in every window while the browser quits. A page moved into it would
+  close with it.
+
+Why: windows G42-G46 (docs/features/windows.md; BACKLOG S-572; ADR 0046).
+Removable when: Chromium shares one tab across windows itself.
+---
+ .../browser/extensions/api/tabs/tabs_api.cc   |  87 ++--
+ .../extensions/api/tabs/tabs_event_router.cc  |  34 +-
+ .../extensions/api/tabs/tabs_event_router.h   |   6 +-
+ .../browser/extensions/extension_tab_util.cc  |  55 ++-
+ .../browser/extensions/extension_tab_util.h   |  23 +
+ chrome/browser/ui/spaces/BUILD.gn             |   2 +
+ chrome/browser/ui/spaces/tab_list_mirror.cc   |  21 +-
+ .../test/stedding/shared_tabs_browsertest.cc  | 407 ++++++++++++++++++
+ 8 files changed, 600 insertions(+), 35 deletions(-)
+
+diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
+index e83cf0c542729..2148e2a722938 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -715,22 +715,26 @@ base::ListValue TabsQueryFunction::BuildTabList(
+     if (!tab_list) {
+       continue;
+     }
++    // Stedding (docs/features/windows.md G43): the tabs extensions see,
++    // numbered with no gap for the pages they do not.
++    int seen = 0;
+     for (int i = 0; i < tab_list->GetTabCount(); ++i) {
+-      if (tab_index > -1 && i != tab_index) {
+-        continue;
+-      }
+-
+       ::tabs::TabInterface* tab = tab_list->GetTab(i);
+       if (!tab) {
+         continue;
+       }
+ 
+       // Stedding (docs/features/tabs.md R68, discussion 136): the empty
+-      // Space's page is no tab to extensions. A window that shows it has no
+-      // active tab to them.
++      // Space's page is no tab to extensions, nor a stand-in for a page in
++      // another window (windows G42). A window that shows one has no active
++      // tab to them.
+       if (stedding::ExtensionHiddenPage::IsHidden(tab->GetContents())) {
+         continue;
+       }
++      const int extension_index = seen++;
++      if (tab_index > -1 && extension_index != tab_index) {
++        continue;
++      }
+ 
+       // Stedding (docs/features/peek.md P26, GitHub issue 102): the page of a
+       // peek over the active tab's page is the window's active tab while it
+@@ -754,7 +758,7 @@ base::ListValue TabsQueryFunction::BuildTabList(
+                                   source_context_type(), *peek, url_patterns)) {
+         api::tabs::Tab page = CreateTabObjectHelper(
+             peek, extension(), source_context_type(), nullptr, -1);
+-        page.index = i;
++        page.index = extension_index;
+         page.window_id = ExtensionTabUtil::GetWindowId(browser);
+         page.active = true;
+         page.selected = true;
+@@ -1086,6 +1090,13 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+       // tab.
+       if (create_properties.index) {
+         int index = *create_properties.index;
++        // Stedding (docs/features/windows.md G43): both counted among the
++        // tabs extensions see.
++        if (TabListInterface* const tab_list =
++                TabListInterface::From(split_with_browser)) {
++          target_index =
++              ExtensionTabUtil::ToExtensionIndex(*tab_list, target_index);
++        }
+         if (index < target_index || index > target_index + 1) {
+           return RespondNow(
+               Error(tabs_constants::kSplitWithTabIndexNotAdjacentError));
+@@ -1242,6 +1253,12 @@ void TabsCreateFunction::OpenTabInBrowser(BrowserWindowInterface& browser,
+   options.active = active_;
+   options.pinned = pinned_;
+   options.index = index_;
++  // Stedding (docs/features/windows.md G43): the index counts only the tabs
++  // extensions see; the tab goes before the one they see there.
++  if (TabListInterface* const tab_list = TabListInterface::From(&browser);
++      tab_list && index_ && *index_ >= 0) {
++    options.index = ExtensionTabUtil::FromExtensionIndex(*tab_list, *index_);
++  }
+   options.split_with_tab_id = split_with_tab_id_;
+ 
+   // Stedding (docs/features/agents.md Ag20, BACKLOG S-601): the tab is made
+@@ -1457,13 +1474,17 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
+ 
+   std::set<::tabs::TabHandle> tabs;
+   for (int index : tab_indices) {
++    // Stedding (docs/features/windows.md G43): an index counts only the tabs
++    // extensions see.
++    const int place =
++        index < 0 ? -1 : ExtensionTabUtil::FromExtensionIndex(*tab_list, index);
+     // Make sure the index is in range.
+-    if (index < 0 || index >= tab_list->GetTabCount()) {
++    if (place < 0 || place >= tab_list->GetTabCount()) {
+       return RespondNow(Error(ErrorUtils::FormatErrorMessage(
+           kTabIndexNotFoundError, base::NumberToString(index))));
+     }
+ 
+-    ::tabs::TabInterface* tab = tab_list->GetTab(index);
++    ::tabs::TabInterface* tab = tab_list->GetTab(place);
+     CHECK(tab);
+     tabs.insert(tab->GetHandle());
+ 
+@@ -1481,6 +1502,8 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
+ 
+   // We just checked all the indices above (of which active_tab_index is a
+   // member), so it must be valid.
++  active_tab_index =
++      ExtensionTabUtil::FromExtensionIndex(*tab_list, active_tab_index);
+   CHECK(active_tab_index >= 0 && active_tab_index <= tab_list->GetTabCount());
+   ::tabs::TabInterface* active_tab = tab_list->GetTab(active_tab_index);
+ 
+@@ -2016,14 +2039,24 @@ bool TabsMoveFunction::MoveTab(int tab_id,
+ 
+     BrowserWindowInterface* target_browser =
+         target_controller->GetBrowserWindowInterface();
++    // Stedding (docs/features/windows.md G43): `*new_index` counts only the
++    // tabs extensions see, and so does the index each tab lands at.
++    TabListInterface* const target_tab_list =
++        target_browser ? TabListInterface::From(target_browser) : nullptr;
++    const int place =
++        target_tab_list && *new_index >= 0
++            ? ExtensionTabUtil::FromExtensionIndex(*target_tab_list, *new_index)
++            : *new_index;
+     int inserted_index =
+-        tabs_util::MoveTabToWindow(this, tab_id, target_browser, *new_index,
++        tabs_util::MoveTabToWindow(this, tab_id, target_browser, place,
+                                    /*allow_other_window_types=*/false, error);
+     if (inserted_index < 0) {
+       return false;
+     }
+ 
+-    *new_index = inserted_index;
++    *new_index = target_tab_list ? ExtensionTabUtil::ToExtensionIndex(
++                                       *target_tab_list, inserted_index)
++                                 : inserted_index;
+ 
+     if (has_callback()) {
+       content::WebContents* web_contents =
+@@ -2059,31 +2092,37 @@ bool TabsMoveFunction::MoveTab(int tab_id,
+     *error = ExtensionTabUtil::kTabStripNotEditableError;
+     return false;
+   }
+-  if (*new_index >= source_tab_list->GetTabCount() || *new_index < 0) {
+-    *new_index = source_tab_list->GetTabCount() - 1;
+-  }
+-
+   ::tabs::TabInterface* tab = source_tab_list->GetTab(tab_index);
+   // We retrieved the tab index for the tab above, so it should always be valid.
+   CHECK(tab);
+ 
+-  if (*new_index != tab_index) {
+-    source_tab_list->MoveTab(tab->GetHandle(), *new_index);
++  // Stedding (docs/features/windows.md G43): `*new_index` counts only the
++  // tabs extensions see. The tab goes before the one they see there, in the
++  // list without it; past the last of them, or -1, it goes last.
++  int place =
++      ExtensionTabUtil::FromExtensionIndex(*source_tab_list, *new_index, tab);
++  if (place >= source_tab_list->GetTabCount() || place < 0) {
++    place = source_tab_list->GetTabCount() - 1;
++  }
++
++  int moved_to = tab_index;
++  if (place != tab_index) {
++    source_tab_list->MoveTab(tab->GetHandle(), place);
+     // The actual new index may be different from requested one if the
+     // requested index was invalid.
+-    *new_index = source_tab_list->GetIndexOfTab(tab->GetHandle());
++    moved_to = source_tab_list->GetIndexOfTab(tab->GetHandle());
+   }
+ 
+   if (has_callback()) {
+-    tab_values.Append(
+-        CreateTabObjectHelper(contents, extension(), source_context_type(),
+-                              source_window->GetBrowserWindowInterface(),
+-                              *new_index)
+-            .ToValue());
++    tab_values.Append(CreateTabObjectHelper(
++                          contents, extension(), source_context_type(),
++                          source_window->GetBrowserWindowInterface(), moved_to)
++                          .ToValue());
+   }
+ 
+   // Insert the tabs one after another.
+-  *new_index += 1;
++  *new_index =
++      ExtensionTabUtil::ToExtensionIndex(*source_tab_list, moved_to) + 1;
+ 
+   return true;
+ }
+diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.cc b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+index 2d86f50f18f15..9f44605507f63 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+@@ -410,7 +410,8 @@ void TabsEventRouter::DispatchTabRemovedEvent(
+ }
+ 
+ void TabsEventRouter::DispatchTabDetachedEvent(
+-    content::WebContents& web_contents) {
++    content::WebContents& web_contents,
++    int old_position) {
+   TabEntry* tab_entry = GetTabEntry(web_contents);
+   if (!tab_entry) {
+     // The tab was removed. Don't send detach event.
+@@ -423,7 +424,7 @@ void TabsEventRouter::DispatchTabDetachedEvent(
+   base::DictValue object_args;
+   object_args.Set(kOldWindowIdKey,
+                   ExtensionTabUtil::GetWindowIdOfTab(&web_contents));
+-  object_args.Set(kOldPositionKey, tab_entry->last_known_index());
++  object_args.Set(kOldPositionKey, old_position);
+   args->data.Append(std::move(object_args));
+ 
+   Profile* profile =
+@@ -507,7 +508,11 @@ void TabsEventRouter::OnTabAdded(TabListInterface& tab_list,
+     base::DictValue object_args;
+     object_args.Set(kNewWindowIdKey,
+                     base::Value(ExtensionTabUtil::GetWindowIdOfTab(contents)));
+-    object_args.Set(kNewPositionKey, base::Value(index));
++    // Stedding (docs/features/windows.md G43): counted among the tabs
++    // extensions see.
++    object_args.Set(
++        kNewPositionKey,
++        base::Value(ExtensionTabUtil::ToExtensionIndex(tab_list, index)));
+     args->data.Append(std::move(object_args));
+ 
+     Profile* profile =
+@@ -669,7 +674,13 @@ void TabsEventRouter::OnTabRemoved(TabListInterface& tab_list,
+     if (tab->GetGroup().has_value()) {
+       DispatchTabUpdatedEvent(web_contents, {kGroupIdKey});
+     }
+-    DispatchTabDetachedEvent(*web_contents);
++    // Stedding (docs/features/windows.md G43): where it was among the tabs
++    // extensions see. The list without it is the list it left.
++    DispatchTabDetachedEvent(
++        *web_contents, removed_entry
++                           ? ExtensionTabUtil::ToExtensionIndex(
++                                 tab_list, removed_entry->last_known_index())
++                           : api::tabs::TAB_INDEX_NONE);
+   }
+ }
+ 
+@@ -690,14 +701,25 @@ void TabsEventRouter::OnTabMoved(TabListInterface& tab_list,
+     return;
+   }
+ 
++  // Stedding (docs/features/windows.md G43): both counted among the tabs
++  // extensions see, each in the list without the tab that moved. A move past
++  // only pages they do not see moves nothing they see.
++  const int extension_from =
++      ExtensionTabUtil::ToExtensionIndex(tab_list, from_index, tab);
++  const int extension_to =
++      ExtensionTabUtil::ToExtensionIndex(tab_list, to_index, tab);
++  if (extension_from == extension_to) {
++    return;
++  }
++
+   auto args = base::MakeRefCounted<EventArgs>();
+   args->data.Append(ExtensionTabUtil::GetTabId(web_contents));
+ 
+   base::DictValue object_args;
+   object_args.Set(tabs_constants::kWindowIdKey,
+                   ExtensionTabUtil::GetWindowIdOfTab(web_contents));
+-  object_args.Set(kFromIndexKey, from_index);
+-  object_args.Set(kToIndexKey, to_index);
++  object_args.Set(kFromIndexKey, extension_from);
++  object_args.Set(kToIndexKey, extension_to);
+   args->data.Append(std::move(object_args));
+ 
+   Profile* profile =
+diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.h b/chrome/browser/extensions/api/tabs/tabs_event_router.h
+index a52eb19089b76..46eb5185502e3 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.h
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.h
+@@ -204,8 +204,10 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
+   void DispatchTabRemovedEvent(content::WebContents& contents,
+                                bool is_window_closing);
+ 
+-  // Dispatches the `tabs.onDetached` event.
+-  void DispatchTabDetachedEvent(content::WebContents& contents);
++  // Dispatches the `tabs.onDetached` event. Stedding (docs/features/
++  // windows.md G43): `old_position` counts only the tabs extensions see.
++  void DispatchTabDetachedEvent(content::WebContents& contents,
++                                int old_position);
+ 
+   // Dispatches the events of `contents` becoming its window's active tab:
+   // `tabs.onActivated` and the deprecated two it replaced.
+diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
+index 2055e390bbd31..bfd097d05e756 100644
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -365,7 +365,9 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+   }
+   api::tabs::Tab tab_object;
+   tab_object.id = GetTabIdForExtensions(*contents);
+-  tab_object.index = tab_index;
++  // Stedding (windows G43): numbered among the tabs extensions see.
++  tab_object.index =
++      tab_list ? ToExtensionIndex(*tab_list, tab_index) : tab_index;
+   tab_object.window_id = GetWindowIdOfTab(contents);
+   tab_object.status = GetLoadingStatus(contents);
+   tab_object.last_accessed =
+@@ -587,6 +589,57 @@ bool ExtensionTabUtil::GetTabListInterface(content::WebContents& web_contents,
+   return true;
+ }
+ 
++namespace {
++
++// Stedding (windows G43): whether extensions see `tab` as a tab.
++bool IsTabToExtensions(const ::tabs::TabInterface* tab) {
++  return tab && !stedding::ExtensionHiddenPage::IsHidden(tab->GetContents());
++}
++
++}  // namespace
++
++// static
++int ExtensionTabUtil::ToExtensionIndex(TabListInterface& tab_list,
++                                       int index,
++                                       const ::tabs::TabInterface* leaving) {
++  if (index < 0) {
++    return index;
++  }
++  int place = 0;
++  int seen = 0;
++  for (int i = 0; i < tab_list.GetTabCount() && place < index; ++i) {
++    const ::tabs::TabInterface* const tab = tab_list.GetTab(i);
++    if (leaving && tab == leaving) {
++      continue;
++    }
++    ++place;
++    seen += IsTabToExtensions(tab) ? 1 : 0;
++  }
++  return seen;
++}
++
++// static
++int ExtensionTabUtil::FromExtensionIndex(TabListInterface& tab_list,
++                                         int extension_index,
++                                         const ::tabs::TabInterface* leaving) {
++  int place = 0;
++  int seen = 0;
++  for (int i = 0; i < tab_list.GetTabCount(); ++i) {
++    const ::tabs::TabInterface* const tab = tab_list.GetTab(i);
++    if (leaving && tab == leaving) {
++      continue;
++    }
++    if (IsTabToExtensions(tab)) {
++      if (extension_index >= 0 && seen == extension_index) {
++        return place;
++      }
++      ++seen;
++    }
++    ++place;
++  }
++  return place;
++}
++
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+ // static
+ bool ExtensionTabUtil::GetTabStripModel(const WebContents* web_contents,
+diff --git a/chrome/browser/extensions/extension_tab_util.h b/chrome/browser/extensions/extension_tab_util.h
+index e521e103384d7..39b76a10b442e 100644
+--- a/chrome/browser/extensions/extension_tab_util.h
++++ b/chrome/browser/extensions/extension_tab_util.h
+@@ -36,6 +36,10 @@ class BrowserContext;
+ class WebContents;
+ }
+ 
++namespace tabs {
++class TabInterface;
++}  // namespace tabs
++
+ namespace tab_groups {
+ class TabGroupId;
+ class TabGroupVisualData;
+@@ -164,6 +168,25 @@ class ExtensionTabUtil {
+                                   TabListInterface** tab_list_out,
+                                   int* tab_index_out);
+ 
++  // Stedding (docs/features/windows.md G43; tabs R68): the index extensions
++  // see counts only the tabs they see. A page that is no tab to them -- the
++  // empty Space's page, a stand-in for a page in another window -- takes no
++  // place, so the tabs they see are numbered from 0 with no gap.
++  //
++  // The index extensions see for the place `index` of `tab_list`: the number
++  // of tabs before it that are tabs to them. With `leaving`, the place is in
++  // the list with that tab taken out, as it was before a tab moved or as it
++  // is after it left.
++  static int ToExtensionIndex(TabListInterface& tab_list,
++                              int index,
++                              const ::tabs::TabInterface* leaving = nullptr);
++  // The place in `tab_list`, with `leaving` taken out if given, of the tab
++  // extensions see at `extension_index`; the end of that list if there is no
++  // such tab or the index is negative.
++  static int FromExtensionIndex(TabListInterface& tab_list,
++                                int extension_index,
++                                const ::tabs::TabInterface* leaving = nullptr);
++
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+   // Gets the `tab_strip_model` and `tab_index` for the given `web_contents`.
+   static bool GetTabStripModel(const content::WebContents* web_contents,
+diff --git a/chrome/browser/ui/spaces/BUILD.gn b/chrome/browser/ui/spaces/BUILD.gn
+index cfe36c8434552..00ed1da2373da 100644
+--- a/chrome/browser/ui/spaces/BUILD.gn
++++ b/chrome/browser/ui/spaces/BUILD.gn
+@@ -480,6 +480,8 @@ source_set("tab_list_mirror") {
+     ":stand_ins",
+     # windows G36 (BACKLOG S-572): the rows the user chose.
+     ":tab_choice",
++    # G46: no page taken while the browser quits.
++    "//chrome/browser/lifetime",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/sessions",
+     "//chrome/browser/tab_list",
+diff --git a/chrome/browser/ui/spaces/tab_list_mirror.cc b/chrome/browser/ui/spaces/tab_list_mirror.cc
+index 67b1b1540fb02..922ea0f88c935 100644
+--- a/chrome/browser/ui/spaces/tab_list_mirror.cc
++++ b/chrome/browser/ui/spaces/tab_list_mirror.cc
+@@ -19,10 +19,12 @@
+ #include "base/time/time.h"
+ #include "base/token.h"
+ #include "base/values.h"
++#include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/session_restore.h"
+ #include "chrome/browser/tab_list/tab_removed_reason.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
+ #include "chrome/browser/ui/live_folders/live_folder_note.h"
+ #include "chrome/browser/ui/spaces/mirror_rows.h"
+ #include "chrome/browser/ui/spaces/sidebar_sync_tracker.h"
+@@ -257,6 +259,19 @@ void PostReconcileOthers(Profile* profile, int32_t except) {
+       base::BindOnce(&ReconcileOthers, profile->GetWeakPtr(), except));
+ }
+ 
++// G46: a window on its way out: closing, its tabs closing, or asking its
++// pages whether they may close; and every window while the browser quits. A
++// page moved into one would close with it, and one moved out of it would
++// leave its "Leave site?" question unanswered.
++bool OnItsWayOut(BrowserWindowInterface& window) {
++  const DesktopBrowserWindowCapabilities* const capabilities =
++      window.capabilities();
++  return browser_shutdown::IsTryingToQuit() ||
++         browser_shutdown::HasShutdownStarted() || window.IsDeleteScheduled() ||
++         window.GetTabStripModel()->closing_all() ||
++         (capabilities && capabilities->IsAttemptingToCloseBrowser());
++}
++
+ }  // namespace
+ 
+ DEFINE_USER_DATA(TabListMirror);
+@@ -405,7 +420,7 @@ void TabListMirror::TakeChosenPage(tabs::TabInterface* tab) {
+ }
+ 
+ void TabListMirror::TakePage(tabs::TabInterface* stand_in) {
+-  if (!stand_in || !Active()) {
++  if (!stand_in || !Active() || OnItsWayOut(window_.get())) {
+     return;
+   }
+   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+@@ -431,7 +446,9 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle) {
+   }
+   TabStripModel* const from = there->GetTabStripModel();
+   TabListMirror* const other = From(there);
+-  if (!other || !other->model_ || from->closing_all()) {
++  // G46: the page stays where it is while either window is on its way out.
++  if (!other || !other->model_ || OnItsWayOut(window_.get()) ||
++      OnItsWayOut(*there)) {
+     return;
+   }
+   // G39: a split goes whole, as the one row it is.
+diff --git a/chrome/test/stedding/shared_tabs_browsertest.cc b/chrome/test/stedding/shared_tabs_browsertest.cc
+index 1f2bd6aa391b1..cf6a75481a000 100644
+--- a/chrome/test/stedding/shared_tabs_browsertest.cc
++++ b/chrome/test/stedding/shared_tabs_browsertest.cc
+@@ -30,6 +30,8 @@
+ #include "base/run_loop.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/test/bind.h"
+@@ -40,12 +42,16 @@
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/extensions/chrome_test_extension_loader.h"
++#include "chrome/browser/extensions/extension_tab_util.h"
++#include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/performance_manager/mechanisms/page_loader.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/tab_restore_service_factory.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_tabstrip.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+@@ -80,9 +86,12 @@
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
+ #include "chrome/test/stedding/sidebar_test_util.h"
++#include "components/javascript_dialogs/app_modal_dialog_controller.h"
++#include "components/javascript_dialogs/app_modal_dialog_view.h"
+ #include "components/performance_manager/public/graph/page_node.h"
+ #include "components/performance_manager/public/performance_manager.h"
+ #include "components/prefs/pref_service.h"
++#include "components/sessions/content/session_tab_helper.h"
+ #include "components/sessions/core/tab_restore_service.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+ #include "components/tabs/public/folder_tab_collection.h"
+@@ -94,6 +103,10 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
++#include "extensions/browser/background_script_executor.h"
++#include "extensions/browser/event_router.h"
++#include "extensions/common/extension.h"
++#include "extensions/test/test_extension_dir.h"
+ #include "net/test/embedded_test_server/embedded_test_server.h"
+ #include "net/test/embedded_test_server/http_request.h"
+ #include "net/test/embedded_test_server/http_response.h"
+@@ -1626,6 +1639,400 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest,
+   EXPECT_TRUE(WaitForTheSameRows(browser(), second, 3u));
+ }
+ 
++// windows G46: a window asking its pages whether they may close takes no page:
++// one chosen there stays in the window that holds it, and comes once the
++// close is called off.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, AWindowAskingToCloseTakesNoPage) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = ActiveContents(browser());
++  BrowserWindowInterface* const second = OpenWindow();
++  NavigateParams params(second, Page("/title2.html"),
++                        ui::PAGE_TRANSITION_TYPED);
++  params.disposition = WindowOpenDisposition::kNewForegroundTab;
++  ui_test_utils::NavigateToURL(&params);
++  content::WebContents* const asking = params.navigated_or_inserted_contents;
++  ASSERT_TRUE(asking);
++  ASSERT_TRUE(content::WaitForLoadStop(asking));
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 2u));
++  ASSERT_EQ(asking, ActiveContents(second));
++  content::WebContents* const stand_in = StandInFor(second, page);
++  ASSERT_TRUE(stand_in);
++  // A page taken closes its stand-in: a failure, not a read of freed memory.
++  const base::WeakPtr<content::WebContents> kept = stand_in->GetWeakPtr();
++  ASSERT_TRUE(content::ExecJs(
++      asking,
++      "window.stay = e => { e.preventDefault(); e.returnValue = ''; };"
++      "window.addEventListener('beforeunload', window.stay);"));
++  // The user activation "Leave site?" needs, and no hang timer.
++  content::PrepContentsForBeforeUnloadTest(asking);
++
++  chrome::CloseWindow(second);
++  javascript_dialogs::AppModalDialogController* const dialog =
++      ui_test_utils::WaitForAppModalDialog();
++  ASSERT_TRUE(dialog);
++  ASSERT_TRUE(dialog->is_before_unload_dialog());
++  ASSERT_TRUE(second->capabilities()->IsAttemptingToCloseBrowser());
++
++  spaces::TabListMirror::TakeChosenPage(TabOf(stand_in));
++  LetItRun();
++  EXPECT_EQ(browser(), TabOf(page)->GetBrowserWindowInterface())
++      << "the page went into a window that is closing";
++  EXPECT_TRUE(kept) << "the stand-in was closed: its page moved";
++
++  dialog->view()->CancelAppModalDialog();  // Stay: the window stays open.
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return !second->capabilities()->IsAttemptingToCloseBrowser();
++  })) << "the close was not called off";
++  ASSERT_TRUE(kept);
++  spaces::TabListMirror::TakeChosenPage(TabOf(stand_in));
++  EXPECT_TRUE(WaitUntilShownIn(second, page)) << Describe(second);
++  // The windows close at the end with no question.
++  EXPECT_TRUE(content::ExecJs(
++      asking, "window.removeEventListener('beforeunload', window.stay);"));
++}
++
++// windows G46: while the browser quits, a choice takes no page.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, NoPageIsTakenWhileTheBrowserQuits) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = ActiveContents(browser());
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 2u));
++  content::WebContents* const stand_in = StandInFor(second, page);
++  ASSERT_TRUE(stand_in);
++  const base::WeakPtr<content::WebContents> kept = stand_in->GetWeakPtr();
++
++  browser_shutdown::SetTryingToQuit(true);
++  spaces::TabListMirror::TakeChosenPage(TabOf(stand_in));
++  LetItRun();
++  browser_shutdown::SetTryingToQuit(false);
++  EXPECT_EQ(browser(), TabOf(page)->GetBrowserWindowInterface())
++      << "a page moved while the browser quits";
++  ASSERT_TRUE(kept) << "the stand-in was closed: its page moved";
++
++  // The quit called off, the same choice takes it.
++  spaces::TabListMirror::TakeChosenPage(TabOf(stand_in));
++  EXPECT_TRUE(WaitUntilShownIn(second, page)) << Describe(second);
++}
++
++// windows G42-G45 (D1, D2 of the plan): what extensions see of the list. An
++// extension whose background keeps every tab event it hears.
++class SharedTabsExtensionTest : public SharedTabsTest {
++ protected:
++  Profile* profile() { return browser()->GetProfile(); }
++
++  static int IdOf(content::WebContents* contents) {
++    return sessions::SessionTabHelper::IdForTab(contents).id();
++  }
++  static std::string Id(content::WebContents* contents) {
++    return base::NumberToString(IdOf(contents));
++  }
++  static std::string WindowId(BrowserWindowInterface* window) {
++    return base::NumberToString(
++        extensions::ExtensionTabUtil::GetWindowId(window));
++  }
++
++  // Keeps each tab event as "<event>:<tab id>[:<details>]" in `self.events`:
++  // onMoved with its two indices, onAttached and onDetached with the window
++  // and the position.
++  void LoadListener() {
++    dir_.WriteManifest(R"({
++        "name": "Hears every tab",
++        "version": "1",
++        "manifest_version": 3,
++        "background": {"service_worker": "background.js"},
++        "permissions": ["tabs"]
++    })");
++    dir_.WriteFile(FILE_PATH_LITERAL("background.js"), R"(
++        self.events = [];
++        const log = (...parts) => self.events.push(parts.join(':'));
++        chrome.tabs.onCreated.addListener(tab => log('onCreated', tab.id));
++        chrome.tabs.onRemoved.addListener(id => log('onRemoved', id));
++        chrome.tabs.onActivated.addListener(
++            info => log('onActivated', info.tabId));
++        chrome.tabs.onMoved.addListener(
++            (id, info) => log('onMoved', id, info.fromIndex, info.toIndex));
++        chrome.tabs.onAttached.addListener(
++            (id, info) =>
++                log('onAttached', id, info.newWindowId, info.newPosition));
++        chrome.tabs.onDetached.addListener(
++            (id, info) =>
++                log('onDetached', id, info.oldWindowId, info.oldPosition));
++    )");
++    extensions::ChromeTestExtensionLoader loader(profile());
++    extension_ = loader.LoadExtension(dir_.UnpackedPath());
++    ASSERT_TRUE(extension_);
++    // The listeners are added in order: the last stands for all of them.
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      return extensions::EventRouter::Get(profile())->ExtensionHasEventListener(
++          extension_->id(), "tabs.onDetached");
++    })) << "the listener's background added no listeners";
++  }
++
++  // What `script`, a promise in the extension's background, resolves to.
++  std::string Run(const std::string& script) {
++    base::Value said = extensions::BackgroundScriptExecutor::ExecuteScript(
++        profile(), extension_->id(),
++        script + ".then(said => chrome.test.sendScriptResult(String(said)));",
++        extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
++    return said.is_string() ? said.GetString() : std::string("not a string");
++  }
++
++  std::vector<std::string> Events() {
++    return base::SplitString(Run("Promise.resolve(self.events.join(' '))"), " ",
++                             base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
++  }
++
++  // Until the extension has heard `event`, for about ten seconds. Each look
++  // runs a script, so not inside RunUntil's check.
++  [[nodiscard]] bool Hears(const std::string& event) {
++    for (int i = 0; i < 40; ++i) {
++      if (std::ranges::contains(Events(), event)) {
++        return true;
++      }
++      base::RunLoop run;
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE, run.QuitClosure(), base::Milliseconds(250));
++      run.Run();
++    }
++    return false;
++  }
++
++  // Whether any event it heard starts with `start`.
++  bool HeardAny(const std::string& start) {
++    return std::ranges::any_of(Events(), [&](const std::string& event) {
++      return event.starts_with(start);
++    });
++  }
++
++  // The ids, then the indices, of the tabs `query` finds, in its order.
++  std::string QueriedIds(const std::string& query) {
++    return Run("chrome.tabs.query(" + query +
++               ").then(tabs => tabs.map(tab => tab.id).join(' '))");
++  }
++  std::string QueriedIndices(const std::string& query) {
++    return Run("chrome.tabs.query(" + query +
++               ").then(tabs => tabs.map(tab => tab.index).join(' '))");
++  }
++
++  extensions::TestExtensionDir dir_;
++  scoped_refptr<const extensions::Extension> extension_;
++};
++
++// windows G42 (D1 of the plan): each page is one tab to extensions, in the
++// window that holds it. No list, id or window finds a stand-in.
++IN_PROC_BROWSER_TEST_F(SharedTabsExtensionTest, EachPageIsOneTabToExtensions) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const one = ActiveContents(browser());
++  content::WebContents* const two = OpenIn(browser(), Page("/title2.html"));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  content::WebContents* const own = ActiveContents(second);
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++  content::WebContents* const stand_in = StandInFor(second, two);
++  ASSERT_TRUE(stand_in);
++  LoadListener();
++
++  EXPECT_EQ(base::StrCat({Id(one), " ", Id(two), " ", Id(own)}),
++            QueriedIds("{}"));
++  EXPECT_EQ(Id(own), QueriedIds("{windowId: " + WindowId(second) + "}"));
++  EXPECT_EQ(base::StrCat({Id(one), " ", Id(two), " | ", Id(own)}),
++            Run("chrome.windows.getAll({populate: true}).then(windows => "
++                "windows.map(window => window.tabs.map(tab => tab.id)"
++                ".join(' ')).join(' | '))"));
++  EXPECT_EQ("no tab",
++            Run("chrome.tabs.get(" + Id(stand_in) +
++                ").then(tab => 'found ' + tab.windowId, () => 'no tab')"));
++  EXPECT_EQ(WindowId(browser()),
++            Run("chrome.tabs.get(" + Id(two) + ").then(tab => tab.windowId)"));
++}
++
++// windows G42: a page taken is the same tab to extensions, detached from
++// the window it leaves and attached to the one that takes it, each at its
++// place among the tabs they see. No tab is made or closed.
++IN_PROC_BROWSER_TEST_F(SharedTabsExtensionTest,
++                       TakingAPageIsADetachAndAnAttach) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = OpenIn(browser(), Page("/title2.html"));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++  content::WebContents* const stand_in = StandInFor(second, page);
++  ASSERT_TRUE(stand_in);
++  const int id = IdOf(page);
++  LoadListener();
++
++  Choose(second, stand_in);
++  ASSERT_TRUE(WaitUntilShownIn(second, page)) << Describe(second);
++  EXPECT_EQ(id, IdOf(page));
++  // Second in the first window, after its first page; first in the second,
++  // whose only other tab to extensions is its own, after it in the list.
++  EXPECT_TRUE(Hears(
++      base::StrCat({"onDetached:", Id(page), ":", WindowId(browser()), ":1"})))
++      << base::JoinString(Events(), " ");
++  EXPECT_TRUE(Hears(
++      base::StrCat({"onAttached:", Id(page), ":", WindowId(second), ":0"})))
++      << base::JoinString(Events(), " ");
++  EXPECT_TRUE(Hears("onActivated:" + Id(page)));
++  EXPECT_FALSE(HeardAny("onCreated:")) << base::JoinString(Events(), " ");
++  EXPECT_FALSE(HeardAny("onRemoved:")) << base::JoinString(Events(), " ");
++  EXPECT_EQ(WindowId(second) + " 0",
++            Run("chrome.tabs.get(" + Id(page) +
++                ").then(tab => tab.windowId + ' ' + tab.index)"));
++}
++
++// windows G44 (D2 of the plan): `tabs.remove` on a page closes it in every
++// window, as ⌘W does. A stand-in's id names no tab to close.
++IN_PROC_BROWSER_TEST_F(SharedTabsExtensionTest,
++                       TabsRemoveClosesThePageInEveryWindow) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = OpenIn(browser(), Page("/title2.html"));
++  content::WebContents* const other = OpenIn(browser(), Page("/title3.html"));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 4u));
++  content::WebContents* const stand_in = StandInFor(second, other);
++  ASSERT_TRUE(stand_in);
++  LoadListener();
++  const std::string removed = Id(page);
++
++  EXPECT_EQ("removed",
++            Run("chrome.tabs.remove(" + removed + ").then(() => 'removed')"));
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++  EXPECT_FALSE(ListsUrl(browser(), Page("/title2.html")));
++  EXPECT_FALSE(ListsUrl(second, Page("/title2.html")));
++  EXPECT_TRUE(Hears("onRemoved:" + removed));
++  LetItRun();
++  const std::vector<std::string> events = Events();
++  EXPECT_EQ(1, std::ranges::count(events, "onRemoved:" + removed))
++      << base::JoinString(events, " ");
++
++  EXPECT_EQ("refused", Run("chrome.tabs.remove(" + Id(stand_in) +
++                           ").then(() => 'removed', () => 'refused')"));
++  LetItRun();
++  EXPECT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++  EXPECT_TRUE(ListsUrl(browser(), Page("/title3.html")));
++}
++
++// windows G43: every index extensions read or give counts only the tabs
++// they see, numbered from 0 with no gap for the stand-ins before them:
++// `tabs.query`, `tabs.get`, `windows.get` with its tabs, `tabs.highlight`,
++// `tabs.move` and `onMoved`, and `tabs.create`.
++IN_PROC_BROWSER_TEST_F(SharedTabsExtensionTest,
++                       IndicesCountOnlyTheTabsExtensionsSee) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  OpenIn(browser(), Page("/title2.html"));
++  OpenIn(browser(), Page("/title3.html"));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  content::WebContents* const first = ActiveContents(second);
++  content::WebContents* const next = OpenIn(second, Page("/simple.html"));
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 5u));
++  TabStripModel* const strip = second->GetTabStripModel();
++  // Three stand-ins before the second window's own tabs, at least.
++  ASSERT_GE(strip->GetIndexOfWebContents(first), 3) << Describe(second);
++  ASSERT_LT(strip->GetIndexOfWebContents(first),
++            strip->GetIndexOfWebContents(next))
++      << Describe(second);
++  LoadListener();
++  const std::string window = WindowId(second);
++
++  EXPECT_EQ(Id(first) + " " + Id(next),
++            QueriedIds("{windowId: " + window + "}"));
++  EXPECT_EQ("0 1", QueriedIndices("{windowId: " + window + "}"));
++  EXPECT_EQ("1",
++            Run("chrome.tabs.get(" + Id(next) + ").then(tab => tab.index)"));
++  EXPECT_EQ(Id(next), QueriedIds("{windowId: " + window + ", index: 1}"));
++  EXPECT_EQ("0 1", Run("chrome.windows.get(" + window +
++                       ", {populate: true}).then(window => "
++                       "window.tabs.map(tab => tab.index).join(' '))"));
++
++  Activate(second, first);
++  EXPECT_EQ("highlighted", Run("chrome.tabs.highlight({windowId: " + window +
++                               ", tabs: [1]}).then(() => 'highlighted')"));
++  EXPECT_EQ(next, ActiveContents(second)) << Describe(second);
++
++  EXPECT_EQ("0", Run("chrome.tabs.move(" + Id(next) +
++                     ", {index: 0}).then(tab => tab.index)"));
++  EXPECT_LT(strip->GetIndexOfWebContents(next),
++            strip->GetIndexOfWebContents(first))
++      << Describe(second);
++  EXPECT_GE(strip->GetIndexOfWebContents(next), 3)
++      << "it went before the stand-ins: " << Describe(second);
++  EXPECT_TRUE(Hears(base::StrCat({"onMoved:", Id(next), ":1:0"})))
++      << base::JoinString(Events(), " ");
++  EXPECT_EQ(Id(next) + " " + Id(first),
++            QueriedIds("{windowId: " + window + "}"));
++
++  const std::string made = Run("chrome.tabs.create({windowId: " + window +
++                               ", index: 1, active: false, "
++                               "url: '" +
++                               Page("/title1.html?made").spec() +
++                               "'}).then(tab => tab.id + ' ' + tab.index)");
++  const std::vector<std::string> parts = base::SplitString(
++      made, " ", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
++  ASSERT_EQ(2u, parts.size()) << made;
++  EXPECT_EQ("1", parts[1]);
++  EXPECT_EQ(base::StrCat({Id(next), " ", parts[0], " ", Id(first)}),
++            QueriedIds("{windowId: " + window + "}"));
++  EXPECT_EQ("0 1 2", QueriedIndices("{windowId: " + window + "}"));
++}
++
++// windows G45: a window showing a picture has no active tab to extensions,
++// as one showing the empty Space's page has none (tabs R68).
++IN_PROC_BROWSER_TEST_F(SharedTabsExtensionTest,
++                       AWindowShowingAPictureHasNoActiveTab) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = ActiveContents(browser());
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  content::WebContents* const own = ActiveContents(second);
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 2u));
++  content::WebContents* const stand_in = StandInFor(second, page);
++  ASSERT_TRUE(stand_in);
++  LoadListener();
++  const std::string window = WindowId(second);
++  ASSERT_EQ(Id(own), QueriedIds("{active: true, windowId: " + window + "}"));
++
++  Activate(second, stand_in);
++  LetItRun();
++  ASSERT_EQ(stand_in, ActiveContents(second));
++  EXPECT_EQ("", QueriedIds("{active: true, windowId: " + window + "}"));
++  EXPECT_EQ(Id(page), QueriedIds("{active: true}"));
++  EXPECT_EQ("false", Run("chrome.windows.get(" + window +
++                         ", {populate: true}).then(window => "
++                         "window.tabs.some(tab => tab.active))"));
++  const std::vector<std::string> events = Events();
++  EXPECT_FALSE(std::ranges::contains(events, "onActivated:" + Id(stand_in)))
++      << base::JoinString(events, " ");
++  EXPECT_FALSE(std::ranges::contains(events, "onActivated:" + Id(page)))
++      << "the page was not chosen: " << base::JoinString(events, " ");
++}
++
++// windows G42: an extension that closes duplicate tabs, run over two
++// windows of one list, finds none: each page is one tab to it.
++IN_PROC_BROWSER_TEST_F(SharedTabsExtensionTest,
++                       ADuplicateCloserFindsNoDuplicates) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  OpenIn(browser(), Page("/title2.html"));
++  OpenIn(browser(), Page("/title3.html"));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 4u));
++  LoadListener();
++
++  EXPECT_EQ("0", Run(R"(chrome.tabs.query({}).then(async tabs => {
++        const seen = new Set();
++        const duplicates = [];
++        for (const tab of tabs) {
++          if (seen.has(tab.url)) {
++            duplicates.push(tab.id);
++          }
++          seen.add(tab.url);
++        }
++        if (duplicates.length) {
++          await chrome.tabs.remove(duplicates);
++        }
++        return duplicates.length;
++      }))"));
++  LetItRun();
++  EXPECT_TRUE(WaitForTheSameRows(browser(), second, 4u));
++  EXPECT_FALSE(HeardAny("onRemoved:")) << base::JoinString(Events(), " ");
++}
++
+ // docs/features/windows.md G24, G28 (BACKLOG S-572, D8 of the plan): renders
+ // two windows of one list from a real build, light or dark, for the owner's
+ // review of the stand-in's look. Not a check.

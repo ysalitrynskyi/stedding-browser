@@ -68,9 +68,9 @@ Removable when: never.
  chrome/browser/ui/toasts/api/toast_id.h       |   5 +-
  chrome/browser/ui/toasts/toast_service.cc     |  33 +-
  .../test/stedding/command_bar_browsertest.cc  |  54 ++
- .../test/stedding/screenshot_browsertest.cc   | 504 ++++++++++++++-
- .../browser/devtools/protocol/page_handler.cc |  60 +-
- 14 files changed, 1919 insertions(+), 166 deletions(-)
+ .../test/stedding/screenshot_browsertest.cc   | 528 +++++++++++++++-
+ .../browser/devtools/protocol/page_handler.cc |  80 ++-
+ 14 files changed, 1958 insertions(+), 171 deletions(-)
  create mode 100644 chrome/browser/ui/stedding/screenshot/screenshot_codec.cc
  create mode 100644 chrome/browser/ui/stedding/screenshot/screenshot_codec.h
  create mode 100644 chrome/browser/ui/stedding/screenshot/screenshot_codec_unittest.cc
@@ -1945,7 +1945,7 @@ index 723379840141c..2166b1fdc71cf 100644
  // from the bar in a window that shows the bookmark bar and the star, makes a
  // Space pin of the bookmark, and the bar and the star leave the window at
 diff --git a/chrome/test/stedding/screenshot_browsertest.cc b/chrome/test/stedding/screenshot_browsertest.cc
-index a6c311cc82c91..ceecbfe84ce82 100644
+index a6c311cc82c91..0e41af7a4fb08 100644
 --- a/chrome/test/stedding/screenshot_browsertest.cc
 +++ b/chrome/test/stedding/screenshot_browsertest.cc
 @@ -5,49 +5,135 @@
@@ -2217,7 +2217,38 @@ index a6c311cc82c91..ceecbfe84ce82 100644
  };
  
  // A capture writes its PNG, two close together stay two files, and a tab or
-@@ -213,4 +413,306 @@ IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest, ACaptureOfADarkenedPageIsDark) {
+@@ -166,6 +366,30 @@ IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest,
+   }
+ }
+ 
++// screenshot C8: a full page gives the page back as it was: its scrollbars
++// return once the picture is taken, without a reload (BACKLOG S-344).
++// Chromium hides them for the capture; turning that off only repainted the
++// page, which kept the layout it had without them. Skipped where scrollbars
++// overlay the page and take no width (the Mac's default).
++IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest,
++                       AFullPageGivesThePageItsScrollbarsBack) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), PageThisLong(3000)));
++  content::WebContents* const page =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  constexpr char kBarWidth[] =
++      "window.innerWidth - document.documentElement.clientWidth";
++  const int before = content::EvalJs(page, kBarWidth).ExtractInt();
++  if (before == 0) {
++    GTEST_SKIP() << "scrollbars overlay the page here";
++  }
++  const int files = PngCount();
++  stedding::CaptureScreenshot(browser(), stedding::CaptureMode::kFullPage);
++  ASSERT_TRUE(base::test::RunUntil([&]() { return PngCount() == files + 1; }));
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return content::EvalJs(page, kBarWidth).ExtractInt() == before;
++  })) << "the page kept no scrollbar after the capture";
++}
++
+ // dark-pages Dk22: a capture records the page as it is on screen: a white
+ // page darkened by dark pages is #121212 in the PNG.
+ IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest, ACaptureOfADarkenedPageIsDark) {
+@@ -213,4 +437,306 @@ IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest, ACaptureOfADarkenedPageIsDark) {
    EXPECT_NEAR(0x12, static_cast<int>(SkColorGetB(middle)), 3);
  }
  
@@ -2525,7 +2556,7 @@ index a6c311cc82c91..ceecbfe84ce82 100644
 +
  }  // namespace
 diff --git a/content/browser/devtools/protocol/page_handler.cc b/content/browser/devtools/protocol/page_handler.cc
-index 5a2a450ea5a3f..8b87bf8a69078 100644
+index 5a2a450ea5a3f..d621a091c5491 100644
 --- a/content/browser/devtools/protocol/page_handler.cc
 +++ b/content/browser/devtools/protocol/page_handler.cc
 @@ -164,6 +164,19 @@ GetEncoder(const std::string& format, int quality, bool optimize_for_speed) {
@@ -2548,7 +2579,40 @@ index 5a2a450ea5a3f..8b87bf8a69078 100644
  // Returns the time at which |frame| was expected to be displayed, which the
  // capturer records as |reference_time|.
  base::TimeTicks ScreencastFrameTimestamp(const media::VideoFrame& frame) {
-@@ -2148,27 +2161,32 @@ void PageHandler::ScreenshotCaptured(
+@@ -2127,6 +2140,21 @@ void PageHandler::ScreencastFrameEncoded(
+ void PageHandler::ScreenshotCaptured(
+     std::unique_ptr<PendingScreenshotRequest> request,
+     const gfx::Image& image) {
++  // Stedding (BACKLOG S-344, screenshot C8): the preferences go back first,
++  // and the page is laid out again with them. The capture hid the scrollbars
++  // and the emulation below laid the page out without them; turning the
++  // setting off only repaints, so the page kept no scrollbars until a reload.
++  // The same two sizes as the capture's own workaround make the layout.
++  if (request->original_web_prefs) {
++    host_->render_view_host()->GetDelegate()->SetWebPreferences(
++        *request->original_web_prefs);
++    blink::DeviceEmulationParams relayout = request->original_emulation_params;
++    relayout.view_size = gfx::Size(1, 1);
++    emulation_handler_->SetDeviceEmulationParams(relayout);
++    emulation_handler_->SetDeviceEmulationParams(
++        request->original_emulation_params);
++  }
++
+   if (request->original_view_size.width()) {
+     // The view is gone if the renderer exited before the capture completed.
+     if (RenderWidgetHostViewBase* view =
+@@ -2137,38 +2165,38 @@ void PageHandler::ScreenshotCaptured(
+         request->original_emulation_params);
+   }
+ 
+-  if (request->original_web_prefs) {
+-    host_->render_view_host()->GetDelegate()->SetWebPreferences(
+-        *request->original_web_prefs);
+-  }
+-
+   if (image.IsEmpty()) {
+     request->callback->sendFailure(
+         Response::ServerError("Unable to capture screenshot"));
      return;
    }
  
@@ -2576,8 +2640,8 @@ index 5a2a450ea5a3f..8b87bf8a69078 100644
 +  // Stedding (BACKLOG S-156, screenshot C9): the crop and the encode run on
 +  // the thread pool, as a screencast frame's encode does, and the answer comes
 +  // back here. A full page cut to 16,384 px held the UI thread for 0.2 to
-+  // 0.4 s in its PNG encode. The view, the emulation and the preferences were
-+  // put back above, before the answer, as before.
++  // 0.4 s in its PNG encode. The preferences, the view and the emulation were
++  // put back above, before the answer.
 +  const gfx::Size crop_to =
 +      !request->requested_image_size.IsEmpty() &&
 +              (image.Width() != request->requested_image_size.width() ||

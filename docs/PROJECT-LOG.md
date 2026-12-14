@@ -7,6 +7,36 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-14 -- 0.7.9: the round's last fixes, the gate on three platforms, the release
+
+The night of 2026-12-13 to 14 finished S-572's step 7 on the Mac, the Linux half of S-328 (the
+Chromium family's cookies under the XDG folder, "v11" values opened with the keyring's password
+over D-Bus), S-349's recorder, S-176's shortcut dump, the rest of S-579's review and S-344's
+scrollbars after a full-page capture. Real-build passes: on Windows fifteen checks with the real
+pointer and keyboard (eleven rows closed); on the Mac the looks of S-95, S-98, S-118, S-441, S-600,
+S-616, S-622 and S-630, which found S-96's hover edge on the wrong side with the sidebar on the
+right; on the Linux VM S-572's 107 tests and the whole suite under X11 and Wayland.
+
+Full runs at the series tip: the Mac 1,956 of 1,957 browser tests and 2,191 units; Windows
+win-release 1,925 of 1,926 and 2,171 units, each run's one failure passing alone twice. The
+Windows gate's win-checks build found the app menu holding Import twice (menus M3 and Chromium's
+Bookmarks and lists), caught by upstream's `BrowserViewTest.ClosesAppMenuOnGlobalErrorsChanged`,
+and a unit test that waited where its task's traits forbid it; both fixed. Acceptance passed on
+Windows (TST-6 14 of 14, TST-7 5 of 5, TST-9 20 of 20) and on the Mac's signed image (TST-6, TST-7
+and TST-9's nineteen driven steps; ⇧⌘[ and ⇧⌘] were not driven), with `verify-build` passing its
+full-screen check.
+
+The first Windows gate ran at tree `08ab0323`, before those two fixes. Its ASan sweep found no
+sanitizer or dangling-pointer report; of its browser tests three failed among the others and
+passed alone, and two time out under ASan alone (S-646). The gate then ran again at the release's
+tree, `9c4ac026`, without the sanitizer builds: units 2,171 of 2,171, browser tests 1,925 of 1,926
+(`CompactRowTest.TheKeyboardInTheRowKeepsIt` failed among the others and passed alone twice, as
+in the first run), the installer's cycle, the update from 0.7.8 with its pins, and acceptance
+(TST-7 5 of 5, TST-9 20 of 20, TST-6 14 of 14). The Linux packages were built at the same tree in
+WSL for x86_64 and ARM64 and the x86_64 `.deb` installed over 0.7.8 on the GNOME VM with apt.
+On `win-checks` at that tree, `BrowserViewTest.ClosesAppMenuOnGlobalErrorsChanged` and the unit
+`ArcDataImporterTest.AQuitDoesNotWaitForARead` passed twice each.
+
 ## 2026-12-11 -- The tree after the round stopped: two folds in, five held
 
 The 0.7.9 round stopped at 02:40 with the Chromium checkout folded further than `main`: 36

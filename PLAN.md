@@ -278,6 +278,10 @@ still open is a BACKLOG row naming its id.
 48. Decided on 2026-12-10, after v0.7.9-beta.1: decision 43 stands, so 0.7.9 waits for all six
     steps, S-572 included. No more betas before it: 0.7.9 follows beta 1 directly, and its feed
     items go to every copy at once, with no phased rollout.
+49. Decided on 2026-12-14, after 0.7.9: Boosts travel with sync, as an option. A site's zapped
+    elements and CSS, and Boosts' switch, become a third box of sync beside Settings and
+    Extensions (sidebar-file Sf58), so they leave this computer only when the person ticks it;
+    this ends the "until carrying them is decided" of Sf59 and boosts Bo9 (S-648).
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

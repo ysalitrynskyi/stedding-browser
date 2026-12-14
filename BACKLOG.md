@@ -17,57 +17,49 @@ features. A request in chat comes before this list.
 
 ### The next release
 
-0.7.9, on macOS, Windows and Linux, x64 and ARM64 alike (`PLAN.md` decisions 33, 35 and 37).
-Its plan, drawn up on 2026-12-09 from every open row and GitHub issues 157 to 162: all the work
-that needs neither the owner nor anyone else, in the order below. What each release carried is in
-`docs/PROJECT-LOG.md` and its notes on GitHub.
+0.7.10, on macOS, Windows and Linux, x64 and ARM64 alike (`PLAN.md` decisions 33, 35 and 37).
+Its plan, drawn up on 2026-12-14 after 0.7.9 shipped, from every open row and the open GitHub
+issues: the work that needs neither the owner nor anyone else, in the order below. 0.7.9 shipped
+the six steps of its own plan; what it left is steps 3 and 4 here.
 
-1. **Faults people reported, and small defects with a known fix.** S-623, a restart that woke nearly every tab (first), then S-626, an agent's group that unpinned the pins under it, S-627, an agent's side panel left waiting, S-628, a Space swipe that stalls halfway, S-629, the agents' debugging banner, S-632, splits of up to four panes, S-633, zap and a site's own CSS, S-630, the welcome that sets Stedding up, S-631, the sidebar's edge hard to catch on the Mac, S-624, memory limits, and S-625, memory per tab with Sleep; S-621 and S-622, the row's
-   page colour (decision 44); S-618 (issue 160, Edit
-   Space's Colour page), S-619 (issue 162, the Windows 10 desktop redrawing), S-614, S-615, S-598's
-   restore test, S-497's backup file names, S-399's two tests, S-315, S-608's Linux checks naming a
-   desktop, and S-125's last convenience, the PDF viewer's "Open in the system viewer".
-2. **The three features `PLAN.md` decision 42 moved here.** S-601, a session of their own for
-   agents' groups (decision 41; about 12 to 15 days; its two looks picked from renders); S-95's
-   Mp1, the player inside the sidebar's card (about 11 to 13 days; four answers first, two of them
-   recommended in its plan and one a look from renders); S-572, one list of tabs in every window
-   (about 17 to 22 days; Arc's own two-window behaviour checked before Arc shuts down on
-   2026-12-22, about 40 minutes on the Mac).
-3. **Real-build passes on Windows and Linux** (the PC and its GNOME VM): the 2026-10-28 review's
-   faults (S-338, S-339, S-342 to S-351, S-353); S-436, S-323, S-442, S-441, S-491, S-314, S-147,
-   S-150, S-145, S-65 and S-142; S-374's snap layouts on Windows 11; S-609 on the VM's own screen;
-   S-616's and S-600's captures; S-612's setting on Windows; S-247, S-258 and S-279 on an installed
-   copy; S-172 overnight; S-393, S-433 and S-353's two-computer checks with Windows and the Linux
-   VM as the pair.
-4. **Test health and the code review.** S-603 (the 200% tests), S-302, S-646, S-395, S-297,
-   S-303, S-544; S-579, the 17 chunks of the 2026-11-22 review never read; S-174.
-5. **Leftovers of built features that need no choice.** S-158, S-161, S-164, S-165, S-153,
-   S-155, S-156, S-151, S-160, S-170, S-337, S-96, S-94, S-102, S-90, S-117, S-421, S-235, S-98,
-   S-118, S-479; S-478's and S-426's tests; S-282's unbuilt rows; S-328's research; S-88's slices;
-   S-577's owed parts (shipping waits on Google's word); the parts of S-61 that need no visual
-   pick; S-331's harness on Windows.
-6. **Tooling and docs.** S-167, S-168, S-169, S-171, S-176, S-177, S-91 (an ADR), S-306, S-178,
+1. **What the owner asked for after 0.7.9.** S-648, Boosts in sync as a box of their own
+   (`PLAN.md` decision 49): specified, then built and tested, before the rest.
+2. **Faults people reported.** S-450, the History and Downloads panels empty in the sidebar on
+   Windows 10 (GitHub issues 90 and 144; the reporter's steps of 2026-12-14 are the first lead),
+   tried on the PC's Windows 10 VM first; S-619 (issue 162) on the same VM; S-642 (issue 165), a
+   FancyZones window after a restart, on the PC with PowerToys; then S-646, the two ASan
+   timeouts.
+3. **What 0.7.9 left of its own rows.** S-572's stand-in look from renders for the owner (D8);
+   the looks on the Mac and Linux of S-601, S-95 (Linux), S-621 and S-628 (the real swipe);
+   S-630's W24 on Windows; S-616's hover card (R70); S-622's comment; S-600's tests on all three;
+   S-323 on Windows' installed copy; TST-9 step 20 on the Mac's next acceptance run.
+4. **Real-build passes 0.7.9 did not reach.** The 2026-10-28 review's faults (S-338, S-342 to
+   S-351, S-353); S-374's snap layouts on Windows 11; S-612's setting on Windows; S-247, S-258 and
+   S-279 on an installed copy; S-172 overnight; S-353's two-computer check with Windows and the
+   Linux VM as the pair.
+5. **Test health and the code review.** S-603 (the 200% tests), S-302, S-646, S-544; S-579's
+   `wave3` ids and its five low ones; S-174.
+6. **Leftovers of built features that need no choice.** S-158, S-161, S-165, S-151, S-160, S-170,
+   S-337, S-96, S-90, S-117, S-421, S-235, S-98, S-118, S-479; S-478's and S-426's tests; S-282's
+   unbuilt rows; S-328's research; S-88's slices; S-577's owed parts (shipping waits on Google's
+   word); the parts of S-61 that need no visual pick; S-331's harness on Windows.
+7. **Tooling and docs.** S-167, S-168, S-169, S-171, S-176, S-177, S-91 (an ADR), S-306, S-178,
    S-166, S-216, S-234, S-335, S-580, and S-175, the series re-cut, last.
 
-Steps 1, 3, 4 and 6 run on the PC beside step 2. The Mac builds without putting windows on screen
-while it is in use; its suites, acceptance and captures wait for a time it is free, with 0.7.8's
-Mac half (`docs/release-notes/v0.7.8.md`, "Known limits") and the rows under "Checks still owed"
-that are the Mac's.
+Step 1 is built first; steps 2 and 4 run on the PC and its VMs, step 3's looks on the Mac when it
+is free, and steps 5 to 7 beside them. The gate below is unchanged.
 
-Decided on 2026-12-09 (`PLAN.md` decision 43): 0.7.9 waits for all six steps, with no cut, and a
-beta, v0.7.9-beta.1, goes out first to try S-611's phased rollout and S-613's pause on a real copy.
-Mp1 takes its plan's answers; Arc's two-window check is driven on the Mac the next time it is
-free, before 2026-12-22; a Windows 10 test VM is made on the PC for S-619.
-
-What only the owner can give, for 0.7.9: a time the Mac is free, before 2026-12-22, for Arc's
-two-window check (S-572) (the Mac may be used for tests on 2026-12-09, through a test copy only and
-with heavy jobs through the Mac's shared heavy-job gate, never with the owner's own profile);  S-617 (issue 159) and S-620 (issue 161). Not tied to 0.7.9: S-48, Arc's passwords on a
-profile that has some, also before 2026-12-22; a new Developer ID certificate before 2027-02-01
-(S-444), without which no Mac release can be signed; the steps for S-490; S-458 on the PC's own
-4K display at 150%; and the decisions in S-238, S-241, S-57, S-100, S-101, S-320, S-465, S-494
-and S-581; whether the "Leave site?" question of ⌘W also applies when an extension closes a pin
-(S-614, H31); and whether a pane moved out of a split to another window should leave the rest a
-split (S-632, J25); both, with S-627's optional read, are S-641.
+What only the owner can give, for 0.7.10: S-641's questions (H31, J25, S-627's optional read,
+S-601's Ag20 rule); the pick of S-572's stand-in look (D8) from renders; whether the pin follows
+Chromium 160, which reached 0.5% of Mac and Windows stable users on 2026-12-14 (`tooling/check-pin`;
+the pin moves only on the owner's word); whether to build S-643 (issue 166), S-644 (issue 164),
+S-645 (issue 163), S-617 (issue 159), S-620 (issue 161) and S-647 (issue 152); the small choices
+left in S-125 and S-497; and whether a failure that passes alone, with a row of its own, lets a
+line of the gate pass (below). Not tied to 0.7.10: S-48, Arc's passwords on a profile that has
+some, and the Arc feature survey, both before Arc closes on 2026-12-22; a new Developer ID
+certificate before 2027-02-01 (S-444), without which no Mac release can be signed; the steps for
+S-490; S-458 on the PC's own 4K display at 150%; and the decisions in S-238, S-241, S-57, S-100,
+S-101, S-320, S-465, S-494 and S-581.
 
 Decided on 2026-11-13: more of what people leaving Arc expect, not only fixes. Each feature is
 built to the quality bar, and each visual choice is shown to the owner as rendered options
@@ -118,10 +110,9 @@ which Arc never had; Flathub (S-597, decided 2026-12-04).
 
 Waiting on others: Widevine (S-270), on Google; a real passkey with a finger, and Apple's answer
 (S-239); one import of a real Arc file (S-107, S-103, S-431); a commercial WebDAV or S3 service
-(S-426); S-428 when it next happens; S-318's decision; the reporter's steps for S-450 (GitHub
-issue 90); and Bitwarden, on its side of S-599.
+(S-426); S-428 when it next happens; S-318's decision; and Bitwarden, on its side of S-599.
 
-After 0.7.9, the rest of this list in its order.
+After 0.7.10, the rest of this list in its order.
 
 ### Beta 11's list
 
@@ -197,7 +188,7 @@ Crashes and broken privacy promises first, then what a user sees.
 | S-458 | On Windows at 150% some geometry is a DIP off, and one strip of the address row is not the caption | `docs/features/sidebar.md`; `docs/features/toolbar.md` | At the PC's 150% some browser tests read a page edge, a strip or a window a DIP off and pass at scale 1, so `tooling/dev test` forces scale 1 on Windows (trap 145). The DCHECK and ASan builds run at the display's scale, where `SidebarFormsTest` (three), `SidebarRightTest` (two), `SidebarRightRtlTest`, `SidebarAddressTest` (two), `PeekOverPageTest`, `PinnedRunTest.ADraggedTabTurnsIntoACardAndBack` and `AddressBandTest` fail, and ASan slows `MotionFramesTest.ASpaceSwitchAfterTheSidebarsMotionsSlides`'s frame wait. The caption strip was a fault in the frame's hit test, fixed in patch 0119 (toolbar T19); the release build looked right at 150% with the real pointer (2026-11-17). Left: the corner-strip step of `CompactRowTest.TheWindowsButtonsComeWithTheRow`, `SidebarAddressTest.TheCornersButtonsShowFromTheTopEdge` and its RTL twin, `SidebarAddressTest.TheWindowsButtonsGoToTheCorner` and `SidebarAddressTest.ASecondWindowHasTheCornersButtons`, which place the pointer through the test event generator (the last two also failed once at 100% over Remote Desktop); and whether the other DIPs show on a real build. |
 | S-485 | `PeekOverPageTest.APermissionIsAskedOverThePeek` timed out once in the Mac release suite's parallel leg | `docs/features/peek.md` | Seen 2026-11-14 on 0.5.0's Mac release build, with no output before the 45 s timeout; it had passed in the DCHECK build's whole suite, and five of five alone. Next: if it times out again, log where it waits (the prompt's widget, the peek's page). |
 | S-455 | A Shift-click seemed to select nothing in macOS full screen | `docs/features/tabs.md` R20 | Reported 2026-11-09: Shift-click did not select a range, possibly only in full screen. Not reproduced with the event generator's clicks, in macOS's real full screen too. Next: the exact steps, or real clicks in real full screen with no other Stedding running. |
-| S-450 | Finished downloads vanish from the Downloads list (GitHub issue 90) | `docs/features/sidebar-panels.md` Pn9 | Reported 2026-11-08, likely on Windows: finished downloads leave the list (on 2026-11-10 about two hours later), in `chrome://downloads` too, and not, the reporter thinks, from updates. Not reproduced, and nothing found explains it: the panel shows Chromium's own list (`DownloadsListTracker`), which drops a row only on Remove from List or Clear all, neither of which the panel calls; nothing in the series removes a download or its history row; Chromium expires only cancelled or interrupted downloads, after 90 days. Issue 144 (2026-11-26, Windows, dark) is another symptom: after two downloads the panel is blank while the files are on disk. Dark text on a dark Space colour from `chrome://theme/colors.css` (`--color-tab-foreground-inactive-frame-active`) does not explain it: `SidebarPanelsTest.ThePanelsWordsReadOnTheSidebarsGround` (patch 0211) passes on Windows (2026-12-02). Next: the reporter's steps, Stedding version and GPU, whether the History panel is blank too, and whether chrome://downloads lists the files (the owner asks on the issue). |
+| S-450 | Finished downloads vanish from the Downloads list (GitHub issue 90) | `docs/features/sidebar-panels.md` Pn9 | Reported 2026-11-08, likely on Windows: finished downloads leave the list (on 2026-11-10 about two hours later), in `chrome://downloads` too, and not, the reporter thinks, from updates. Not reproduced, and nothing found explains it: the panel shows Chromium's own list (`DownloadsListTracker`), which drops a row only on Remove from List or Clear all, neither of which the panel calls; nothing in the series removes a download or its history row; Chromium expires only cancelled or interrupted downloads, after 90 days. Issue 144 (2026-11-26, Windows, dark) is another symptom: after two downloads the panel is blank while the files are on disk. Dark text on a dark Space colour from `chrome://theme/colors.css` (`--color-tab-foreground-inactive-frame-active`) does not explain it: `SidebarPanelsTest.ThePanelsWordsReadOnTheSidebarsGround` (patch 0211) passes on Windows (2026-12-02). Next: the reporter's steps, Stedding version and GPU, whether the History panel is blank too, and whether chrome://downloads lists the files (the owner asks on the issue). On 2026-12-14 issue 144's reporter gave steps: Windows 10, the latest release; with "Open History and Downloads in the sidebar" on, Ctrl+J and Ctrl+H open the sidebar's panel with no entry at all, History included, while with it off each page opens in a tab and lists its entries. So both panels draw nothing on that computer, not a list that loses rows: next, the PC's Windows 10 VM (`stedding-win10`, no GPU) with the setting on. |
 | S-431 | Pinned tabs from Arc lose their name when first opened (GitHub issue 80) | `docs/features/import.md`; `docs/features/pins.md` | Reported on beta 10. Fixed in 0143 (Arc's `title` becomes the tab's own name; public readers agree it is the rename), and 0153 keeps it on an archived row. Owed: an import of a real Arc file. |
 | S-432 | An extension's settings pages open about:blank (GitHub issue 79) | `docs/features/` | Reported on beta 10 (Mac, German), with Manage extension in the extensions menu doing nothing too. Site settings from `chrome://extensions` are fixed in 0144 for a Space with its own session (sessions S53); Manage extension does not reproduce on Windows. Owed: both on the Mac, and whether the reporter's Space has its own session; then fold 0144 into the patch that owns the code. |
 | S-439 | A private window ignores the settings that hide the address row (GitHub issue 83) | `docs/features/private.md`; `docs/features/toolbar.md` T8, T10, T50 | Reported on beta 10. A private or Guest window had no `AddressRow`, so `BrowserView::IsToolbarVisible` never asked (T8, T10, T50 and T51 failed). Fixed in 0157 (private V10), checked on Windows with the real keyboard. Owed: the Mac, where the row beside the camera (T57) now reaches these windows too. |
@@ -295,6 +286,8 @@ Rows the specs still leave open. M10 is in ROADMAP's order (ADR 0021).
 | S-643 | Open tabs travel with sync, per Space (GitHub issue 166) | `docs/features/sidebar-file.md` | Asked 2026-12-14, a suggestion: sync writes Spaces, pins, folders and settings, but each Space's loose tabs stay on the computer (`sidebar.mark_local_tabs`); the reporter asks for a setting, off by default, that carries them, shown asleep on the other computer, like Arc's. Waits for the owner. Close to S-572's one list in every window, across computers. |
 | S-644 | Windows' own materials, Mica or Acrylic, behind the sidebar (GitHub issue 164) | `docs/features/sidebar.md` | Asked 2026-12-11, a suggestion: a setting for Windows 11's Mica or Acrylic behind the sidebar. Waits for the owner. The Mac's glass frame (S-96, a flag) is the same idea there. |
 | S-645 | The address in the row of tabs along the top, and in the sidebar with no row above the page (GitHub issue 163) | `docs/features/sidebar.md` Y46; `docs/features/toolbar.md` | Asked 2026-12-09, a suggestion with two mockups. With the sidebar, it is close to "Show the address in the sidebar" (Y46) as built. With the tabs along the top, the address would share one row with the tabs. Waits for the owner. |
+| S-647 | A zoom step of the user's own, and Zoom Text Only (GitHub issue 152) | `docs/features/settings.md` | Asked 2026-12-03, a suggestion: choose the step Zoom In and Zoom Out take, and zoom a page's text alone, both with shortcuts. Chromium zooms whole pages by its fixed steps and has no text-only zoom (its old `--text-zoom` setting covers fonts on Android only). Whether to build it is the owner's call; labelled later on the issue. |
+| S-648 | Boosts travel with sync, as a box of their own | `docs/features/boosts.md` Bo9; `docs/features/sidebar-file.md` Sf58, Sf59; `docs/PRIVACY.md` | `PLAN.md` decision 49 (2026-12-14). A third box, Boosts, beside Settings and Extensions: with it ticked, each site's zapped elements, its CSS and its switch, and Boosts' own switch, are written to the sync file and applied on the other computers, each site keeping its later edit on the sidebar's clock as a setting does (Sf60); with it off, nothing of Boosts is written or applied here. As Sf58 does for its boxes, a computer that synced before gets the part only when the person ticks it. To change with it: Sf59's list of what stays, Bo9 and the spec's privacy paragraph ("they never leave it"), `docs/PRIVACY.md`'s Boosts section, the join sheet, and the export file if it should carry them too (to decide while specifying). Planned for 0.7.10. |
 | S-426 | Sync through WebDAV or S3 storage the user sets up (GitHub issue 77) | `docs/features/sidebar-file.md` Sf43–Sf57; ADR 0032 | ADR 0032 (2026-11-06): a WebDAV or S3 place beside the folder, one per profile, with a test that must pass before a join (Sf47, Sf48); nothing ships with the browser, no provider, key or sign-in client. Built in 0164: a bridge mirrors the place into the profile, where the service reads it as its folder, so the merge, the file code and the ledger are unchanged; tested against an in-memory server on both platforms and, through Settings on Windows, wsgidav and moto; a review's nine faults are fixed with tests. The timers, the refused `https` to `http` redirect, a folder beside the place, and Guest and Blank Window have tests of their own (2026-12-10). Owed: a real commercial service (checked 2026-12-13: Sf43-Sf57 each name tests that exist, so nothing owed is a test only). |
 | S-421 | A notice on sites that need DRM | `docs/features/drm-notice.md` | Decided 2026-11-05: the page is not blocked; a bar under it says Stedding cannot play protected video yet, with a button that opens the page in Safari on the Mac and Edge on Windows. Built in patch 0131 (shortened in 0162), seen on the Mac. Left: a real press that opens Safari, and the Windows side, Open in Edge, on a real build. Widevine itself is S-270. |
 | S-404 | A Windows build for ARM (GitHub issue 69) | `docs/ROADMAP.md` | Built as side releases (`side-win-arm64-0.7.5.1`, `side-win-arm64-0.7.6.1`, `side-linux-arm64-0.7.6.1`); updates and the main line are S-604 (ADR 0041). Asked 2026-11-02 from a Snapdragon machine; the PC can cross-compile `target_cpu = "arm64"`, but no ARM machine here can try it. Decided 2026-11-03: if it takes little extra time, it is published as a release of its own that installed copies never update to: a second full Chromium build, an ARM installer, a feed of its own (on today's feed an ARM copy would replace itself with the x64 build), and a release that is not GitHub's latest, which the site reads (ADR 0014). Decided 2026-12-03 (`PLAN.md` decision 36): built now, before 0.7.6's own builds, as a test zip that does not update itself. Published 2026-12-03 as the side release `side-win-arm64-0.7.5.1` (ADR 0031): 0.7.5's tree built as `win-arm64-release` (the ARM64 MSVC tools and the SDK's ARM64 debuggers installed with the owner's approval), packed by `tooling/win/package-side-zip.ps1` with a `setup.cmd` that gives the sandbox the installer's folder grant (`docs/PROJECT-LOG.md`, 2026-12-03); a note on issue 69 asks for reports. Decided 2026-12-04: a 0.7.6 zip too, built after 0.7.6's Windows gate and published as `side-win-arm64-0.7.6.1` once 0.7.6 is out. Linux ARM64 built 2026-12-04 in WSL (`tooling/args/linux-arm64-release.gn`; `tooling/linux/package.sh --arm64 0.7.6.1`): a tarball, every binary ARM64, not run on an ARM computer; published as `side-linux-arm64-0.7.6.1` after 0.7.6, which the site's test-builds card then offers. Owed: a report from an ARM user. |

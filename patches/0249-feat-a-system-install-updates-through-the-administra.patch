@@ -1,0 +1,2265 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 10 Dec 2026 23:43:48 -0500
+Subject: feat: a system install updates through the administrator's prompt
+ (S-169)
+
+A copy installed for every user, under Program Files, never updated: the
+per-user path leaves new_chrome.exe beside the running browser, and only
+Google Update swaps it in for a system install
+(upgrade_util::SwapNewChromeExeIfPresent). Such a copy now installs only
+while it is closed.
+
+- The browser downloads and checks the installer as a per-user copy
+  does, then offers the version: the pill and About's Relaunch.
+- A click checks it again on a handle that keeps it from being changed,
+  and runs it through Windows' administrator prompt (ShellExecuteEx,
+  "runas") with --system-level, the per-user update's switches, the
+  browser's process id and its restart's arguments.
+- Allowed, the browser quits as a restart does, keeping its windows and
+  tabs for the next launch whatever its startup setting
+  (chrome::AttemptQuitToUpdate: kWasRestarted, but no relaunch at the
+  quit, which would hold chrome.exe). Each page's leave prompt still
+  applies, and a cancelled quit clears it as a cancelled restart does.
+- Setup waits up to two minutes for that browser to quit, then up to
+  half a minute for chrome.exe to be free, installs, and starts the
+  browser again with the explorer's token, as the user at the desktop.
+- Declined, nothing quits and About says an administrator's permission
+  is needed; the download is offered again at the next check. A
+  cancelled quit leaves the browser running: setup gives up (1001), and
+  the browser says it has to close. Once the browser has quit, setup
+  starts it again even when it installed nothing (another user's copy
+  holds chrome.exe, 1002, or the install failed), with
+  --stedding-update-failed, and the browser says the update failed and
+  checks again within the hour.
+- A quit that a page's leave prompt holds past setup's two minutes
+  becomes a restart as the browser ends, when the installer's handle
+  shows that setup has exited (chrome::RestartInsteadOfQuitToUpdate):
+  setup starts nothing then, and the browser starts again saying the
+  update failed.
+- A launch clears a downloaded installer of the running version or an
+  earlier one at once, not a day later: a system install's update
+  leaves it behind.
+
+No scheduled task or service runs as SYSTEM, and nothing installs
+without a click and the prompt.
+
+Why: updates Up30 (docs/features/updates.md; ADR 0023, "System
+installs"; BACKLOG S-169).
+Removable when: Stedding has an updater service of its own for system
+installs.
+
+Not seen red: WinAppUpdaterTest.ASystemInstallsUpdateRunsAsAnAdministratorAndQuits,
+WinAppUpdaterTest.ADeclinedAdministratorsPromptLeavesTheBrowserOpen,
+WinAppUpdaterTest.AnAdministratorsInstallerThatExitsFirstFailed,
+WinAppUpdaterTest.ASystemInstallNeverOffersADownloadThatDoesNotVerify,
+WinAppUpdaterTest.ABrowserStartedAfterAFailedInstallSaysSo,
+WinAppUpdaterTest.AFailedInstallsCodeIsSaid,
+WinAppUpdaterTest.AQuitThatOutlastsItsInstallerBecomesARestart,
+WinAppUpdaterTest.ALaunchClearsTheDownloadOfAnInstalledRelease,
+WinUpdateInstallerTest.ASystemInstallersCommandLeavesOutALongRelaunch,
+SteddingSystemUpdateTest.*, SteddingSystemUpdateRelaunchTest.*,
+QuitToUpdateTest.KeepsTheSessionAndStartsNothing,
+QuitToUpdateTest.BecomesARestartWhenAsked: written on the Mac;
+the Windows round proves them red.
+---
+ chrome/browser/chrome_browser_main_win.cc     |  27 +-
+ .../lifetime/application_lifetime_desktop.cc  |  30 +-
+ .../lifetime/application_lifetime_desktop.h   |  17 +
+ chrome/browser/ui/stedding/BUILD.gn           |   1 +
+ chrome/browser/ui/stedding/app_updater.h      |  40 +-
+ chrome/browser/ui/stedding/app_updater_win.cc | 531 +++++++++++++++++-
+ chrome/browser/ui/stedding/app_updater_win.h  |  57 ++
+ .../ui/stedding/app_updater_win_unittest.cc   | 320 +++++++++++
+ chrome/install_static/install_constants.h     |  19 +
+ chrome/installer/setup/BUILD.gn               |   3 +
+ chrome/installer/setup/setup_main.cc          |  35 ++
+ .../installer/setup/stedding_system_update.cc | 249 ++++++++
+ .../installer/setup/stedding_system_update.h  |  96 ++++
+ .../setup/stedding_system_update_unittest.cc  | 177 ++++++
+ chrome/test/stedding/BUILD.gn                 |   2 +
+ chrome/test/stedding/updates_browsertest.cc   |  57 ++
+ 16 files changed, 1625 insertions(+), 36 deletions(-)
+ create mode 100644 chrome/installer/setup/stedding_system_update.cc
+ create mode 100644 chrome/installer/setup/stedding_system_update.h
+ create mode 100644 chrome/installer/setup/stedding_system_update_unittest.cc
+
+diff --git a/chrome/browser/chrome_browser_main_win.cc b/chrome/browser/chrome_browser_main_win.cc
+index c1b01e1c1fe52..7122a52c382fb 100644
+--- a/chrome/browser/chrome_browser_main_win.cc
++++ b/chrome/browser/chrome_browser_main_win.cc
+@@ -64,6 +64,9 @@
+ #include "chrome/browser/first_run/upgrade_util.h"
+ #include "chrome/browser/first_run/upgrade_util_win.h"
+ #include "chrome/browser/lifetime/application_lifetime.h"
++#include "chrome/browser/lifetime/application_lifetime_desktop.h"
++#include "chrome/browser/lifetime/browser_shutdown.h"
++#include "chrome/browser/lifetime/termination_notification.h"
+ #include "chrome/browser/performance_manager/public/dll_pre_read_policy_win.h"
+ #include "chrome/browser/platform_experience/features.h"
+ #include "chrome/browser/platform_experience/prefs.h"
+@@ -101,6 +104,7 @@
+ #include "chrome/common/pref_names.h"
+ #include "chrome/grit/branded_strings.h"
+ #include "chrome/grit/generated_resources.h"
++#include "chrome/install_static/install_constants.h"
+ #include "chrome/install_static/install_details.h"
+ #include "chrome/installer/util/helper.h"
+ #include "chrome/installer/util/install_util.h"
+@@ -769,10 +773,29 @@ void ChromeBrowserMainPartsWin::PostProfileInit(Profile* profile,
+     return;
+ 
+   // Stedding's updater (docs/features/updates.md Up14, ADR 0023): once per
+-  // process. Its restart is Chromium's, which swaps the new chrome.exe in.
++  // process. Its restart is Chromium's, which swaps the new chrome.exe in. A
++  // system install's update quits instead, and its installer starts the
++  // browser again with a restart's command line (Up30).
++  stedding::SystemUpdateQuit system_update;
++  system_update.quit = base::BindRepeating(&chrome::AttemptQuitToUpdate);
++  system_update.relaunch = upgrade_util::GetRelaunchCommandLine(
++      *base::CommandLine::ForCurrentProcess(),
++      browser_shutdown::RestartMode::kRestartLastSession);
++  system_update.pending = base::BindRepeating(&chrome::IsQuittingToUpdate);
++  // The restart's command line is this process's: the browser it starts says
++  // the update failed (--stedding-update-failed).
++  system_update.restart_instead = base::BindRepeating([](int exit_code) {
++    base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
++        install_static::kSteddingUpdateFailedSwitch,
++        base::NumberToString(exit_code));
++    chrome::RestartInsteadOfQuitToUpdate();
++  });
++  system_update.on_terminating =
++      base::BindRepeating(&browser_shutdown::AddAppTerminatingCallback);
+   stedding::StartAppUpdater(g_browser_process->local_state(),
+                             base::BindRepeating(&chrome::AttemptRestart),
+-                            g_browser_process->shared_url_loader_factory());
++                            g_browser_process->shared_url_loader_factory(),
++                            std::move(system_update));
+ 
+   // If Chrome was launched by a Progressive Web App launcher that needs to be
+   // updated, update all launchers for this profile.
+diff --git a/chrome/browser/lifetime/application_lifetime_desktop.cc b/chrome/browser/lifetime/application_lifetime_desktop.cc
+index ab271623858b9..6a5914923a963 100644
+--- a/chrome/browser/lifetime/application_lifetime_desktop.cc
++++ b/chrome/browser/lifetime/application_lifetime_desktop.cc
+@@ -274,8 +274,11 @@ void TryToCloseBrowsersForProfile(
+ using IgnoreUnloadHandlers =
+     base::StrongAlias<class IgnoreUnloadHandlersTag, bool>;
+ 
++// `relaunch` false (Stedding, AttemptQuitToUpdate): the session is kept for
++// the next launch, but nothing is launched at the quit.
+ void AttemptRestartInternal(IgnoreUnloadHandlers ignore_unload_handlers,
+-                            RelaunchMode mode) {
++                            RelaunchMode mode,
++                            bool relaunch = true) {
+   // TODO(beng): Can this use ProfileManager::GetLoadedProfiles instead?
+   // TODO(crbug.com/40180622): Unset SaveSessionState if the restart fails.
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+@@ -325,7 +328,9 @@ void AttemptRestartInternal(IgnoreUnloadHandlers ignore_unload_handlers,
+       FROM_HERE, base::BindOnce(&ExitIgnoreUnloadHandlers));
+ #else   // !BUILDFLAG(IS_CHROMEOS).
+   // Set the flag to restore state after the restart.
+-  pref_service->SetBoolean(prefs::kRestartLastSessionOnShutdown, true);
++  if (relaunch) {
++    pref_service->SetBoolean(prefs::kRestartLastSessionOnShutdown, true);
++  }
+   if (ignore_unload_handlers) {
+     ExitIgnoreUnloadHandlers();
+   } else {
+@@ -408,6 +413,27 @@ void AttemptRestartWithMode(RelaunchMode mode) {
+ void RelaunchIgnoreUnloadHandlers() {
+   AttemptRestartInternal(IgnoreUnloadHandlers(true), RelaunchMode::kNormal);
+ }
++
++void AttemptQuitToUpdate() {
++  AttemptRestartInternal(IgnoreUnloadHandlers(false), RelaunchMode::kNormal,
++                         /*relaunch=*/false);
++}
++
++bool IsQuittingToUpdate() {
++  // AttemptRestart sets both preferences; a cancelled quit clears both
++  // (browser_shutdown::SetTryingToQuit).
++  const PrefService* pref_service = g_browser_process->local_state();
++  return browser_shutdown::IsTryingToQuit() && pref_service &&
++         pref_service->GetBoolean(prefs::kWasRestarted) &&
++         !pref_service->GetBoolean(prefs::kRestartLastSessionOnShutdown);
++}
++
++void RestartInsteadOfQuitToUpdate() {
++  // Read at the end of the shutdown
++  // (browser_shutdown::RecordShutdownInfoPrefs).
++  g_browser_process->local_state()->SetBoolean(
++      prefs::kRestartLastSessionOnShutdown, true);
++}
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
+ 
+ void SessionEnding() {
+diff --git a/chrome/browser/lifetime/application_lifetime_desktop.h b/chrome/browser/lifetime/application_lifetime_desktop.h
+index 7f7c94144139f..b08fcaf2d42bd 100644
+--- a/chrome/browser/lifetime/application_lifetime_desktop.h
++++ b/chrome/browser/lifetime/application_lifetime_desktop.h
+@@ -37,6 +37,23 @@ enum class RelaunchMode {
+ // in-progress downloads) are bypassed.
+ void RelaunchIgnoreUnloadHandlers();
+ 
++// Stedding (docs/features/updates.md Up30): quits as a restart does, the
++// session kept for the next launch whatever the startup setting, but starts
++// nothing: a system install's update installer, which waits for this quit,
++// starts the browser once it has installed. Unload handlers run, and a quit
++// they cancel clears the restart's preference as a cancelled restart does.
++// Not on Chrome OS.
++void AttemptQuitToUpdate();
++
++// Stedding (Up30): whether a quit AttemptQuitToUpdate began is still under
++// way, not cancelled. Not on Chrome OS.
++bool IsQuittingToUpdate();
++
++// Stedding (Up30): makes the quit AttemptQuitToUpdate began a restart, which
++// starts the browser again at the end of the shutdown, as AttemptRestart's
++// does; for an installer that gave up waiting for the quit. Not on Chrome OS.
++void RestartInsteadOfQuitToUpdate();
++
+ // Closes all browsers and if successful, quits.
+ void CloseAllBrowsersAndQuit();
+ 
+diff --git a/chrome/browser/ui/stedding/BUILD.gn b/chrome/browser/ui/stedding/BUILD.gn
+index 25e2b24f99a7c..81bc7566134fc 100644
+--- a/chrome/browser/ui/stedding/BUILD.gn
++++ b/chrome/browser/ui/stedding/BUILD.gn
+@@ -1619,6 +1619,7 @@ source_set("unit_tests") {
+     sources += [ "app_updater_win_unittest.cc" ]
+     deps += [
+       ":app_updater",
++      "//chrome/install_static:install_static_util",
+       "//services/network:test_support",
+       "//services/network/public/cpp",
+     ]
+diff --git a/chrome/browser/ui/stedding/app_updater.h b/chrome/browser/ui/stedding/app_updater.h
+index ea7cd6279be1e..00e2db74614f2 100644
+--- a/chrome/browser/ui/stedding/app_updater.h
++++ b/chrome/browser/ui/stedding/app_updater.h
+@@ -14,6 +14,11 @@
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+ 
++#if BUILDFLAG(IS_WIN)
++#include "base/callback_list.h"
++#include "base/command_line.h"
++#endif
++
+ class PrefService;
+ 
+ namespace network {
+@@ -144,14 +149,47 @@ void StartAppUpdater(PrefService* local_state,
+                      base::RepeatingClosure prepare_restart);
+ 
+ #if BUILDFLAG(IS_WIN)
++// updates Up30: what a system install's update needs of the browser's
++// lifetime. Its installer waits for the browser to quit, installs, and starts
++// it again; the browser quits as a restart does, but starts nothing itself.
++struct SystemUpdateQuit {
++  SystemUpdateQuit();
++  SystemUpdateQuit(const SystemUpdateQuit&);
++  SystemUpdateQuit& operator=(const SystemUpdateQuit&);
++  SystemUpdateQuit(SystemUpdateQuit&&);
++  SystemUpdateQuit& operator=(SystemUpdateQuit&&);
++  ~SystemUpdateQuit();
++
++  // Quits as a restart does, keeping the session for the next launch, and
++  // starts nothing (chrome::AttemptQuitToUpdate).
++  base::RepeatingClosure quit;
++  // The command line the installer starts the browser again with: a
++  // restart's.
++  base::CommandLine relaunch{base::CommandLine::NO_PROGRAM};
++  // Whether that quit is still under way: a cancelled quit clears the
++  // restart's preference (kWasRestarted).
++  base::RepeatingCallback<bool()> pending;
++  // Makes the quit under way a restart after all, which starts the browser
++  // again saying the update failed with the exit code given.
++  base::RepeatingCallback<void(int)> restart_instead;
++  // Runs a closure as the browser terminates, once the quit can no longer be
++  // cancelled (browser_shutdown::AddAppTerminatingCallback).
++  base::RepeatingCallback<base::CallbackListSubscription(base::OnceClosure)>
++      on_terminating;
++};
++
+ // updates Up14-Up21 (ADR 0023, ADR 0026): on Windows the browser is the
+ // updater. It reads the feed and downloads through `url_loader_factory`, and
+ // restarts into a new version through `restart` (chrome::AttemptRestart),
+ // which swaps the new chrome.exe in. Only an installed copy updates itself.
++// updates Up30: a system install's update quits through `system_update`
++// once an administrator has allowed its installer.
+ void StartAppUpdater(
+     PrefService* local_state,
+     base::RepeatingClosure restart,
+-    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory);
++    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
++    SystemUpdateQuit system_update);
++
+ #endif
+ 
+ }  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/app_updater_win.cc b/chrome/browser/ui/stedding/app_updater_win.cc
+index e63ed15f9c279..c2eb110dd1e70 100644
+--- a/chrome/browser/ui/stedding/app_updater_win.cc
++++ b/chrome/browser/ui/stedding/app_updater_win.cc
+@@ -10,15 +10,27 @@
+ // browser. The installer puts the new version beside the old one and leaves
+ // new_chrome.exe; the sidebar's pill then offers the restart, and Chromium's
+ // restart (or any quit) swaps the new chrome.exe in.
++//
++// updates Up30: a system install, under Program Files, needs an administrator.
++// Its update is downloaded and checked in the same way, then offered; a click
++// runs the installer through Windows' administrator prompt, and the browser
++// quits as a restart does. The installer waits for it to quit, installs, and
++// starts it again: a running chrome.exe of a system install is swapped by no
++// one (upgrade_util::SwapNewChromeExeIfPresent asks Google Update).
+ 
+ #include <windows.h>
+ 
++#include <shellapi.h>
++
+ #include <algorithm>
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ 
++#include "base/base64.h"
++#include "base/callback_list.h"
+ #include "base/command_line.h"
+ #include "base/files/file.h"
+ #include "base/files/file_enumerator.h"
+@@ -35,7 +47,9 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/task/bind_post_task.h"
+ #include "base/task/thread_pool.h"
++#include "base/threading/scoped_blocking_call.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "base/values.h"
+@@ -47,6 +61,7 @@
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/stedding_version.h"
+ #include "chrome/browser/ui/stedding/update_feed.h"
++#include "chrome/install_static/install_constants.h"
+ #include "chrome/install_static/install_util.h"
+ #include "components/prefs/pref_change_registrar.h"
+ #include "components/prefs/pref_service.h"
+@@ -100,6 +115,15 @@ constexpr base::FilePath::CharType kFailedInstallLog[] =
+ // the installer are still checked against the key the build carries.
+ constexpr char kUpdateFeedSwitch[] = "stedding-update-feed";
+ 
++// updates Up30: how long a system install's browser watches the installer it
++// ran as an administrator. Setup gives the browser two minutes to quit, once
++// the installer has unpacked it; a quit the user cancelled leaves the browser
++// running, and the installer's exit then says the update failed.
++constexpr base::TimeDelta kElevatedInstallerWatch = base::Minutes(5);
++// The longest relaunch switch value passed: mini_installer's command line for
++// setup holds 1,300 characters, three paths among them.
++constexpr size_t kMaxRelaunchSwitchLength = 600;
++
+ // What the installer leaves beside a running chrome.exe for the restart to
+ // swap in (installer::kChromeNewExe).
+ constexpr wchar_t kNewChromeExe[] = L"new_chrome.exe";
+@@ -159,22 +183,74 @@ base::FilePath NewDownloadDir() {
+   return dir;
+ }
+ 
++// The last three numbers of the Windows file version a download's release
++// stands for ("Stedding-0.2.0-beta.19-win-x64.exe" is 2.0.19, "0.2.0" is
++// 2.0.999: SteddingVersionOfWindowsVersion's other way); invalid for another
++// name.
++base::Version ReleaseNumbersOfDownload(const base::FilePath& installer) {
++  static constexpr std::string_view kStart = "Stedding-";
++  static constexpr std::string_view kEnd = "-win-x64.exe";
++  static constexpr std::string_view kBeta = "-beta.";
++  const std::string name = installer.BaseName().MaybeAsASCII();
++  if (name.size() <= kStart.size() + kEnd.size() || !name.starts_with(kStart) ||
++      !name.ends_with(kEnd)) {
++    return base::Version();
++  }
++  std::string_view release = std::string_view(name).substr(
++      kStart.size(), name.size() - kStart.size() - kEnd.size());
++  unsigned n = 999;
++  if (const size_t beta = release.find(kBeta); beta != std::string_view::npos) {
++    if (!base::StringToUint(release.substr(beta + kBeta.size()), &n) ||
++        n == 0 || n >= 999) {
++      return base::Version();
++    }
++    release = release.substr(0, beta);
++  }
++  const base::Version version(release);
++  if (!version.IsValid() || version.components().size() != 3 ||
++      version.components()[1] > 99 || version.components()[2] > 999) {
++    return base::Version();
++  }
++  return base::Version({version.components()[0] * 100 + version.components()[1],
++                        version.components()[2], n});
++}
++
+ // Off the UI thread, at launch: download folders a day old or older, left by
+ // a quit during a download or by an earlier build. A younger one may belong to
+-// another copy's download under way.
+-void ClearStaleDownloads() {
++// another copy's download under way, unless (updates Up30) its release is the
++// running one or an earlier one: a system install's update leaves its
++// installer behind when the browser quits for it.
++void ClearStaleDownloads(const base::Version& running) {
+   base::FilePath temp;
+   if (!base::GetTempDir(&temp)) {
+     return;
+   }
+-  base::FileEnumerator folders(temp, /*recursive=*/false,
+-                               base::FileEnumerator::DIRECTORIES,
+-                               base::StrCat({kDownloadDirPrefix,
+-                                             FILE_PATH_LITERAL("*")}));
++  base::Version running_numbers;
++  if (!SteddingVersionOfWindowsVersion(running).empty()) {
++    running_numbers =
++        base::Version({running.components()[1], running.components()[2],
++                       running.components()[3]});
++  }
++  base::FileEnumerator folders(
++      temp, /*recursive=*/false, base::FileEnumerator::DIRECTORIES,
++      base::StrCat({kDownloadDirPrefix, FILE_PATH_LITERAL("*")}));
+   for (base::FilePath folder = folders.Next(); !folder.empty();
+        folder = folders.Next()) {
+-    if (base::Time::Now() - folders.GetInfo().GetLastModifiedTime() >=
+-        kStaleDownloadAge) {
++    bool installed = false;
++    if (running_numbers.IsValid()) {
++      base::FileEnumerator installers(folder, /*recursive=*/false,
++                                      base::FileEnumerator::FILES,
++                                      FILE_PATH_LITERAL("Stedding-*.exe"));
++      for (base::FilePath installer = installers.Next();
++           !installer.empty() && !installed; installer = installers.Next()) {
++        const base::Version release = ReleaseNumbersOfDownload(installer);
++        installed =
++            release.IsValid() && release.CompareTo(running_numbers) <= 0;
++      }
++    }
++    if (installed ||
++        base::Time::Now() - folders.GetInfo().GetLastModifiedTime() >=
++            kStaleDownloadAge) {
+       base::DeletePathRecursively(folder);
+     }
+   }
+@@ -206,6 +282,26 @@ struct InstallResult {
+   int exit_code = -1;
+ };
+ 
++// Off the UI thread: `path` opened on a handle that denies writing to the file
++// and deleting or renaming it while it is open, when its length and signature
++// are the release's; otherwise an invalid file.
++base::File OpenVerified(const base::FilePath& path,
++                        int64_t length,
++                        const std::string& signature,
++                        const std::string& public_key) {
++  base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ |
++                            base::File::FLAG_WIN_EXCLUSIVE_WRITE);
++  if (!file.IsValid() || file.GetLength() != length) {
++    return base::File();
++  }
++  std::vector<uint8_t> bytes(static_cast<size_t>(length));
++  if (!file.ReadAndCheck(0, bytes) ||
++      !SignatureVerifies(bytes, signature, public_key)) {
++    return base::File();
++  }
++  return file;
++}
++
+ // Off the UI thread: the download's length and signature, then the
+ // installer, on one handle that denies writing to the file and deleting or
+ // renaming it until the installer has run: what runs is what was checked.
+@@ -216,21 +312,104 @@ InstallResult VerifyAndInstall(
+     const std::string& public_key,
+     const base::RepeatingCallback<int(const base::FilePath&)>& run_installer) {
+   InstallResult result;
+-  base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ |
+-                            base::File::FLAG_WIN_EXCLUSIVE_WRITE);
+-  if (!file.IsValid() || file.GetLength() != length) {
++  const base::File file = OpenVerified(path, length, signature, public_key);
++  if (!file.IsValid()) {
+     return result;
+   }
+-  std::vector<uint8_t> bytes(static_cast<size_t>(length));
+-  if (!file.ReadAndCheck(0, bytes) ||
+-      !SignatureVerifies(bytes, signature, public_key)) {
++  result.verified = true;
++  result.exit_code = run_installer.Run(path);
++  return result;
++}
++
++// Off the UI thread (updates Up30): whether a system install's download is
++// the release's, before it is offered.
++bool DownloadVerifies(const base::FilePath& path,
++                      int64_t length,
++                      const std::string& signature,
++                      const std::string& public_key) {
++  return OpenVerified(path, length, signature, public_key).IsValid();
++}
++
++// What became of a system install's installer (updates Up30).
++struct ElevatedInstallResult {
++  bool verified = false;
++  // It started as an administrator; otherwise `launch_error` says why not.
++  bool started = false;
++  uint32_t launch_error = 0;
++  // Its exit code, when it exited while this browser still ran: it installs
++  // only once the browser has quit, so this is a failure.
++  std::optional<int> exit_code;
++};
++
++// Off the UI thread (updates Up30): the download checked again, on a handle
++// held while the installer runs, and run as an administrator. Once Windows'
++// prompt is allowed, `on_started` quits the browser, told how to see whether
++// the installer has exited; the installer is then watched, in case the
++// browser stays.
++ElevatedInstallResult VerifyAndInstallElevated(
++    const base::FilePath& path,
++    int64_t length,
++    const std::string& signature,
++    const std::string& public_key,
++    const base::CommandLine& command,
++    const base::RepeatingCallback<ElevatedLaunch(const base::CommandLine&)>&
++        run_elevated,
++    base::OnceCallback<void(base::RepeatingCallback<std::optional<int>()>)>
++        on_started) {
++  ElevatedInstallResult result;
++  const base::File file = OpenVerified(path, length, signature, public_key);
++  if (!file.IsValid()) {
+     return result;
+   }
+   result.verified = true;
+-  result.exit_code = run_installer.Run(path);
++  ElevatedLaunch launch = run_elevated.Run(command);
++  if (!launch.wait_for_exit) {
++    result.launch_error = launch.error;
++    return result;
++  }
++  result.started = true;
++  std::move(on_started).Run(launch.exit_code_now);
++  result.exit_code =
++      std::move(launch.wait_for_exit).Run(kElevatedInstallerWatch);
+   return result;
+ }
+ 
++// updates Up30: what the user is told when a system install's installer,
++// run as an administrator, installed nothing.
++std::u16string NotInstalledMessage(int exit_code) {
++  if (exit_code == install_static::kSteddingUpdateBrowserDidNotQuit) {
++    return u"Stedding was not updated: it has to close for the new version "
++           u"to install.";
++  }
++  if (exit_code == install_static::kSteddingUpdateChromeInUse) {
++    return u"Stedding was not updated: another user of this computer has it "
++           u"open.";
++  }
++  return base::StrCat({u"The new version could not be installed (",
++                       base::NumberToString16(exit_code), u")."});
++}
++
++// The switches every update installer gets: no browser launched by it, and a
++// log beside it.
++void AppendUpdateInstallerSwitches(base::CommandLine& command) {
++  const base::FilePath installer = command.GetProgram();
++  command.AppendSwitch("do-not-launch-chrome");
++  command.AppendSwitch("verbose-logging");
++  command.AppendSwitchPath(
++      "log-file", installer.ReplaceExtension(FILE_PATH_LITERAL(".log")));
++}
++
++// This browser's own window when it is the one in front, for Windows'
++// administrator prompt to come up over it rather than wait in the taskbar.
++HWND OwnForegroundWindow() {
++  HWND const window = ::GetForegroundWindow();
++  DWORD process_id = 0;
++  if (window) {
++    ::GetWindowThreadProcessId(window, &process_id);
++  }
++  return process_id == ::GetCurrentProcessId() ? window : nullptr;
++}
++
+ // The downloaded installer, through RunUpdateInstaller.
+ int RunInstaller(const base::FilePath& installer) {
+   return RunUpdateInstaller(base::CommandLine(installer));
+@@ -255,10 +434,21 @@ class WinAppUpdater : public AppUpdater {
+         FROM_HERE,
+         {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+          base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+-        base::BindOnce(&ClearStaleDownloads));
++        base::BindOnce(&ClearStaleDownloads, env_.running));
++    // updates Up30: the installer an administrator allowed installed nothing
++    // and started this browser again. It says so, and the next check comes
++    // within the hour.
++    if (env_.failed_update) {
++      user_asked_ = true;
++      retry_soon_ = true;
++      Fail(NotInstalledMessage(*env_.failed_update));
++      return;
++    }
+     // An update this run or an earlier one installed and no restart has
+-    // taken yet: the pill shows at once (updates Up17).
+-    if (base::PathExists(env_.exe_dir.Append(kNewChromeExe))) {
++    // taken yet: the pill shows at once (updates Up17). Not on a system
++    // install, where nothing swaps it in: the next update installs over it.
++    if (!env_.system_install &&
++        base::PathExists(env_.exe_dir.Append(kNewChromeExe))) {
+       const std::string waiting =
+           SteddingVersionOfWindowsVersion(env_.installed_version.Run());
+       SetVersion(base::UTF8ToUTF16(waiting));
+@@ -304,6 +494,10 @@ class WinAppUpdater : public AppUpdater {
+   }
+ 
+   void InstallNow() override {
++    if (env_.system_install) {
++      InstallAsAdministrator();
++      return;
++    }
+     if (state() != State::kReady) {
+       return;
+     }
+@@ -353,7 +547,8 @@ class WinAppUpdater : public AppUpdater {
+   }
+ 
+   void OnAutomaticChanged() {
+-    if (state() == State::kReady || state() == State::kInstalling) {
++    if (state() == State::kAvailable || state() == State::kReady ||
++        state() == State::kInstalling) {
+       return;
+     }
+     if (busy_) {
+@@ -443,6 +638,7 @@ class WinAppUpdater : public AppUpdater {
+     const std::optional<UpdateItem> item = LaterWindowsItem(
+         *feed, env_.running, env_.allow_local_http, policy);
+     if (!item) {
++      ForgetReady();
+       Finish(State::kUpToDate);
+       return;
+     }
+@@ -466,6 +662,17 @@ class WinAppUpdater : public AppUpdater {
+                                 .Set("version", item_.version)
+                                 .Set("reason", item_.important));
+     }
++    // updates Up30: a download a declined prompt left is offered again,
++    // not fetched again, while it is the release still listed.
++    if (!ready_.empty()) {
++      if (ready_item_.version == item_.version &&
++          ready_item_.length == item_.length &&
++          ready_item_.signature == item_.signature) {
++        OfferToAdministrator();
++        return;
++      }
++      ForgetReady();
++    }
+     download_failures_ = 0;
+     SetProgress(0);
+     SetState(State::kDownloading);
+@@ -570,6 +777,17 @@ class WinAppUpdater : public AppUpdater {
+       Finish(State::kIdle);
+       return;
+     }
++    // updates Up30: a system install's download is checked, then offered:
++    // an administrator installs it when the user says.
++    if (env_.system_install) {
++      base::ThreadPool::PostTaskAndReplyWithResult(
++          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++          base::BindOnce(&DownloadVerifies, path, item_.length,
++                         item_.signature, env_.public_key),
++          base::BindOnce(&WinAppUpdater::OnSystemDownloadChecked,
++                         weak_factory_.GetWeakPtr(), path));
++      return;
++    }
+     // CONTINUE_ON_SHUTDOWN: a quit during the install must not wait for it;
+     // the installer finishes on its own, and the next start finds its work.
+     // Until then the check stays busy, so no second installer starts over
+@@ -604,6 +822,138 @@ class WinAppUpdater : public AppUpdater {
+     SetState(State::kReady);
+   }
+ 
++  void OnSystemDownloadChecked(const base::FilePath& path, bool verified) {
++    if (!verified) {
++      // updates Up16: an installer that is not the release's is never
++      // offered.
++      Forget(path, /*keep_log=*/false);
++      Fail(u"The download is not signed with Stedding's key.");
++      return;
++    }
++    ready_ = path;
++    ready_item_ = item_;
++    OfferToAdministrator();
++  }
++
++  // updates Up30, as the Mac's Up4: the pill and About offer the version; a
++  // click installs it.
++  void OfferToAdministrator() {
++    busy_ = false;
++    user_asked_ = false;
++    SetState(State::kAvailable);
++  }
++
++  // updates Up30: the click. The installer runs through Windows'
++  // administrator prompt; allowed, the browser quits as a restart does, and
++  // the installer starts it again once it has installed.
++  void InstallAsAdministrator() {
++    if (state() != State::kAvailable || ready_.empty()) {
++      return;
++    }
++    timer_.Stop();
++    busy_ = true;
++    // The answer is for the user who clicked.
++    user_asked_ = true;
++    SetState(State::kInstalling);
++    // CONTINUE_ON_SHUTDOWN: the quit the prompt starts must not wait for the
++    // installer, which waits for it.
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE,
++        {base::MayBlock(), base::WithBaseSyncPrimitives(),
++         base::TaskPriority::USER_BLOCKING,
++         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
++        base::BindOnce(
++            &VerifyAndInstallElevated, ready_, ready_item_.length,
++            ready_item_.signature, env_.public_key,
++            SystemUpdateInstallerCommand(ready_, env_.browser_pid,
++                                         env_.system_update.relaunch),
++            env_.run_elevated,
++            base::BindPostTaskToCurrentDefault(
++                base::BindOnce(&WinAppUpdater::OnAdministratorAllowed,
++                               weak_factory_.GetWeakPtr()))),
++        base::BindOnce(&WinAppUpdater::OnElevatedInstallEnded,
++                       weak_factory_.GetWeakPtr()));
++  }
++
++  // The prompt was allowed: the browser quits, and the installer, once it
++  // has, installs and starts it again.
++  void OnAdministratorAllowed(
++      base::RepeatingCallback<std::optional<int>()> installer_exit_code) {
++    installer_exit_code_ = std::move(installer_exit_code);
++    terminating_subscription_ = env_.system_update.on_terminating.Run(
++        base::BindOnce(&WinAppUpdater::OnTerminatingAfterUpdateQuit,
++                       weak_factory_.GetWeakPtr()));
++    env_.system_update.quit.Run();
++  }
++
++  // updates Up30: the browser terminates. A page's leave prompt can hold the
++  // quit past the installer's two minutes; an installer that gave up starts
++  // nothing, so the quit becomes a restart, which says the update failed.
++  // While the installer still waits, it starts the browser itself.
++  void OnTerminatingAfterUpdateQuit() {
++    if (!installer_exit_code_ || !env_.system_update.pending.Run()) {
++      return;
++    }
++    if (const std::optional<int> exit_code = installer_exit_code_.Run()) {
++      LOG(WARNING) << "Stedding update: the installer gave up before the "
++                      "quit; restarting instead ("
++                   << *exit_code << ").";
++      env_.system_update.restart_instead.Run(*exit_code);
++    }
++  }
++
++  // The browser is still running: the prompt was declined, the installer did
++  // not start, or it gave up waiting for a quit that was cancelled.
++  void OnElevatedInstallEnded(ElevatedInstallResult result) {
++    if (!result.verified) {
++      // updates Up16: an installer that is not the release's never runs.
++      ForgetReady();
++      Fail(u"The download is not signed with Stedding's key.");
++      return;
++    }
++    if (!result.started) {
++      if (result.launch_error == ERROR_CANCELLED) {
++        // The user said no: the download waits for the next check, and a
++        // click then (updates Up4's "a click is a yes to that one attempt").
++        Fail(
++            u"Stedding was not updated: installing it for every user of "
++            u"this computer needs an administrator's permission.");
++        return;
++      }
++      ForgetReady();
++      retry_soon_ = true;
++      Fail(base::StrCat({u"The new version's installer could not start (",
++                         base::NumberToString16(result.launch_error), u")."}));
++      return;
++    }
++    // The quit was cancelled before the installer gave up: nothing is left
++    // for the browser's end to do. A quit still under way (a page's leave
++    // prompt open) is made a restart when it ends.
++    if (!env_.system_update.pending.Run()) {
++      installer_exit_code_.Reset();
++      terminating_subscription_ = {};
++    }
++    retry_soon_ = true;
++    if (!result.exit_code) {
++      // Still running after the watch: its folder stays until a later launch
++      // clears it away (ClearStaleDownloads).
++      ready_.clear();
++      Fail(
++          u"The new version could not be installed: its installer did not "
++          u"finish.");
++      return;
++    }
++    Forget(ready_, /*keep_log=*/true);
++    ready_.clear();
++    Fail(NotInstalledMessage(*result.exit_code));
++  }
++
++  // A system install's download no longer offered.
++  void ForgetReady() {
++    Forget(ready_, /*keep_log=*/false);
++    ready_.clear();
++  }
++
+   // The installer's folder, with its log; a failed install's log is first
+   // kept in the temporary folder for a report. A quit waits for it: the pill asks
+   // for the restart as soon as the install is done, and a best-effort task
+@@ -683,6 +1033,15 @@ class WinAppUpdater : public AppUpdater {
+   std::unique_ptr<network::SimpleURLLoader> loader_;
+   UpdateItem item_;
+   base::FilePath download_;
++  // updates Up30: a system install's checked download, offered, and the item
++  // it is.
++  base::FilePath ready_;
++  UpdateItem ready_item_;
++  // updates Up30: the exit code of the installer an administrator allowed,
++  // without waiting, while the browser quits for it; and the browser's end,
++  // which looks at it.
++  base::RepeatingCallback<std::optional<int>()> installer_exit_code_;
++  base::CallbackListSubscription terminating_subscription_;
+   bool busy_ = false;
+   bool user_asked_ = false;
+   // The last check could not reach the feed (Finish retries within the hour).
+@@ -693,20 +1052,31 @@ class WinAppUpdater : public AppUpdater {
+ };
+ 
+ // Only a copy the installer put in place updates itself: a build run from an
+-// output folder never replaces the installed one (updates Up21).
++// output folder never replaces the installed one (updates Up21). A system
++// install is under Program Files (updates Up30).
+ bool IsInstalledCopy() {
++  const base::FilePath in_folder =
++      base::FilePath(install_static::GetChromeInstallSubDirectory())
++          .Append(FILE_PATH_LITERAL("Application"));
++  const base::FilePath exe_dir = ExeDir();
+   if (install_static::IsSystemInstall()) {
++    for (const int key : {base::DIR_PROGRAM_FILES, base::DIR_PROGRAM_FILESX86,
++                          base::DIR_PROGRAM_FILES6432}) {
++      base::FilePath program_files;
++      if (base::PathService::Get(key, &program_files) &&
++          base::FilePath::CompareEqualIgnoreCase(
++              exe_dir.value(), program_files.Append(in_folder).value())) {
++        return true;
++      }
++    }
+     return false;
+   }
+   base::FilePath local_app_data;
+   if (!base::PathService::Get(base::DIR_LOCAL_APP_DATA, &local_app_data)) {
+     return false;
+   }
+-  const base::FilePath expected =
+-      local_app_data.Append(install_static::GetChromeInstallSubDirectory())
+-          .Append(FILE_PATH_LITERAL("Application"));
+-  return base::FilePath::CompareEqualIgnoreCase(ExeDir().value(),
+-                                               expected.value());
++  return base::FilePath::CompareEqualIgnoreCase(
++      exe_dir.value(), local_app_data.Append(in_folder).value());
+ }
+ 
+ }  // namespace
+@@ -718,11 +1088,7 @@ bool IsInstalledCopy() {
+ // called a running install failed, deleted its folder under it, and let the
+ // next check start a second installer beside it.
+ int RunUpdateInstaller(base::CommandLine command) {
+-  const base::FilePath installer = command.GetProgram();
+-  command.AppendSwitch("do-not-launch-chrome");
+-  command.AppendSwitch("verbose-logging");
+-  command.AppendSwitchPath("log-file",
+-                           installer.ReplaceExtension(FILE_PATH_LITERAL(".log")));
++  AppendUpdateInstallerSwitches(command);
+   base::LaunchOptions options;
+   options.start_hidden = true;
+   // A per-user install: never a system one, whatever the environment says.
+@@ -735,6 +1101,89 @@ int RunUpdateInstaller(base::CommandLine command) {
+   return exit_code;
+ }
+ 
++base::CommandLine SystemUpdateInstallerCommand(
++    const base::FilePath& installer,
++    base::ProcessId browser_pid,
++    const base::CommandLine& relaunch) {
++  base::CommandLine command(installer);
++  // installer::switches::kSystemLevel.
++  command.AppendSwitch("system-level");
++  AppendUpdateInstallerSwitches(command);
++  command.AppendSwitchASCII(install_static::kSteddingUpdateAfterBrowserSwitch,
++                            base::NumberToString(browser_pid));
++  const std::string arguments =
++      base::Base64Encode(base::WideToUTF8(relaunch.GetArgumentsString()));
++  if (!arguments.empty() && arguments.size() <= kMaxRelaunchSwitchLength) {
++    command.AppendSwitchASCII(install_static::kSteddingUpdateRelaunchSwitch,
++                              arguments);
++  }
++  return command;
++}
++
++ElevatedLaunch RunElevated(const base::CommandLine& command) {
++  ElevatedLaunch launch;
++  const std::wstring program = command.GetProgram().value();
++  const std::wstring parameters = command.GetArgumentsString();
++  SHELLEXECUTEINFOW info = {};
++  info.cbSize = sizeof(info);
++  info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
++  info.hwnd = OwnForegroundWindow();
++  info.lpVerb = L"runas";
++  info.lpFile = program.c_str();
++  info.lpParameters = parameters.c_str();
++  info.nShow = SW_HIDE;
++  {
++    // As long as the prompt waits for an answer.
++    base::ScopedBlockingCall blocking(FROM_HERE,
++                                      base::BlockingType::WILL_BLOCK);
++    if (!::ShellExecuteExW(&info)) {
++      launch.error = ::GetLastError();
++      return launch;
++    }
++  }
++  if (!info.hProcess) {
++    launch.error = ERROR_INVALID_HANDLE;
++    return launch;
++  }
++  base::Process process(info.hProcess);
++  // A look without waiting, on the UI thread as the browser ends; the
++  // handle's access (from an unelevated process) allows it, though not
++  // necessarily ending the installer.
++  launch.exit_code_now = base::BindRepeating(
++      [](const base::Process* installer) -> std::optional<int> {
++        DWORD exit_code = 0;
++        if (::WaitForSingleObject(installer->Handle(), 0) != WAIT_OBJECT_0 ||
++            !::GetExitCodeProcess(installer->Handle(), &exit_code)) {
++          return std::nullopt;
++        }
++        return static_cast<int>(exit_code);
++      },
++      base::Owned(std::make_unique<base::Process>(process.Duplicate())));
++  launch.wait_for_exit = base::BindOnce(
++      [](base::Process process, base::TimeDelta timeout) -> std::optional<int> {
++        int exit_code = 0;
++        if (!process.WaitForExitWithTimeout(timeout, &exit_code)) {
++          return std::nullopt;
++        }
++        return exit_code;
++      },
++      std::move(process));
++  return launch;
++}
++
++ElevatedLaunch::ElevatedLaunch() = default;
++ElevatedLaunch::ElevatedLaunch(ElevatedLaunch&&) = default;
++ElevatedLaunch& ElevatedLaunch::operator=(ElevatedLaunch&&) = default;
++ElevatedLaunch::~ElevatedLaunch() = default;
++
++SystemUpdateQuit::SystemUpdateQuit() = default;
++SystemUpdateQuit::SystemUpdateQuit(const SystemUpdateQuit&) = default;
++SystemUpdateQuit& SystemUpdateQuit::operator=(const SystemUpdateQuit&) =
++    default;
++SystemUpdateQuit::SystemUpdateQuit(SystemUpdateQuit&&) = default;
++SystemUpdateQuit& SystemUpdateQuit::operator=(SystemUpdateQuit&&) = default;
++SystemUpdateQuit::~SystemUpdateQuit() = default;
++
+ WinUpdaterEnvironment::WinUpdaterEnvironment() = default;
+ WinUpdaterEnvironment::WinUpdaterEnvironment(WinUpdaterEnvironment&&) = default;
+ WinUpdaterEnvironment& WinUpdaterEnvironment::operator=(
+@@ -754,7 +1203,8 @@ std::unique_ptr<AppUpdater> CreateWinAppUpdater(
+ void StartAppUpdater(
+     PrefService* local_state,
+     base::RepeatingClosure restart,
+-    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory) {
++    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
++    SystemUpdateQuit system_update) {
+   const base::CommandLine& command_line =
+       *base::CommandLine::ForCurrentProcess();
+   // One per process; none in tests, in a build made outside the tooling (no
+@@ -779,6 +1229,25 @@ void StartAppUpdater(
+   environment.installed_version = base::BindRepeating(&InstalledVersion);
+   environment.run_installer = base::BindRepeating(&RunInstaller);
+   environment.allow_local_http = command_line.HasSwitch(kUpdateFeedSwitch);
++  environment.system_install = install_static::IsSystemInstall();
++  environment.browser_pid = base::GetCurrentProcId();
++  environment.run_elevated = base::BindRepeating(&RunElevated);
++  environment.system_update = std::move(system_update);
++  if (command_line.HasSwitch(install_static::kSteddingUpdateFailedSwitch)) {
++    int exit_code = -1;
++    if (!base::StringToInt(command_line.GetSwitchValueASCII(
++                               install_static::kSteddingUpdateFailedSwitch),
++                           &exit_code)) {
++      exit_code = -1;
++    }
++    environment.failed_update = exit_code;
++    // Said once: Chromium's restart, and the next update's installer, start
++    // the browser again with this one's switches.
++    environment.system_update.relaunch.RemoveSwitch(
++        install_static::kSteddingUpdateFailedSwitch);
++    base::CommandLine::ForCurrentProcess()->RemoveSwitch(
++        install_static::kSteddingUpdateFailedSwitch);
++  }
+   // Owned by the process, as the Mac's.
+   CreateWinAppUpdater(local_state, std::move(restart),
+                       std::move(url_loader_factory), std::move(environment))
+diff --git a/chrome/browser/ui/stedding/app_updater_win.h b/chrome/browser/ui/stedding/app_updater_win.h
+index d21c80ed4faf9..68638209c28ca 100644
+--- a/chrome/browser/ui/stedding/app_updater_win.h
++++ b/chrome/browser/ui/stedding/app_updater_win.h
+@@ -5,14 +5,20 @@
+ #ifndef CHROME_BROWSER_UI_STEDDING_APP_UPDATER_WIN_H_
+ #define CHROME_BROWSER_UI_STEDDING_APP_UPDATER_WIN_H_
+ 
++#include <stdint.h>
++
+ #include <memory>
++#include <optional>
+ #include <string>
+ 
+ #include "base/command_line.h"
+ #include "base/files/file_path.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/process/process_handle.h"
++#include "base/time/time.h"
+ #include "base/version.h"
++#include "chrome/browser/ui/stedding/app_updater.h"
+ #include "url/gurl.h"
+ 
+ class PrefService;
+@@ -25,6 +31,25 @@ namespace stedding {
+ 
+ class AppUpdater;
+ 
++// What became of an update's installer run as an administrator (updates
++// Up30).
++struct ElevatedLaunch {
++  ElevatedLaunch();
++  ElevatedLaunch(ElevatedLaunch&&);
++  ElevatedLaunch& operator=(ElevatedLaunch&&);
++  ~ElevatedLaunch();
++
++  // Set when it started: waits up to the time given for it to exit, and is
++  // its exit code then, or nothing while it still runs.
++  base::OnceCallback<std::optional<int>(base::TimeDelta)> wait_for_exit;
++  // Set when it started: its exit code if it has exited, or nothing while it
++  // runs, without waiting.
++  base::RepeatingCallback<std::optional<int>()> exit_code_now;
++  // Why it did not start: the Windows error, ERROR_CANCELLED (1223) when the
++  // user declined the administrator's prompt.
++  uint32_t error = 0;
++};
++
+ // What the Windows updater takes from the machine, so a test can stand in for
+ // it (updates Up14-Up17). StartAppUpdater fills it from the installed copy.
+ struct WinUpdaterEnvironment {
+@@ -50,6 +75,24 @@ struct WinUpdaterEnvironment {
+   // Whether the feed may list an installer on plain http to this computer:
+   // only a copy pointed at a test feed (--stedding-update-feed) allows it.
+   bool allow_local_http = false;
++
++  // updates Up30: a system install, under Program Files for every user of
++  // the computer. Its update is offered once it is downloaded, and installed
++  // by an administrator: the installer runs through the administrator's
++  // prompt (run_elevated), the browser quits (system_update.quit), and the
++  // installer, once the browser has quit, installs and starts it again.
++  bool system_install = false;
++  // This browser's process id, which the installer waits for.
++  base::ProcessId browser_pid = 0;
++  // Off the UI thread: runs an installer's command as an administrator, the
++  // user asked through Windows' prompt.
++  base::RepeatingCallback<ElevatedLaunch(const base::CommandLine&)>
++      run_elevated;
++  SystemUpdateQuit system_update;
++  // The exit code of an update's installer that installed nothing, when it
++  // started this browser again (--stedding-update-failed): the updater says
++  // so, and tries again within the hour.
++  std::optional<int> failed_update;
+ };
+ 
+ // Off the UI thread: runs `command`, an update installer, hidden, per user and
+@@ -59,6 +102,20 @@ struct WinUpdaterEnvironment {
+ // browser's run_installer runs the downloaded installer through it.
+ int RunUpdateInstaller(base::CommandLine command);
+ 
++// updates Up30: a system install's update installer, `installer`, told what a
++// per user one is (RunUpdateInstaller), and to install for every user once
++// the browser `browser_pid` has quit, then to start the browser again with
++// `relaunch`'s arguments. Arguments too long for the installer's command line
++// are left out: the browser then starts with none, on its default profile.
++base::CommandLine SystemUpdateInstallerCommand(
++    const base::FilePath& installer,
++    base::ProcessId browser_pid,
++    const base::CommandLine& relaunch);
++
++// Off the UI thread: starts `command` as an administrator through Windows'
++// prompt (ShellExecuteEx's "runas"), asking from this browser's window.
++ElevatedLaunch RunElevated(const base::CommandLine& command);
++
+ // The updater, made with `environment`; it is AppUpdater::Get() while it
+ // lives. For tests: the browser makes it through StartAppUpdater.
+ std::unique_ptr<AppUpdater> CreateWinAppUpdater(
+diff --git a/chrome/browser/ui/stedding/app_updater_win_unittest.cc b/chrome/browser/ui/stedding/app_updater_win_unittest.cc
+index 5e68225017e09..5e9cdd2b0ce79 100644
+--- a/chrome/browser/ui/stedding/app_updater_win_unittest.cc
++++ b/chrome/browser/ui/stedding/app_updater_win_unittest.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/stedding/app_updater_win.h"
+ 
++#include <windows.h>
++
+ #include <algorithm>
+ #include <memory>
+ #include <optional>
+@@ -13,22 +15,28 @@
+ #include "base/base64.h"
+ #include "base/base_switches.h"
+ #include "base/byte_size.h"
++#include "base/callback_list.h"
+ #include "base/command_line.h"
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_temp_dir.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/strings/strcat.h"
++#include "base/strings/strcat_win.h"
+ #include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "base/synchronization/lock.h"
++#include "base/synchronization/waitable_event.h"
+ #include "base/test/bind.h"
+ #include "base/test/multiprocess_test.h"
++#include "base/test/run_until.h"
+ #include "base/test/task_environment.h"
+ #include "base/threading/platform_thread.h"
+ #include "base/time/time.h"
+ #include "base/timer/elapsed_timer.h"
+ #include "chrome/browser/ui/stedding/app_updater.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/install_static/install_constants.h"
+ #include "components/prefs/testing_pref_service.h"
+ #include "mojo/public/cpp/system/data_pipe.h"
+ #include "net/base/net_errors.h"
+@@ -97,6 +105,17 @@ class WinAppUpdaterTest : public testing::Test, public AppUpdater::Observer {
+   }
+ 
+   void TearDown() override {
++    // An installer run as an administrator and still waited for exits, and
++    // its watch ends before the test does.
++    installer_exits_.Signal();
++    bool elevated_started;
++    {
++      base::AutoLock hold(lock_);
++      elevated_started = elevated_started_;
++    }
++    if (elevated_started) {
++      task_environment_.RunUntilIdle();
++    }
+     if (updater_) {
+       updater_->RemoveObserver(this);
+     }
+@@ -104,7 +123,34 @@ class WinAppUpdaterTest : public testing::Test, public AppUpdater::Observer {
+   }
+ 
+   void Start(const std::string& running = "156.2.0.18") {
++    Start(running, WinUpdaterEnvironment());
++  }
++
++  // updates Up30: a system install, whose installer runs as an administrator
++  // through RunElevated.
++  void StartSystemInstall(std::optional<int> failed_update = std::nullopt) {
+     WinUpdaterEnvironment environment;
++    environment.system_install = true;
++    environment.browser_pid = 4242;
++    environment.run_elevated = base::BindRepeating(
++        &WinAppUpdaterTest::RunElevated, base::Unretained(this));
++    SystemUpdateQuit& system_update = environment.system_update;
++    system_update.relaunch =
++        base::CommandLine::FromString(L"chrome.exe --user-data-dir=C:\\ud");
++    system_update.quit = base::BindLambdaForTesting([&]() { ++quits_; });
++    system_update.pending =
++        base::BindLambdaForTesting([&]() { return quit_pending_; });
++    system_update.restart_instead = base::BindLambdaForTesting(
++        [&](int exit_code) { restarts_instead_.push_back(exit_code); });
++    system_update.on_terminating =
++        base::BindLambdaForTesting([&](base::OnceClosure closure) {
++          return terminating_.Add(std::move(closure));
++        });
++    environment.failed_update = failed_update;
++    Start("156.2.0.18", std::move(environment));
++  }
++
++  void Start(const std::string& running, WinUpdaterEnvironment environment) {
+     environment.public_key = key_.Public();
+     environment.feed_url = GURL(kFeedUrl);
+     environment.running = base::Version(running);
+@@ -124,6 +170,44 @@ class WinAppUpdaterTest : public testing::Test, public AppUpdater::Observer {
+     updater_->AddObserver(this);
+   }
+ 
++  // Off the UI thread, as Windows' administrator prompt and the installer
++  // run: the answer is `elevated_error_`, and a started installer exits when
++  // the test says, with `elevated_exit_code_`, or is still running half a
++  // minute on, so a test the code fails ends.
++  ElevatedLaunch RunElevated(const base::CommandLine& command) {
++    ElevatedLaunch launch;
++    {
++      base::AutoLock hold(lock_);
++      elevated_commands_.push_back(command);
++      installer_bytes_ = base::ReadFileToBytes(command.GetProgram())
++                             .value_or(std::vector<uint8_t>());
++      installer_could_be_changed_ =
++          base::WriteFile(command.GetProgram(), "MZ swapped");
++      if (elevated_error_) {
++        launch.error = elevated_error_;
++        return launch;
++      }
++      elevated_started_ = true;
++    }
++    launch.wait_for_exit = base::BindOnce(
++        [](WinAppUpdaterTest* test, base::TimeDelta) -> std::optional<int> {
++          if (!test->installer_exits_.TimedWait(base::Seconds(30))) {
++            return std::nullopt;
++          }
++          return test->elevated_exit_code_;
++        },
++        base::Unretained(this));
++    launch.exit_code_now = base::BindRepeating(
++        [](WinAppUpdaterTest* test) -> std::optional<int> {
++          if (!test->installer_exits_.IsSignaled()) {
++            return std::nullopt;
++          }
++          return test->elevated_exit_code_;
++        },
++        base::Unretained(this));
++    return launch;
++  }
++
+   // Off the UI thread, as the real installer runs.
+   int RunInstaller(const base::FilePath& path) {
+     base::AutoLock hold(lock_);
+@@ -181,6 +265,18 @@ class WinAppUpdaterTest : public testing::Test, public AppUpdater::Observer {
+   int installer_exit_code_ = 0;
+   bool installer_could_be_changed_ = false;
+   std::vector<uint8_t> installer_bytes_;
++  // updates Up30.
++  int quits_ = 0;
++  // Whether the quit is still under way (a page's leave prompt waits for an
++  // answer); the browser's end; and the restarts the quit became.
++  bool quit_pending_ = false;
++  base::OnceClosureList terminating_;
++  std::vector<int> restarts_instead_;
++  uint32_t elevated_error_ = 0;
++  std::vector<base::CommandLine> elevated_commands_;
++  bool elevated_started_ = false;
++  base::WaitableEvent installer_exits_;
++  std::optional<int> elevated_exit_code_;
+ };
+ 
+ // updates Up14, Up16, Up17: ten seconds after launch the updater reads the
+@@ -660,6 +756,230 @@ TEST_F(WinAppUpdaterTest, AFailedInstallKeepsItsLog) {
+   base::DeleteFile(kept);
+ }
+ 
++// updates Up30: a system install downloads and checks the later release, then
++// offers it and installs nothing until the user says. The click runs the
++// installer as an administrator, held as it was checked, with the per-user
++// update's switches, --system-level, this browser's process id and its
++// relaunch's arguments; allowed, the browser quits once, as a restart does.
++TEST_F(WinAppUpdaterTest, ASystemInstallsUpdateRunsAsAnAdministratorAndQuits) {
++  const std::string installer = "MZ the beta 19 installer";
++  Serve(SignedFeed(key_, "156.2.0.19", key_.Sign(installer), installer.size()),
++        installer);
++  StartSystemInstall();
++  updater_->CheckNow();
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(State::kAvailable, updater_->state());
++  EXPECT_TRUE(OffersRestart(updater_->state()));
++  EXPECT_EQ(0, installer_runs()) << "nothing installed per user";
++  EXPECT_EQ(0, quits_);
++  {
++    base::AutoLock hold(lock_);
++    EXPECT_TRUE(elevated_commands_.empty()) << "nothing asked before a click";
++  }
++
++  updater_->InstallNow();
++  EXPECT_EQ(State::kInstalling, updater_->state());
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return quits_ > 0 || updater_->state() == State::kFailed; }));
++  EXPECT_EQ(1, quits_);
++  EXPECT_EQ(State::kInstalling, updater_->state());
++  // The browser ends while the installer waits for it: the installer starts
++  // it again.
++  quit_pending_ = true;
++  terminating_.Notify();
++  EXPECT_TRUE(restarts_instead_.empty());
++  base::AutoLock hold(lock_);
++  ASSERT_EQ(1u, elevated_commands_.size());
++  const base::CommandLine& command = elevated_commands_[0];
++  EXPECT_EQ(std::vector<uint8_t>(installer.begin(), installer.end()),
++            installer_bytes_)
++      << "the installer run is the one downloaded";
++  EXPECT_FALSE(installer_could_be_changed_);
++  EXPECT_TRUE(command.HasSwitch("system-level"));
++  EXPECT_TRUE(command.HasSwitch("do-not-launch-chrome"));
++  EXPECT_TRUE(command.HasSwitch("verbose-logging"));
++  EXPECT_EQ(command.GetProgram().ReplaceExtension(FILE_PATH_LITERAL(".log")),
++            command.GetSwitchValuePath("log-file"));
++  EXPECT_EQ("4242", command.GetSwitchValueASCII(
++                        install_static::kSteddingUpdateAfterBrowserSwitch));
++  // The relaunch's arguments as the command line writes them (a path is
++  // quoted), read back the way setup reads them.
++  std::string relaunch;
++  ASSERT_TRUE(base::Base64Decode(
++      command.GetSwitchValueASCII(install_static::kSteddingUpdateRelaunchSwitch),
++      &relaunch));
++  EXPECT_EQ(FILE_PATH_LITERAL("C:\\ud"),
++            base::CommandLine::FromString(
++                base::StrCat({L"x.exe ", base::UTF8ToWide(relaunch)}))
++                .GetSwitchValuePath("user-data-dir")
++                .value());
++}
++
++// updates Up30: a declined administrator's prompt quits nothing; the update
++// failed and says why, and the next check offers the same download again
++// without fetching it.
++TEST_F(WinAppUpdaterTest, ADeclinedAdministratorsPromptLeavesTheBrowserOpen) {
++  const std::string installer = "MZ the beta 19 installer";
++  Serve(SignedFeed(key_, "156.2.0.19", key_.Sign(installer), installer.size()),
++        installer);
++  elevated_error_ = ERROR_CANCELLED;
++  StartSystemInstall();
++  updater_->CheckNow();
++  task_environment_.RunUntilIdle();
++  ASSERT_EQ(State::kAvailable, updater_->state());
++  updater_->InstallNow();
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(State::kFailed, updater_->state());
++  EXPECT_NE(std::u16string::npos, updater_->error().find(u"administrator"));
++  EXPECT_EQ(0, quits_);
++  EXPECT_EQ(2u, loader_factory_.total_requests());
++
++  updater_->CheckNow();
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(State::kAvailable, updater_->state());
++  EXPECT_EQ(3u, loader_factory_.total_requests()) << "the feed alone";
++}
++
++// updates Up30: an installer that exits while the browser still runs (the
++// quit was cancelled, and it gave up waiting) installed nothing: the update
++// failed, the browser says it has to close, and the next check comes within
++// the hour.
++TEST_F(WinAppUpdaterTest, AnAdministratorsInstallerThatExitsFirstFailed) {
++  const std::string installer = "MZ the beta 19 installer";
++  Serve(SignedFeed(key_, "156.2.0.19", key_.Sign(installer), installer.size()),
++        installer);
++  elevated_exit_code_ = install_static::kSteddingUpdateBrowserDidNotQuit;
++  StartSystemInstall();
++  updater_->CheckNow();
++  task_environment_.RunUntilIdle();
++  updater_->InstallNow();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return quits_ > 0 || updater_->state() == State::kFailed; }));
++  installer_exits_.Signal();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return updater_->state() == State::kFailed; }));
++  EXPECT_NE(std::u16string::npos, updater_->error().find(u"has to close"));
++  EXPECT_EQ(1, quits_);
++  terminating_.Notify();
++  EXPECT_TRUE(restarts_instead_.empty()) << "a later quit is a quit";
++  const size_t before = loader_factory_.total_requests();
++  task_environment_.FastForwardBy(base::Minutes(59));
++  EXPECT_EQ(before, loader_factory_.total_requests());
++  task_environment_.FastForwardBy(base::Minutes(2));
++  EXPECT_LT(before, loader_factory_.total_requests());
++}
++
++// updates Up30: a page's leave prompt holds the quit past the installer's
++// wait, and the installer gives up, saying the browser did not quit: the
++// update failed. When the user then leaves the page and the browser ends, the
++// quit becomes a restart, which starts the browser again saying so.
++TEST_F(WinAppUpdaterTest, AQuitThatOutlastsItsInstallerBecomesARestart) {
++  const std::string installer = "MZ the beta 19 installer";
++  Serve(SignedFeed(key_, "156.2.0.19", key_.Sign(installer), installer.size()),
++        installer);
++  elevated_exit_code_ = install_static::kSteddingUpdateBrowserDidNotQuit;
++  StartSystemInstall();
++  updater_->CheckNow();
++  task_environment_.RunUntilIdle();
++  updater_->InstallNow();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return quits_ > 0 || updater_->state() == State::kFailed; }));
++  ASSERT_EQ(1, quits_);
++  quit_pending_ = true;
++  installer_exits_.Signal();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return updater_->state() == State::kFailed; }));
++  EXPECT_NE(std::u16string::npos, updater_->error().find(u"has to close"));
++  EXPECT_TRUE(restarts_instead_.empty()) << "nothing before the browser ends";
++  terminating_.Notify();
++  EXPECT_EQ(std::vector<int>{install_static::kSteddingUpdateBrowserDidNotQuit},
++            restarts_instead_);
++}
++
++// updates Up30: a launch clears a download of the running release or an
++// earlier one at once (a system install's update leaves its installer behind
++// when the browser quits for it), and keeps a later one, and a folder of
++// another shape, until it is a day old.
++TEST_F(WinAppUpdaterTest, ALaunchClearsTheDownloadOfAnInstalledRelease) {
++  base::FilePath same, older, later, other;
++  for (base::FilePath* folder : {&same, &older, &later, &other}) {
++    ASSERT_TRUE(base::CreateNewTempDirectory(
++        FILE_PATH_LITERAL("stedding_update"), folder));
++  }
++  ASSERT_TRUE(base::WriteFile(
++      same.AppendASCII("Stedding-0.2.0-beta.18-win-x64.exe"), "MZ"));
++  ASSERT_TRUE(
++      base::WriteFile(older.AppendASCII("Stedding-0.1.9-win-x64.exe"), "MZ"));
++  ASSERT_TRUE(base::WriteFile(
++      later.AppendASCII("Stedding-0.2.0-beta.19-win-x64.exe"), "MZ"));
++  ASSERT_TRUE(
++      base::WriteFile(other.AppendASCII("Stedding-0.2.0-win-x64.log"), "log"));
++  Start("156.2.0.18");
++  task_environment_.RunUntilIdle();
++  EXPECT_FALSE(base::PathExists(same)) << "the running release's";
++  EXPECT_FALSE(base::PathExists(older));
++  EXPECT_TRUE(base::PathExists(later));
++  EXPECT_TRUE(base::PathExists(other));
++  base::DeletePathRecursively(later);
++  base::DeletePathRecursively(other);
++}
++
++// updates Up16, Up30: a system install's download that is not the release's
++// is never offered, and no administrator is asked.
++TEST_F(WinAppUpdaterTest, ASystemInstallNeverOffersADownloadThatDoesNotVerify) {
++  const std::string installer = "MZ the beta 19 installer";
++  const std::string tampered = "MZ the beta 19 installeR";
++  Serve(SignedFeed(key_, "156.2.0.19", key_.Sign(installer), installer.size()),
++        tampered);
++  StartSystemInstall();
++  updater_->CheckNow();
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(State::kFailed, updater_->state());
++  updater_->InstallNow();
++  task_environment_.RunUntilIdle();
++  base::AutoLock hold(lock_);
++  EXPECT_TRUE(elevated_commands_.empty());
++}
++
++// updates Up30: started again by an installer that installed nothing, the
++// browser says the update failed, and why, and checks again within the hour.
++TEST_F(WinAppUpdaterTest, ABrowserStartedAfterAFailedInstallSaysSo) {
++  ServeNothingLater();
++  StartSystemInstall(/*failed_update=*/1002);
++  EXPECT_EQ(State::kFailed, updater_->state());
++  EXPECT_NE(std::u16string::npos, updater_->error().find(u"another user"));
++  task_environment_.FastForwardBy(base::Minutes(59));
++  EXPECT_EQ(0u, loader_factory_.total_requests());
++  task_environment_.FastForwardBy(base::Minutes(2));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return updater_->state() == State::kAvailable; }));
++  EXPECT_EQ(2u, loader_factory_.total_requests())
++      << "the feed, then the installer it names";
++}
++
++// updates Up30: any other failure is said with the installer's code.
++TEST_F(WinAppUpdaterTest, AFailedInstallsCodeIsSaid) {
++  ServeNothingLater();
++  StartSystemInstall(/*failed_update=*/7);
++  EXPECT_EQ(State::kFailed, updater_->state());
++  EXPECT_NE(std::u16string::npos, updater_->error().find(u"(7)"));
++}
++
++// updates Up30: the relaunch's arguments ride along only while the
++// installer's command line has room for them.
++TEST(WinUpdateInstallerTest, ASystemInstallersCommandLeavesOutALongRelaunch) {
++  const base::FilePath installer(FILE_PATH_LITERAL("C:\\t\\setup.exe"));
++  base::CommandLine relaunch(base::CommandLine::NO_PROGRAM);
++  relaunch.AppendSwitchASCII("user-data-dir", std::string(800, 'x'));
++  const base::CommandLine command =
++      SystemUpdateInstallerCommand(installer, 7, relaunch);
++  EXPECT_TRUE(command.HasSwitch("system-level"));
++  EXPECT_EQ("7", command.GetSwitchValueASCII(
++                     install_static::kSteddingUpdateAfterBrowserSwitch));
++  EXPECT_FALSE(
++      command.HasSwitch(install_static::kSteddingUpdateRelaunchSwitch));
++}
++
+ TEST_F(WinAppUpdaterTest, AWaitingUpdateIsOfferedAtLaunch) {
+   ASSERT_TRUE(base::WriteFile(exe_dir_.GetPath().Append(L"new_chrome.exe"),
+                               "MZ"));
+diff --git a/chrome/install_static/install_constants.h b/chrome/install_static/install_constants.h
+index 5791763ae4833..b0aebf03501a6 100644
+--- a/chrome/install_static/install_constants.h
++++ b/chrome/install_static/install_constants.h
+@@ -178,6 +178,25 @@ struct InstallConstants {
+   const wchar_t* sandbox_sid_prefix;
+ };
+ 
++// Stedding (docs/features/updates.md Up30): a system install's browser runs
++// the update's installer as an administrator with these, and quits; setup
++// waits for it to quit, installs, and starts it again.
++// The browser's process id, which setup waits for.
++inline constexpr char kSteddingUpdateAfterBrowserSwitch[] =
++    "stedding-update-after-browser";
++// The browser's switches to start it again with: its command line's arguments,
++// UTF-8 and then base64.
++inline constexpr char kSteddingUpdateRelaunchSwitch[] =
++    "stedding-update-relaunch";
++// Given to the browser setup starts after installing nothing: setup's exit
++// code, which the updater shows before it tries again.
++inline constexpr char kSteddingUpdateFailedSwitch[] = "stedding-update-failed";
++// Setup's exit codes when it installed nothing, above every InstallStatus:
++// the browser did not quit within two minutes (its quit was cancelled), or
++// chrome.exe stayed in use after it had (another user's copy is open).
++inline constexpr int kSteddingUpdateBrowserDidNotQuit = 1001;
++inline constexpr int kSteddingUpdateChromeInUse = 1002;
++
+ }  // namespace install_static
+ 
+ #endif  // CHROME_INSTALL_STATIC_INSTALL_CONSTANTS_H_
+diff --git a/chrome/installer/setup/BUILD.gn b/chrome/installer/setup/BUILD.gn
+index e7e695f652355..69c347989767c 100644
+--- a/chrome/installer/setup/BUILD.gn
++++ b/chrome/installer/setup/BUILD.gn
+@@ -96,6 +96,8 @@ if (is_win) {
+       "setup_singleton.h",
+       "setup_util.cc",
+       "setup_util.h",
++      "stedding_system_update.cc",
++      "stedding_system_update.h",
+       "unpack_archive.cc",
+       "unpack_archive.h",
+       "update_active_setup_version_work_item.cc",
+@@ -175,6 +177,7 @@ if (is_win) {
+       "setup_singleton_unittest.cc",
+       "setup_util_unittest.cc",
+       "setup_util_unittest.h",
++      "stedding_system_update_unittest.cc",
+       "taskbar_util_unittest.cc",
+       "unpack_archive_unittest.cc",
+       "update_active_setup_version_work_item_unittest.cc",
+diff --git a/chrome/installer/setup/setup_main.cc b/chrome/installer/setup/setup_main.cc
+index 9249a5b526ca9..dbc74674315d6 100644
+--- a/chrome/installer/setup/setup_main.cc
++++ b/chrome/installer/setup/setup_main.cc
+@@ -33,6 +33,7 @@
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_temp_dir.h"
++#include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_macros.h"
+@@ -87,6 +88,7 @@
+ #include "chrome/installer/setup/setup_install_details.h"
+ #include "chrome/installer/setup/setup_singleton.h"
+ #include "chrome/installer/setup/setup_util.h"
++#include "chrome/installer/setup/stedding_system_update.h"
+ #include "chrome/installer/setup/uninstall.h"
+ #include "chrome/installer/setup/unpack_archive.h"
+ #include "chrome/installer/util/app_command.h"
+@@ -1509,6 +1511,20 @@ class ScopedIgnoreResourceExhaustion {
+   static void DoNothing() {}
+ };
+ 
++// Stedding (docs/features/updates.md Up30): the install a system install's
++// browser asked for, once it has quit; setup's exit code.
++int InstallSystemUpdate(InstallationState* original_state,
++                        const base::FilePath* setup_exe,
++                        const base::CommandLine* cmd_line,
++                        const InitialPreferences* prefs,
++                        InstallerState* installer_state,
++                        installer::InstallStatus* install_status) {
++  *install_status = InstallProducts(*original_state, *setup_exe, *cmd_line,
++                                    *prefs, installer_state);
++  DoLegacyCleanups(*installer_state, *install_status);
++  return InstallUtil::GetInstallReturnCode(*install_status);
++}
++
+ int SetupMain() {
+   // Check to see if the CPU is supported before doing anything else. There's
+   // very little than can safely be accomplished if the CPU isn't supported
+@@ -1717,10 +1733,25 @@ int SetupMain() {
+   }
+ 
+   installer::InstallStatus install_status = installer::UNKNOWN_STATUS;
++  // Stedding (docs/features/updates.md Up30): a system install's browser ran
++  // this to update itself. It installs once that browser has quit, and the
++  // browser is started again; the exit code is the update's.
++  std::optional<int> system_update_exit_code;
+   // If --uninstall option is given, uninstall the identified product(s)
+   if (is_uninstall) {
+     install_status =
+         UninstallProducts(original_state, installer_state, setup_exe, cmd_line);
++  } else if (installer::IsSystemUpdateFromBrowser(cmd_line, system_install)) {
++    system_update_exit_code = installer::RunSystemUpdate(
++        installer::MakeSystemUpdateSteps(
++            cmd_line, installer_state.target_path(),
++            base::BindOnce(&InstallSystemUpdate,
++                           base::Unretained(&original_state),
++                           base::Unretained(&setup_exe),
++                           base::Unretained(&cmd_line),
++                           base::Unretained(&prefs),
++                           base::Unretained(&installer_state),
++                           base::Unretained(&install_status))));
+   } else {
+     // If --uninstall option is not specified, we assume it is install case.
+     install_status = InstallProducts(original_state, setup_exe, cmd_line, prefs,
+@@ -1753,6 +1784,10 @@ int SetupMain() {
+     return_code = InstallUtil::GetInstallReturnCode(install_status);
+   }
+ 
++  if (system_update_exit_code) {
++    return_code = *system_update_exit_code;
++  }
++
+   VLOG(1) << "Installation complete, returning: " << return_code;
+ 
+   return return_code;
+diff --git a/chrome/installer/setup/stedding_system_update.cc b/chrome/installer/setup/stedding_system_update.cc
+new file mode 100644
+index 0000000000000..5d3ffe895fa90
+--- /dev/null
++++ b/chrome/installer/setup/stedding_system_update.cc
+@@ -0,0 +1,249 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/installer/setup/stedding_system_update.h"
++
++#include <windows.h>
++
++#include <userenv.h>
++
++#include <iterator>
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "base/base64.h"
++#include "base/check.h"
++#include "base/compiler_specific.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/process/process.h"
++#include "base/process/process_handle.h"
++#include "base/strings/strcat_win.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/threading/platform_thread.h"
++#include "base/win/access_token.h"
++#include "base/win/elevation_util.h"
++#include "base/win/scoped_process_information.h"
++#include "base/win/startup_information.h"
++#include "chrome/install_static/install_constants.h"
++#include "chrome/installer/util/conditional_work_item.h"
++#include "chrome/installer/util/util_constants.h"
++
++namespace installer {
++
++namespace {
++
++// Waits up to `timeout` for the browser `pid` of `chrome_exe` to exit: true
++// once it has, or when no such browser runs. A process id Windows has since
++// given another program is no browser to wait for.
++bool WaitForBrowser(base::ProcessId pid,
++                    const base::FilePath& chrome_exe,
++                    base::TimeDelta timeout) {
++  if (!pid) {
++    return true;
++  }
++  const base::Process browser = base::Process::OpenWithAccess(
++      pid, SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION);
++  if (!browser.IsValid()) {
++    return true;
++  }
++  wchar_t image[MAX_PATH * 2] = {};
++  DWORD size = static_cast<DWORD>(std::size(image));
++  if (!::QueryFullProcessImageNameW(browser.Handle(), 0, image, &size) ||
++      !base::FilePath::CompareEqualIgnoreCase(std::wstring(image, size),
++                                              chrome_exe.value())) {
++    return true;
++  }
++  VLOG(1) << "Waiting for the browser, process " << pid << ", to quit.";
++  return ::WaitForSingleObject(browser.Handle(),
++                               static_cast<DWORD>(timeout.InMilliseconds())) ==
++         WAIT_OBJECT_0;
++}
++
++// Starts `command` with the token of `shell_pid`, the desktop's shell: as
++// the user at the desktop, not as this administrator, who may be another
++// account (an administrator's name and password typed into the prompt).
++bool LaunchWithTokenOf(base::ProcessId shell_pid,
++                       const base::CommandLine& command) {
++  const base::Process shell = base::Process::OpenWithAccess(
++      shell_pid, PROCESS_QUERY_LIMITED_INFORMATION);
++  if (!shell.IsValid()) {
++    return false;
++  }
++  std::optional<base::win::AccessToken> own =
++      base::win::AccessToken::FromCurrentProcess(
++          /*impersonation=*/false, TOKEN_ADJUST_PRIVILEGES);
++  if (!own) {
++    return false;
++  }
++  const std::optional<bool> could_impersonate =
++      own->SetPrivilege(SE_IMPERSONATE_NAME, true);
++  if (!could_impersonate) {
++    return false;
++  }
++  const std::optional<base::win::AccessToken> shell_token =
++      base::win::AccessToken::FromProcess(shell.Handle(),
++                                          /*impersonation=*/false,
++                                          TOKEN_DUPLICATE);
++  std::optional<base::win::AccessToken> token;
++  if (shell_token) {
++    token = shell_token->DuplicatePrimary(
++        TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE |
++        TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID);
++  }
++  bool started = false;
++  if (token) {
++    base::win::StartupInformation startup;
++    PROCESS_INFORMATION info = {};
++    std::wstring command_string = command.GetCommandLineString();
++    // The browser's own folder, as a relaunch has it: not setup's, which is
++    // deleted after the install.
++    const std::wstring directory = command.GetProgram().DirName().value();
++    // The user's own environment, not the administrator's who runs setup.
++    std::wstring environment = EnvironmentBlockOf(token->get());
++    started = ::CreateProcessWithTokenW(
++                  token->get(), 0, command.GetProgram().value().c_str(),
++                  command_string.data(),
++                  environment.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT,
++                  environment.empty() ? nullptr : environment.data(),
++                  directory.c_str(), startup.startup_info(), &info) != 0;
++    if (started) {
++      base::win::ScopedProcessInformation process(info);
++      ::AllowSetForegroundWindow(process.process_id());
++    } else {
++      PLOG(ERROR) << "CreateProcessWithTokenW";
++    }
++  }
++  own->SetPrivilege(SE_IMPERSONATE_NAME, *could_impersonate);
++  return started;
++}
++
++void LaunchAsDesktopUser(const base::CommandLine& command) {
++  VLOG(1) << "Starting the browser: " << command.GetCommandLineString();
++  if (const base::ProcessId shell = base::win::GetExplorerPid();
++      shell && LaunchWithTokenOf(shell, command)) {
++    return;
++  }
++  // The shell itself starts it, as its user. Never as this administrator:
++  // the browser would open another account's profile.
++  const HRESULT result = base::win::RunDeElevatedNoWait(
++      command.GetProgram().value(), command.GetArgumentsString(),
++      command.GetProgram().DirName().value());
++  if (FAILED(result)) {
++    LOG(ERROR) << "The browser could not be started again: " << std::hex
++               << result;
++  }
++}
++
++}  // namespace
++
++SystemUpdateSteps::SystemUpdateSteps() = default;
++SystemUpdateSteps::SystemUpdateSteps(SystemUpdateSteps&&) = default;
++SystemUpdateSteps& SystemUpdateSteps::operator=(SystemUpdateSteps&&) = default;
++SystemUpdateSteps::~SystemUpdateSteps() = default;
++
++int RunSystemUpdate(SystemUpdateSteps steps) {
++  if (!steps.wait_for_browser.Run(kSystemUpdateQuitWait)) {
++    // The quit was cancelled: the browser runs on, and says the update
++    // failed when this exits.
++    LOG(ERROR) << "The browser did not quit; nothing was installed.";
++    return kSystemUpdateBrowserDidNotQuit;
++  }
++  // Its child processes may outlive it for a moment.
++  base::TimeDelta waited;
++  while (steps.chrome_exe_in_use.Run()) {
++    if (waited >= kSystemUpdateInUseWait) {
++      LOG(ERROR) << "chrome.exe is still in use; nothing was installed.";
++      std::move(steps.relaunch).Run(kSystemUpdateChromeInUse);
++      return kSystemUpdateChromeInUse;
++    }
++    steps.sleep.Run(kSystemUpdateInUsePoll);
++    waited += kSystemUpdateInUsePoll;
++  }
++  const int exit_code = std::move(steps.install).Run();
++  std::move(steps.relaunch)
++      .Run(exit_code == 0 ? std::nullopt : std::optional<int>(exit_code));
++  return exit_code;
++}
++
++bool IsSystemUpdateFromBrowser(const base::CommandLine& command_line,
++                               bool system_install) {
++  return system_install &&
++         command_line.HasSwitch(
++             install_static::kSteddingUpdateAfterBrowserSwitch) &&
++         !command_line.HasSwitch(switches::kUninstall);
++}
++
++SystemUpdateSteps MakeSystemUpdateSteps(const base::CommandLine& command_line,
++                                        const base::FilePath& target_path,
++                                        base::OnceCallback<int()> install) {
++  const base::FilePath chrome_exe = target_path.Append(kChromeExe);
++  unsigned pid = 0;
++  if (!base::StringToUint(
++          command_line.GetSwitchValueASCII(
++              install_static::kSteddingUpdateAfterBrowserSwitch),
++          &pid)) {
++    pid = 0;
++  }
++  SystemUpdateSteps steps;
++  steps.wait_for_browser = base::BindRepeating(
++      &WaitForBrowser, static_cast<base::ProcessId>(pid), chrome_exe);
++  steps.chrome_exe_in_use = base::BindRepeating(
++      [](const base::FilePath& chrome_exe) {
++        return ConditionFileInUse(chrome_exe).ShouldRun();
++      },
++      chrome_exe);
++  steps.sleep = base::BindRepeating(&base::PlatformThread::Sleep);
++  steps.install = std::move(install);
++  steps.relaunch = base::BindOnce(
++      [](const base::FilePath& chrome_exe, const std::string& relaunch,
++         std::optional<int> failure) {
++        LaunchAsDesktopUser(
++            SystemUpdateRelaunchCommand(chrome_exe, relaunch, failure));
++      },
++      chrome_exe,
++      command_line.GetSwitchValueASCII(
++          install_static::kSteddingUpdateRelaunchSwitch));
++  return steps;
++}
++
++std::wstring EnvironmentBlockOf(HANDLE token) {
++  void* block = nullptr;
++  if (!::CreateEnvironmentBlock(&block, token, /*bInherit=*/FALSE) || !block) {
++    PLOG(ERROR) << "CreateEnvironmentBlock";
++    return std::wstring();
++  }
++  const wchar_t* const start = static_cast<const wchar_t*>(block);
++  size_t length = 0;
++  // SAFETY: the block is strings ended by a NUL each, and itself ended by one
++  // more NUL; the walk stops on that last one, and the copy ends with it.
++  while (UNSAFE_BUFFERS(start[length])) {
++    length += UNSAFE_BUFFERS(::wcslen(start + length)) + 1;
++  }
++  std::wstring copy = UNSAFE_BUFFERS(std::wstring(start, length + 1));
++  ::DestroyEnvironmentBlock(block);
++  return copy;
++}
++
++base::CommandLine SystemUpdateRelaunchCommand(const base::FilePath& chrome_exe,
++                                              std::string_view relaunch,
++                                              std::optional<int> failure) {
++  base::CommandLine command(chrome_exe);
++  std::string utf8;
++  std::wstring arguments;
++  if (base::Base64Decode(relaunch, &utf8) && !utf8.empty() &&
++      base::UTF8ToWide(utf8.data(), utf8.size(), &arguments)) {
++    command = base::CommandLine::FromString(
++        base::StrCat({L"\"", chrome_exe.value(), L"\" ", arguments}));
++  }
++  if (failure) {
++    command.AppendSwitchASCII(install_static::kSteddingUpdateFailedSwitch,
++                              base::NumberToString(*failure));
++  }
++  return command;
++}
++
++}  // namespace installer
+diff --git a/chrome/installer/setup/stedding_system_update.h b/chrome/installer/setup/stedding_system_update.h
+new file mode 100644
+index 0000000000000..9bfcc9278c41f
+--- /dev/null
++++ b/chrome/installer/setup/stedding_system_update.h
+@@ -0,0 +1,96 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_INSTALLER_SETUP_STEDDING_SYSTEM_UPDATE_H_
++#define CHROME_INSTALLER_SETUP_STEDDING_SYSTEM_UPDATE_H_
++
++#include <windows.h>
++
++#include <optional>
++#include <string_view>
++
++#include "base/command_line.h"
++#include "base/files/file_path.h"
++#include "base/functional/callback.h"
++#include "base/time/time.h"
++#include "chrome/install_static/install_constants.h"
++
++namespace installer {
++
++// docs/features/updates.md Up30, ADR 0023 ("System installs"): a system
++// install's browser runs its update's installer as an administrator, through
++// Windows' prompt, and quits (stedding::SystemUpdateInstallerCommand). Setup
++// waits for that browser to quit and for chrome.exe to be free, so the new
++// version replaces the old in place: nothing would swap a new_chrome.exe in
++// for a system install (upgrade_util::SwapNewChromeExeIfPresent asks Google
++// Update). It then installs, and starts the browser again for the user at the
++// desktop. Once the browser has quit, setup starts it again whatever happens;
++// a browser that never quit is left running, and says the update failed.
++
++// Setup's exit codes when such an update installed nothing, above every
++// InstallStatus. The browser did not quit within kSystemUpdateQuitWait.
++inline constexpr int kSystemUpdateBrowserDidNotQuit =
++    install_static::kSteddingUpdateBrowserDidNotQuit;
++// chrome.exe stayed in use after the browser had quit: another user's copy
++// of the browser is open, most likely.
++inline constexpr int kSystemUpdateChromeInUse =
++    install_static::kSteddingUpdateChromeInUse;
++
++// How long setup waits for the browser to quit, and then for chrome.exe to be
++// free of the processes that outlive it for a moment.
++inline constexpr base::TimeDelta kSystemUpdateQuitWait = base::Seconds(120);
++inline constexpr base::TimeDelta kSystemUpdateInUseWait = base::Seconds(30);
++inline constexpr base::TimeDelta kSystemUpdateInUsePoll =
++    base::Milliseconds(500);
++
++// What the update does to the computer, so a test can stand in for it.
++struct SystemUpdateSteps {
++  SystemUpdateSteps();
++  SystemUpdateSteps(SystemUpdateSteps&&);
++  SystemUpdateSteps& operator=(SystemUpdateSteps&&);
++  ~SystemUpdateSteps();
++
++  // Waits up to the time given for the browser to exit: true once it has,
++  // or when there is no such browser.
++  base::RepeatingCallback<bool(base::TimeDelta)> wait_for_browser;
++  // Whether the install directory's chrome.exe is in use.
++  base::RepeatingCallback<bool()> chrome_exe_in_use;
++  // Lets the time given pass.
++  base::RepeatingCallback<void(base::TimeDelta)> sleep;
++  // Installs: setup's exit code, 0 for an install that succeeded.
++  base::OnceCallback<int()> install;
++  // Starts the browser again for the user at the desktop, told the exit code
++  // of an update that failed.
++  base::OnceCallback<void(std::optional<int>)> relaunch;
++};
++
++// The update: setup's exit code.
++int RunSystemUpdate(SystemUpdateSteps steps);
++
++// Whether setup was run by a system install's browser to update it.
++bool IsSystemUpdateFromBrowser(const base::CommandLine& command_line,
++                               bool system_install);
++
++// The steps on this computer, for the install directory `target_path`.
++SystemUpdateSteps MakeSystemUpdateSteps(const base::CommandLine& command_line,
++                                        const base::FilePath& target_path,
++                                        base::OnceCallback<int()> install);
++
++// The browser `chrome_exe` started again: with the arguments the browser
++// passed (`relaunch`, base64 of their UTF-8), when they read, and with the
++// exit code of an update that failed.
++base::CommandLine SystemUpdateRelaunchCommand(const base::FilePath& chrome_exe,
++                                              std::string_view relaunch,
++                                              std::optional<int> failure);
++
++// The environment of the user `token` belongs to, as a block for
++// CreateProcessWithTokenW (CREATE_UNICODE_ENVIRONMENT): their own TEMP,
++// USERPROFILE and the rest, none of this process's. Setup runs as the
++// administrator who answered the prompt, who may be another account than the
++// user the browser starts again for. Empty when Windows gives none.
++std::wstring EnvironmentBlockOf(HANDLE token);
++
++}  // namespace installer
++
++#endif  // CHROME_INSTALLER_SETUP_STEDDING_SYSTEM_UPDATE_H_
+diff --git a/chrome/installer/setup/stedding_system_update_unittest.cc b/chrome/installer/setup/stedding_system_update_unittest.cc
+new file mode 100644
+index 0000000000000..c6e7e95a4642f
+--- /dev/null
++++ b/chrome/installer/setup/stedding_system_update_unittest.cc
+@@ -0,0 +1,177 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/installer/setup/stedding_system_update.h"
++
++#include <optional>
++#include <string>
++#include <vector>
++
++#include <windows.h>
++
++#include "base/base64.h"
++#include "base/command_line.h"
++#include "base/files/file_path.h"
++#include "base/functional/bind.h"
++#include "base/test/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/win/access_token.h"
++#include "base/time/time.h"
++#include "chrome/install_static/install_constants.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace installer {
++namespace {
++
++// docs/features/updates.md Up30: what setup did, step by step.
++class SteddingSystemUpdateTest : public testing::Test {
++ protected:
++  // The steps, the browser quitting after `quits_after` of waiting (never,
++  // when nothing), and chrome.exe in use for `in_use_for` once it has.
++  SystemUpdateSteps Steps(std::optional<base::TimeDelta> quits_after,
++                          base::TimeDelta in_use_for,
++                          int install_exit_code = 0) {
++    SystemUpdateSteps steps;
++    steps.wait_for_browser =
++        base::BindLambdaForTesting([=, this](base::TimeDelta timeout) {
++          if (!quits_after || *quits_after > timeout) {
++            elapsed_ += timeout;
++            return false;
++          }
++          elapsed_ += *quits_after;
++          browser_quit_at_ = elapsed_;
++          return true;
++        });
++    steps.chrome_exe_in_use = base::BindLambdaForTesting(
++        [=, this]() { return elapsed_ - browser_quit_at_ < in_use_for; });
++    steps.sleep = base::BindLambdaForTesting(
++        [this](base::TimeDelta delay) { elapsed_ += delay; });
++    steps.install = base::BindLambdaForTesting([=, this]() {
++      installed_at_ = elapsed_;
++      return install_exit_code;
++    });
++    steps.relaunch = base::BindLambdaForTesting(
++        [this](std::optional<int> failure) { relaunches_.push_back(failure); });
++    return steps;
++  }
++
++  base::TimeDelta elapsed_;
++  base::TimeDelta browser_quit_at_;
++  std::optional<base::TimeDelta> installed_at_;
++  std::vector<std::optional<int>> relaunches_;
++};
++
++// The browser quits; its last child processes let chrome.exe go two seconds
++// later. Only then does setup install, and it starts the browser again.
++TEST_F(SteddingSystemUpdateTest, InstallsOnceTheBrowserHasQuitAndRelaunches) {
++  EXPECT_EQ(0, RunSystemUpdate(Steps(/*quits_after=*/base::Seconds(3),
++                                     /*in_use_for=*/base::Seconds(2))));
++  ASSERT_TRUE(installed_at_);
++  EXPECT_GE(*installed_at_, base::Seconds(5));
++  EXPECT_LT(*installed_at_, base::Seconds(6));
++  ASSERT_EQ(1u, relaunches_.size());
++  EXPECT_EQ(std::nullopt, relaunches_[0]);
++}
++
++// A browser that never quits (its quit was cancelled) gets two minutes:
++// nothing is installed, nothing started, and the code says why. The browser,
++// still running, shows that the update failed.
++TEST_F(SteddingSystemUpdateTest, ABrowserThatNeverQuitsIsLeftAsItIs) {
++  EXPECT_EQ(kSystemUpdateBrowserDidNotQuit,
++            RunSystemUpdate(Steps(/*quits_after=*/std::nullopt,
++                                  /*in_use_for=*/base::TimeDelta())));
++  EXPECT_EQ(kSystemUpdateQuitWait, elapsed_);
++  EXPECT_FALSE(installed_at_);
++  EXPECT_TRUE(relaunches_.empty());
++}
++
++// chrome.exe still in use half a minute after the browser quit (another
++// user's copy is open): nothing is installed, but the browser that quit is
++// started again, told why.
++TEST_F(SteddingSystemUpdateTest, AnotherUsersBrowserLeavesTheUpdateUndone) {
++  EXPECT_EQ(kSystemUpdateChromeInUse,
++            RunSystemUpdate(Steps(/*quits_after=*/base::Seconds(1),
++                                  /*in_use_for=*/base::Hours(1))));
++  EXPECT_FALSE(installed_at_);
++  EXPECT_GE(elapsed_, base::Seconds(1) + kSystemUpdateInUseWait);
++  ASSERT_EQ(1u, relaunches_.size());
++  EXPECT_EQ(kSystemUpdateChromeInUse, relaunches_[0]);
++}
++
++// An install that fails still starts the browser again, told its code.
++TEST_F(SteddingSystemUpdateTest, AFailedInstallRelaunchesTheBrowserToSaySo) {
++  EXPECT_EQ(7, RunSystemUpdate(Steps(/*quits_after=*/base::Seconds(1),
++                                     /*in_use_for=*/base::TimeDelta(),
++                                     /*install_exit_code=*/7)));
++  ASSERT_EQ(1u, relaunches_.size());
++  EXPECT_EQ(7, relaunches_[0]);
++}
++
++// The browser starts again with its own arguments, as a restart has them,
++// and with the failure's code; arguments that do not read are left out.
++TEST(SteddingSystemUpdateRelaunchTest, TheBrowserStartsWithItsArguments) {
++  const base::FilePath chrome_exe(FILE_PATH_LITERAL(
++      "C:\\Program Files\\Stedding\\Application\\chrome.exe"));
++  const base::CommandLine relaunched = SystemUpdateRelaunchCommand(
++      chrome_exe,
++      base::Base64Encode("--user-data-dir=\"C:\\a b\" --profile-directory=P"),
++      std::nullopt);
++  EXPECT_EQ(chrome_exe, relaunched.GetProgram());
++  EXPECT_EQ(FILE_PATH_LITERAL("C:\\a b"),
++            relaunched.GetSwitchValuePath("user-data-dir").value());
++  EXPECT_EQ("P", relaunched.GetSwitchValueASCII("profile-directory"));
++  EXPECT_FALSE(
++      relaunched.HasSwitch(install_static::kSteddingUpdateFailedSwitch));
++
++  const base::CommandLine failed =
++      SystemUpdateRelaunchCommand(chrome_exe, "not base64!", 1002);
++  EXPECT_EQ(chrome_exe, failed.GetProgram());
++  EXPECT_TRUE(failed.GetArgs().empty());
++  EXPECT_EQ("1002", failed.GetSwitchValueASCII(
++                        install_static::kSteddingUpdateFailedSwitch));
++}
++
++// Only a system install's browser asking for it waits: setup run by hand, or
++// per user, installs as it always has.
++TEST(SteddingSystemUpdateRelaunchTest, OnlyASystemInstallsBrowserWaits) {
++  base::CommandLine command(base::FilePath(FILE_PATH_LITERAL("setup.exe")));
++  EXPECT_FALSE(IsSystemUpdateFromBrowser(command, /*system_install=*/true));
++  command.AppendSwitchASCII(install_static::kSteddingUpdateAfterBrowserSwitch,
++                            "4242");
++  EXPECT_TRUE(IsSystemUpdateFromBrowser(command, /*system_install=*/true));
++  EXPECT_FALSE(IsSystemUpdateFromBrowser(command, /*system_install=*/false));
++}
++
++// Up30: the browser setup starts again has its user's own environment, not
++// the one of the administrator who answered the prompt and runs setup: a
++// variable only this process has is not in it, the user's profile folder is.
++TEST(SteddingSystemUpdateRelaunchTest, TheBrowserGetsItsUsersEnvironment) {
++  ASSERT_TRUE(
++      ::SetEnvironmentVariableW(L"STEDDING_TEST_ADMINISTRATORS_ONLY", L"1"));
++  base::ScopedClosureRunner unset(base::BindOnce([] {
++    ::SetEnvironmentVariableW(L"STEDDING_TEST_ADMINISTRATORS_ONLY", nullptr);
++  }));
++  std::optional<base::win::AccessToken> token =
++      base::win::AccessToken::FromCurrentProcess(/*impersonation=*/false,
++                                                 TOKEN_QUERY | TOKEN_DUPLICATE);
++  ASSERT_TRUE(token);
++  const std::wstring block = EnvironmentBlockOf(token->get());
++  ASSERT_FALSE(block.empty());
++  std::vector<std::wstring> variables;
++  for (size_t at = 0; at < block.size() && block[at];) {
++    const size_t end = block.find(L'\0', at);
++    variables.push_back(block.substr(at, end - at));
++    at = end + 1;
++  }
++  bool has_profile = false;
++  for (const std::wstring& variable : variables) {
++    EXPECT_NE(0u, variable.rfind(L"STEDDING_TEST_ADMINISTRATORS_ONLY=", 0))
++        << "the block is this process's environment";
++    has_profile |= variable.rfind(L"USERPROFILE=", 0) == 0;
++  }
++  EXPECT_TRUE(has_profile) << "the block has no USERPROFILE";
++}
++
++}  // namespace
++}  // namespace installer
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 7d7d4dec6a1c1..04c8089be8004 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -244,6 +244,8 @@ test("stedding_browser_tests") {
+     "//base/test:test_support",
+     "//chrome/app:branded_strings",
+     "//chrome/browser",
++    # updates Up30: a system install's update quit, as the browser ends.
++    "//chrome/browser/lifetime:termination_notification",
+     # new-tab N9: the profile's saved tab groups.
+     "//chrome/browser/tab_group_sync:factories",
+     "//components/saved_tab_groups/public",
+diff --git a/chrome/test/stedding/updates_browsertest.cc b/chrome/test/stedding/updates_browsertest.cc
+index 135cf3dc2021e..cc6d3a1f96a50 100644
+--- a/chrome/test/stedding/updates_browsertest.cc
++++ b/chrome/test/stedding/updates_browsertest.cc
+@@ -15,11 +15,16 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/run_loop.h"
++#include "base/test/bind.h"
+ #include "base/test/run_until.h"
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/first_run/scoped_relaunch_chrome_browser_override.h"
++#include "chrome/browser/lifetime/application_lifetime_desktop.h"
++#include "chrome/browser/lifetime/termination_notification.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/animation/browser_animation_controller.h"
+ #include "chrome/browser/ui/browser_commands.h"
+@@ -41,6 +46,7 @@
+ #include "chrome/browser/ui/views/stedding_welcome/welcome_dialog_view.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view.h"
+ #include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
++#include "chrome/common/pref_names.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
+ #include "chrome/test/stedding/sidebar_test_util.h"
+@@ -489,4 +495,55 @@ IN_PROC_BROWSER_TEST_F(UpdatesTest, TheWelcomeFlowsEndOpensTheInstallsPage) {
+   EXPECT_EQ(tabs + 1, browser()->GetTabStripModel()->count());
+ }
+ 
++// updates Up30: a system install's update quits as a restart does, the
++// session kept for the next launch, but starts nothing: its installer waits
++// for the quit, and starts the browser once it has installed. A browser that
++// started itself again would hold chrome.exe, and nothing would install.
++class QuitToUpdateTest : public InProcessBrowserTest {
++ protected:
++  void TearDownInProcessBrowserTestFixture() override {
++    EXPECT_EQ(expected_relaunches_, relaunches_)
++        << "times the browser started itself again";
++    InProcessBrowserTest::TearDownInProcessBrowserTestFixture();
++  }
++
++  int expected_relaunches_ = 0;
++  int relaunches_ = 0;
++  upgrade_util::ScopedRelaunchChromeBrowserOverride relaunch_override_{
++      base::BindLambdaForTesting([&](const base::CommandLine&) {
++        ++relaunches_;
++        return true;
++      })};
++};
++
++IN_PROC_BROWSER_TEST_F(QuitToUpdateTest, KeepsTheSessionAndStartsNothing) {
++  PrefService* const local_state = g_browser_process->local_state();
++  ui_test_utils::BrowserDestroyedObserver closed(browser());
++  chrome::AttemptQuitToUpdate();
++  EXPECT_TRUE(local_state->GetBoolean(::prefs::kWasRestarted));
++  EXPECT_FALSE(local_state->GetBoolean(::prefs::kRestartLastSessionOnShutdown));
++  closed.Wait();
++}
++
++// updates Up30: a page's leave prompt held the quit past the installer's
++// wait, and the installer gave up. As the browser ends, the quit becomes a
++// restart, which starts it again (StartAppUpdater's restart_instead).
++IN_PROC_BROWSER_TEST_F(QuitToUpdateTest, BecomesARestartWhenAsked) {
++  expected_relaunches_ = 1;
++  EXPECT_FALSE(chrome::IsQuittingToUpdate());
++  bool terminating = false;
++  const base::CallbackListSubscription restart =
++      browser_shutdown::AddAppTerminatingCallback(
++          base::BindLambdaForTesting([&]() {
++            terminating = true;
++            EXPECT_TRUE(chrome::IsQuittingToUpdate());
++            chrome::RestartInsteadOfQuitToUpdate();
++          }));
++  ui_test_utils::BrowserDestroyedObserver closed(browser());
++  chrome::AttemptQuitToUpdate();
++  EXPECT_TRUE(chrome::IsQuittingToUpdate());
++  closed.Wait();
++  EXPECT_TRUE(terminating);
++}
++
+ }  // namespace

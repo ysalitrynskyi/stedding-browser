@@ -31,17 +31,17 @@ between the connection ahead and the request.
 Removable when: upstream stops telling clients of an update that changes nothing,
 or stops closing idle sockets for it.
 ---
- .../test/stedding/startup_load_browsertest.cc | 850 +++++++++++++++++-
+ .../test/stedding/startup_load_browsertest.cc | 872 +++++++++++++++++-
  .../cert_verifier/cert_verifier_service.cc    |  42 +-
  .../cert_verifier/cert_verifier_service.h     |  17 +-
  .../cert_verifier_service_factory.cc          |  30 +-
  .../cert_verifier_service_factory.h           |   3 +-
  .../cert_verifier_service_factory_unittest.cc |  53 ++
  .../cert_verifier_service_unittest.cc         |  26 +
- 7 files changed, 973 insertions(+), 48 deletions(-)
+ 7 files changed, 995 insertions(+), 48 deletions(-)
 
 diff --git a/chrome/test/stedding/startup_load_browsertest.cc b/chrome/test/stedding/startup_load_browsertest.cc
-index 0df312d4445a8..5db1d23b2aefa 100644
+index 0df312d4445a8..69521aa12c4f4 100644
 --- a/chrome/test/stedding/startup_load_browsertest.cc
 +++ b/chrome/test/stedding/startup_load_browsertest.cc
 @@ -15,8 +15,12 @@
@@ -57,7 +57,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
  #include <string>
  #include <string_view>
  #include <vector>
-@@ -25,34 +29,50 @@
+@@ -25,34 +29,51 @@
  #include "base/command_line.h"
  #include "base/files/file_path.h"
  #include "base/files/file_util.h"
@@ -73,6 +73,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
  #include "base/strings/utf_string_conversions.h"
  #include "base/synchronization/lock.h"
  #include "base/task/cancelable_task_tracker.h"
++#include "base/task/single_thread_task_runner.h"
  #include "base/test/run_until.h"
 +#include "base/test/scoped_run_loop_timeout.h"
  #include "base/test/test_future.h"
@@ -108,7 +109,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
  #include "chrome/browser/ui/views/tabs/common/tab_view.h"
  #include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
  #include "chrome/test/base/in_process_browser_test.h"
-@@ -72,27 +92,36 @@
+@@ -72,27 +93,36 @@
  #include "content/public/browser/navigation_handle.h"
  #include "content/public/browser/navigation_throttle.h"
  #include "content/public/browser/navigation_throttle_registry.h"
@@ -145,7 +146,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
  #include "ui/views/test/views_test_utils.h"
  #include "ui/views/widget/widget.h"
  #include "url/gurl.h"
-@@ -520,6 +549,581 @@ IN_PROC_BROWSER_TEST_F(RestoredCloseTest,
+@@ -520,6 +550,602 @@ IN_PROC_BROWSER_TEST_F(RestoredCloseTest,
        << "the row used before the closed one, of" << Describe();
  }
  
@@ -349,16 +350,32 @@ index 0df312d4445a8..5db1d23b2aefa 100644
 +    return out;
 +  }
 +
++  // Lets the browser run for a fixed time, so a load that has not yet begun
++  // can begin. A wait for "nothing runs" returns the first moment nothing
++  // does, which is before a late start; the hold then asks again.
++  static void LetItRun(base::TimeDelta time = base::Seconds(3)) {
++    base::RunLoop loop;
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE, loop.QuitClosure(), time);
++    loop.Run();
++  }
++
 +  // R46 once a restore is over: in every window each tab off screen, but
 +  // `also`, is asleep and nothing runs for it. On the Mac a window's first
 +  // tab began to load as the restore filled the window; its renderer goes a
-+  // moment after the restore.
++  // moment after the restore. The wait ends the first time nothing runs, so a
++  // tab that starts a moment later was missed: hold, then ask again.
 +  void ExpectOnlyTheTabsOnScreenRun(
 +      const std::set<const tabs::TabInterface*>& also = {}) {
 +    EXPECT_TRUE(base::test::RunUntil(
 +        [&] { return RunningOffScreen(also).empty(); }))
 +        << RunningOffScreen(also).size()
 +        << " tabs off screen run, a page or a renderer process, of"
++        << DescribeAll();
++    LetItRun();
++    EXPECT_TRUE(RunningOffScreen(also).empty())
++        << RunningOffScreen(also).size()
++        << " tabs off screen began to run after the restore, of"
 +        << DescribeAll();
 +  }
 +
@@ -658,6 +675,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
 +    ASSERT_TRUE(
 +        base::test::RunUntil([&] { return EveryWindowHasEveryRecordOnce(); }))
 +        << "the window did not make a tab of every record";
++    LetItRun();
 +    EXPECT_EQ(0u, RunningOffScreen({}).size())
 +        << "of the " << Records() << " tabs the launch made";
 +    EXPECT_LE(
@@ -673,6 +691,10 @@ index 0df312d4445a8..5db1d23b2aefa 100644
 +    EXPECT_TRUE(base::test::RunUntil(
 +        [&] { return RunningOffScreen({launched}).empty(); }))
 +        << RunningOffScreen({launched}).size() << " tabs off screen run, of "
++        << tabs()->count() << " in the window";
++    LetItRun();
++    EXPECT_EQ(0u, RunningOffScreen({launched}).size())
++        << "tabs off screen began to run after the Reopen, of "
 +        << tabs()->count() << " in the window";
 +    EXPECT_LE(
 +        content::RenderProcessHost::GetCurrentRenderProcessCountForTesting(),
@@ -727,7 +749,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
  // tabs R46 (2026-10-20): addresses given on the command line are not a
  // restore. In a fresh profile each of them loads at launch, as Chromium loads
  // them, whatever "On startup, load" says. (What the Mac app's launches lost,
-@@ -622,12 +1226,69 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -622,12 +1248,69 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
    static constexpr std::string_view kHosts = "abcde";
    static constexpr size_t kBackground = kHosts.size() - 1;
  
@@ -800,7 +822,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
        server_.SetConnectionListener(this);
        server_.RegisterRequestHandler(base::BindRepeating(
            &OneConnectionServer::Handle, base::Unretained(this)));
-@@ -645,29 +1306,58 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -645,29 +1328,58 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
        return refused_;
      }
  
@@ -828,11 +850,11 @@ index 0df312d4445a8..5db1d23b2aefa 100644
 +        net::IPEndPoint peer;
 +        CHECK_EQ(net::OK, socket->GetPeerAddress(&peer));
 +        opened_ahead_.insert(peer.port());
-       }
--      return socket;
++      }
 +      if (!https_) {
 +        return socket;
-+      }
+       }
+-      return socket;
 +      return std::make_unique<HandshakeSocket>(
 +          std::move(socket), base::BindOnce(&OneConnectionServer::Handshake,
 +                                            base::Unretained(this)));
@@ -864,7 +886,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
          ++refused_;
          // Closed without a byte: the request fails as one reset does.
          return std::make_unique<net::test_server::RawHttpResponse>("", "");
-@@ -680,15 +1370,15 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -680,15 +1392,15 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
      }
  
      const char host_;
@@ -885,7 +907,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
    };
  
    // Holds a background tab's navigation before its request (after the
-@@ -732,8 +1422,14 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -732,8 +1444,14 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
    void SetUpCommandLine(base::CommandLine* command_line) override {
      InProcessBrowserTest::SetUpCommandLine(command_line);
      ASSERT_TRUE(embedded_test_server()->InitializeAndListen());
@@ -901,7 +923,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
        ASSERT_TRUE(servers_.back()->server().InitializeAndListen());
      }
      // As in CommandLineTabsTest.
-@@ -747,6 +1443,7 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -747,6 +1465,7 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
    void SetUpInProcessBrowserTestFixture() override {
      InProcessBrowserTest::SetUpInProcessBrowserTestFixture();
      embedded_test_server()->StartAcceptingConnections();
@@ -909,7 +931,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
      for (auto& server : servers_) {
        server->server().StartAcceptingConnections();
      }
-@@ -765,7 +1462,8 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -765,7 +1484,8 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
  
    GURL Url(char host) {
      if (host == kHosts[0]) {
@@ -919,7 +941,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
      }
      return servers_[kHosts.find(host) - 1]->server().GetURL(
          std::string(1, host) + ".test", "/page");
-@@ -799,6 +1497,14 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -799,6 +1519,14 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
      return out;
    }
  
@@ -934,7 +956,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
    std::vector<std::unique_ptr<OneConnectionServer>> servers_;
    std::vector<base::WeakPtr<HoldThrottle>> held_;
  
-@@ -816,7 +1522,8 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -816,7 +1544,8 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
      content::NavigationHandle& handle = registry.GetNavigationHandle();
      const GURL& url = handle.GetURL();
      if (!handle.IsInPrimaryMainFrame() || !url.SchemeIsHTTPOrHTTPS() ||
@@ -944,7 +966,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
        return;
      }
      auto throttle = std::make_unique<HoldThrottle>(registry);
-@@ -824,14 +1531,15 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
+@@ -824,14 +1553,15 @@ class CommandLineTabsConnectedAheadTest : public InProcessBrowserTest {
      registry.AddThrottle(std::move(throttle));
    }
  
@@ -962,7 +984,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
    ASSERT_EQ(static_cast<int>(kHosts.size()), tabs()->count()) << Describe();
    // Each background tab is held before its request, and has connected ahead.
    ASSERT_TRUE(base::test::RunUntil([&]() {
-@@ -839,25 +1547,40 @@ IN_PROC_BROWSER_TEST_F(CommandLineTabsConnectedAheadTest,
+@@ -839,25 +1569,40 @@ IN_PROC_BROWSER_TEST_F(CommandLineTabsConnectedAheadTest,
        return false;
      }
      for (auto& server : servers_) {
@@ -1013,7 +1035,7 @@ index 0df312d4445a8..5db1d23b2aefa 100644
    partition->FlushNetworkInterfaceForTesting();
  
    for (base::WeakPtr<HoldThrottle>& throttle : held_) {
-@@ -884,4 +1607,75 @@ IN_PROC_BROWSER_TEST_F(CommandLineTabsConnectedAheadTest,
+@@ -884,4 +1629,75 @@ IN_PROC_BROWSER_TEST_F(CommandLineTabsConnectedAheadTest,
    }
  }
  

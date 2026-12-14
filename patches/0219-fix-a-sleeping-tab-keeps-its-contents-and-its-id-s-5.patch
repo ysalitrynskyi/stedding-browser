@@ -26,21 +26,21 @@ BACKLOG S-599).
 Removable when: Chromium discards a desktop tab in place (kWebContentsDiscard on by
 default) and keeps a tab's id when its contents are replaced.
 ---
- .../extensions/api/tabs/tabs_event_router.cc  | 17 +++--
- .../tab_lifecycle_unit_source_unittest.cc     | 64 +++++++++--------
- chrome/browser/ui/archive/tab_archiver.cc     | 36 +++++++++-
- chrome/browser/ui/archive/tab_archiver.h      |  8 +++
- chrome/browser/ui/tabs/BUILD.gn               |  1 +
- .../ui/tabs/alert/tab_alert_controller.cc     | 20 ++++++
- .../ui/tabs/alert/tab_alert_controller.h      |  1 +
- chrome/browser/ui/tabs/tab_features.cc        | 31 +++++++-
- chrome/browser/ui/tabs/tab_strip_model.cc     |  5 ++
- chrome/test/stedding/restore_browsertest.cc   | 14 ++--
- .../test/stedding/sleep_timer_browsertest.cc  | 71 ++++++++++++++++++-
- .../sessions/content/session_tab_helper.cc    | 36 +++++++++-
- .../sessions/content/session_tab_helper.h     |  8 +++
- content/public/common/content_features.cc     | 11 ++-
- 14 files changed, 269 insertions(+), 54 deletions(-)
+ .../extensions/api/tabs/tabs_event_router.cc  |  17 ++-
+ .../tab_lifecycle_unit_source_unittest.cc     | 112 +++++++++++++-----
+ chrome/browser/ui/archive/tab_archiver.cc     |  36 +++++-
+ chrome/browser/ui/archive/tab_archiver.h      |   8 ++
+ chrome/browser/ui/tabs/BUILD.gn               |   1 +
+ .../ui/tabs/alert/tab_alert_controller.cc     |  20 ++++
+ .../ui/tabs/alert/tab_alert_controller.h      |   1 +
+ chrome/browser/ui/tabs/tab_features.cc        |  31 ++++-
+ chrome/browser/ui/tabs/tab_strip_model.cc     |   5 +
+ chrome/test/stedding/restore_browsertest.cc   |  14 ++-
+ .../test/stedding/sleep_timer_browsertest.cc  |  71 ++++++++++-
+ .../sessions/content/session_tab_helper.cc    |  36 +++++-
+ .../sessions/content/session_tab_helper.h     |   8 ++
+ content/public/common/content_features.cc     |  11 +-
+ 14 files changed, 317 insertions(+), 54 deletions(-)
 
 diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.cc b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
 index cdb97bc620ff9..2d86f50f18f15 100644
@@ -72,10 +72,83 @@ index cdb97bc620ff9..2d86f50f18f15 100644
    UnregisterForTabNotifications(*old_contents,
                                  /*expect_registered=*/true);
 diff --git a/chrome/browser/resource_coordinator/tab_lifecycle_unit_source_unittest.cc b/chrome/browser/resource_coordinator/tab_lifecycle_unit_source_unittest.cc
-index b6ceb7782fa62..11df1c64b82b7 100644
+index b6ceb7782fa62..eb7b96367c13a 100644
 --- a/chrome/browser/resource_coordinator/tab_lifecycle_unit_source_unittest.cc
 +++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit_source_unittest.cc
-@@ -309,6 +309,31 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_source.h"
+ 
+ #include <memory>
++#include <optional>
+ #include <utility>
+ #include <vector>
+ 
+@@ -31,6 +32,7 @@
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "chrome/browser/ui/tabs/test_tab_strip_model_delegate.h"
+ #include "chrome/common/pref_names.h"
+ #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+@@ -39,7 +41,10 @@
+ #include "components/performance_manager/test_support/graph_impl.h"
+ #include "components/prefs/pref_registry_simple.h"
+ #include "components/prefs/testing_pref_service.h"
++#include "components/split_tabs/split_tab_id.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
++#include "components/tabs/public/split_tab_data.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/test/mock_render_process_host.h"
+@@ -106,6 +111,45 @@ bool IsFocused(LifecycleUnit* lifecycle_unit) {
+   return lifecycle_unit->GetLastFocusedTimeTicks() == base::TimeTicks::Max();
+ }
+ 
++// Stedding (tabs R69): what a window's view does when its tab strip activates
++// a tab, which TabStripModel does not do by itself: the tab being left is
++// hidden and the one reached, with the other panes of its split, is shown.
++// A tab discarded in place loads from that (NavigationController's
++// SetActive), so a test that activates through the strip covers the path a
++// user takes, not a WasShown() it calls itself.
++class ShowsTheActiveTab : public TabStripModelObserver {
++ public:
++  explicit ShowsTheActiveTab(TabStripModel* tab_strip_model)
++      : tab_strip_model_(tab_strip_model) {
++    tab_strip_model_->AddObserver(this);
++  }
++  ~ShowsTheActiveTab() override { tab_strip_model_->RemoveObserver(this); }
++
++  void OnTabStripModelChanged(
++      TabStripModel* tab_strip_model,
++      const TabStripModelChange& change,
++      const TabStripSelectionChange& selection) override {
++    if (!selection.active_tab_changed() || !selection.new_contents) {
++      return;
++    }
++    if (selection.old_contents) {
++      selection.old_contents->WasHidden();
++    }
++    selection.new_contents->WasShown();
++    tabs::TabInterface* const tab = selection.new_tab;
++    if (const std::optional<split_tabs::SplitTabId> split =
++            tab ? tab->GetSplit() : std::nullopt) {
++      for (tabs::TabInterface* const pane :
++           tab_strip_model->GetSplitData(*split)->ListTabs()) {
++        pane->GetContents()->WasShown();
++      }
++    }
++  }
++
++ private:
++  raw_ptr<TabStripModel> tab_strip_model_;
++};
++
+ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
+  public:
+   TabLifecycleUnitSourceTest(const TabLifecycleUnitSourceTest&) = delete;
+@@ -309,6 +353,33 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
          &other_tab_strip_model, {first_lifecycle_unit, third_lifecycle_unit});
    }
  
@@ -96,18 +169,20 @@ index b6ceb7782fa62..11df1c64b82b7 100644
 +  }
 +
 +  // A tab discarded in place loads when it is shown (NavigationController's
-+  // SetActive), not when the lifecycle unit is activated.
-+  void ShowAndExpectALoad(int index) {
++  // SetActive), not when the lifecycle unit is activated. The caller has
++  // activated it through the tab strip with a ShowsTheActiveTab on it, as a
++  // window's view shows what the strip activates.
++  void ExpectALoad(int index) {
 +    content::WebContents* const web_contents =
 +        tab_strip_model_->GetWebContentsAt(index);
-+    web_contents->WasShown();
-+    EXPECT_TRUE(web_contents->GetController().GetPendingEntry());
++    EXPECT_TRUE(web_contents->GetController().GetPendingEntry())
++        << "activating the tab through the strip did not load it";
 +  }
 +
    void DiscardTest(LifecycleUnitDiscardReason reason) {
      const base::TimeTicks kDummyLastActiveTime =
          base::TimeTicks() + kShortDelay;
-@@ -332,10 +357,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
+@@ -332,10 +403,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
      background_lifecycle_unit->Discard(reason);
      ::testing::Mock::VerifyAndClear(&tab_observer_);
  
@@ -119,7 +194,15 @@ index b6ceb7782fa62..11df1c64b82b7 100644
      EXPECT_EQ(kDummyLastActiveTime,
                tab_strip_model_->GetWebContentsAt(0)->GetLastActiveTimeTicks());
  
-@@ -360,10 +382,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
+@@ -347,6 +415,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
+     LifecycleUnit* foreground_lifecycle_unit = nullptr;
+     CreateTwoTabs(true /* focus_tab_strip */, &background_lifecycle_unit,
+                   &foreground_lifecycle_unit);
++    ShowsTheActiveTab shows_the_active_tab(tab_strip_model_.get());
+     content::WebContents* initial_web_contents =
+         tab_strip_model_->GetWebContentsAt(0);
+ 
+@@ -360,10 +429,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
      background_lifecycle_unit->Discard(reason);
      ::testing::Mock::VerifyAndClear(&tab_observer_);
  
@@ -131,18 +214,26 @@ index b6ceb7782fa62..11df1c64b82b7 100644
  
      // Focus the tab. Expect the state to be ACTIVE.
      EXPECT_CALL(tab_observer_,
-@@ -376,9 +395,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
+@@ -376,9 +442,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
      ::testing::Mock::VerifyAndClear(&tab_observer_);
      EXPECT_EQ(LifecycleUnitState::ACTIVE,
                background_lifecycle_unit->GetState());
 -    EXPECT_TRUE(tab_strip_model_->GetWebContentsAt(0)
 -                    ->GetController()
 -                    .GetPendingEntry());
-+    ShowAndExpectALoad(0);
++    ExpectALoad(0);
    }
  
    void DiscardAndActivateSplitTest(LifecycleUnitDiscardReason reason) {
-@@ -420,11 +437,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
+@@ -386,6 +450,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
+     LifecycleUnit* second_lifecycle_unit = nullptr;
+     CreateTwoTabs(true /* focus_tab_strip */, &first_lifecycle_unit,
+                   &second_lifecycle_unit);
++    ShowsTheActiveTab shows_the_active_tab(tab_strip_model_.get());
+ 
+     content::WebContents* initial_first_web_contents =
+         tab_strip_model_->GetWebContentsAt(0);
+@@ -420,11 +485,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
      first_lifecycle_unit->Discard(reason);
      ::testing::Mock::VerifyAndClear(&tab_observer_);
  
@@ -155,7 +246,7 @@ index b6ceb7782fa62..11df1c64b82b7 100644
  
      EXPECT_EQ(LifecycleUnitState::ACTIVE, second_lifecycle_unit->GetState());
      EXPECT_CALL(tab_observer_,
-@@ -434,11 +447,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
+@@ -434,11 +495,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
      second_lifecycle_unit->Discard(reason);
      ::testing::Mock::VerifyAndClear(&tab_observer_);
  
@@ -168,7 +259,7 @@ index b6ceb7782fa62..11df1c64b82b7 100644
  
      // Focus the first tab in the split. Expect both tabs' states to be ACTIVE.
      EXPECT_CALL(
-@@ -457,12 +466,8 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
+@@ -457,12 +514,8 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
      ::testing::Mock::VerifyAndClear(&tab_observer_);
      EXPECT_EQ(LifecycleUnitState::ACTIVE, first_lifecycle_unit->GetState());
      EXPECT_EQ(LifecycleUnitState::ACTIVE, second_lifecycle_unit->GetState());
@@ -178,12 +269,12 @@ index b6ceb7782fa62..11df1c64b82b7 100644
 -    EXPECT_TRUE(tab_strip_model_->GetWebContentsAt(1)
 -                    ->GetController()
 -                    .GetPendingEntry());
-+    ShowAndExpectALoad(0);
-+    ShowAndExpectALoad(1);
++    ExpectALoad(0);
++    ExpectALoad(1);
  
      // Expect notifications when tabs are closed.
      CloseTabsAndExpectNotifications(
-@@ -488,10 +493,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
+@@ -488,10 +541,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
      background_lifecycle_unit->Discard(reason);
      ::testing::Mock::VerifyAndClear(&tab_observer_);
  

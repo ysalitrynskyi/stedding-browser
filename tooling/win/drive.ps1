@@ -89,6 +89,8 @@ public static class StedDrive {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   // Unicode: VkKeyScanA got a character the ANSI code page lacks as '?', and sent that key.
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScan(char c);
@@ -167,19 +169,40 @@ function Drive-Bounded([string]$What, [scriptblock]$Body, [object[]]$Arguments =
 
 # ---- the browser under test ------------------------------------------------------------------
 
+# Whether window $h is a browser's main frame: a visible top-level Chrome_WidgetWin_1 window that
+# no other window owns and that is no tool window, whose views hold a BrowserView (UI Automation
+# reports a view's class as its ClassName). A bubble, a menu or a dialog is owned by its frame; a
+# picture-in-picture window is owned by nothing but holds no BrowserView. The first wide window
+# in z-order had been taken for the frame, and a download bubble shown at launch is above the
+# frame and wide enough to pass: the run went on with the bubble's handle, which died on Esc
+# (2026-12-11).
+$script:UiaHasBrowserView = {
+  param([IntPtr]$Hwnd)
+  $root = [Windows.Automation.AutomationElement]::FromHandle($Hwnd)
+  $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ClassNameProperty, 'BrowserView')
+  [bool]$root.FindFirst([Windows.Automation.TreeScope]::Descendants, $cond)
+}
+function Drive-IsFrame([IntPtr]$h) {
+  if (-not [StedDrive]::IsWindowVisible($h)) { return $false }
+  $cls = New-Object Text.StringBuilder 256; [void][StedDrive]::GetClassName($h, $cls, 256)
+  if ($cls.ToString() -ne 'Chrome_WidgetWin_1') { return $false }
+  if ([StedDrive]::GetWindow($h, 4) -ne [IntPtr]::Zero) { return $false }        # GW_OWNER
+  if (([StedDrive]::GetWindowLong($h, -20) -band 0x80) -ne 0) { return $false }  # GWL_EXSTYLE, WS_EX_TOOLWINDOW
+  $r = New-Object StedDrive+RECT; [void][StedDrive]::GetWindowRect($h, [ref]$r)
+  if (($r.Right - $r.Left) -le 300) { return $false }
+  $found = Drive-Bounded 'UI Automation: a BrowserView in the window' $script:UiaHasBrowserView @($h) 15
+  return [bool]($found | Where-Object { $_ })
+}
+
 # The main window of the browser this script's Exe started with $Profile in its command line.
 function Drive-Find([string]$Profile) {
   $procs = Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -OperationTimeoutSec 15 |
     Where-Object { $_.ExecutablePath -eq $script:Drive.Exe -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -like "*$Profile*" }
   foreach ($p in $procs) {
     foreach ($h in [StedDrive]::WindowsOf([uint32]$p.ProcessId)) {
-      $cls = New-Object Text.StringBuilder 256; [void][StedDrive]::GetClassName($h, $cls, 256)
-      if ($cls.ToString() -eq 'Chrome_WidgetWin_1') {
-        $r = New-Object StedDrive+RECT; [void][StedDrive]::GetWindowRect($h, [ref]$r)
-        if (($r.Right - $r.Left) -gt 300) {
-          $script:Drive.Pid = [uint32]$p.ProcessId; $script:Drive.Hwnd = $h; $script:Drive.Profile = $Profile
-          return $h
-        }
+      if (Drive-IsFrame $h) {
+        $script:Drive.Pid = [uint32]$p.ProcessId; $script:Drive.Hwnd = $h; $script:Drive.Profile = $Profile
+        return $h
       }
     }
   }

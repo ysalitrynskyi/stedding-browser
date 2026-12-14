@@ -14,6 +14,9 @@ input whenever another window is in front or someone touched the machine.
   powershell -NoProfile -ExecutionPolicy Bypass -File s173-live.ps1 -Part all
   powershell ... -Part all -Exe "$env:LOCALAPPDATA\Stedding\Application\chrome.exe"   # installed
 
+-Part split is the Windows pass of splits J2, J3 and J5 (BACKLOG S-102), with the split's own
+menu pressed for real: Reverse views, Show stacked and Close right view. It is not in -Part all.
+
 -Part layout builds the fixture and lists what UI Automation sees (rows, buttons, chips), so
 the names this script looks for can be confirmed first. Results: one PASS or FAIL line per
 step in $env:TEMP\stedding-s173\results.txt, or NOT-CHECKED where the step's condition was not
@@ -30,7 +33,7 @@ chip is a Button whose name holds the Space's name; the sidebar's toggle is a Bu
 "Collapse tabs (Ctrl+S)" or "Expand tabs (Ctrl+S)"; the address field is an Edit whose name holds "Address".
 #>
 param(
-  [ValidateSet('layout', 'tst6', 'tst7', 'tst9', 'all')][string]$Part = 'layout',
+  [ValidateSet('layout', 'tst6', 'tst7', 'tst9', 'split', 'all')][string]$Part = 'layout',
   [string]$Exe = '',
   [string]$Repo = (Join-Path $env:USERPROFILE 'work\stedding-browser')
 )
@@ -672,6 +675,147 @@ function Tst9 {
   Drive-Stop
 }
 
+# ---- splits J2, J3, J5 (BACKLOG S-102) ------------------------------------------------------
+
+# A menu is a window of its own beside the browser's, so its rows are not under the main window
+# Drive-Rows reads: they are read from every top-level window of the browser's process.
+$script:UiaMenuItems = {
+  param([int]$ProcessId)
+  $root = [Windows.Automation.AutomationElement]::RootElement
+  $mine = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty, $ProcessId)
+  $item = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::MenuItem)
+  foreach ($w in $root.FindAll([Windows.Automation.TreeScope]::Children, $mine)) {
+    foreach ($e in $w.FindAll([Windows.Automation.TreeScope]::Descendants, $item)) {
+      $c = $e.Current; $r = $c.BoundingRectangle
+      if ([double]::IsInfinity($r.X) -or $r.Width -lt 1) { continue }
+      [pscustomobject]@{ Name = $c.Name; X = [int]($r.X + $r.Width / 2); Y = [int]($r.Y + $r.Height / 2) }
+    }
+  }
+}
+function MenuItems { @(Drive-Bounded 'UI Automation menu rows' $script:UiaMenuItems @([int]$script:Drive.Pid) 30 | Where-Object { $_ }) }
+# A row of the open menu, clicked; between the menu opening and this, nothing may bring the window
+# forward (drive.ps1: Drive-Focus closes a menu). With no such row the menu is closed with Escape.
+function ClickMenuItem([string]$Pattern) {
+  $m = $null
+  for ($i = 0; $i -lt 6 -and -not $m; $i++) {
+    Start-Sleep -Milliseconds 400
+    $m = MenuItems | Where-Object { $_.Name -like $Pattern } | Select-Object -First 1
+  }
+  if (-not $m) {
+    Drive-Log "no menu row like '$Pattern' (rows: $((MenuItems | ForEach-Object { $_.Name }) -join ', '))"
+    Drive-Key 0x1B; Drive-Key 0x1B -Up; Start-Sleep -Milliseconds 300
+    Drive-Key 0x1B; Drive-Key 0x1B -Up; Start-Sleep -Milliseconds 300; Drive-Mark
+    return $false
+  }
+  return (Drive-Click $m.X $m.Y)
+}
+# The row whose name holds $Title (a split's row names both of its pages).
+function RowWith([string]$Title) { Drive-Rows | Where-Object { $_.Name -like "*$Title*" } | Select-Object -First 1 }
+# A row's menu, by a right-click on it, then its rows in turn ('Arrange split view', 'Reverse views').
+function RowMenu([string]$Title, [string[]]$Path) {
+  $r = RowWith $Title
+  if (-not $r) { Drive-Log "no row with '$Title' (rows: $(RowNames))"; return $false }
+  if (-not (Drive-Click $r.X $r.Y 'right')) { return $false }
+  foreach ($p in $Path) { if (-not (ClickMenuItem $p)) { return $false } }
+  Start-Sleep -Seconds 1
+  return $true
+}
+# The pages on screen, by UI Automation: each page is a Document named by its title, with its
+# bounds, so the panes' places are read, not guessed from a picture.
+function Panes { @(Drive-Rows 'Document' | Where-Object { $_.Name -like 'Page *' } | Sort-Object X, Y) }
+function PaneText { (Panes | ForEach-Object { '{0} at {1},{2}' -f $_.Name, $_.X, $_.Y }) -join '; ' }
+function SideBySide { $p = Panes; return ($p.Count -eq 2 -and [math]::Abs($p[0].Y - $p[1].Y) -lt 20 -and [math]::Abs($p[0].X - $p[1].X) -gt 100) }
+function Stacked { $p = Panes; return ($p.Count -eq 2 -and [math]::Abs($p[0].X - $p[1].X) -lt 20 -and [math]::Abs($p[0].Y - $p[1].Y) -gt 100) }
+# The title of the pane that has the focus, as its page says (document.hasFocus()).
+function FocusedPane {
+  foreach ($t in (Drive-Pages)) {
+    if ((Drive-Eval $t.webSocketDebuggerUrl 'document.visibilityState == "visible" && document.hasFocus()') -eq $true) { return $t.title }
+  }
+  return ''
+}
+# Page C and Page D in one split, from Page D's row while Page C is on screen.
+function MakeSplit([string]$Shown, [string]$Other) {
+  $null = ClickRow $Shown; Start-Sleep -Seconds 1
+  if (-not (RowMenu $Other @('New split view with current tab'))) { return $false }
+  Start-Sleep -Seconds 1
+  return (SideBySide)
+}
+
+function SplitPass {
+  $null = Fixture 'split'
+  $null = Drive-Keys 'ctrl+1'
+
+  Step 'split-1' 'Page C on screen; Page D''s row menu: New split view with current tab'
+  $made = MakeSplit 'Page C' 'Page D'
+  $rows = RowNames; $panes = PaneText; $null = Drive-Shot 'split-01-made'
+  Result 'split-1' ($made -and (Visible) -like '*Page C*' -and (Visible) -like '*Page D*') 'a row''s menu makes a split of the page on screen and the row: both pages side by side' "panes: $panes; rows: $rows"
+
+  # J2: the split is one entry of Ctrl+Tab's recent tabs and of the row numbers, and the key goes
+  # to its pane used last.
+  Step 'split-2' 'a click in the left pane, Ctrl+1, Ctrl+Tab, Ctrl+Tab; Ctrl+3, Ctrl+9'
+  $p = Panes
+  $left = if ($p.Count -eq 2) { $p[0].Name } else { '' }
+  if ($left) { $null = Drive-Click $p[0].X $p[0].Y; Start-Sleep -Milliseconds 600 }
+  $null = Drive-Keys 'ctrl+1'; $v1 = Visible
+  $null = Drive-Keys 'ctrl+tab'; Start-Sleep -Milliseconds 800; $vt = Visible; $ft = FocusedPane
+  $null = Drive-Keys 'ctrl+tab'; Start-Sleep -Milliseconds 800; $vback = Visible
+  $null = Drive-Keys 'ctrl+3'; $v3 = Visible; $f3 = FocusedPane
+  $null = Drive-Keys 'ctrl+9'; $v9 = Visible
+  $both = { param($v) $v -like '*Page C*' -and $v -like '*Page D*' }
+  Result 'split-2' ($v1 -eq 'Page A' -and (& $both $vt) -and $ft -eq $left -and $vback -eq 'Page A' -and (& $both $v3) -and $f3 -eq $left -and (& $both $v9)) 'J2: Ctrl+Tab from Page A reaches the split as one entry, in its pane used last, and the next Ctrl+Tab goes back to Page A; Ctrl+3 and Ctrl+9 (the last row) are the split, one number, in that pane' "left pane: $left; Ctrl+1: $v1; Ctrl+Tab: $vt (focus $ft); again: $vback; Ctrl+3: $v3 (focus $f3); Ctrl+9: $v9"
+
+  Step 'split-3' 'the split''s row menu: Arrange split view, Reverse views'
+  $before = PaneText
+  $pressed = RowMenu 'Page C' @('Arrange split view', 'Reverse views')
+  $p = Panes; $after = PaneText; $null = Drive-Shot 'split-03-reversed'
+  Result 'split-3' ($pressed -and (SideBySide) -and $left -and $p[0].Name -ne $left) 'Reverse views, pressed on the menu, swaps the panes' "before: $before; after: $after"
+
+  Step 'split-4' 'the split''s row menu: Arrange split view, Show stacked; then Show side by side'
+  $pressed = RowMenu 'Page C' @('Arrange split view', 'Show stacked')
+  $stacked = Stacked; $st = PaneText; $null = Drive-Shot 'split-04a-stacked'
+  $back = RowMenu 'Page C' @('Arrange split view', 'Show side by side')
+  $side = SideBySide; $null = Drive-Shot 'split-04b-side-by-side'
+  Result 'split-4' ($pressed -and $stacked -and $back -and $side) 'Show stacked, pressed on the menu, puts one pane over the other; Show side by side puts them back' "stacked: $st; after: $(PaneText)"
+
+  Step 'split-5' 'the split''s row menu: Arrange split view, Close right view'
+  $p = Panes
+  $right = if ($p.Count -eq 2) { $p[1].Name } else { '' }
+  $kept = if ($p.Count -eq 2) { $p[0].Name } else { '' }
+  $pressed = RowMenu 'Page C' @('Arrange split view', 'Close right view')
+  Start-Sleep -Seconds 1
+  $v = Visible; $rows = RowNames; $null = Drive-Shot 'split-05-closed-right'
+  Result 'split-5' ($pressed -and $right -and $v -eq $kept -and -not (RowWith $right)) 'Close right view, pressed on the menu, closes the right pane''s page; the left stays on screen as a tab of its own' "right was $right; on screen: $v; rows: $rows"
+
+  # J3: Ctrl+W closes the pane in focus, and the other stays a tab of its own, with Undo offered.
+  Step 'split-6' 'Ctrl+Shift+T, the split made again, a click in the right pane, Ctrl+W'
+  $null = Drive-Keys 'ctrl+shift+t'; Start-Sleep -Seconds 2
+  $made = MakeSplit 'Page C' 'Page D'
+  $p = Panes
+  $gone = ''; $stays = ''
+  if ($made -and $p.Count -eq 2) {
+    $gone = $p[1].Name; $stays = $p[0].Name
+    $null = Drive-Click $p[1].X $p[1].Y; Start-Sleep -Milliseconds 600
+  }
+  $null = Drive-Keys 'ctrl+w'; Start-Sleep -Milliseconds 1200
+  $v = Visible; $rows = RowNames; $undo = Button '*Undo*'; $null = Drive-Shot 'split-06-ctrl-w'
+  Result 'split-6' ($made -and $gone -and $v -eq $stays -and -not (RowWith $gone) -and (RowWith $stays) -and $undo) 'J3: Ctrl+W closes the pane in focus; the other stays on screen as a tab of its own, and the toast offers Undo' "closed $gone; on screen: $v; rows: $rows; Undo: $([bool]$undo)"
+  $null = Drive-Keys 'ctrl+shift+t'; Start-Sleep -Seconds 2
+
+  # J5: a tab that joins a pin in a split stays in the pinned run with it.
+  Step 'split-7' 'Ctrl+1 (Page A), Ctrl+D pins it; Page D''s row menu: New split view with current tab'
+  $null = Drive-Keys 'ctrl+1'
+  $null = Drive-Keys 'ctrl+d'; Start-Sleep -Milliseconds 1200
+  $a = Row 'Page A'; $nt = Button '*New Tab*'
+  $pinned = [bool]($a -and $nt -and $a.Y -lt $nt.Y)
+  $made = MakeSplit 'Page A' 'Page D'
+  Start-Sleep -Seconds 1
+  $s = RowWith 'Page D'; $nt = Button '*New Tab*'
+  $inRun = [bool]($s -and $nt -and $s.Y -lt $nt.Y -and (RowWith 'Page A') -and (RowWith 'Page A').Y -eq $s.Y)
+  $rows = RowNames; $null = Drive-Shot 'split-07-pinned-split'
+  Result 'split-7' ($pinned -and $made -and $inRun) 'J5: Page D joins the pin Page A in a split, and the split''s one row stays in the pinned run, above the New Tab row' "pinned=$pinned; split row at y $($s.Y), New Tab at y $($nt.Y); rows: $rows"
+  Drive-Stop
+}
+
 # ---- run -------------------------------------------------------------------------------------
 
 try {
@@ -691,6 +835,7 @@ try {
     'tst6' { Tst6 }
     'tst7' { Tst7 }
     'tst9' { Tst9 }
+    'split' { SplitPass }
     'all' { Tst6; Tst7; Tst9 }
   }
 } catch {

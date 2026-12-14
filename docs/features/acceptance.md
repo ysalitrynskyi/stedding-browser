@@ -43,7 +43,7 @@ What every user does in the first minute: click rows, switch Spaces, fold a fold
 - `tooling/drive` cannot quit and relaunch inside one steps file: step 11 ends one run and starts the next, on the same profile. The captures are the record, each read against its step's Expect column.
 - On Windows, UI Automation finds the rows, the chips, the folder's header and the toggle; DevTools and UI Automation read back each step's result.
 - The Mac's run is `tooling/acceptance/mac/run-mac.sh` (`layout`, `tst6`, `tst7`, `tst9` or `all`): it seeds a profile (`seed-profile.py`), builds the fixture from `pages/`, renders the steps from `templates/` and keeps each run's captures and logs in a directory of its own. Its coordinates are for the window's default 1400×880; measure a changed layout again with `layout`. TST-7 turns expand-on-hover off: a slow drag rests on the rail longer than its hover pause.
-- Windows' run is `tooling/acceptance/win/s173-live.ps1` (`-Part layout`, `tst6`, `tst7`, `tst9` or `all`, and `-Exe` for an installed `chrome.exe`), with `tooling/win/drive.ps1`. Each step, key, click and wait is logged first to `%TEMP%\stedding-s173\progress.log`. No call waits forever: a sleeping tab never answers DevTools, a call with no answer in time is TIMEOUT, and the run goes on. A step whose condition was not there to check is NOT-CHECKED, never a pass. tst9-9 reads the hidden address row's line only while an infobar is up (toolbar T36), on Page A's saturated colour. `results.txt` ends with the counts of both.
+- Windows' run is `tooling/acceptance/win/s173-live.ps1` (`-Part layout`, `tst6`, `tst7`, `tst9` or `all`, and `-Exe` for an installed `chrome.exe`), with `tooling/win/drive.ps1`. `-Part split` is the split view's `sp_open_rows` on Windows, not part of `all`. Each step, key, click and wait is logged first to `%TEMP%\stedding-s173\progress.log`. No call waits forever: a sleeping tab never answers DevTools, a call with no answer in time is TIMEOUT, and the run goes on. A step whose condition was not there to check is NOT-CHECKED, never a pass. tst9-9 reads the hidden address row's line only while an infobar is up (toolbar T36), on Page A's saturated colour. `results.txt` ends with the counts of both.
 
 ### Runs
 
@@ -670,14 +670,15 @@ The live checks of [splits.md](splits.md): what its tests cannot see or press. T
 | `sp_more_panes` | On a split of two, press ⌃⌘N (Alt+Shift+N), then open the command bar with ⇧⌘P (Ctrl+Shift+P) and choose "Add Tab to Split"; at four, press ⌃⌘N, open the bar again, and drag a row over a pane. On another split of two, drag a row over the gap, drop it on the right pane's left half, and drop another on the middle of the split's row. Open the split's menu at two, three and four panes; at four choose Toggle Orientation; then choose Sleep Tab on it from another row and move it to Work with ⌥⇧⌘→ (Ctrl+Alt+Shift+→). | Each adds a new tab as the pane after the one on screen and shows it; at four the key does nothing, the bar has no such row and the pane lights nothing. The gap lights nothing; over a pane the half under the pointer lights with "Add to split view", and the tab joins before that pane, active; the split's row takes the next as its last pane, active. Reverse is only on the menu of two, Toggle Orientation not on three, and at four it makes a grid of two rows of two; the panes sleep and move together, the address row with a part over each pane, over the upper two in the grid (J20, J21, J22, J23, J24). |
 | `sp_handles` | In a row of three, a row of four and a grid of four, drag each handle, toward its neighbour and near an even share; focus a handle, by Tab or a click, and press the arrow keys; double-click a handle, then the handle of a split of two. Drag an edge and add a pane. Press F6 repeatedly; click into a pane and press ⌘W (Ctrl+W). | A row of three has two handles, of four three, and the grid one the whole height and one the whole width; a drag moves only its own edge, stops short of a neighbour's least size and snaps to the even share near it; the arrows move a focused handle's edge. A double click evens the panes, and on two swaps them; adding a pane evens them too. F6 moves the focus through each pane, the pane focused is the pane on screen, and ⌘W closes it (J26, J27). |
 | `sp_more_close` | Click into the middle pane of a split of three and press ⌘W (Ctrl+W); do the same with the first pane of another, and with one pane of a grid. Make a stacked split of four, drag an edge, quit (⌘Q, or the Dock's Quit; Ctrl+Shift+W on Windows) and launch again. Close a second window holding a split of three, then open History › Recently Closed and take back one of its panes. | The rest stay one split in their order, showing the pane before the closed one, or the next when the first closed; the grid becomes a row of three. After the relaunch the split of four is back as one split, in order and stacked, its edges even. Taking one pane back leaves the window's other panes plain tabs of that window, still listed under History's Recently Closed (J25, J28). |
+| `sp_open_rows` | With Page C on screen, choose New Split View with Current Tab on Page D's menu. Click the left pane and press ⌘1 (Ctrl+1), ⌃⇥ (Ctrl+Tab) twice, ⌘3 and ⌘9 (Ctrl+3, Ctrl+9). On the split's row menu choose Arrange Split View › Reverse Views, then Show Stacked, then Show Side by Side, then Close Right View. Reopen the tab (⇧⌘T, Ctrl+Shift+T), split them again, click the right pane and press ⌘W (Ctrl+W). Pin Page A (⌘D, Ctrl+D) and split it with Page D. On Windows, `s173-live.ps1 -Part split` does this with the real pointer and keys. | ⌃⇥ reaches the split as one entry, in the pane used last, and the next ⌃⇥ goes back; ⌘3 and ⌘9 are the split, one number, in that pane (J2). Reverse Views swaps the panes; Show Stacked puts one over the other and Show Side by Side puts them back; Close Right View closes the right pane's page and the left stays on screen as a tab of its own. ⌘W closes the pane in focus, the other stays on screen as a tab of its own, and the toast offers Undo (J3). The pinned split's one row stays in the pinned run, above New Tab (J5). |
 | `sp_rtl` | With the browser in a right-to-left language, make a split of three; drag a row over each half of a pane and drop it on a pane's left half; drag a row onto another row's middle; look at the handles and the address row. | The first pane is the rightmost; the half lit is the one under the pointer, and the tab dropped on a pane's left half becomes the pane after it. The row's middle lights and splits as left to right does; the handles and the address row's parts follow the panes as drawn (J10, J17, J29). |
 
 ### Runs
 
 None recorded.
 
-| Date | Build | Platform | `sp_page_drop` | `sp_row_drop` | `sp_panes_look` | `sp_verbs` | `sp_option_click` | `sp_more_panes` | `sp_handles` | `sp_more_close` | `sp_rtl` | Notes |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Date | Build | Platform | `sp_page_drop` | `sp_row_drop` | `sp_panes_look` | `sp_verbs` | `sp_option_click` | `sp_more_panes` | `sp_handles` | `sp_more_close` | `sp_open_rows` | `sp_rtl` | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 
 ## Recent tabs switcher
 
@@ -734,7 +735,7 @@ None recorded.
 
 ## Hide Other Spaces
 
-The live checks of [share-coat.md](share-coat.md): the switcher, in the open sidebar and in the rail, and the command bar as they look while Hide Other Spaces is on. Sc2 is planned: sharing a window or a screen does not turn it on, so no check shares one. Every built row has a check.
+The live checks of [share-coat.md](share-coat.md): the switcher, in the open sidebar and in the rail, and the command bar as they look while Hide Other Spaces is on, and the coat a shared window or screen puts on (Sc2). Every built row has a check.
 
 ### Before the run
 
@@ -742,19 +743,21 @@ The live checks of [share-coat.md](share-coat.md): the switcher, in the open sid
 - The core loop's fixture: Home holds Page A, a folder holding Page B, Page C and Page D; Work holds Page E; Play holds Page F.
 - Local pages, so nothing waits on the network: Page A to Page H on `a.test`.
 - An archived row of Work: in Work, pin Page E (Pin to This Space), open Page G and clear the Space with ⇧⌘K (Ctrl+Shift+K); Page E stays as a pin and Page G goes to the archive.
+- For `sc_share`: `a.test/share.html`, a page whose Share button calls `navigator.mediaDevices.getDisplayMedia()` and whose Share This Tab button calls it with `preferCurrentTab: true`. On the Mac, Stedding needs Screen Recording in System Settings › Privacy & Security, which the operator grants.
 
 ### The checks
 
 | Id | Do | Expect |
 |---|---|---|
 | `sc_coat` | In Home, open the command bar with ⇧⌘P (Ctrl+Shift+P), type "hide" and choose Hide Other Spaces; look at the switcher in the open sidebar and in the rail, collapsing to it with ⌘S (Ctrl+S). Press ⌘T (Ctrl+T) and type "Page E", then "Page G". Open the bar again and choose Show Other Spaces. | Only Home's chip is drawn, with no "+" and no other Space's name. The bar lists no tab or archived row of Work: neither Page E nor Page G, only Home's rows. Show Other Spaces brings the chips back, and the bar lists Work's rows again (Sc1, Sc3). |
+| `sc_share` | In Home, open `a.test/share.html`, press Share and choose another app's window in the picker; then stop the share from the bar the browser shows. Share again, choosing the entire screen, and stop it. Press Share This Tab and share it, then stop it. Turn on Hide Other Spaces from the command bar, share a window and stop it. Last, turn off "Hide other Spaces while sharing a window or screen" in Settings › Stedding › Spaces and share a window. | While a window or the screen is shared, only Home's chip is drawn, as in `sc_coat`, and the chips come back when the share stops. Sharing the tab changes nothing. A coat turned on by hand stays on when the share stops. With the setting off, a share changes nothing (Sc2, settings T91). |
 
 ### Runs
 
 None recorded.
 
-| Date | Build | Platform | `sc_coat` | Notes |
-|---|---|---|---|---|
+| Date | Build | Platform | `sc_coat` | `sc_share` | Notes |
+|---|---|---|---|---|---|
 
 ## Throwaway Space
 

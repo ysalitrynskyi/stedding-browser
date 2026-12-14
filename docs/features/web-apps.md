@@ -1,6 +1,6 @@
 # Feature: Apps made from pages
 
-Status: **Wa1–Wa7, Wa9–Wa15, Wa18–Wa21 and Wa23 built. Wa8 is Chromium's Windows install, with no Stedding test. Wa16 is partial: Chromium's tests cover the rebuild. Wa16, Wa17 and Wa22 are not checked on a real update or launch.**
+Status: **Wa1–Wa7, Wa9–Wa15, Wa18–Wa21 and Wa23 built. Wa8 is Chromium's Windows install, with no Stedding test yet (a test was tried 2026-12-14: see BACKLOG S-235). Wa16 is partial: Chromium's tests cover the rebuild. Wa16, Wa17 and Wa22 are not checked on a real update or launch.**
 
 A page Chromium can make an app of can become one: a window with no browser around it, a Dock or Start-menu icon, and the session of the Space it was made in. The command is "Add to Dock…" on the Mac and Chromium's "Install page as app…" on Windows. A page with an installable manifest installs as that app; any other becomes a do-it-yourself app named in the dialog. Nothing is fetched but what the page names.
 

@@ -230,6 +230,8 @@ function DropHere { [StedDrive]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero); 
 $seed = @{
   stedding = @{
     welcome = @{ shown = $true }
+    # The Undo toast is off by default (tabs R30); split-6 and tst9-16 look for it.
+    tabs    = @{ undo_toast = $true }
     spaces  = @{ registry = @(
         @{ id = '5ED1D9A1A0C04B0B9C1F0A11C0FE0001'; name = 'Home'; color = -10785908; color_chosen = $false; icon = ''; isolated = $false; pins_collapsed = $false; profile = '' },
         @{ id = '5ED1D9A1A0C04B0B9C1F0A11C0FE0002'; name = 'Work'; color = -10785908; color_chosen = $false; icon = ''; isolated = $false; pins_collapsed = $false; profile = '' },

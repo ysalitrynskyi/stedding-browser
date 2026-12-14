@@ -30,6 +30,7 @@ public static class SteddingUia {
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
   public delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
@@ -61,6 +62,10 @@ foreach ($p in (Get-Process chrome -ErrorAction SilentlyContinue | Where-Object 
 }
 if ($hwnd -eq [IntPtr]::Zero) { throw "no window of a running $Exe" }
 
+# As hit-test.ps1, capture.ps1 and drive.ps1: a process that is not DPI-aware is given
+# virtualised client coordinates, while UI Automation answers in physical pixels, so at a
+# scale above 100% every x and y came out wrong.
+[void][SteddingUia]::SetProcessDPIAware()
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $origin = New-Object SteddingUia+POINT

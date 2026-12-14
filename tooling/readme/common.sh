@@ -112,7 +112,10 @@ set_out_dir() {
 # Deletes a directory this run made under $OUT, and nothing else.
 remove_ours() {
   case "$1" in
-    "$OUT"/?*) rm -rf "$1" ;;
+    # A helper process can still be closing a file as the browser's profile goes: try
+    # again once, and leave a folder that stays with a warning, not an end to the run
+    # (set -e would stop every still after it).
+    "$OUT"/?*) rm -rf "$1" 2>/dev/null || { sleep 1; rm -rf "$1" || warn "could not delete $1"; } ;;
     *) die "refusing to delete $1: not under $OUT" ;;
   esac
 }

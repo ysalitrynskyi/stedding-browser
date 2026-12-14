@@ -46,7 +46,10 @@ KEYS = {'a': 0, 's': 1, 'd': 2, 'f': 3, 'h': 4, 'g': 5, 'z': 6, 'x': 7, 'c': 8, 
         # Shift-Cmd-[ and ] go to the previous and next tab (docs/SHORTCUTS.md).
         '[': 33, ']': 30,
         # Cmd-, opens Settings.
-        ',': 43}
+        ',': 43,
+        # The function keys: F6 and Shift-F6 move the focus between the window's parts.
+        'f1': 122, 'f2': 120, 'f3': 99, 'f4': 118, 'f5': 96, 'f6': 97, 'f7': 98, 'f8': 100,
+        'f9': 101, 'f10': 109, 'f11': 103, 'f12': 111}
 MOD_KEYS = {'cmd': 55, 'shift': 56, 'alt': 58, 'ctrl': 59}
 PUNCT = {'.': 47, '/': 44, '-': 27, ' ': 49}
 KEY_MODS = ('cmd', 'shift', 'ctrl', 'alt')

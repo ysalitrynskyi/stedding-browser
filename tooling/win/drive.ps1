@@ -282,8 +282,13 @@ function Drive-Focus {
 
 # Input that is not this script's is a person's: a last event that came after ours and is
 # recent means someone is at the keyboard or pointer.
+# Milliseconds from the last input to now, both 32-bit tick counts, which wrap every 49.7 days:
+# a last input from before the wrap is far in the past, not in the future.
+function Drive-IdleMs([uint32]$Now, [uint32]$Last) {
+  return ([int64]$Now - [int64]$Last + 4294967296L) % 4294967296L
+}
 function Drive-OwnerActive {
-  $t = [StedDrive]::LastInputTick(); $idle = [int64][StedDrive]::GetTickCount() - [int64]$t
+  $t = [StedDrive]::LastInputTick(); $idle = Drive-IdleMs ([StedDrive]::GetTickCount()) $t
   $mine = ($script:Drive.LastMine -ne 0) -and ([math]::Abs([int64]$t - [int64]$script:Drive.LastMine) -le 60)
   return ((-not $mine) -and ($idle -lt 6000))
 }

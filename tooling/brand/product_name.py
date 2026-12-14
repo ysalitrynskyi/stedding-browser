@@ -102,6 +102,17 @@ GRD_HEAD = """<?xml version="1.0" encoding="UTF-8"?>
 GRD_TAIL = "</messages></release></grit>\n"
 
 
+def in_chromium_link(text: str, start: int, end: int) -> bool:
+    """Whether text[start:end] stands between the begin and the end placeholder
+    of the link to the Chromium project, with no other placeholder between."""
+    begin = text.rfind('<ph name="BEGIN_LINK_CHROMIUM"', 0, start)
+    stop = text.find('<ph name="END_LINK_CHROMIUM"', end)
+    if begin < 0 or stop < 0:
+        return False
+    return "<" not in text[text.find(">", begin) + 1:start] and \
+        "<" not in text[end:stop]
+
+
 def rewrite_text(text: str, name: str) -> str:
     out = []
     pos = 0
@@ -114,6 +125,11 @@ def rewrite_text(text: str, name: str) -> str:
         # subject is ours, the project is theirs; the placeholder that closes
         # the link marks it, in the English table and in every translation.
         if text.startswith('<ph name="END_LINK_CHROMIUM"', m.end()):
+            continue
+        # Some translations put a closing quote, a case ending, a space or a
+        # right-to-left mark between the name and the placeholder: the name is
+        # the project's whenever it stands in the link the two placeholders make.
+        if in_chromium_link(text, m.start(), m.end()):
             continue
         out.append(text[pos:start])
         out.append(name)

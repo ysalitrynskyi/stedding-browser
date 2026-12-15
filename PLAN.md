@@ -287,6 +287,17 @@ still open is a BACKLOG row naming its id.
 50. Decided on 2026-12-14: the pin stays on Chromium 159 for now. Chromium 160 reached 0.5% of
     Mac and Windows stable users that day; the move waits a week or two for it to settle, then
     goes ahead without a further word, as its own step of 0.7.10 or the release after.
+51. Decided on 2026-12-14, for 0.7.10, four of the open questions:
+    - Sync: what sync carries by default reaches every computer, including ones already
+      syncing at the update, with a one-time notice that says what now travels and a button
+      to turn it off (S-648).
+    - Each Space's open tabs travel with sync, shown asleep on the other computers, on by
+      default with a box in sync to turn it off; the first-run screen offers the same choice
+      (S-643, GitHub issue 166).
+    - Same tabs in every window becomes the default in 0.7.10 for everyone who never touched
+      the setting, once the checks ADR 0046 names pass, tested thoroughly (S-572).
+    - A page showing in another window draws as its last picture, blurred, with "Open in
+      another window" and Show Here (S-572 D8).
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

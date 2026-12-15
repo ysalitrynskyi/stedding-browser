@@ -55,22 +55,25 @@ Why: plan WIN-14; a tall full page paused the window during our own
 codec work, every failure ended silently, and two windows' toasts
 revealed the same file.
 Removable when: never.
+
+
+Seen red: ScreenshotCaptureTest.APageThatHasJustComeIsCaptured: with no second try at an empty copy, on the Mac's release build: screenshot_browsertest.cc:706 and :708, for each of the five pages: the capture said it failed and no file was written
 ---
  chrome/app/stedding_strings.grdp              |  16 +
  chrome/browser/ui/stedding/BUILD.gn           |   2 +
  .../browser/ui/stedding/screenshot/BUILD.gn   |  38 +-
- .../stedding/screenshot/screenshot_capture.cc | 573 ++++++++++++++----
+ .../stedding/screenshot/screenshot_capture.cc | 611 ++++++++++++++----
  .../stedding/screenshot/screenshot_capture.h  |  45 +-
  .../stedding/screenshot/screenshot_codec.cc   | 202 ++++++
  .../ui/stedding/screenshot/screenshot_codec.h | 128 ++++
- .../screenshot/screenshot_codec_unittest.cc   | 423 +++++++++++++
+ .../screenshot/screenshot_codec_unittest.cc   | 423 ++++++++++++
  chrome/browser/ui/toasts/api/toast_id.cc      |   2 +
  chrome/browser/ui/toasts/api/toast_id.h       |   5 +-
  chrome/browser/ui/toasts/toast_service.cc     |  33 +-
  .../test/stedding/command_bar_browsertest.cc  |  54 ++
- .../test/stedding/screenshot_browsertest.cc   | 528 +++++++++++++++-
+ .../test/stedding/screenshot_browsertest.cc   | 575 +++++++++++++++-
  .../browser/devtools/protocol/page_handler.cc |  80 ++-
- 14 files changed, 1958 insertions(+), 171 deletions(-)
+ 14 files changed, 2040 insertions(+), 174 deletions(-)
  create mode 100644 chrome/browser/ui/stedding/screenshot/screenshot_codec.cc
  create mode 100644 chrome/browser/ui/stedding/screenshot/screenshot_codec.h
  create mode 100644 chrome/browser/ui/stedding/screenshot/screenshot_codec_unittest.cc
@@ -191,7 +194,7 @@ index 1c7d9937f0c13..1799bde07399c 100644
 +  ]
 +}
 diff --git a/chrome/browser/ui/stedding/screenshot/screenshot_capture.cc b/chrome/browser/ui/stedding/screenshot/screenshot_capture.cc
-index b04720b24c39f..90ff4518745bc 100644
+index b04720b24c39f..98586240c50b0 100644
 --- a/chrome/browser/ui/stedding/screenshot/screenshot_capture.cc
 +++ b/chrome/browser/ui/stedding/screenshot/screenshot_capture.cc
 @@ -11,16 +11,19 @@
@@ -215,7 +218,7 @@ index b04720b24c39f..90ff4518745bc 100644
  #include "base/task/bind_post_task.h"
  #include "base/task/lazy_thread_pool_task_runner.h"
  #include "base/task/sequenced_task_runner.h"
-@@ -32,21 +35,24 @@
+@@ -32,21 +35,25 @@
  #include "chrome/browser/image_editor/screenshot_flow.h"
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -229,6 +232,7 @@ index b04720b24c39f..90ff4518745bc 100644
  #include "components/viz/common/frame_sinks/copy_output_result.h"
  #include "content/public/browser/devtools_agent_host.h"
  #include "content/public/browser/devtools_agent_host_client.h"
++#include "content/public/browser/page.h"
 +#include "content/public/browser/render_frame_host.h"
  #include "content/public/browser/render_widget_host_view.h"
  #include "content/public/browser/web_contents.h"
@@ -241,7 +245,7 @@ index b04720b24c39f..90ff4518745bc 100644
  #include "ui/gfx/geometry/rect.h"
  #include "ui/gfx/geometry/size.h"
  
-@@ -54,13 +60,24 @@ namespace stedding {
+@@ -54,13 +61,31 @@ namespace stedding {
  
  namespace {
  
@@ -255,6 +259,13 @@ index b04720b24c39f..90ff4518745bc 100644
  
 -// Every capture's file is written on this one sequence, in order. The name
 -// itself is taken by an exclusive create (WriteNewScreenshotFile), so two
++// A page that has only just come has drawn nothing yet, and viz answers a copy
++// of it at once, with no picture. The copy is asked for again after the delay,
++// for as long as kEmptyCopyWait, before the capture says it failed (screenshot
++// C10).
++constexpr base::TimeDelta kEmptyCopyRetryDelay = base::Milliseconds(50);
++constexpr base::TimeDelta kEmptyCopyWait = base::Seconds(2);
++
 +// The full page's two requests: the document's size, then its picture.
 +constexpr int kSizeRequestId = 1;
 +constexpr int kCaptureRequestId = 2;
@@ -270,7 +281,7 @@ index b04720b24c39f..90ff4518745bc 100644
  // captures in the same second can never write over each other (screenshot
  // C4). A user's file is written even when the browser is quitting.
  base::LazyThreadPoolSequencedTaskRunner g_screenshot_writer =
-@@ -69,9 +86,16 @@ base::LazyThreadPoolSequencedTaskRunner g_screenshot_writer =
+@@ -69,9 +94,16 @@ base::LazyThreadPoolSequencedTaskRunner g_screenshot_writer =
                           base::TaskPriority::USER_VISIBLE,
                           base::TaskShutdownBehavior::BLOCK_SHUTDOWN));
  
@@ -290,7 +301,7 @@ index b04720b24c39f..90ff4518745bc 100644
  }
  
  // Where a capture goes, fixed when it starts: the folder, the file's name
-@@ -86,125 +110,170 @@ struct Destination {
+@@ -86,125 +118,170 @@ struct Destination {
    bool off_the_record = false;
  };
  
@@ -500,7 +511,7 @@ index b04720b24c39f..90ff4518745bc 100644
 +    if (!capture_sent_) {
 +      if (!size_read_) {
 +        OnSize(base::as_string_view(message));
-+      }
+       }
 +      return;
 +    }
 +    if (!done_) {
@@ -508,7 +519,7 @@ index b04720b24c39f..90ff4518745bc 100644
 +      // back (OnTimeout): its answer means it has.
 +      if (IsCaptureAnswer(base::as_string_view(message))) {
 +        PostFinish();
-       }
++      }
 +      return;
      }
 -    // The reply may arrive inside the request's own dispatch (an error the
@@ -545,7 +556,7 @@ index b04720b24c39f..90ff4518745bc 100644
    }
    bool IsTrusted() override { return true; }
    bool MayWriteLocalFiles() override { return false; }
-@@ -216,41 +285,222 @@ class FullPageCapturer : public content::DevToolsAgentHostClient {
+@@ -216,41 +293,222 @@ class FullPageCapturer : public content::DevToolsAgentHostClient {
   private:
    friend class base::DeleteHelper<FullPageCapturer>;
  
@@ -776,7 +787,7 @@ index b04720b24c39f..90ff4518745bc 100644
    base::WeakPtrFactory<FullPageCapturer> weak_factory_{this};
  };
  
-@@ -312,10 +562,18 @@ class CaptureJob : public content::WebContentsUserData<CaptureJob> {
+@@ -312,10 +570,18 @@ class CaptureJob : public content::WebContentsUserData<CaptureJob> {
              base::BindOnce(&CaptureJob::OnRegion, weak_factory_.GetWeakPtr()));
          return;
        case CaptureMode::kFullPage:
@@ -799,7 +810,26 @@ index b04720b24c39f..90ff4518745bc 100644
              ->Begin();
          return;
      }
-@@ -335,7 +593,8 @@ class CaptureJob : public content::WebContentsUserData<CaptureJob> {
+@@ -331,11 +597,27 @@ class CaptureJob : public content::WebContentsUserData<CaptureJob> {
+   // The page as shown, cropped to `region` (in view coordinates) unless it
+   // is empty.
+   void CopyVisible(const gfx::Rect& region) {
++    region_ = region;
++    page_ = GetWebContents().GetPrimaryPage().GetWeakPtr();
++    copying_since_ = base::TimeTicks::Now();
++    // A page whose surface goes away may never answer.
++    timeout_.Start(FROM_HERE, kCaptureTimeout,
++                   base::BindOnce(&CaptureJob::Fail, base::Unretained(this)));
++    Copy();
++  }
++
++  void Copy() {
+     content::WebContents& contents = GetWebContents();
++    if (page_.get() != &contents.GetPrimaryPage()) {
++      // Another page came meanwhile: never that one under this one's name.
++      Fail();
++      return;
++    }
      content::RenderWidgetHostView* const view =
          contents.GetRenderWidgetHostView();
      if (!view) {
@@ -809,16 +839,20 @@ index b04720b24c39f..90ff4518745bc 100644
        return;
      }
      // Keep the renderer producing frames while we copy (the precedent in
-@@ -346,7 +605,7 @@ class CaptureJob : public content::WebContentsUserData<CaptureJob> {
+@@ -344,11 +626,8 @@ class CaptureJob : public content::WebContentsUserData<CaptureJob> {
+     base::ScopedClosureRunner capturing = contents.IncrementCapturerCount(
+         gfx::Size(), /*stay_hidden=*/true, /*stay_awake=*/false,
          /*is_activity=*/false);
-     // A page whose surface goes away may never answer.
-     timeout_.Start(FROM_HERE, kCaptureTimeout,
+-    // A page whose surface goes away may never answer.
+-    timeout_.Start(FROM_HERE, kCaptureTimeout,
 -                   base::BindOnce(&CaptureJob::Finish, base::Unretained(this)));
-+                   base::BindOnce(&CaptureJob::Fail, base::Unretained(this)));
      view->CopyFromSurface(
-         region, gfx::Size(), base::TimeDelta(),
+-        region, gfx::Size(), base::TimeDelta(),
++        region_, gfx::Size(), base::TimeDelta(),
          base::BindPostTask(
-@@ -365,8 +624,9 @@ class CaptureJob : public content::WebContentsUserData<CaptureJob> {
+             base::SequencedTaskRunner::GetCurrentDefault(),
+             base::BindOnce(
+@@ -365,8 +644,9 @@ class CaptureJob : public content::WebContentsUserData<CaptureJob> {
  
    void OnRegion(const image_editor::RegionSelectionResult& result) {
      // Escape, a navigation, the tab hidden, or the tab going away: nothing
@@ -830,7 +864,7 @@ index b04720b24c39f..90ff4518745bc 100644
      if (result.selected_rect.IsEmpty() || GetWebContents().IsBeingDestroyed()) {
        Finish();
        return;
-@@ -378,26 +638,43 @@ class CaptureJob : public content::WebContentsUserData<CaptureJob> {
+@@ -378,26 +658,48 @@ class CaptureJob : public content::WebContentsUserData<CaptureJob> {
      if (finishing_) {
        return;  // It timed out; the copy came too late.
      }
@@ -842,6 +876,11 @@ index b04720b24c39f..90ff4518745bc 100644
 -              png ? std::move(*png) : std::vector<uint8_t>(),
 -              GetWebContents().GetWeakPtr());
 +    if (bitmap.drawsNothing()) {
++      if (base::TimeTicks::Now() - copying_since_ < kEmptyCopyWait) {
++        again_.Start(FROM_HERE, kEmptyCopyRetryDelay,
++                     base::BindOnce(&CaptureJob::Copy, base::Unretained(this)));
++        return;
++      }
 +      Fail();
 +      return;
      }
@@ -886,7 +925,28 @@ index b04720b24c39f..90ff4518745bc 100644
      Finish();
    }
  
-@@ -466,8 +743,58 @@ void CaptureScreenshot(BrowserWindowInterface* browser, CaptureMode mode) {
+@@ -409,6 +711,7 @@ class CaptureJob : public content::WebContentsUserData<CaptureJob> {
+     }
+     finishing_ = true;
+     timeout_.Stop();
++    again_.Stop();
+     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE,
+         base::BindOnce(&CaptureJob::Remove, weak_factory_.GetWeakPtr()));
+@@ -431,6 +734,12 @@ class CaptureJob : public content::WebContentsUserData<CaptureJob> {
+   std::vector<PendingCapture> queued_;
+   std::unique_ptr<image_editor::ScreenshotFlow> flow_;
+   base::OneShotTimer timeout_;
++  // The copy being made: what of the page, whose page, and since when; and
++  // the wait before it is asked for again.
++  gfx::Rect region_;
++  base::WeakPtr<content::Page> page_;
++  base::TimeTicks copying_since_;
++  base::OneShotTimer again_;
+   bool finishing_ = false;
+   base::WeakPtrFactory<CaptureJob> weak_factory_{this};
+ 
+@@ -466,8 +775,58 @@ void CaptureScreenshot(BrowserWindowInterface* browser, CaptureMode mode) {
    CaptureJob::Run(contents, mode, std::move(destination), {});
  }
  
@@ -1945,10 +2005,10 @@ index 723379840141c..2166b1fdc71cf 100644
  // from the bar in a window that shows the bookmark bar and the star, makes a
  // Space pin of the bookmark, and the bar and the star leave the window at
 diff --git a/chrome/test/stedding/screenshot_browsertest.cc b/chrome/test/stedding/screenshot_browsertest.cc
-index a6c311cc82c91..0e41af7a4fb08 100644
+index a6c311cc82c91..b2d27a1e4eb85 100644
 --- a/chrome/test/stedding/screenshot_browsertest.cc
 +++ b/chrome/test/stedding/screenshot_browsertest.cc
-@@ -5,49 +5,135 @@
+@@ -5,49 +5,158 @@
  // The screenshot commands on a real page (docs/features/screenshot.md,
  // PLAN.md WIN-2): a capture writes its PNG, and a tab or a private window
  // that goes away while a capture runs leaves the capture nothing to touch.
@@ -1971,6 +2031,7 @@ index a6c311cc82c91..0e41af7a4fb08 100644
 +#include "base/functional/bind.h"
  #include "base/functional/callback.h"
  #include "base/location.h"
++#include "base/memory/raw_ptr.h"
 +#include "base/pending_task.h"
  #include "base/run_loop.h"
 +#include "base/strings/stringprintf.h"
@@ -2003,10 +2064,13 @@ index a6c311cc82c91..0e41af7a4fb08 100644
  #include "chrome/test/base/ui_test_utils.h"
  #include "components/prefs/pref_service.h"
 +#include "content/public/browser/browser_thread.h"
++#include "content/public/browser/navigation_handle.h"
 +#include "content/public/browser/render_widget_host_view.h"
  #include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
  #include "content/public/test/browser_test.h"
  #include "content/public/test/browser_test_utils.h"
++#include "net/dns/mock_host_resolver.h"
  #include "net/test/embedded_test_server/embedded_test_server.h"
 +#include "third_party/blink/public/common/web_preferences/web_preferences.h"
  #include "third_party/skia/include/core/SkBitmap.h"
@@ -2082,10 +2146,37 @@ index a6c311cc82c91..0e41af7a4fb08 100644
 +  std::string where_;
 +};
 +
++// Captures the page the moment it comes, before it has drawn anything.
++class CaptureOnArrival : public content::WebContentsObserver {
++ public:
++  explicit CaptureOnArrival(BrowserWindowInterface* browser)
++      : content::WebContentsObserver(
++            browser->GetTabStripModel()->GetActiveWebContents()),
++        browser_(browser) {}
++
++  void DidFinishNavigation(content::NavigationHandle* navigation) override {
++    if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted()) {
++      stedding::CaptureScreenshot(browser_, stedding::CaptureMode::kVisible);
++      Observe(nullptr);
++    }
++  }
++
++ private:
++  const raw_ptr<BrowserWindowInterface> browser_;
++};
++
  class ScreenshotCaptureTest : public InProcessBrowserTest {
   protected:
    // A capture's pixels are read. Off the Mac, a browser test draws nothing
-@@ -70,10 +156,118 @@ class ScreenshotCaptureTest : public InProcessBrowserTest {
+@@ -61,6 +170,7 @@ class ScreenshotCaptureTest : public InProcessBrowserTest {
+ 
+   void SetUpOnMainThread() override {
+     InProcessBrowserTest::SetUpOnMainThread();
++    host_resolver()->AddRule("*", "127.0.0.1");
+     ASSERT_TRUE(embedded_test_server()->Start());
+     base::ScopedAllowBlockingForTesting allow_blocking;
+     ASSERT_TRUE(downloads_.CreateUniqueTempDir());
+@@ -70,10 +180,118 @@ class ScreenshotCaptureTest : public InProcessBrowserTest {
    }
  
    void TearDownOnMainThread() override {
@@ -2204,7 +2295,7 @@ index a6c311cc82c91..0e41af7a4fb08 100644
    void UseTemporaryDownloads(Profile* profile) {
      profile->GetPrefs()->SetFilePath(prefs::kDownloadDefaultDirectory,
                                       downloads_.GetPath());
-@@ -101,6 +295,12 @@ class ScreenshotCaptureTest : public InProcessBrowserTest {
+@@ -101,6 +319,12 @@ class ScreenshotCaptureTest : public InProcessBrowserTest {
    }
  
    base::ScopedTempDir downloads_;
@@ -2217,7 +2308,7 @@ index a6c311cc82c91..0e41af7a4fb08 100644
  };
  
  // A capture writes its PNG, two close together stay two files, and a tab or
-@@ -166,6 +366,30 @@ IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest,
+@@ -166,6 +390,30 @@ IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest,
    }
  }
  
@@ -2248,7 +2339,7 @@ index a6c311cc82c91..0e41af7a4fb08 100644
  // dark-pages Dk22: a capture records the page as it is on screen: a white
  // page darkened by dark pages is #121212 in the PNG.
  IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest, ACaptureOfADarkenedPageIsDark) {
-@@ -213,4 +437,306 @@ IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest, ACaptureOfADarkenedPageIsDark) {
+@@ -213,4 +461,329 @@ IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest, ACaptureOfADarkenedPageIsDark) {
    EXPECT_NEAR(0x12, static_cast<int>(SkColorGetB(middle)), 3);
  }
  
@@ -2476,6 +2567,29 @@ index a6c311cc82c91..0e41af7a4fb08 100644
 +  EXPECT_LT(longest.longest(), base::Milliseconds(100))
 +      << "a task posted from " << longest.where() << " took "
 +      << longest.longest().InMilliseconds() << " ms";
++}
++
++// screenshot C10: a page that has only just come has no picture yet. The
++// capture waits for one, and does not say it failed.
++IN_PROC_BROWSER_TEST_F(ScreenshotCaptureTest, APageThatHasJustComeIsCaptured) {
++  ToastController* const toasts = ToastController::From(browser());
++  for (int i = 0; i < 5; ++i) {
++    // A site of its own each time, so a process and a surface of its own.
++    const GURL url = embedded_test_server()->GetURL(
++        base::StringPrintf("site%d.test", i), "/title1.html");
++    const int before = PngCount();
++    CaptureOnArrival capture(browser());
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      return PngCount() > before ||
++             toasts->GetCurrentToastId() == ToastId::kSteddingCaptureFailed;
++    })) << url;
++    FlushCaptures();
++    EXPECT_EQ(before + 1, PngCount()) << url;
++    EXPECT_NE(std::optional<ToastId>(ToastId::kSteddingCaptureFailed),
++              toasts->GetCurrentToastId())
++        << url;
++  }
 +}
 +
 +// screenshot C11: each toast's button reveals the file that toast announced,

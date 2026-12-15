@@ -1,0 +1,1112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Tue, 15 Dec 2026 12:30:21 -0500
+Subject: feat: one list of tabs in every window, on by default (S-572)
+
+"Every window shows the same tabs" is on for everyone who never touched
+it (PLAN.md decision 51). Someone who turned it off keeps it off.
+
+- The first launch after the update puts windows with their own loose
+  tabs on one list. A changed default changes no preference, so the
+  backup the setting's change makes did not run: now, before the first
+  merge, every window's sidebar is backed up once, at the launch or when
+  a session comes back later. A new local preference remembers it.
+- The backup is written even when the browser quits at once.
+- Sync carries the setting under a new key, stedding.windows.one_list.
+  0.7.9 wrote every setting when its sync started, untouched ones too, so
+  its files say "off" for people who never chose; the old key is dropped
+  when read. A choice made before the new key is written under it once.
+- Tests about windows with separate lists turn the setting off first and
+  say why.
+
+Why: windows G28 and G47, settings T92, sidebar-file Sf59
+(docs/features/; BACKLOG S-572; ADR 0046).
+Removable when: Chromium shares one tab across windows itself.
+
+Seen red: SharedTabsFirstLaunchTest.TheListsComeTogetherAfterABackup: the default on and no backup before the merge, Mac release: no backup of each window as it was before the merge: 0 name title3
+Seen red: SharedTabsFirstLaunchTest.TheBackupIsMadeOnce: the same: no backup in either launch
+Seen red: SharedTabsFirstLaunchTest.ASessionRestoredLaterIsBackedUpToo: the same: no backup once the session came back
+Seen red: SharedTabsFirstLaunchTest.TurnedOffItStaysOff: the preference's value ignored, Mac release: 4 rows, not 2, and 2 stand-ins
+Seen red: SidebarSyncPartsTest.TheOldDefaultOfTheSameTabsTurnsNothingOff: the setting under its old key, Mac release: the setting became false
+Seen red: SidebarSyncPartsTest.TheSameTabsTravelAsThePersonChose: the same: timed out waiting for the new key
+Seen red: SidebarSyncPartsTest.TheSameTabsTurnedOffBeforeTheirKeyTravels: the earlier choice not written under the new key, Mac release: the computer's own file never said false
+---
+ .../browser/ui/spaces/sidebar_sync_parts.cc   |   9 +-
+ chrome/browser/ui/spaces/sidebar_sync_parts.h |   4 +
+ .../browser/ui/spaces/sidebar_sync_service.cc |  14 +
+ .../browser/ui/spaces/sidebar_sync_service.h  |   3 +
+ .../ui/spaces/space_model_window_unittest.cc  |   5 +
+ chrome/browser/ui/spaces/tab_list_mirror.cc   |  53 +++-
+ chrome/browser/ui/spaces/tab_list_mirror.h    |   4 +
+ chrome/browser/ui/stedding/stedding_prefs.cc  |   6 +-
+ chrome/browser/ui/stedding/stedding_prefs.h   |   4 +
+ chrome/test/stedding/audit_b06_browsertest.cc |   7 +
+ .../test/stedding/child_tabs_browsertest.cc   |   5 +
+ .../test/stedding/command_bar_browsertest.cc  |  49 ++++
+ .../test/stedding/folder_tabs_browsertest.cc  |  10 +
+ .../stedding/pins_every_window_browsertest.cc |  20 ++
+ chrome/test/stedding/restore_browsertest.cc   |  35 +++
+ .../stedding/settings_spaces_browsertest.cc   |  13 +-
+ .../test/stedding/shared_tabs_browsertest.cc  | 247 +++++++++++++++++-
+ .../sidebar_sync_settings_browsertest.cc      |  73 +++++-
+ chrome/test/stedding/space_jar_browsertest.cc |   5 +
+ .../test/stedding/split_panes_browsertest.cc  |  12 +
+ .../test/stedding/startup_load_browsertest.cc |   4 +
+ chrome/test/stedding/updates_browsertest.cc   |  10 +
+ 22 files changed, 573 insertions(+), 19 deletions(-)
+
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_parts.cc b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+index 1140fbb51d7fc..bb00c244b6bfe 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_parts.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+@@ -118,8 +118,13 @@ constexpr SettingRule kRules[] = {
+     {p::kEssentialDoubleClickResets, kP, kPlain, ""},
+     {p::kCollapseKeepsOpenPins, kP, kPlain, ""},
+     // windows G28 (ADR 0046; BACKLOG S-572): how windows list tabs is the
+-    // person's choice, and travels with the others.
+-    {p::kEveryWindowSameTabs, kP, kPlain, ""},
++    // person's choice, and travels with the others, under a key of its own:
++    // 0.7.9, where it was off by default, wrote that default under the
++    // preference's name for every computer that started syncing its settings,
++    // and read here it would turn the list off for people who never chose
++    // (PLAN.md decision 51). Nothing reads that key any more.
++    {kSameTabsKey, kP, kPlain, "", p::kEveryWindowSameTabs},
++    {p::kEveryWindowSameTabsBackedUp, kP, kPlain, kInternal},
+     {p::kSpaceSleepMinutes, kP, kPlain, ""},
+     {p::kSpacesLoop, kP, kPlain, ""},
+     {p::kSpacesSideButtons, kP, kPlain, ""},
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_parts.h b/chrome/browser/ui/spaces/sidebar_sync_parts.h
+index 5a269e6549509..252db1df230f3 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_parts.h
++++ b/chrome/browser/ui/spaces/sidebar_sync_parts.h
+@@ -80,6 +80,10 @@ struct SettingRule {
+   bool kept_here() const { return *local() != '\0'; }
+ };
+ 
++// The key "Every window shows the same tabs" travels under since 0.7.10
++// (windows G28).
++inline constexpr char kSameTabsKey[] = "stedding.windows.one_list";
++
+ // The table, in the order of stedding_prefs.cc.
+ base::span<const SettingRule> SettingRules();
+ const SettingRule* FindSettingRule(std::string_view path);
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_service.cc b/chrome/browser/ui/spaces/sidebar_sync_service.cc
+index 81b868b30bdfe..19cf640472fd3 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_service.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_service.cc
+@@ -881,6 +881,7 @@ void SidebarSyncService::BecomeReady() {
+   // changed while this profile was closed, is stamped, and what the ledger
+   // holds is applied.
+   NoteBrowserEditsWhileAway();
++  NoteTheSameTabsChoice();
+   CommitSettings();
+   ApplySettings();
+   // Sf76: a ledger from before Boosts travelled starts them once; Sf74: a
+@@ -3572,6 +3573,19 @@ void SidebarSyncService::NoteBrowserEditsWhileAway() {
+   }
+ }
+ 
++void SidebarSyncService::NoteTheSameTabsChoice() {
++  if (!ledger_ || !settings_on() ||
++      ledger_->settings.contains(sidebar_sync::kSameTabsKey)) {
++    return;
++  }
++  const PrefService::Preference* const pref =
++      profile_->GetPrefs()->FindPreference(
++          stedding::prefs::kEveryWindowSameTabs);
++  if (pref && !pref->IsDefaultValue()) {
++    pending_settings_.insert(sidebar_sync::kSameTabsKey);
++  }
++}
++
+ void SidebarSyncService::NoteBrowserSettingsSeen() {
+   PrefService* const local = g_browser_process->local_state();
+   if (!ledger_ || !local) {
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_service.h b/chrome/browser/ui/spaces/sidebar_sync_service.h
+index 2298a48890709..5d532b8a4838e 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_service.h
++++ b/chrome/browser/ui/spaces/sidebar_sync_service.h
+@@ -407,6 +407,9 @@ class SidebarSyncService : public KeyedService,
+   void CommitSettings();
+   void ApplySettings();
+   void NoteBrowserEditsWhileAway();
++  // Sf59, windows G28: the same tabs in every window, chosen here by the
++  // person before the setting had its key in the file, is stamped once.
++  void NoteTheSameTabsChoice();
+   void NoteBrowserSettingsSeen();
+   void StartSettings(sidebar_sync::StartFrom start_from);
+   bool SettingsAllDefault() const;
+diff --git a/chrome/browser/ui/spaces/space_model_window_unittest.cc b/chrome/browser/ui/spaces/space_model_window_unittest.cc
+index 87d200fdc5528..a1175f819a586 100644
+--- a/chrome/browser/ui/spaces/space_model_window_unittest.cc
++++ b/chrome/browser/ui/spaces/space_model_window_unittest.cc
+@@ -2382,6 +2382,11 @@ TEST_F(SpaceWindowTest, ABlankWindowMarksNoSpace) {
+ // leaves it on the profile's first; a Blank Window's own makes it a Blank
+ // Window (G4, SpaceJarTest.ATabLeavingABlankWindowOpensABlankWindow).
+ TEST_F(SpaceWindowTest, ANewWindowOpensOnTheSpaceItCameFrom) {
++  // With one list of tabs in every window, the default, a window opened for a
++  // tab that leaves another is a Blank Window instead (windows G52,
++  // SharedTabsTest.MoveTabToNewWindowMakesABlankWindow).
++  profile()->GetPrefs()->SetBoolean(stedding::prefs::kEveryWindowSameTabs,
++                                    false);
+   const SpaceId first = model().spaces()[0]->id();
+   Space* const work = model().AddSpace("Work", kBlue);
+   ASSERT_TRUE(model().SetActiveSpace(work->id()));
+diff --git a/chrome/browser/ui/spaces/tab_list_mirror.cc b/chrome/browser/ui/spaces/tab_list_mirror.cc
+index 12e1f3abac5ba..883bd53760d1f 100644
+--- a/chrome/browser/ui/spaces/tab_list_mirror.cc
++++ b/chrome/browser/ui/spaces/tab_list_mirror.cc
+@@ -880,6 +880,8 @@ void TabListMirror::BackUpEveryWindow() {
+     return;
+   }
+   store_->set_backed_up(true);
++  profile->GetPrefs()->SetBoolean(stedding::prefs::kEveryWindowSameTabsBackedUp,
++                                  true);
+   std::vector<BrowserWindowInterface*> windows =
+       sidebar_sync::RegistryWindows(profile);
+   std::erase_if(windows, [](BrowserWindowInterface* window) {
+@@ -899,17 +901,59 @@ void TabListMirror::BackUpEveryWindow() {
+     }
+   }
+   if (!backups.empty()) {
++    // Written even when the browser quits at once: the windows are merged.
+     base::ThreadPool::PostTask(
+-        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++        FROM_HERE,
++        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++         base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+         base::BindOnce(
+             [](const base::FilePath& dir, const std::vector<std::string>& jsons,
+-               base::Time now) {
+-              sidebar_sync::WriteBackups(dir, jsons, now);
+-            },
++               base::Time now) { sidebar_sync::WriteBackups(dir, jsons, now); },
+             profile->GetPath(), std::move(backups), base::Time::Now()));
+   }
+ }
+ 
++void TabListMirror::BackUpBeforeTheDefaultMerges() {
++  Profile* const profile = window_->GetProfile();
++  PrefService* const prefs = profile->GetPrefs();
++  if (prefs->GetBoolean(stedding::prefs::kEveryWindowSameTabsBackedUp) ||
++      !prefs->FindPreference(stedding::prefs::kEveryWindowSameTabs)
++           ->IsDefaultValue()) {
++    // Turned on by hand, it was backed up then (OnSettingChanged).
++    return;
++  }
++  // One window's tabs are merged with nothing, so nothing is backed up until
++  // a second window has tabs of its own: at the launch, or in a session
++  // restored after it (the crash bubble's Restore).
++  int windows_with_pages = 0;
++  for (BrowserWindowInterface* const window :
++       sidebar_sync::RegistryWindows(profile)) {
++    const TabListMirror* const mirror = From(window);
++    TabStripModel* const strip = window->GetTabStripModel();
++    if (!mirror || !strip || strip->closing_all()) {
++      continue;
++    }
++    bool has_page = false;
++    for (int i = 0; i < strip->count(); ++i) {
++      tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
++      if (!mirror->IsListed(tab)) {
++        continue;
++      }
++      if (stedding::IsPageStandIn(tab->GetContents()) ||
++          stedding::WasRestoredAsStandIn(tab->GetContents())) {
++        // These windows had one list already: there is no merge to undo.
++        prefs->SetBoolean(stedding::prefs::kEveryWindowSameTabsBackedUp, true);
++        return;
++      }
++      has_page = true;
++    }
++    windows_with_pages += has_page ? 1 : 0;
++  }
++  if (windows_with_pages > 1) {
++    BackUpEveryWindow();
++  }
++}
++
+ void TabListMirror::OnActivated(const TabStripSelectionChange& selection) {
+   // A row chosen takes its page through spaces::TabChosen (G36); a Space
+   // switch, a window coming to the front, a close nearby or an extension
+@@ -1333,6 +1377,7 @@ void TabListMirror::Settle() {
+   takes_part_ = model_ && store_ &&
+                 sidebar_sync::IsRegistryWindow(&window_.get(), profile);
+   if (takes_part_ && IsOn(profile)) {
++    BackUpBeforeTheDefaultMerges();
+     Start();
+   }
+ }
+diff --git a/chrome/browser/ui/spaces/tab_list_mirror.h b/chrome/browser/ui/spaces/tab_list_mirror.h
+index 4bf13e360ea89..53c1ab0b56a2d 100644
+--- a/chrome/browser/ui/spaces/tab_list_mirror.h
++++ b/chrome/browser/ui/spaces/tab_list_mirror.h
+@@ -191,6 +191,10 @@ class TabListMirror : public TabListStore::Observer,
+   bool HandOffPages();
+   // windows G19: every window's sidebar, kept before the first merge.
+   void BackUpEveryWindow();
++  // windows G47 (PLAN.md decision 51): the same, once, for a profile that
++  // never touched the setting, whose windows' own tabs come together because
++  // the default is on: no preference changes then, so nothing else says so.
++  void BackUpBeforeTheDefaultMerges();
+ 
+   bool ReconcileNow();
+   tabs::TabInterface* Promote(tabs::TabInterface* stand_in);
+diff --git a/chrome/browser/ui/stedding/stedding_prefs.cc b/chrome/browser/ui/stedding/stedding_prefs.cc
+index c360ddac9d4f0..fd1f58f4ae5f7 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs.cc
++++ b/chrome/browser/ui/stedding/stedding_prefs.cc
+@@ -84,8 +84,10 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   // folders F3 (GitHub issue 78): a collapse that hides everything is how a
+   // folder is put away for a while, as in Arc.
+   registry->RegisterBooleanPref(kCollapseKeepsOpenPins, false);
+-  // windows G28 (ADR 0046): off in 0.7.9, while the list proves itself.
+-  registry->RegisterBooleanPref(kEveryWindowSameTabs, false);
++  // windows G28 (ADR 0046): on since 0.7.10 for everyone who never touched
++  // it (PLAN.md decision 51); off in 0.7.9, while the list proved itself.
++  registry->RegisterBooleanPref(kEveryWindowSameTabs, true);
++  registry->RegisterBooleanPref(kEveryWindowSameTabsBackedUp, false);
+   // Never, until sleep refuses audible, capturing, picture-in-picture and
+   // form tabs. A 15-minute default discarded those.
+   registry->RegisterIntegerPref(kSpaceSleepMinutes, 0);
+diff --git a/chrome/browser/ui/stedding/stedding_prefs.h b/chrome/browser/ui/stedding/stedding_prefs.h
+index 2533aac5f4b89..b115d491e7a6e 100644
+--- a/chrome/browser/ui/stedding/stedding_prefs.h
++++ b/chrome/browser/ui/stedding/stedding_prefs.h
+@@ -213,6 +213,10 @@ inline constexpr char kCollapseKeepsOpenPins[] =
+ // each page shown in one window and stood in for in the others
+ // (docs/features/windows.md G28; BACKLOG S-572, GitHub issue 111, ADR 0046).
+ inline constexpr char kEveryWindowSameTabs[] = "stedding.windows.same_tabs";
++// Whether every window's sidebar was backed up before the windows' loose
++// tabs first came together (windows G47). Not a choice; no Settings row.
++inline constexpr char kEveryWindowSameTabsBackedUp[] =
++    "stedding.windows.same_tabs_backed_up";
+ 
+ // Minutes after leaving a Space before its tabs sleep; 0 never
+ // (docs/features/tabs.md R6, R8).
+diff --git a/chrome/test/stedding/audit_b06_browsertest.cc b/chrome/test/stedding/audit_b06_browsertest.cc
+index 62ce17ae60690..4f545ec7a1c13 100644
+--- a/chrome/test/stedding/audit_b06_browsertest.cc
++++ b/chrome/test/stedding/audit_b06_browsertest.cc
+@@ -35,12 +35,14 @@
+ #include "chrome/browser/ui/spaces/space_id.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/stedding/little_window.h"
++#include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
++#include "components/prefs/pref_service.h"
+ #include "components/sessions/core/serialized_navigation_entry.h"
+ #include "components/sessions/core/session_id.h"
+ #include "components/sessions/core/tab_restore_service.h"
+@@ -432,6 +434,11 @@ class PinsEveryWindowB06Test
+ // "in a closed window", once more at each window closed.
+ IN_PROC_BROWSER_TEST_F(PinsEveryWindowB06Test,
+                        AClosedWindowsTabsOfThePinsAreNotArchived) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a closing window hands its own tab on
++  // and nothing is archived (G34).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+       browser(), embedded_test_server()->GetURL("/title1.html"),
+       WindowOpenDisposition::kNewForegroundTab,
+diff --git a/chrome/test/stedding/child_tabs_browsertest.cc b/chrome/test/stedding/child_tabs_browsertest.cc
+index 5afdc608c0720..246bfc4332e39 100644
+--- a/chrome/test/stedding/child_tabs_browsertest.cc
++++ b/chrome/test/stedding/child_tabs_browsertest.cc
+@@ -326,6 +326,11 @@ IN_PROC_BROWSER_TEST_F(ChildTabsTest, AClosedParentsChildrenMoveUp) {
+ // token, stayed at the left, and a restart read the dead token back.
+ IN_PROC_BROWSER_TEST_F(ChildTabsTest,
+                        AParentClosedInAnotherWindowFreesItsChild) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), the parent is a row of this window
++  // too, wherever its page is.
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Url("a.test")));
+   tabs::TabInterface* const page = tabs()->GetActiveTab();
+   tabs::TabInterface* const child = OpenLinkFrom(page, "b.test");
+diff --git a/chrome/test/stedding/command_bar_browsertest.cc b/chrome/test/stedding/command_bar_browsertest.cc
+index 5045fc9cf4160..f17bf24ceb2b7 100644
+--- a/chrome/test/stedding/command_bar_browsertest.cc
++++ b/chrome/test/stedding/command_bar_browsertest.cc
+@@ -58,10 +58,13 @@
+ #include "chrome/browser/ui/views/bookmarks/bookmark_bubble_view.h"
+ #include "chrome/browser/ui/views/commandbar/command_bar_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/contents_container_view.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+ #include "chrome/browser/ui/views/page_action/page_action_container_view.h"
+ #include "chrome/browser/ui/views/page_action/page_action_view.h"
++#include "chrome/browser/ui/views/spaces/stand_in_picture_view.h"
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/webui/tab_search/tab_search.mojom.h"
+ #include "chrome/browser/ui/webui/tab_search/tab_search_page_handler.h"
+ #include "chrome/browser/ui/webui/tab_search/tab_search_ui.h"
+@@ -119,10 +122,12 @@
+ #include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/image/image.h"
+ #include "ui/views/controls/button/label_button.h"
++#include "ui/views/controls/button/md_text_button.h"
+ #include "ui/views/controls/image_view.h"
+ #include "ui/views/controls/label.h"
+ #include "ui/views/controls/scroll_view.h"
+ #include "ui/views/controls/textfield/textfield.h"
++#include "ui/views/focus/focus_manager.h"
+ #include "ui/views/test/button_test_api.h"
+ #include "ui/views/test/views_test_utils.h"
+ #include "ui/views/test/widget_test.h"
+@@ -1220,6 +1225,10 @@ IN_PROC_BROWSER_TEST_F(CommandBarActionsTest,
+ // Window shows it there; Cancel leaves both alone.
+ IN_PROC_BROWSER_TEST_F(CommandBarActionsTest,
+                        ATabInAnotherWindowAsksWhereToShowIt) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), no question is asked (G41).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   BrowserWindowInterface* const other = CreateBrowser(browser()->GetProfile());
+   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+       other, embedded_test_server()->GetURL("/title2.html"),
+@@ -1342,6 +1351,10 @@ IN_PROC_BROWSER_TEST_F(CommandBarActionsTest, TheBarListsAPinOnce) {
+ // the same question, and moves nothing until it is answered.
+ IN_PROC_BROWSER_TEST_F(CommandBarActionsTest,
+                        SwitchToTabAsksForAPageInAnotherWindow) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), no question is asked (G41).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   BrowserWindowInterface* const other = CreateBrowser(browser()->GetProfile());
+   const GURL page = embedded_test_server()->GetURL("/title2.html");
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(other, page));
+@@ -1403,6 +1416,38 @@ IN_PROC_BROWSER_TEST_F(CommandBarActionsTest,
+   })) << "the page did not come to this window";
+ }
+ 
++// commandbar K1, windows G24: the bar closed over the picture of a page open
++// in another window gives the focus to the picture's Show Here, and makes no
++// page in the pane. It made one no tab holds, and crashed.
++IN_PROC_BROWSER_TEST_F(CommandBarActionsTest, TheBarClosesOverAPicture) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/title2.html")));
++  tabs::TabInterface* const page =
++      browser()->GetTabStripModel()->GetActiveTab();
++  BrowserWindowInterface* const other = CreateBrowser(browser()->GetProfile());
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return spaces::ListRowOf(other, page) != nullptr; }));
++  TabStripModel* const strip = other->GetTabStripModel();
++  strip->ActivateTabAt(strip->GetIndexOfTab(spaces::ListRowOf(other, page)));
++  ContentsContainerView* const pane =
++      BrowserView::GetBrowserViewForBrowser(other)
++          ->multi_contents_view()
++          ->GetActiveContentsContainerView();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return pane->GetSteddingStandIn() != nullptr; }));
++
++  stedding::CommandBarView* const bar = Palette(other);
++  ASSERT_TRUE(bar);
++  views::FocusManager* const focus = bar->GetFocusManager();
++  ASSERT_TRUE(bar->Contains(focus->GetFocusedView()));
++  bar->Close();
++  EXPECT_EQ(nullptr, pane->contents_view()->web_contents());
++  EXPECT_EQ(pane->stedding_stand_in_picture()->show_here_for_testing(),
++            focus->GetFocusedView());
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(nullptr, pane->contents_view()->web_contents());
++}
++
+ // windows G41: Chromium's "Switch to tab" for a loose tab of the list brings
+ // the page here, asking nothing.
+ IN_PROC_BROWSER_TEST_F(CommandBarActionsTest,
+@@ -1430,6 +1475,10 @@ IN_PROC_BROWSER_TEST_F(CommandBarActionsTest,
+ // moves nothing until it is answered. It jumped to that window.
+ IN_PROC_BROWSER_TEST_F(CommandBarActionsTest,
+                        TabSearchAsksForATabInAnotherWindow) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), no question is asked (G41).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   BrowserWindowInterface* const other = CreateBrowser(browser()->GetProfile());
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(
+       other, embedded_test_server()->GetURL("/title2.html")));
+diff --git a/chrome/test/stedding/folder_tabs_browsertest.cc b/chrome/test/stedding/folder_tabs_browsertest.cc
+index 67bbcc907c517..f35e151814dec 100644
+--- a/chrome/test/stedding/folder_tabs_browsertest.cc
++++ b/chrome/test/stedding/folder_tabs_browsertest.cc
+@@ -2772,6 +2772,11 @@ IN_PROC_BROWSER_TEST_F(FolderTabsTest, ASplitsPageThatStaysIsNotReopened) {
+ // came back in the window the menu was opened in.
+ IN_PROC_BROWSER_TEST_F(FolderTabsTest,
+                        AppMenuRestoreFolderGoesBackToItsWindow) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), the folder comes back in every
++  // window.
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   ASSERT_TRUE(embedded_test_server()->Start());
+   CloseDownToOne();
+   ClearClosedTabs();
+@@ -2844,6 +2849,11 @@ IN_PROC_BROWSER_TEST_F(FolderTabsTest, TheTitleBarsReopenNamesAFolderClose) {
+ // folders F19: ⇧⌘T puts a folder back in order into a short window and from
+ // another window (S-135).
+ IN_PROC_BROWSER_TEST_F(FolderTabsTest, AFolderComesBackInOrder) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), the folder comes back in every
++  // window.
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   ASSERT_TRUE(embedded_test_server()->Start());
+ 
+   {
+diff --git a/chrome/test/stedding/pins_every_window_browsertest.cc b/chrome/test/stedding/pins_every_window_browsertest.cc
+index 6a18c6024d3f2..389fbaff58eba 100644
+--- a/chrome/test/stedding/pins_every_window_browsertest.cc
++++ b/chrome/test/stedding/pins_every_window_browsertest.cc
+@@ -374,6 +374,11 @@ IN_PROC_BROWSER_TEST_F(PinsEveryWindowTest, EachWindowsTabIsAPageOfItsOwn) {
+ // leaves an open one as a loose tab.
+ IN_PROC_BROWSER_TEST_F(PinsEveryWindowTest,
+                        UnpinningInOneWindowLeavesAnOpenPageElsewhere) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a pin unpinned is a row of every
++  // window (G32), and the windows' tab counts are the list's.
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   tabs::TabInterface* const asleep = PinPage(browser(), Page("/title1.html"));
+   tabs::TabInterface* const open = PinPage(browser(), Page("/title2.html"));
+   BrowserWindowInterface* const second = OpenWindow();
+@@ -685,6 +690,11 @@ IN_PROC_BROWSER_TEST_F(PinsEveryWindowTest,
+ // window leaves the other's asleep copy closed.
+ IN_PROC_BROWSER_TEST_F(PinsEveryWindowTest,
+                        APinnedFolderIsTheSameInEveryWindow) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a pin unpinned is a row of every
++  // window (G32), and the windows' tab counts are the list's.
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   tabs::TabInterface* const a = PinPage(browser(), Page("/title1.html"));
+   tabs::TabInterface* const b = PinPage(browser(), Page("/title2.html"));
+   tabs::TabInterface* const c = PinPage(browser(), Page("/title3.html"));
+@@ -870,6 +880,11 @@ IN_PROC_BROWSER_TEST_F(PinsEveryWindowTest, ANewWindowsPinsHaveNoRenderer) {
+ // loop cannot be driven here.
+ IN_PROC_BROWSER_TEST_F(PinsEveryWindowTest,
+                        ADragsWindowTakesPinsOnlyOnceTheDragEnds) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a window torn off is a Blank Window,
++  // which takes no pin (G52).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   PinPage(browser(), Page("/title1.html"));
+   PinEssential(browser(), Page("/title2.html"));
+   ASSERT_EQ(2u, Store().records().size());
+@@ -963,6 +978,11 @@ IN_PROC_BROWSER_TEST_F(PinsEveryWindowTest,
+ // folder).
+ IN_PROC_BROWSER_TEST_F(PinsEveryWindowTest,
+                        AMovedPinTakesThePlaceOfTheTabThere) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a pin unpinned is a row of every
++  // window (G32), and the windows' tab counts are the list's.
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   tabs::TabInterface* const pin = PinPage(browser(), Page("/title1.html"));
+   TabStripModel* const strip = browser()->GetTabStripModel();
+   tabs::FolderTabCollection* const folder =
+diff --git a/chrome/test/stedding/restore_browsertest.cc b/chrome/test/stedding/restore_browsertest.cc
+index 7a6a8471acab2..1f4cc0a31cf77 100644
+--- a/chrome/test/stedding/restore_browsertest.cc
++++ b/chrome/test/stedding/restore_browsertest.cc
+@@ -949,6 +949,11 @@ IN_PROC_BROWSER_TEST_F(RestoreTest, PRE_TheSidebarComesBack) {
+ }
+ 
+ IN_PROC_BROWSER_TEST_F(RestoreTest, TheSidebarComesBack) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), the folder of a tab moved to another
++  // window is there too (G30).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   ExpectTheSidebar(/*pins_changed=*/true);
+   ExpectTheSameFolderIds();
+ 
+@@ -1834,6 +1839,11 @@ IN_PROC_BROWSER_TEST_F(RestoreTest, ACrashRestoreKeepsEachWindowsSpaces) {
+ // was clicked in kept its new tab page.
+ IN_PROC_BROWSER_TEST_F(RestoreTest,
+                        PRE_APopupSavedFirstLeavesTheBrowserWindowToJoin) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), the window closed here would hand its
++  // tab to the one kept (G34).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   BrowserWindowInterface* const popup =
+       CreateBrowserForPopup(browser()->GetProfile());
+   ASSERT_TRUE(popup);
+@@ -2169,6 +2179,11 @@ IN_PROC_BROWSER_TEST_F(RestoreTest, ReplacedContentsComeBackFromACrashRestore) {
+ // next, so RestoreTab sees that close.
+ IN_PROC_BROWSER_TEST_F(RestoreTest,
+                        ReopeningBringsBackTheFolderTheSpaceAndTheWindow) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a closing window hands its tabs on,
++  // and is in neither the archive nor Recently Closed (G34).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   {
+     SCOPED_TRACE("back in Inner");
+     tabs::TabInterface* const a = Open("a.test");
+@@ -2791,6 +2806,11 @@ class ArchiveReopenTest : public RestoreTest {
+ // S-229 fixture end the second and the third.
+ IN_PROC_BROWSER_TEST_F(ArchiveReopenTest,
+                        PRE_PRE_PRE_AWindowOpenedAgainIsNotArchived) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a closing window hands its tabs on,
++  // and is in neither the archive nor Recently Closed (G34).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   // A13, A15: the profile's last window closed, and then a window of the
+   // profile opened that restores the session, as a new window does off the
+   // Mac when no other window of the profile is open (an app in the background
+@@ -2960,6 +2980,11 @@ IN_PROC_BROWSER_TEST_F(ArchiveReopenTest, AWindowOpenedAgainIsNotArchived) {
+ // second; the third asks, window by window, what the next launch reopens.
+ IN_PROC_BROWSER_TEST_F(ArchiveReopenTest,
+                        PRE_PRE_AClosedWindowIsArchivedUnlessALaunchReopensIt) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a closing window hands its tabs on,
++  // and is in neither the archive nor Recently Closed (G34).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   Profile* const profile = browser()->GetProfile();
+   // Keeps the run going while the first part has no window of the profile
+   // open, and to the end of the run, as that part's own test did.
+@@ -3237,6 +3262,11 @@ class ArchiveWindowlessLaunchTest : public ArchiveReopenTest {
+ // The first run: a tab, then the quit.
+ IN_PROC_BROWSER_TEST_F(ArchiveWindowlessLaunchTest,
+                        PRE_PRE_AQuitsWindowNothingReopenedIsArchived) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a closing window hands its tabs on,
++  // and is in neither the archive nor Recently Closed (G34).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   Open("unrestored.test");
+ }
+ 
+@@ -3710,6 +3740,11 @@ IN_PROC_BROWSER_TEST_F(UndoCloseTest, TheToastsUndoIsAButton) {
+ // no toast and the tab is still in the list; turned back on, the next close
+ // shows one.
+ IN_PROC_BROWSER_TEST_F(UndoCloseTest, NoToastForACloseTheUserDidNotMake) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a closing window hands its tabs on,
++  // and is in neither the archive nor Recently Closed (G34).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   sessions::TabRestoreService* const service =
+       TabRestoreServiceFactory::GetForProfile(browser()->GetProfile());
+   ASSERT_TRUE(service);
+diff --git a/chrome/test/stedding/settings_spaces_browsertest.cc b/chrome/test/stedding/settings_spaces_browsertest.cc
+index 5683c2e929420..6ca0d383cb43b 100644
+--- a/chrome/test/stedding/settings_spaces_browsertest.cc
++++ b/chrome/test/stedding/settings_spaces_browsertest.cc
+@@ -1093,11 +1093,12 @@ IN_PROC_BROWSER_TEST_F(SettingsSpacesTest, TheSidebarsRestAndSpeedAreWritten) {
+ }
+ 
+ // settings T92, windows G54 (BACKLOG S-572): "Every window shows the same
+-// tabs" is drawn, bound to `stedding.windows.same_tabs`, off on a fresh
+-// profile, and its switch writes the preference both ways.
++// tabs" is drawn, bound to `stedding.windows.same_tabs`, on in a fresh
++// profile (PLAN.md decision 51), and its switch writes the preference both
++// ways.
+ IN_PROC_BROWSER_TEST_F(SettingsSpacesTest, TheSharedTabsRowFlipsItsPref) {
+   PrefService* const prefs = browser()->GetProfile()->GetPrefs();
+-  ASSERT_FALSE(prefs->GetBoolean(stedding::prefs::kEveryWindowSameTabs));
++  ASSERT_TRUE(prefs->GetBoolean(stedding::prefs::kEveryWindowSameTabs));
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(),
+                                            GURL("chrome://settings/stedding")));
+   content::WebContents* const page =
+@@ -1107,11 +1108,11 @@ IN_PROC_BROWSER_TEST_F(SettingsSpacesTest, TheSharedTabsRowFlipsItsPref) {
+       const toggle = pick('settings-toggle-button#everyWindowSameTabs');
+       return !!toggle && toggle.getAttribute('pref-key') ===
+           'stedding.windows.same_tabs' && !!toggle.pref &&
+-          toggle.checked === false &&
++          toggle.checked === true &&
+           toggle.getAttribute('label') === 'Every window shows the same tabs';)"))
+         .ExtractBool();
+-  })) << "the row is not drawn, bound and off";
+-  for (const bool want : {true, false}) {
++  })) << "the row is not drawn, bound and on";
++  for (const bool want : {false, true}) {
+     SCOPED_TRACE(want);
+     EXPECT_EQ("", content::EvalJs(page, OnThePage(R"(
+       pick('settings-toggle-button#everyWindowSameTabs').click();
+diff --git a/chrome/test/stedding/shared_tabs_browsertest.cc b/chrome/test/stedding/shared_tabs_browsertest.cc
+index 94f40a9b915a8..88816bf4cc769 100644
+--- a/chrome/test/stedding/shared_tabs_browsertest.cc
++++ b/chrome/test/stedding/shared_tabs_browsertest.cc
+@@ -18,6 +18,7 @@
+ #include <optional>
+ #include <set>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/files/file_path.h"
+@@ -124,6 +125,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
++#include "content/public/test/test_utils.h"
+ #include "extensions/browser/background_script_executor.h"
+ #include "extensions/browser/event_router.h"
+ #include "extensions/common/extension.h"
+@@ -192,10 +194,6 @@ class SharedTabsPictureTest
+   void SetUpOnMainThread() override {
+     VerticalTabsBrowserTestMixin<InProcessBrowserTest>::SetUpOnMainThread();
+     ASSERT_TRUE(embedded_test_server()->Start());
+-    // windows G28: the stand-ins are the shared list's, off by default in
+-    // 0.7.9 (ADR 0046).
+-    browser()->GetProfile()->GetPrefs()->SetBoolean(
+-        stedding::prefs::kEveryWindowSameTabs, true);
+   }
+ 
+   void TearDownOnMainThread() override {
+@@ -2961,6 +2959,247 @@ IN_PROC_BROWSER_TEST_F(SharedTabsRestoreTest,
+   EXPECT_EQ(entries, RecentlyClosed());
+ }
+ 
++// windows G28, G47 (PLAN.md decision 51): the first launch of the version
++// that turns the list on by default. The runs before it ("PRE_") are the
++// version before: no window takes part in a list, and the setting was never
++// touched.
++class SharedTabsFirstLaunchTest : public SharedTabsRestoreTest {
++ protected:
++  void SetUpInProcessBrowserTestFixture() override {
++    SharedTabsRestoreTest::SetUpInProcessBrowserTestFixture();
++    const std::string name =
++        testing::UnitTest::GetInstance()->current_test_info()->name();
++    // TheBackupIsMadeOnce launches the new version twice: its first run
++    // alone is the version before.
++    spaces::TabListMirror::SetDisabledForTesting(
++        name.starts_with("PRE_") && name != "PRE_TheBackupIsMadeOnce");
++  }
++
++  static bool NeverTouched(Profile* profile) {
++    return profile->GetPrefs()
++        ->FindPreference(stedding::prefs::kEveryWindowSameTabs)
++        ->IsDefaultValue();
++  }
++
++  // Two windows with loose tabs of their own: the first a page with a
++  // history (title1, title2) and title3, the second title1 and title3 again.
++  void TwoWindowsWithTheirOwnTabs() {
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title2.html")));
++    OpenIn(browser(), Page("/title3.html"));
++    BrowserWindowInterface* const second = OpenWindow();
++    ASSERT_TRUE(second);
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(second, Page("/title1.html")));
++    OpenIn(second, Page("/title3.html"));
++    LetItRun();
++    ASSERT_EQ(2u, RowContents(browser()).size()) << Describe(browser());
++    ASSERT_EQ(2u, RowContents(second).size()) << Describe(second);
++    ASSERT_EQ(0, StandIns(browser()) + StandIns(second));
++    // The tab the window opened with, then title1, then title2.
++    ASSERT_EQ(3, HolderOf("/title2.html").second);
++    ASSERT_EQ(0u, BackupsWith("/title3.html").size());
++  }
++
++  // The texts of the sidebar backups that name `path`, newest first. A file
++  // still being written names nothing yet.
++  std::vector<std::string> BackupsWith(const std::string& path) {
++    base::ScopedAllowBlockingForTesting allow;
++    std::vector<std::string> found;
++    for (const base::FilePath& file : spaces::sidebar_sync::ListBackups(
++             browser()->GetProfile()->GetPath())) {
++      std::string json;
++      if (base::ReadFileToString(file, &json) && json.contains(path)) {
++        found.push_back(std::move(json));
++      }
++    }
++    return found;
++  }
++
++  // The path of every page (no stand-in) the windows list, sorted.
++  static std::vector<std::string> PagePaths() {
++    std::vector<std::string> paths;
++    for (BrowserWindowInterface* const window :
++         GetAllBrowserWindowInterfaces()) {
++      for (content::WebContents* const row : RowContents(window)) {
++        if (!stedding::IsPageStandIn(row)) {
++          paths.emplace_back(row->GetVisibleURL().path());
++        }
++      }
++    }
++    std::ranges::sort(paths);
++    return paths;
++  }
++
++  // The window holding the page at `path`, with its history's length.
++  static std::pair<BrowserWindowInterface*, int> HolderOf(
++      const std::string& path) {
++    for (BrowserWindowInterface* const window :
++         GetAllBrowserWindowInterfaces()) {
++      for (content::WebContents* const row : RowContents(window)) {
++        if (!stedding::IsPageStandIn(row) &&
++            row->GetVisibleURL().path() == path) {
++          return {window, row->GetController().GetEntryCount()};
++        }
++      }
++    }
++    return {nullptr, 0};
++  }
++
++  // Both windows list the four tabs, none lost and none twice, each page in
++  // the window that held it.
++  void ExpectTheFourTabsInBothWindows() {
++    const std::vector<BrowserWindowInterface*> windows =
++        GetAllBrowserWindowInterfaces();
++    ASSERT_EQ(2u, windows.size());
++    ASSERT_TRUE(WaitForTheSameRows(windows[0], windows[1], 4u));
++    EXPECT_EQ(
++        (std::vector<std::string>{"/title1.html", "/title2.html",
++                                  "/title3.html", "/title3.html"}),
++        PagePaths());
++    EXPECT_EQ(3, HolderOf("/title2.html").second) << "its history is lost";
++    EXPECT_NE(HolderOf("/title2.html").first, HolderOf("/title1.html").first);
++    for (BrowserWindowInterface* const window : windows) {
++      EXPECT_EQ(2, StandIns(window)) << Describe(window);
++    }
++  }
++
++  // One backup of each window as it was before the merge: the first window's
++  // has title2 and not title1, the second's the other way round.
++  [[nodiscard]] bool WaitForEachWindowsBackup() {
++    return base::test::RunUntil([&] {
++      const std::vector<std::string> first = BackupsWith("/title2.html");
++      const std::vector<std::string> second = BackupsWith("/title1.html");
++      return first.size() == 1u && second.size() == 1u &&
++             !first[0].contains("/title1.html") &&
++             first[0].contains("/title3.html") &&
++             !second[0].contains("/title2.html") &&
++             second[0].contains("/title3.html");
++    });
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(SharedTabsFirstLaunchTest,
++                       PRE_TheListsComeTogetherAfterABackup) {
++  TwoWindowsWithTheirOwnTabs();
++  ASSERT_TRUE(NeverTouched(browser()->GetProfile()));
++}
++
++// A person with two windows of different tabs who never touched the setting:
++// the update lists every tab in both windows, loses none and doubles none,
++// and keeps a backup of each window's sidebar as it was.
++IN_PROC_BROWSER_TEST_F(SharedTabsFirstLaunchTest,
++                       TheListsComeTogetherAfterABackup) {
++  ASSERT_TRUE(NeverTouched(browser()->GetProfile()));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return GetAllBrowserWindowInterfaces().size() == 2u; }));
++  ExpectTheFourTabsInBothWindows();
++  EXPECT_TRUE(WaitForEachWindowsBackup())
++      << "no backup of each window as it was before the merge: "
++      << BackupsWith("/title3.html").size() << " name title3";
++  // Only the pages on screen run (tabs R45): a merge wakes nothing.
++  LetItRun();
++  for (BrowserWindowInterface* const window : GetAllBrowserWindowInterfaces()) {
++    for (content::WebContents* const row : RowContents(window)) {
++      if (row != ActiveContents(window)) {
++        EXPECT_FALSE(row->GetPrimaryMainFrame()->IsRenderFrameLive())
++            << row->GetVisibleURL().spec() << " runs off screen";
++      }
++    }
++  }
++  // The quit before recorded its windows; no tab was closed since.
++  for (const auto& entry :
++       TabRestoreServiceFactory::GetForProfile(browser()->GetProfile())
++           ->entries()) {
++    EXPECT_NE(sessions::tab_restore::Type::TAB, entry->type);
++  }
++}
++
++IN_PROC_BROWSER_TEST_F(SharedTabsFirstLaunchTest,
++                       PRE_PRE_TheBackupIsMadeOnce) {
++  TwoWindowsWithTheirOwnTabs();
++}
++
++IN_PROC_BROWSER_TEST_F(SharedTabsFirstLaunchTest,
++                       PRE_TheBackupIsMadeOnce) {
++  ExpectTheFourTabsInBothWindows();
++  ASSERT_TRUE(WaitForEachWindowsBackup());
++  LetItRun();
++}
++
++// The launch after that one finds the same four tabs and makes no backup.
++IN_PROC_BROWSER_TEST_F(SharedTabsFirstLaunchTest,
++                       TheBackupIsMadeOnce) {
++  ExpectTheFourTabsInBothWindows();
++  LetItRun();
++  content::RunAllTasksUntilIdle();
++  EXPECT_TRUE(WaitForEachWindowsBackup());
++  EXPECT_EQ(2u, BackupsWith("/title3.html").size());
++}
++
++IN_PROC_BROWSER_TEST_F(SharedTabsFirstLaunchTest,
++                       PRE_ASessionRestoredLaterIsBackedUpToo) {
++  TwoWindowsWithTheirOwnTabs();
++  // The next launch brings nothing back by itself, as after a crash.
++  SessionStartupPref::SetStartupPref(
++      browser()->GetProfile(), SessionStartupPref(SessionStartupPref::DEFAULT));
++}
++
++// After a crash the windows come back from the bubble's Restore, into a
++// running browser: the backup is made then, before anything is merged.
++IN_PROC_BROWSER_TEST_F(SharedTabsFirstLaunchTest,
++                       ASessionRestoredLaterIsBackedUpToo) {
++  LetItRun();
++  ASSERT_EQ(0u, BackupsWith("/title3.html").size());
++  SessionRestoreTestHelper restored;
++  SessionRestore::RestoreSession(
++      browser()->GetProfile(), nullptr,
++      SessionRestore::SYNCHRONOUS | SessionRestore::RESTORE_BROWSER |
++          SessionRestore::ALWAYS_CREATE_TABBED_BROWSER,
++      {});
++  restored.Wait();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return GetAllBrowserWindowInterfaces().size() >= 3u; }));
++  EXPECT_TRUE(WaitForEachWindowsBackup());
++  std::vector<std::string> paths;
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    paths = PagePaths();
++    std::erase_if(paths, [](const std::string& path) {
++      return !path.starts_with("/title");
++    });
++    return paths.size() >= 4u;
++  }));
++  LetItRun();
++  EXPECT_EQ((std::vector<std::string>{"/title1.html", "/title2.html",
++                                      "/title3.html", "/title3.html"}),
++            paths);
++  for (BrowserWindowInterface* const window : GetAllBrowserWindowInterfaces()) {
++    EXPECT_EQ(Rows(GetAllBrowserWindowInterfaces().front()), Rows(window))
++        << Describe(window);
++  }
++}
++
++IN_PROC_BROWSER_TEST_F(SharedTabsFirstLaunchTest,
++                       PRE_TurnedOffItStaysOff) {
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
++  TwoWindowsWithTheirOwnTabs();
++}
++
++// Someone who turned the setting off keeps it off: each window has its own
++// tabs, nothing is merged and nothing is backed up.
++IN_PROC_BROWSER_TEST_F(SharedTabsFirstLaunchTest, TurnedOffItStaysOff) {
++  ASSERT_FALSE(browser()->GetProfile()->GetPrefs()->GetBoolean(
++      stedding::prefs::kEveryWindowSameTabs));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return GetAllBrowserWindowInterfaces().size() == 2u; }));
++  LetItRun();
++  content::RunAllTasksUntilIdle();
++  for (BrowserWindowInterface* const window : GetAllBrowserWindowInterfaces()) {
++    EXPECT_EQ(2u, RowContents(window).size()) << Describe(window);
++    EXPECT_EQ(0, StandIns(window));
++  }
++  EXPECT_EQ(0u, BackupsWith("/title3.html").size());
++}
+ 
+ class SharedTabsCaptureTest : public SharedTabsTest {
+  protected:
+diff --git a/chrome/test/stedding/sidebar_sync_settings_browsertest.cc b/chrome/test/stedding/sidebar_sync_settings_browsertest.cc
+index ec2a2dddbbb7c..c988812040637 100644
+--- a/chrome/test/stedding/sidebar_sync_settings_browsertest.cc
++++ b/chrome/test/stedding/sidebar_sync_settings_browsertest.cc
+@@ -1644,7 +1644,10 @@ IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest, AClosedTabClosesEverywhere) {
+   EXPECT_TRUE(OwnTabSays(std::string("tab:") + kPeerTabFour, "null"))
+       << "the other computer's tab of the same address stayed open";
+ 
+-  // A window closed is no close, and its tab is not made again here.
++  // A window closed is no close, and its tab is not made again here. With the
++  // same tabs in every window (windows G28, on by default) the tab would be
++  // handed to the window left (G34).
++  prefs()->SetBoolean(stedding::prefs::kEveryWindowSameTabs, false);
+   BrowserWindowInterface* const second = CreateBrowser(browser()->GetProfile());
+   const GURL away = Page("away.test");
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(second, away));
+@@ -1756,6 +1759,74 @@ IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest,
+             strip->GetIndexOfTab(TabWithToken(browser(), kPeerTabOne)));
+ }
+ 
++// Sf59, windows G28 (PLAN.md decision 51): a computer that started syncing
++// its settings with 0.7.9 wrote every one of them, the same tabs in every
++// window among them, off because that was the default. Nobody chose it, so
++// it turns nothing off here: not from another computer's file, nor from this
++// one's own ledger.
++IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest,
++                       TheOldDefaultOfTheSameTabsTurnsNothingOff) {
++  const std::string space = base::Token::CreateRandom().ToString();
++  const int64_t start = NowMs();
++  WritePeer(PeerState(space, start), 1);
++  Join(sb::JoinParts());
++  ASSERT_TRUE(prefs()->GetBoolean(p::kEveryWindowSameTabs));
++  sb::FileParts parts;
++  parts.settings =
++      Setting("stedding.windows.same_tabs", base::Value(false), start + 60'000);
++  parts.settings->merge(
++      Setting(p::kPeekEnabled, base::Value(false), start + 60'000));
++  WritePeer(PeerState(space, start), 2, parts);
++  Scan();
++  // The file was read: its other setting is here.
++  ASSERT_FALSE(prefs()->GetBoolean(p::kPeekEnabled));
++  EXPECT_TRUE(prefs()->GetBoolean(p::kEveryWindowSameTabs));
++  ASSERT_NO_FATAL_FAILURE(Reload());
++  EXPECT_TRUE(prefs()->GetBoolean(p::kEveryWindowSameTabs));
++}
++
++// Sf59, windows G28: a choice of the person's travels, both ways, and one
++// made before the setting had its key in the file travels from the next
++// launch.
++IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest,
++                       TheSameTabsTravelAsThePersonChose) {
++  constexpr char kKey[] = "stedding.windows.one_list";
++  const std::string space = base::Token::CreateRandom().ToString();
++  const int64_t start = NowMs();
++  WritePeer(PeerState(space, start), 1);
++  Join(sb::JoinParts());
++  prefs()->SetBoolean(p::kEveryWindowSameTabs, false);
++  service()->CommitSettingsForTesting();
++  ASSERT_TRUE(OwnFileSays(kKey, "false"));
++
++  // The other computer turns it on later: on here, as there.
++  sb::FileParts parts;
++  parts.settings =
++      Setting(kKey, base::Value(true), OwnSetting(kKey)->s.t + 60'000);
++  WritePeer(PeerState(space, start), 2, parts);
++  Scan();
++  EXPECT_TRUE(prefs()->GetBoolean(p::kEveryWindowSameTabs));
++}
++
++// Sf59, windows G28: turned off with 0.7.9, whose key nothing reads any
++// more, the setting is off here after the update, and travels as this
++// computer's from the first launch.
++IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest,
++                       TheSameTabsTurnedOffBeforeTheirKeyTravels) {
++  const std::string space = base::Token::CreateRandom().ToString();
++  WritePeer(PeerState(space, NowMs()), 1);
++  sb::JoinParts off;
++  off.settings = false;
++  Join(off);
++  // The ledger has no value for it, as 0.7.9's has none under this key.
++  prefs()->SetBoolean(p::kEveryWindowSameTabs, false);
++  prefs()->SetBoolean(p::kSidebarSyncSettings, true);
++  ASSERT_NO_FATAL_FAILURE(Reload());
++  EXPECT_FALSE(prefs()->GetBoolean(p::kEveryWindowSameTabs));
++  ASSERT_TRUE(OwnFileSays("stedding.windows.one_list", "false"));
++  EXPECT_EQ(OwnInstall(), OwnSetting("stedding.windows.one_list")->s.w);
++}
++
+ // Sf78, Sf81, windows G28: with every window showing the same tabs, a page
+ // is one entry. A tab another computer closed waits while any window shows
+ // it, then goes from every window; one closed by its row in either window is
+diff --git a/chrome/test/stedding/space_jar_browsertest.cc b/chrome/test/stedding/space_jar_browsertest.cc
+index f1a918c139a31..76bbaf9348d4e 100644
+--- a/chrome/test/stedding/space_jar_browsertest.cc
++++ b/chrome/test/stedding/space_jar_browsertest.cc
+@@ -534,6 +534,11 @@ IN_PROC_BROWSER_TEST_F(SpaceJarTest, TheFirstRequestCarriesTheSpacesJar) {
+ // window opens it on Work, in Work's jar. The drag does not navigate Work's
+ // own tab, so the sleep still sees the cookie planted for it.
+ IN_PROC_BROWSER_TEST_F(SpaceJarTest, ADraggedOrSleptTabKeepsItsJar) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a tab that leaves its window opens a
++  // Blank Window, which has no session of its own to keep it in (G52, G4).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   {
+     // A routed tab dragged to another window lands in that window's Space and
+     // is not routed again: no toast, nothing to undo.
+diff --git a/chrome/test/stedding/split_panes_browsertest.cc b/chrome/test/stedding/split_panes_browsertest.cc
+index 3320951882da4..bb8c11b912333 100644
+--- a/chrome/test/stedding/split_panes_browsertest.cc
++++ b/chrome/test/stedding/split_panes_browsertest.cc
+@@ -38,6 +38,7 @@
+ #include "chrome/browser/ui/spaces/space_id.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/stedding/sleep_tabs.h"
++#include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/theme/page_theme_color_controller.h"
+ #include "chrome/browser/ui/tabs/stedding_split_panes.h"
+ #include "chrome/browser/ui/tabs/stedding_split_rules.h"
+@@ -63,6 +64,7 @@
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
+ #include "chrome/test/stedding/sidebar_test_util.h"
++#include "components/prefs/pref_service.h"
+ #include "components/sessions/core/session_id.h"
+ #include "components/sessions/core/tab_restore_service.h"
+ #include "components/sessions/core/tab_restore_types.h"
+@@ -664,6 +666,11 @@ IN_PROC_BROWSER_TEST_F(SplitPanesWindowTest,
+ // browser.
+ IN_PROC_BROWSER_TEST_F(SplitPanesWindowTest,
+                        APaneTakenFromAClosedWindowLeavesTheRestTabs) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a closing window hands its tabs on,
++  // and is in neither the archive nor Recently Closed (G34).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   BrowserWindowInterface* const other = CreateBrowser(browser()->GetProfile());
+   ASSERT_TRUE(other);
+   for (const char* const host :
+@@ -807,6 +814,11 @@ IN_PROC_BROWSER_TEST_F(SplitPanesWindowTest,
+ // a split.
+ IN_PROC_BROWSER_TEST_F(SplitPanesWindowTest,
+                        APaneMovedToAnotherWindowLeavesTheRestSplit) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), the split is one row of three in both
++  // windows, wherever a pane's page is (G31).
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   tabs::TabInterface* const a = Open("a-away.test");
+   tabs::TabInterface* const b = Open("b-away.test");
+   tabs::TabInterface* const c = Open("c-away.test");
+diff --git a/chrome/test/stedding/startup_load_browsertest.cc b/chrome/test/stedding/startup_load_browsertest.cc
+index 69521aa12c4f4..6eff4147c242c 100644
+--- a/chrome/test/stedding/startup_load_browsertest.cc
++++ b/chrome/test/stedding/startup_load_browsertest.cc
+@@ -817,6 +817,10 @@ class RestartTest : public StartupLoadTest {
+   // The run before the restart: the two windows, each on Home, the first's
+   // split on screen and the second's x.
+   void BuildTwoWindows() {
++    // Each window has its own loose tabs here, found by the window they are
++    // in. With the same tabs in every window (windows G28, on by default)
++    // SharedTabsFirstLaunchTest checks what runs after a launch.
++    prefs()->SetBoolean(stedding::prefs::kEveryWindowSameTabs, false);
+     ASSERT_NO_FATAL_FAILURE(WriteThePages(std::string(kFirstWindowPages) +
+                                           std::string(kSecondWindowPages)));
+     spaces::SpaceModel* const m = model();
+diff --git a/chrome/test/stedding/updates_browsertest.cc b/chrome/test/stedding/updates_browsertest.cc
+index 345b1d331826f..e753f3daae331 100644
+--- a/chrome/test/stedding/updates_browsertest.cc
++++ b/chrome/test/stedding/updates_browsertest.cc
+@@ -451,6 +451,11 @@ IN_PROC_BROWSER_TEST_F(UpdatesTest, AboutChecksOnlyWithAutomaticUpdatesOn) {
+ // updates Up10: the first window of a later version opens the update's
+ // thank-you page, naming the version in its fragment, once per run.
+ IN_PROC_BROWSER_TEST_F(UpdatesTest, ALaterVersionOpensTheThanksPageOnce) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a new window lists the first one's
++  // tabs too.
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   stedding::SetSteddingVersionForTesting("0.2.0-beta.99");
+   stedding::IgnoreNoFirstRunForTesting(true);
+   stedding::ResetThanksAfterUpdateForTesting();
+@@ -474,6 +479,11 @@ IN_PROC_BROWSER_TEST_F(UpdatesTest, ALaterVersionOpensTheThanksPageOnce) {
+ 
+ // updates Up10: with the setting off, a later version opens nothing.
+ IN_PROC_BROWSER_TEST_F(UpdatesTest, TheSettingKeepsTheThanksPageClosed) {
++  // Each window has its own loose tabs here: with the same tabs in every
++  // window (windows G28, on by default), a new window lists the first one's
++  // tabs too.
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      stedding::prefs::kEveryWindowSameTabs, false);
+   stedding::SetSteddingVersionForTesting("0.2.0-beta.99");
+   stedding::IgnoreNoFirstRunForTesting(true);
+   stedding::ResetThanksAfterUpdateForTesting();

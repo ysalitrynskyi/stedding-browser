@@ -198,8 +198,13 @@ cannot read the lists.
 
 **Boosts** (`features/boosts.md`; BACKLOG S-633) makes no network request of its own and
 sends nothing. A zapped element's rule (a CSS selector) and a site's own CSS are kept in the
-profile's `Preferences` file on this computer, by site, as bookmarks name sites; sync and the
-sidebar file do not carry them, and nothing else sends them anywhere. Delete browsing data
+profile's `Preferences` file on this computer, by site, as bookmarks name sites. With sync on,
+its Boosts box, ticked by default, carries each site's rules and switch, and Boosts' own switch,
+in this computer's sync file to the folder or storage the person chose, and applies the other
+computers' (`features/sidebar-file.md` Sf74–Sf77); unticked, they stay here. A computer that
+already synced gets the box ticked at the update, with a one-time notice and a button to turn
+it off. The sidebar file an export writes does not carry them, and nothing else sends them
+anywhere. Delete browsing data
 does not clear them; Settings › Stedding › Boosts lists them and removes them. A page cannot
 read them: they reach it as style sheets of the user's own, which are not in its DOM or its
 list of style sheets; it can see only that an element is hidden or restyled. A zap made in a
@@ -434,7 +439,7 @@ Full Chrome extension compatibility is a core feature, with privacy consequences
 | Global Privacy Control | On, in every profile | Turn off. Takes effect after a restart |
 | Tracking parameters on links you open | Left as written. Nothing fetched | Turn on, in Settings or the welcome flow: they are removed and known redirect pages skipped. Keep a site's links in Settings |
 | Ad and tracker blocking | Off. Nothing fetched | Turn on (lists from easylist.to). Then off or on for any site |
-| Boosts (zapped elements, a site's own CSS) | None. Nothing fetched or sent | Zap an element or type a site's CSS; kept on this computer, never sent. Off for a site or everywhere in Settings |
+| Boosts (zapped elements, a site's own CSS) | None. Nothing fetched or sent | Zap an element or type a site's CSS; kept on this computer, and with sync on carried in its own sync file under the Boosts box (ticked by default). Off for a site or everywhere in Settings; the box in Settings › Stedding › Sync |
 | New-tab sponsored content | None. The new tab page makes no request | — |
 | Extensions | None installed | The user installs them. Store traffic follows |
 | Extensions in private windows | Not allowed | Each extension's switch at chrome://extensions, or Settings › Stedding › Privacy for the ones installed after it is on |

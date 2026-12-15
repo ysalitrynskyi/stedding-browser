@@ -1,0 +1,504 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Tue, 15 Dec 2026 17:56:57 -0500
+Subject: fix: a window at the screen's edge on Windows comes back where it was
+ (S-642)
+
+A window's bounds on Windows hold a resize border nobody sees, left, right
+and below. One that fills a side of the screen has it hanging past the edge.
+Chromium fits a window given its bounds, as each window of the last session
+is, and any window when the taskbar's area changes, in the work area with
+that border: it moved a border's width to the right and up, the desktop
+showing beside and below it. Both now count the border out, as Chromium does
+for the shadows of a window on Linux.
+
+Why: GitHub issue 165, BACKLOG S-642, docs/features/windows.md G58
+Removable when: Chromium fits a window on Windows in the work area without its
+unseen resize border
+
+Seen red: WindowEdgeTest.AWindowAtTheEdgeComesBackWhereItWas: with the border counted in, on the Windows release build: window_edge_browsertest.cc:102, :104 and :105, 6 pixels off
+Seen red: WindowEdgeTest.AWindowAtTheEdgeStaysAsTheWorkAreaChanges: the same: window_edge_browsertest.cc:155 and :156, 6 pixels off
+Not seen red: WindowEdgeTest.AWindowPastTheEdgeIsBroughtBack: it passed before; it holds the fix from letting a window stay past the edge
+---
+ chrome/browser/ui/views/window_sizer_linux.cc |   2 +-
+ chrome/browser/ui/views/window_sizer_linux.h  |   2 +-
+ chrome/browser/ui/window_sizer/BUILD.gn       |   5 +-
+ .../browser/ui/window_sizer/window_sizer.cc   |  37 +++-
+ chrome/browser/ui/window_sizer/window_sizer.h |   2 +-
+ .../window_sizer_common_unittest.cc           |  34 +++-
+ .../window_sizer_common_unittest.h            |   5 +
+ .../ui/window_sizer/window_sizer_unittest.cc  |   6 +-
+ chrome/test/stedding/BUILD.gn                 |   4 +
+ .../test/stedding/window_edge_browsertest.cc  | 163 ++++++++++++++++++
+ ui/views/win/hwnd_message_handler.cc          |  15 +-
+ 11 files changed, 261 insertions(+), 14 deletions(-)
+ create mode 100644 chrome/test/stedding/window_edge_browsertest.cc
+
+diff --git a/chrome/browser/ui/views/window_sizer_linux.cc b/chrome/browser/ui/views/window_sizer_linux.cc
+index 6c2582a9440d8..ec3c6aef004b6 100644
+--- a/chrome/browser/ui/views/window_sizer_linux.cc
++++ b/chrome/browser/ui/views/window_sizer_linux.cc
+@@ -36,7 +36,7 @@ WindowSizerLinux::WindowSizerLinux(
+ 
+ WindowSizerLinux::~WindowSizerLinux() = default;
+ 
+-void WindowSizerLinux::AdjustWorkAreaForPlatform(gfx::Rect& work_area) {
++void WindowSizerLinux::AdjustWorkAreaForPlatform(gfx::Rect& work_area) const {
+   // On Linux it is possible to use client-side decorations that effectively
+   // inflate window bounds.  To adjust the window size to the work area
+   // properly, we first check if the window is going to have CSD, and if yes,
+diff --git a/chrome/browser/ui/views/window_sizer_linux.h b/chrome/browser/ui/views/window_sizer_linux.h
+index 67a9a6c9496cd..0d48941fe0a34 100644
+--- a/chrome/browser/ui/views/window_sizer_linux.h
++++ b/chrome/browser/ui/views/window_sizer_linux.h
+@@ -18,7 +18,7 @@ class WindowSizerLinux : public WindowSizer {
+   ~WindowSizerLinux() override;
+ 
+  protected:
+-  void AdjustWorkAreaForPlatform(gfx::Rect& work_area) override;
++  void AdjustWorkAreaForPlatform(gfx::Rect& work_area) const override;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_WINDOW_SIZER_LINUX_H_
+diff --git a/chrome/browser/ui/window_sizer/BUILD.gn b/chrome/browser/ui/window_sizer/BUILD.gn
+index e864a0997b2d0..fe0e6417d5f17 100644
+--- a/chrome/browser/ui/window_sizer/BUILD.gn
++++ b/chrome/browser/ui/window_sizer/BUILD.gn
+@@ -102,7 +102,10 @@ source_set("unit_tests") {
+   }
+ 
+   if (is_win) {
+-    deps += [ "//chrome/install_static:install_static_util" ]
++    deps += [
++      "//chrome/install_static:install_static_util",
++      "//ui/base",
++    ]
+   }
+ }
+ 
+diff --git a/chrome/browser/ui/window_sizer/window_sizer.cc b/chrome/browser/ui/window_sizer/window_sizer.cc
+index 4f5176418a891..e2cb3ceeea5c9 100644
+--- a/chrome/browser/ui/window_sizer/window_sizer.cc
++++ b/chrome/browser/ui/window_sizer/window_sizer.cc
+@@ -30,6 +30,15 @@
+ #include "chrome/browser/ui/window_sizer/window_sizer_chromeos.h"
+ #endif
+ 
++#if BUILDFLAG(IS_WIN)
++#include <windows.h>
++
++#include "base/numerics/safe_conversions.h"
++#include "ui/base/win/hwnd_metrics.h"
++#include "ui/display/win/screen_win.h"
++#include "ui/gfx/geometry/outsets.h"
++#endif  // BUILDFLAG(IS_WIN)
++
+ namespace {
+ 
+ // Minimum height of the visible part of a window.
+@@ -283,7 +292,28 @@ void WindowSizer::DetermineWindowBoundsAndShowState(
+   bounds->AdjustToFit(work_area);
+ }
+ 
+-void WindowSizer::AdjustWorkAreaForPlatform(gfx::Rect& work_area) {}
++void WindowSizer::AdjustWorkAreaForPlatform(gfx::Rect& work_area) const {
++#if BUILDFLAG(IS_WIN)
++  // Stedding (docs/features/windows.md G58, GitHub issue 165): a window's
++  // bounds on Windows hold the resize border nobody sees, left, right and
++  // below. Fitted in the work area with it, a window snapped to a side of the
++  // screen came back from the last session a border's width to the right and
++  // up, the desktop showing beside and below it.
++  if (display::Screen::Get()->IsHeadless()) {
++    return;  // no monitor to ask, and no frame drawn
++  }
++  const RECT on_screen = display::win::GetScreenWin()
++                             ->DIPToScreenRect(/*hwnd=*/nullptr, work_area)
++                             .ToRECT();
++  const HMONITOR monitor =
++      ::MonitorFromRect(&on_screen, MONITOR_DEFAULTTONEAREST);
++  const int border = base::ClampCeil(
++      ui::GetResizableFrameThicknessFromMonitorInPixels(monitor,
++                                                        /*has_caption=*/true) /
++      display::win::GetScreenWin()->GetScaleFactorForMonitor(monitor));
++  work_area.Outset(gfx::Outsets::TLBR(0, border, border, border));
++#endif
++}
+ 
+ bool WindowSizer::GetLastActiveWindowBounds(
+     gfx::Rect* bounds,
+@@ -392,7 +422,10 @@ void WindowSizer::AdjustBoundsToBeVisibleOnDisplay(
+   // the bounds.
+   if (!saved_work_area.IsEmpty() && saved_work_area != work_area &&
+       !work_area.Contains(*bounds)) {
+-    bounds->AdjustToFit(work_area);
++    // Stedding (windows G58): as for bounds given, above.
++    gfx::Rect fit = work_area;
++    AdjustWorkAreaForPlatform(fit);
++    bounds->AdjustToFit(fit);
+   }
+ 
+ #if BUILDFLAG(IS_MAC)
+diff --git a/chrome/browser/ui/window_sizer/window_sizer.h b/chrome/browser/ui/window_sizer/window_sizer.h
+index 180c247327927..e6e77ac446373 100644
+--- a/chrome/browser/ui/window_sizer/window_sizer.h
++++ b/chrome/browser/ui/window_sizer/window_sizer.h
+@@ -116,7 +116,7 @@ class WindowSizer {
+       ui::mojom::WindowShowState* show_state);
+ 
+   // Adjusts the work area the platform-specific way.
+-  virtual void AdjustWorkAreaForPlatform(gfx::Rect& work_area);
++  virtual void AdjustWorkAreaForPlatform(gfx::Rect& work_area) const;
+ 
+   // Gets the size and placement of the last active window. Returns true if this
+   // data is valid, false if there is no last window and the application should
+diff --git a/chrome/browser/ui/window_sizer/window_sizer_common_unittest.cc b/chrome/browser/ui/window_sizer/window_sizer_common_unittest.cc
+index befac6502d56a..5eeea907393a6 100644
+--- a/chrome/browser/ui/window_sizer/window_sizer_common_unittest.cc
++++ b/chrome/browser/ui/window_sizer/window_sizer_common_unittest.cc
+@@ -23,6 +23,14 @@
+ #include "ui/aura/window.h"
+ #endif
+ 
++#if BUILDFLAG(IS_WIN)
++#include <windows.h>
++
++#include "base/numerics/safe_conversions.h"
++#include "ui/base/win/hwnd_metrics.h"
++#include "ui/display/win/screen_win.h"
++#endif  // BUILDFLAG(IS_WIN)
++
+ namespace {
+ 
+ class TestScreen : public display::ScreenBase {
+@@ -51,6 +59,19 @@ class TestScreen : public display::ScreenBase {
+ 
+ }  // namespace
+ 
++int UnseenBorder() {
++#if BUILDFLAG(IS_WIN)
++  const HMONITOR monitor =
++      ::MonitorFromWindow(nullptr, MONITOR_DEFAULTTOPRIMARY);
++  return base::ClampCeil(
++      ui::GetResizableFrameThicknessFromMonitorInPixels(monitor,
++                                                        /*has_caption=*/true) /
++      display::win::GetScreenWin()->GetScaleFactorForMonitor(monitor));
++#else
++  return 0;
++#endif
++}
++
+ TestStateProvider::TestStateProvider()
+     : has_persistent_data_(false),
+       persistent_show_state_(ui::mojom::WindowShowState::kDefault),
+@@ -308,7 +329,7 @@ TEST(WindowSizerTestCommon,
+             .WithPersistedBounds(gfx::Rect(-700, 50, 500, 400))
+             .WithPersistedWorkArea(left_s1024x768)
+             .GetWindowBounds();
+-    EXPECT_EQ("0,50 500x400", window_bounds.ToString());
++    EXPECT_EQ(gfx::Rect(-UnseenBorder(), 50, 500, 400), window_bounds);
+   }
+ 
+   {  // entirely off top
+@@ -347,7 +368,7 @@ TEST(WindowSizerTestCommon,
+             .WithPersistedBounds(gfx::Rect(1200, 50, 500, 400))
+             .WithPersistedWorkArea(right_s1024x768)
+             .GetWindowBounds();
+-    EXPECT_EQ("524,50 500x400", window_bounds.ToString());
++    EXPECT_EQ(gfx::Rect(524 + UnseenBorder(), 50, 500, 400), window_bounds);
+   }
+ 
+   {  // entirely off bottom
+@@ -367,7 +388,7 @@ TEST(WindowSizerTestCommon,
+             .WithPersistedBounds(gfx::Rect(50, 800, 500, 400))
+             .WithPersistedWorkArea(bottom_s1024x768)
+             .GetWindowBounds();
+-    EXPECT_EQ("50,368 500x400", window_bounds.ToString());
++    EXPECT_EQ(gfx::Rect(50, 368 + UnseenBorder(), 500, 400), window_bounds);
+   }
+ }
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
+@@ -381,7 +402,9 @@ TEST(WindowSizerTestCommon, AdjustFitSize) {
+             .WithMonitorBounds(p1024x768)
+             .WithSpecifiedBounds(gfx::Rect(-10, -10, 1024 + 20, 768 + 20))
+             .GetWindowBounds();
+-    EXPECT_EQ("0,0 1024x768", window_bounds.ToString());
++    EXPECT_EQ(gfx::Rect(-UnseenBorder(), 0, 1024 + 2 * UnseenBorder(),
++                        768 + UnseenBorder()),
++              window_bounds);
+   }
+ 
+   {  // Check that a window which hangs out of the screen get moved back in.
+@@ -390,7 +413,8 @@ TEST(WindowSizerTestCommon, AdjustFitSize) {
+             .WithMonitorBounds(p1024x768)
+             .WithSpecifiedBounds(gfx::Rect(1020, 700, 100, 100))
+             .GetWindowBounds();
+-    EXPECT_EQ("924,668 100x100", window_bounds.ToString());
++    EXPECT_EQ(gfx::Rect(924 + UnseenBorder(), 668 + UnseenBorder(), 100, 100),
++              window_bounds);
+   }
+ }
+ 
+diff --git a/chrome/browser/ui/window_sizer/window_sizer_common_unittest.h b/chrome/browser/ui/window_sizer/window_sizer_common_unittest.h
+index 91757f1735f94..02adb76d948a3 100644
+--- a/chrome/browser/ui/window_sizer/window_sizer_common_unittest.h
++++ b/chrome/browser/ui/window_sizer/window_sizer_common_unittest.h
+@@ -80,6 +80,11 @@ class TestStateProvider : public WindowSizer::StateProvider {
+   ui::mojom::WindowShowState last_active_show_state_;
+ };
+ 
++// Stedding (docs/features/windows.md G58): the border nobody sees that a
++// window's bounds hold left, right and below on Windows, in DIPs, and which may
++// hang past the work area it is fitted in. 0 on other platforms.
++int UnseenBorder();
++
+ // Builder class for setting up window sizer test state with a single statement.
+ class WindowSizerTestUtil {
+  public:
+diff --git a/chrome/browser/ui/window_sizer/window_sizer_unittest.cc b/chrome/browser/ui/window_sizer/window_sizer_unittest.cc
+index 5fae75f880ec9..c821bbc156461 100644
+--- a/chrome/browser/ui/window_sizer/window_sizer_unittest.cc
++++ b/chrome/browser/ui/window_sizer/window_sizer_unittest.cc
+@@ -249,7 +249,7 @@ TEST(WindowSizerTest, MAYBE_PersistedBoundsCase) {
+             .WithPersistedBounds(initial_bounds)
+             .WithPersistedWorkArea(right_s1024x768)
+             .GetWindowBounds();
+-    EXPECT_EQ("1224,50 600x500", window_bounds.ToString());
++    EXPECT_EQ(gfx::Rect(1224 + UnseenBorder(), 50, 600, 500), window_bounds);
+   }
+ 
+   {  // Non-primary monitor resoultion has changed, and the window is now too
+@@ -262,7 +262,9 @@ TEST(WindowSizerTest, MAYBE_PersistedBoundsCase) {
+             .WithPersistedBounds(initial_bounds)
+             .WithPersistedWorkArea(right_s1024x768)
+             .GetWindowBounds();
+-    EXPECT_EQ("1024,0 800x600", window_bounds.ToString());
++    EXPECT_EQ(gfx::Rect(1024 - UnseenBorder(), 0, 800 + 2 * UnseenBorder(),
++                        600 + UnseenBorder()),
++              window_bounds);
+   }
+ 
+   {  // width and height too small
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 5b6459ebff644..a62d22eb29f4e 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -209,6 +209,7 @@ test("stedding_browser_tests") {
+     "welcome_browsertest.cc",
+     # welcome W27 (BACKLOG S-630): the welcome flow's pictures and renders.
+     "welcome_pictures_browsertest.cc",
++    "window_edge_browsertest.cc",
+   ]
+ 
+   deps = [
+@@ -719,6 +720,9 @@ test("stedding_browser_tests") {
+       "//chrome/browser/ui/views/frame:browser_caption_button_container_win",
+       "//chrome/browser/ui/views/frame:browser_frame_view_win",
+     ]
++
++    # WindowEdgeTest reads a window's bounds as it looks.
++    libs = [ "dwmapi.lib" ]
+   }
+   if (is_linux) {
+     deps += [
+diff --git a/chrome/test/stedding/window_edge_browsertest.cc b/chrome/test/stedding/window_edge_browsertest.cc
+new file mode 100644
+index 0000000000000..e2b2603ebdb5a
+--- /dev/null
++++ b/chrome/test/stedding/window_edge_browsertest.cc
+@@ -0,0 +1,163 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// windows G58 (BACKLOG S-642): a window at the screen's edge on Windows comes
++// back, and stays, where it was.
++
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++
++#include <windows.h>
++
++#include <dwmapi.h>
++#include <shellapi.h>
++
++#include <algorithm>
++#include <utility>
++
++#include "base/test/run_until.h"
++#include "chrome/browser/ui/browser_window.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "content/public/test/browser_test.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/views/win/hwnd_util.h"
++
++namespace {
++
++// In physical pixels, as Windows gives them.
++class WindowEdgeTest : public InProcessBrowserTest {
++ protected:
++  static HWND Hwnd(BrowserWindowInterface* window) {
++    return views::HWNDForWidget(
++        BrowserView::GetBrowserViewForBrowser(window)->GetWidget());
++  }
++
++  // The window with the border nobody sees.
++  static gfx::Rect Whole(HWND hwnd) {
++    RECT rect = {};
++    EXPECT_TRUE(::GetWindowRect(hwnd, &rect));
++    return gfx::Rect(rect);
++  }
++
++  // The window as it looks.
++  static gfx::Rect Seen(HWND hwnd) {
++    RECT rect = {};
++    EXPECT_EQ(S_OK, ::DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
++                                            &rect, sizeof(rect)));
++    return gfx::Rect(rect);
++  }
++
++  static gfx::Rect WorkArea(HWND hwnd) {
++    MONITORINFO info = {};
++    info.cbSize = sizeof(info);
++    EXPECT_TRUE(::GetMonitorInfo(
++        ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info));
++    return gfx::Rect(info.rcWork);
++  }
++
++  // Puts the window so that it looks to fill the left half of the screen, as
++  // FancyZones and a snap do: its border hangs past the screen, left and
++  // below.
++  static void FillLeftHalf(HWND hwnd) {
++    const gfx::Rect whole = Whole(hwnd);
++    const gfx::Rect seen = Seen(hwnd);
++    const gfx::Rect work = WorkArea(hwnd);
++    ASSERT_LT(whole.x(), seen.x()) << "no border to hang past the screen";
++    const int left = work.x() - (seen.x() - whole.x());
++    const int right =
++        work.x() + work.width() / 2 + (whole.right() - seen.right());
++    const int bottom = work.bottom() + (whole.bottom() - seen.bottom());
++    ASSERT_TRUE(::SetWindowPos(hwnd, nullptr, left, work.y(), right - left,
++                               bottom - work.y(),
++                               SWP_NOZORDER | SWP_NOACTIVATE));
++    ASSERT_EQ(work.x(), Seen(hwnd).x());
++    ASSERT_EQ(work.bottom(), Seen(hwnd).bottom());
++  }
++};
++
++// A restored window is given its bounds in DIPs, so on a screen at 125% or
++// 150% it may be off by the pixel a DIP rounds to.
++constexpr int kRounding = 2;
++
++// The last session is restored by giving each window its bounds. They were
++// fitted in the work area with the border nobody sees, and the window came
++// back a border's width to the right and up.
++IN_PROC_BROWSER_TEST_F(WindowEdgeTest, AWindowAtTheEdgeComesBackWhereItWas) {
++  const HWND first = Hwnd(browser());
++  ASSERT_NO_FATAL_FAILURE(FillLeftHalf(first));
++  const gfx::Rect work = WorkArea(first);
++
++  BrowserWindowCreateParams params(*browser()->GetProfile(),
++                                   /*from_user_gesture=*/false);
++  params.initial_bounds = browser()->GetWindow()->GetBounds();
++  BrowserWindowInterface* const second = CreateBrowserWindow(std::move(params));
++  ASSERT_TRUE(second);
++  second->GetWindow()->Show();
++  const gfx::Rect seen = Seen(Hwnd(second));
++  EXPECT_NEAR(work.x(), seen.x(), kRounding) << "the desktop shows beside it";
++  EXPECT_NEAR(work.y(), seen.y(), kRounding);
++  EXPECT_NEAR(Seen(first).right(), seen.right(), kRounding);
++  EXPECT_NEAR(work.bottom(), seen.bottom(), kRounding)
++      << "the desktop shows below it";
++}
++
++// Bounds past the screen are still brought onto it.
++IN_PROC_BROWSER_TEST_F(WindowEdgeTest, AWindowPastTheEdgeIsBroughtBack) {
++  const gfx::Rect work = WorkArea(Hwnd(browser()));
++  BrowserWindowCreateParams params(*browser()->GetProfile(),
++                                   /*from_user_gesture=*/false);
++  params.initial_bounds = browser()->GetWindow()->GetBounds();
++  params.initial_bounds.Offset(-300, 0);
++  BrowserWindowInterface* const second = CreateBrowserWindow(std::move(params));
++  ASSERT_TRUE(second);
++  second->GetWindow()->Show();
++  const gfx::Rect seen = Seen(Hwnd(second));
++  EXPECT_GE(seen.x(), work.x() - kRounding);
++  EXPECT_LE(seen.right(), work.right() + kRounding);
++  EXPECT_LE(seen.bottom(), work.bottom() + kRounding);
++}
++
++// The work area changes as the taskbar comes, as while Windows starts: the
++// window is fitted in the new one by how it looks.
++IN_PROC_BROWSER_TEST_F(WindowEdgeTest,
++                       AWindowAtTheEdgeStaysAsTheWorkAreaChanges) {
++  const HWND hwnd = Hwnd(browser());
++  ASSERT_NO_FATAL_FAILURE(FillLeftHalf(hwnd));
++  const gfx::Rect before = WorkArea(hwnd);
++
++  // A bar of this test's own takes 60 pixels at the top, as a taskbar does.
++  const HWND bar_window =
++      ::CreateWindowEx(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
++                       nullptr, nullptr, nullptr, nullptr);
++  ASSERT_TRUE(bar_window);
++  APPBARDATA bar = {};
++  bar.cbSize = sizeof(bar);
++  bar.hWnd = bar_window;
++  ASSERT_TRUE(::SHAppBarMessage(ABM_NEW, &bar));
++  bar.uEdge = ABE_TOP;
++  bar.rc = {before.x(), before.y(), before.right(), before.y() + 60};
++  ::SHAppBarMessage(ABM_SETPOS, &bar);
++  const bool moved = base::test::RunUntil([&] {
++    return WorkArea(hwnd).y() > before.y() &&
++           Seen(hwnd).y() >= WorkArea(hwnd).y();
++  });
++  const gfx::Rect work = WorkArea(hwnd);
++  const gfx::Rect seen = Seen(hwnd);
++  ::SHAppBarMessage(ABM_REMOVE, &bar);
++  ::DestroyWindow(bar_window);
++
++  ASSERT_TRUE(moved) << "the window did not follow the work area";
++  EXPECT_NEAR(work.x(), seen.x(), kRounding) << "the desktop shows beside it";
++  EXPECT_NEAR(work.bottom(), seen.bottom(), kRounding)
++      << "the desktop shows below it";
++  EXPECT_TRUE(base::test::RunUntil([&] { return WorkArea(hwnd) == before; }));
++}
++
++}  // namespace
++
++#endif  // BUILDFLAG(IS_WIN)
+diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
+index 3efb15f19b283..a8d9966420cbc 100644
+--- a/ui/views/win/hwnd_message_handler.cc
++++ b/ui/views/win/hwnd_message_handler.cc
+@@ -69,6 +69,7 @@
+ #include "ui/events/win/system_event_state_lookup.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/outsets.h"
+ #include "ui/gfx/geometry/resize_utils.h"
+ #include "ui/gfx/image/image_skia.h"
+ #include "ui/gfx/path_win.h"
+@@ -3373,7 +3374,19 @@ void HWNDMessageHandler::OnWindowPosChanging(WINDOWPOS* window_pos) {
+           new_window_rect = expected_maximized_bounds;
+         } else {
+           new_window_rect = gfx::Rect(window_rect);
+-          new_window_rect.AdjustToFit(work_area);
++          // Stedding (docs/features/windows.md G58): the resize border nobody
++          // sees may hang past the work area, as it does for a window snapped
++          // to a side of the screen: fitted with it, the window moved a
++          // border's width off that side.
++          gfx::Rect fit = work_area;
++          const LONG style = ::GetWindowLong(hwnd(), GWL_STYLE);
++          if (style & WS_THICKFRAME) {
++            const int border =
++                ui::GetResizableFrameThicknessFromMonitorInPixels(
++                    monitor, (style & WS_CAPTION) == WS_CAPTION);
++            fit.Outset(gfx::Outsets::TLBR(0, border, border, border));
++          }
++          new_window_rect.AdjustToFit(fit);
+         }
+         window_pos->x = new_window_rect.x();
+         window_pos->y = new_window_rect.y();

@@ -353,13 +353,12 @@ in the table offers all three.
 - **The fork has to keep up** with Chromium stable's security updates, a treadmill that has
   broken larger teams; begun on 2026-08-30, it is still a bet on the work continuing.
 - **No sync service of our own;** Google Sync is unavailable to a Chromium fork
-  ([PRIVACY.md](PRIVACY.md)). Off by default, the sidebar, and optionally settings and
-  the extension list, syncs through a folder the user picks, with no network request from
+  ([PRIVACY.md](PRIVACY.md)). Off by default, the sidebar, and optionally settings, the
+  extension list, Boosts and each Space's open tabs, syncs through a folder the user picks, with no network request from
   Stedding ([ADR 0029](decisions/0029-sidebar-sync-through-a-folder.md)), or WebDAV or S3
   storage, with requests only to the address they typed
   ([ADR 0032](decisions/0032-sidebar-sync-through-webdav-or-s3.md),
-  [ADR 0037](decisions/0037-settings-and-extensions-in-sync.md)). Open tabs, history and
-  passwords stay on each machine.
+  [ADR 0037](decisions/0037-settings-and-extensions-in-sync.md)). History and passwords stay on each machine.
 - **One maintainer.** Brave has a company and Zen a large community. Under BSD anyone can
   pick the work up, but a licence is not a maintainer.
 

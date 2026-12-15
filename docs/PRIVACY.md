@@ -304,8 +304,9 @@ for it. The file holds Spaces (name, icon, colours, order, whether the Space has
 session, and a named session's name and random id), pins (home address and the user's own
 name), pinned folders, essentials, a random install id (16 hex characters) and the
 computer's name ("Mac" or "Windows PC" plus four characters of that id, or a name the user
-typed). It never holds open tabs, history, cookies, passwords, jars or the host name
-(Sf36). With their boxes on, it also holds the settings and the extension list below. Each
+typed). It never holds history, cookies, passwords, jars or the host name (Sf36). With
+their boxes on, it also holds the settings and the extension list below, Boosts, and each
+Space's open tabs. Each
 computer's profile also keeps a record of the merged sidebar, the last ten batches for
 Undo, and five backups (Sf7–Sf41,
 [ADR 0029](decisions/0029-sidebar-sync-through-a-folder.md)). **Stop syncing** leaves the
@@ -326,6 +327,13 @@ Chrome Web Store (Google) for that extension's details and icon, to show its con
 the extension is downloaded only after the person confirms there. No extension's data,
 settings, logins, cookies, passwords or tokens travel, and nothing is removed because of
 another computer.
+
+**Open tabs** have a box of their own, ticked by default, for a new join and, with a
+one-time notice, for a computer that synced before them; the welcome flow offers the same
+choice (Sf78–Sf84, `PLAN.md` decision 51). With it ticked, each Space's open tabs, by
+address and title, go into this computer's file and arrive asleep on the other computers.
+A tab of a private window or a Blank Window never does, and nothing a page keeps (cookies,
+form text, history) travels.
 
 **Sync through WebDAV or S3.** In place of a folder, a profile can sync through a WebDAV
 folder or an S3 bucket the user sets up, also off by default (Sf43–Sf57,

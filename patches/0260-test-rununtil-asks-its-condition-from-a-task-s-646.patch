@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Wed, 16 Dec 2026 00:59:45 -0500
+Subject: test: RunUntil asks its condition from a task (S-646)
+
+RunUntil checked its condition from the thread's idle callback. A condition
+that runs a loop of its own, as one that asks a page with EvalJs does, ran it
+nested in the pump's idle step, and on the Mac, and in an AddressSanitizer
+build on Windows, its answer at times never came: the test timed out. The
+condition is now checked from a task once the thread has been idle, and again
+10 ms later until it holds. Under a mocked clock it is checked as before.
+
+Why: BACKLOG S-646; 156 of Stedding's browser test files wait with RunUntil
+Removable when: Chromium's RunUntil no longer runs its condition on idle
+
+Seen red: RunUntilTestWithThreadPool.SeesAConditionThatDoesNotWakeTheMainThread: upstream's RunUntil, Mac release: base/test/run_until_unittest.cc:183
+---
+ base/test/run_until.cc          | 79 +++++++++++++++++++++++++++++++++
+ base/test/run_until_unittest.cc | 33 +++++---------
+ 2 files changed, 89 insertions(+), 23 deletions(-)
+
+diff --git a/base/test/run_until.cc b/base/test/run_until.cc
+index 52d35c2b7ac6e..fab2557f3442d 100644
+--- a/base/test/run_until.cc
++++ b/base/test/run_until.cc
+@@ -5,12 +5,19 @@
+ #include "base/test/run_until.h"
+ 
+ #include <functional>
++#include <utility>
+ 
+ #include "base/callback_list.h"
++#include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/functional/function_ref.h"
++#include "base/location.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/task/current_thread.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "base/test/scoped_run_loop_timeout.h"
+ #include "base/test/test_future.h"
++#include "base/time/time.h"
+ #include "base/time/time_override.h"
+ 
+ namespace base::test {
+@@ -32,6 +39,65 @@ void TestPredicateOrRegisterOnNextIdleCallback(
+   }
+ }
+ 
++namespace {
++
++// How long after a check that failed the next one may come.
++constexpr TimeDelta kTimeBetweenChecks = Milliseconds(10);
++
++// Stedding (BACKLOG S-646): checks the condition from a task, once the thread
++// has been idle, and again a little later until it holds. From the idle
++// callback itself, a condition that runs a loop of its own, as one that asks a
++// page with EvalJs does, at times never got its answer on the Mac, nor in an
++// AddressSanitizer build on Windows: the loop was then nested in the pump's
++// idle step, which is not left until it ends.
++class ConditionChecker {
++ public:
++  ConditionChecker(
++      FunctionRef<bool(void)> condition,
++      FunctionRef<CallbackListSubscription(OnceClosure)> on_next_idle,
++      OnceClosure ready_callback)
++      : condition_(condition),
++        on_next_idle_(on_next_idle),
++        ready_callback_(std::move(ready_callback)) {}
++
++  void CheckOnceIdle() {
++    subscription_ = on_next_idle_(
++        BindOnce(&ConditionChecker::PostCheck, weak_factory_.GetWeakPtr()));
++  }
++
++ private:
++  void PostCheck() {
++    SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        BindOnce(&ConditionChecker::Check, weak_factory_.GetWeakPtr()));
++  }
++
++  void Check() {
++    bool holds;
++    {
++      // A plain RunLoop in the condition runs tasks, as it does on idle.
++      CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop allow;
++      holds = condition_();
++    }
++    if (holds) {
++      std::move(ready_callback_).Run();
++      return;
++    }
++    SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        BindOnce(&ConditionChecker::CheckOnceIdle, weak_factory_.GetWeakPtr()),
++        kTimeBetweenChecks);
++  }
++
++  const FunctionRef<bool(void)> condition_;
++  const FunctionRef<CallbackListSubscription(OnceClosure)> on_next_idle_;
++  OnceClosure ready_callback_;
++  CallbackListSubscription subscription_;
++  WeakPtrFactory<ConditionChecker> weak_factory_{this};
++};
++
++}  // namespace
++
+ bool RunUntil(base::FunctionRef<bool(void)> condition) {
+   // We expect a RunLoop timeout except under MOCK_TIME where TaskEnvironment
+   // disables TaskEnvironment::mock_time_domain_ after fast-forwarding into the
+@@ -43,6 +109,19 @@ bool RunUntil(base::FunctionRef<bool(void)> condition) {
+ 
+   test::TestFuture<void> ready_signal;
+ 
++  // Under a mocked clock a delayed task would move the time on, so there the
++  // condition is checked as Chromium does, on idle.
++  if (!subtle::ScopedTimeClockOverrides::overrides_active()) {
++    const auto on_next_idle = [](OnceClosure callback) {
++      return CurrentThread::Get().RegisterOnNextIdleCallback(
++          {}, std::move(callback));
++    };
++    ConditionChecker checker(condition, on_next_idle,
++                             ready_signal.GetCallback());
++    checker.CheckOnceIdle();
++    return ready_signal.Wait();
++  }
++
+   CallbackListSubscription on_idle_callback_subscription;
+   on_idle_callback_subscription =
+       CurrentThread::Get().RegisterOnNextIdleCallback(
+diff --git a/base/test/run_until_unittest.cc b/base/test/run_until_unittest.cc
+index 5182fc1cc4324..421dfd5e60e3e 100644
+--- a/base/test/run_until_unittest.cc
++++ b/base/test/run_until_unittest.cc
+@@ -164,9 +164,11 @@ TEST(RunUntilTestWithThreadPool, SupportsMockTime) {
+   EXPECT_EQ(base::TimeTicks::Now() - start_time, base::Days(1));
+ }
+ 
+-// Documents that this API can be flaky if the condition is global (time, global
+-// var, etc.) and doesn't result in waking the main thread.
+-TEST(RunUntilTestWithThreadPool, TimesOutWhenMainThreadSleepsForever) {
++// Stedding (BACKLOG S-646): a condition that is global (time, a global
++// variable, another thread's) and wakes the main thread by nothing is seen all
++// the same. Upstream's test documents that it was not, until some other task
++// ran.
++TEST(RunUntilTestWithThreadPool, SeesAConditionThatDoesNotWakeTheMainThread) {
+   TaskEnvironment task_environment;
+ 
+   base::AtomicFlag done;
+@@ -175,32 +177,17 @@ TEST(RunUntilTestWithThreadPool, TimesOutWhenMainThreadSleepsForever) {
+   ThreadPool::PostDelayedTask(
+       FROM_HERE, BindLambdaForTesting([&]() { done.Set(); }), Milliseconds(1));
+ 
+-  // Program a timeout wakeup on the main thread, it doesn't need to do
+-  // anything, being awake will cause the RunUntil predicate to be checked once
+-  // idle again.
+-  PostDelayedTask(base::DoNothing(), TestTimeouts::tiny_timeout());
++  // The main thread's only other task is a long way off.
++  PostDelayedTask(base::DoNothing(), TestTimeouts::action_timeout());
+ 
+   EXPECT_TRUE(RunUntil([&]() { return done.IsSet(); }));
+ 
+-  // Reached timeout on main thread despite condition being satisfied on
+-  // ThreadPool earlier... Ideally we could flip this expectation to EXPECT_LT
+-  // but for now it documents the reality.
+-  auto wait_time = TimeTicks::Now() - start_time;
+-
+-  // TODO(crbug.com/368805258): The main thread on iOS seems to wakeup without
+-  // waiting for the delayed task to fire, causing the condition to be checked
+-  // early, unexpectedly.
+-#if !BUILDFLAG(IS_IOS)
+-  EXPECT_GE(wait_time, TestTimeouts::tiny_timeout());
+-#else
+-  // Just check if RunUntil did it's job.
+-  EXPECT_GE(wait_time, Milliseconds(1));
+-#endif
++  EXPECT_LT(TimeTicks::Now() - start_time, TestTimeouts::action_timeout());
+   EXPECT_TRUE(done.IsSet());
+ }
+ 
+-// Same as "TimesOutWhenMainThreadSleepsForever" but under MOCK_TIME.
+-// We would similarly like this to exit RunUntil after the condition is
++// The same under MOCK_TIME, where the condition is checked on idle alone. We
++// would similarly like this to exit RunUntil after the condition is
+ // satisfied after 1ms but this documents that this is not currently WAI.
+ TEST(RunUntilTestWithMockTime, ConditionOnlyObservedIfWorkIsDone) {
+   TaskEnvironment task_environment{TaskEnvironment::TimeSource::MOCK_TIME};

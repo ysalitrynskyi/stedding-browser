@@ -223,17 +223,27 @@ unbranded_changes() {
 }
 
 # Record where the checkout actually lives, so later commands do not need the override.
+# Only CHROMIUM_ROOT is written: .stedding-local also names the Windows PC (STEDDING_PC_*),
+# and on 2026-12-16 a pin move wrote the file afresh and lost those keys.
 remember_chromium_root() {
-  local target="$STEDDING_ROOT/.stedding-local"
+  local target="$STEDDING_ROOT/.stedding-local" kept=""
   # Persist an absolute path. A relative one resolves against whatever directory the
   # next command happens to start in, which is not the one it was recorded from.
   CHROMIUM_ROOT="$(cd "$CHROMIUM_ROOT" 2>/dev/null && pwd || printf '%s' "$CHROMIUM_ROOT")"
-  [ "$CHROMIUM_ROOT" = "$HOME/chromium" ] && { rm -f "$target"; return 0; }
-  cat > "$target" <<EOF
-# Written by tooling/sync-chromium. Local state, not committed.
-# Delete this file to go back to the default (~/chromium).
-CHROMIUM_ROOT=$CHROMIUM_ROOT
-EOF
+  if [ -f "$target" ]; then
+    kept="$(grep -v -e '^CHROMIUM_ROOT=' -e '^# Written by tooling/sync-chromium' \
+      -e '^# Delete this file to go back' -e '^# Without CHROMIUM_ROOT' "$target" || true)"
+  fi
+  if [ "$CHROMIUM_ROOT" = "$HOME/chromium" ]; then
+    if [ -n "$kept" ]; then printf '%s\n' "$kept" > "$target"; else rm -f "$target"; fi
+    return 0
+  fi
+  {
+    echo "# Written by tooling/sync-chromium. Local state, not committed."
+    echo "# Without CHROMIUM_ROOT here, the checkout is the default one (~/chromium)."
+    echo "CHROMIUM_ROOT=$CHROMIUM_ROOT"
+    [ -z "$kept" ] || printf '%s\n' "$kept"
+  } > "$target"
   log "recorded CHROMIUM_ROOT=$CHROMIUM_ROOT in .stedding-local"
   log "later commands will find the checkout without the override"
 }

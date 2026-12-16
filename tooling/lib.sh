@@ -173,11 +173,11 @@ require_no_ancestor_node_modules() {
 
 # The paths in the checkout that the tooling changes on purpose and makes again, as an
 # extended regular expression over repository paths: tooling/apply-branding's assets (its
-# ASSETS map; tooling/tests/s167-branding-hint.sh holds the two together), the string
-# tables and translations tooling/brand/product_name.py rewrites, and chrome/VERSION,
+# ASSETS map), the string tables and translations tooling/brand/product_name.py rewrites
+# (its TABLES; tooling/tests/s167-branding-hint.sh holds both to this), and chrome/VERSION,
 # where tooling/win/build.ps1 and, on Linux, tooling/build-chromium write the product's
 # version. None of them belongs in the patch series.
-BRANDING_PATHS_ERE='^(chrome/app/theme/(chromium|default_[0-9]+_percent/chromium)/|chrome/VERSION$|chrome/app/chromium_strings\.grd$|chrome/app/settings_chromium_strings\.grdp$|chrome/app/resources/chromium_strings_[^/]*\.xtb$|components/components_chromium_strings\.grd$|components/strings/components_chromium_strings_[^/]*\.xtb$|extensions/strings/extensions_chromium_strings\.grdp$|extensions/strings/extensions_strings_[^/]*\.xtb$|components/omnibox/browser/vector_icons/chrome_product\.icon$|components/vector_icons/chromium/product_refresh\.icon$|ui/webui/resources/images/chrome_logo_dark\.svg$|ui/resources/default_[0-9]+_percent/common/default_favicon[^/]*\.png$)'
+BRANDING_PATHS_ERE='^(chrome/app/theme/(chromium|default_[0-9]+_percent/chromium)/|chrome/VERSION$|chrome/app/chromium_strings\.grd$|chrome/app/settings_chromium_strings\.grdp$|chrome/app/resources/chromium_strings_[^/]*\.xtb$|components/components_chromium_strings\.grd$|components/strings/components_chromium_strings_[^/]*\.xtb$|extensions/strings/extensions_chromium_strings\.grdp$|extensions/strings/extensions_strings_[^/]*\.xtb$|chrome/app/password_manager_ui_strings\.grdp$|chrome/app/resources/generated_resources_[^/]*\.xtb$|components/(autofill_payments|autofill|management|new_or_sad_tab|page_info|password_manager|reset_password|search_engine_choice|security_interstitials|ssl_errors)_strings\.grdp$|components/privacy_sandbox_strings\.grd$|components/strings/(components|privacy_sandbox)_strings_[^/]*\.xtb$|components/omnibox/browser/vector_icons/chrome_product\.icon$|components/vector_icons/chromium/product_refresh\.icon$|ui/webui/resources/images/chrome_logo_dark\.svg$|ui/resources/default_[0-9]+_percent/common/default_favicon[^/]*\.png$)'
 
 # shipping_config PLATFORM: the configuration that platform's released image is built
 # with, from tooling/shipping-config (ADR 0044); nothing when the platform has none.

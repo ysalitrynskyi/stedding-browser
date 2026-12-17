@@ -308,6 +308,9 @@ still open is a BACKLOG row naming its id.
       which opens the window again with no tab doubled; marking the entry as a window is welcome,
       not required (S-655).
     - A pin open in two windows and unpinned leaves a tab in each, as built (windows G15).
+53. Decided on 2026-12-17, for 0.7.10: a page showing in another window is drawn with no card,
+    "Open in another window" and a quiet Show Here on the page's picture, well blurred and
+    faded into the Space's colour (S-572 D8; replaces decision 51's look).
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

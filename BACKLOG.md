@@ -21,7 +21,7 @@ features. A request in chat comes before this list.
 Its scope was cut on 2026-12-17 (`PLAN.md` decision 52) to what is built and, in this order:
 
 - S-654, the bar under the page over the other pane's label in a split;
-- S-572's D8, new versions of the look of a page showing in another window, to pick from;
+- S-572's D8, the look of a page showing in another window: picked and built (`PLAN.md` decision 53);
 - S-655, a closed window in Recently Closed while every window shows the same tabs;
 - the gate below, every line.
 
@@ -36,7 +36,7 @@ done but for S-649, S-450's issue 90, S-619 and S-646:
    tried on the PC's Windows 10 VM first; S-619 (issue 162) on the same VM; S-642 (issue 165), a
    FancyZones window after a restart, on the PC with PowerToys; then S-646, the two ASan
    timeouts.
-3. **What 0.7.9 left of its own rows.** S-572's stand-in look (D8, picked: blurred, decision 51) and the setting on by default; S-643's open tabs in sync (decision 51);
+3. **What 0.7.9 left of its own rows.** S-572's stand-in look (D8, picked, decision 53) and the setting on by default; S-643's open tabs in sync (decision 51);
    the looks on the Mac and Linux of S-601, S-95 (Linux), S-621 and S-628 (the real swipe);
    S-630's W24 on Windows; S-616's hover card (R70); S-622's comment; S-600's tests on all three;
    S-323 on Windows' installed copy.

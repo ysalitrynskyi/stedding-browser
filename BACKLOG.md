@@ -18,9 +18,16 @@ features. A request in chat comes before this list.
 ### The next release
 
 0.7.10, on macOS, Windows and Linux, x64 and ARM64 alike (`PLAN.md` decisions 33, 35 and 37).
-Its plan, drawn up on 2026-12-14 after 0.7.9 shipped, from every open row and the open GitHub
-issues: the work that needs neither the owner nor anyone else, in the order below. 0.7.9 shipped
-the six steps of its own plan; what it left is steps 3 and 4 here.
+Its scope was cut on 2026-12-17 (`PLAN.md` decision 52) to what is built and, in this order:
+
+- S-654, the bar under the page over the other pane's label in a split;
+- S-572's D8, new versions of the look of a page showing in another window, to pick from;
+- S-655, a closed window in Recently Closed while every window shows the same tabs;
+- the gate below, every line.
+
+The rest of the plan moves to 0.7.11, with Chromium 160 (decision 50). The plan as drawn up on
+2026-12-14 after 0.7.9 shipped, from every open row and the open GitHub issues; steps 1 and 2 are
+done but for S-649, S-450's issue 90, S-619 and S-646:
 
 1. **What the owner asked for after 0.7.9.** S-648, Boosts in sync as a box of their own
    (`PLAN.md` decision 49): specified, then built and tested, before the rest.
@@ -46,10 +53,10 @@ the six steps of its own plan; what it left is steps 3 and 4 here.
 7. **Tooling and docs.** S-167, S-168, S-169, S-171, S-176, S-177, S-91 (an ADR), S-306, S-178,
    S-166, S-216, S-234, S-335, S-580, and S-175, the series re-cut, last.
 
-Step 1 is built first; steps 2 and 4 run on the PC and its VMs, step 3's looks on the Mac when it
+Steps 2 and 4 run on the PC and its VMs, step 3's looks on the Mac when it
 is free, and steps 5 to 7 beside them. The gate below is unchanged.
 
-What only the owner can give, for 0.7.10: S-641's questions (H31, J25, S-627's optional read,
+What only the owner can give: S-641's questions (H31, J25, S-627's optional read,
 S-601's Ag20 rule); whether to build S-644 (issue 164),
 S-645 (issue 163), S-617 (issue 159), S-620 (issue 161) and S-647 (issue 152); the small choices
 left in S-125 and S-497; and whether a failure that passes alone, with a row of its own, lets a
@@ -291,6 +298,7 @@ Rows the specs still leave open. M10 is in ROADMAP's order (ADR 0021).
 | S-652 | A ring around the active essential, and folders with a colour (GitHub issue 167) | `docs/features/pins.md`; `docs/features/folders.md` | Asked in December 2026, a suggestion with a picture: the essential whose page is on screen gets a ring or glow, and a folder a colour of its own. Two separate pieces. Waits for the owner. |
 | S-653 | A thin strip along the top while the sidebar is hidden (GitHub issue 168) | `docs/features/toolbar.md` T3, T13, T22, T31 | Asked in December 2026, a suggestion from Windows, with Arc's as the model: a third choice for the address row, beside shown and hidden, about 28 DIP tall, in the Space's colour rather than the page's, the buttons at the left, the site's name alone in the middle, the caption buttons at the right. On Windows and Linux the row stays today where the caption buttons sit over it (T22). Waits for the owner. |
 | S-654 | The bar under the page covers the other pane's label in a split | `docs/features/toolbar.md` T54; `docs/features/page.md` U8 | Seen on 2026-12-16 in the Mac acceptance captures, on Chromium 159.0.8154.59 and .108 alike, and in the Windows ones on .108: the bar rises 12 DIP over the page's bottom edge (T54), and the inactive pane's mini toolbar, its site and its close button, sits in that corner, so the bar hides the lower half of its text. Owed: the mini toolbar stands clear of the bar while one shows, with a browser test that measures both. |
+| S-655 | A closed window is not in Recently Closed while every window shows the same tabs | `docs/features/windows.md` G34; `docs/features/archive.md` A15 | Decided on 2026-12-17 (`PLAN.md` decision 52). Closing one of two windows hands its pages to the other (G34) and records nothing, so ⇧⌘T (Ctrl+Shift+T) and the Recently Closed lists do not offer the window. To build: one entry for the window, named as a window, which opens it again at its place and size on its Space, with a stand-in for every page open elsewhere and no tab doubled; a page closed since is not brought back by it. |
 | S-648 | Boosts travel with sync, as a box of their own | `docs/features/boosts.md` Bo9; `docs/features/sidebar-file.md` Sf58, Sf59; `docs/PRIVACY.md` | `PLAN.md` decision 49 (2026-12-14). A third box, Boosts, beside Settings and Extensions, ticked by default: with it ticked, each site's zapped elements, its CSS and its switch, and Boosts' own switch, are written to the sync file and applied on the other computers, each site keeping its later edit on the sidebar's clock as a setting does (Sf60); with it off, nothing of Boosts is written or applied here. A computer that synced before gets it at the update too, with a one-time notice saying what now travels and a button to turn it off (`PLAN.md` decision 51); Sf58's rule for its boxes changes with it. To change with it: Sf59's list of what stays, Bo9 and the spec's privacy paragraph ("they never leave it"), `docs/PRIVACY.md`'s Boosts section, the join sheet, and the export file if it should carry them too (to decide while specifying). Built 2026-12-15 (patch 0238; sidebar-file Sf58, Sf59, Sf74 to Sf77, boosts Bo9, `docs/PRIVACY.md`): the third box, on by default, also on at the update for computers already syncing with a one-time bar and its Turn off; each site keeps its later edit; past the file's 4 MB, Boosts are left out; the export file does not carry them. Seven new tests seen red; `SidebarSync*`, `SyncedExtensionsBar*` and `BoostsTest.*` 205 of 205 and the unit suites 155 of 155 on Mac release; the bar checked in a render. On win-release the same night: 186 of 186 browser tests and 155 of 155 unit tests. Tried on a real build 2026-12-15: two profiles synced by the released 0.7.9 through a WebDAV place, then updated (S-643): the site's CSS reached the other one, the bar came up and the Settings box is ticked. Linux 2026-12-15: `SidebarSync*` and `Boosts*` pass. The join sheet and the Settings boxes were looked at on a real build the same day, all four boxes ticked; the sheet named only Space names and pinned addresses as stored in plain text, and now names all that is ticked (Sf49). Nothing left. |
 | S-426 | Sync through WebDAV or S3 storage the user sets up (GitHub issue 77) | `docs/features/sidebar-file.md` Sf43–Sf57; ADR 0032 | ADR 0032 (2026-11-06): a WebDAV or S3 place beside the folder, one per profile, with a test that must pass before a join (Sf47, Sf48); nothing ships with the browser, no provider, key or sign-in client. Built in 0164: a bridge mirrors the place into the profile, where the service reads it as its folder, so the merge, the file code and the ledger are unchanged; tested against an in-memory server on both platforms and, through Settings on Windows, wsgidav and moto; a review's nine faults are fixed with tests. The timers, the refused `https` to `http` redirect, a folder beside the place, and Guest and Blank Window have tests of their own (2026-12-10). Owed: a real commercial service (checked 2026-12-13: Sf43-Sf57 each name tests that exist, so nothing owed is a test only). |
 | S-421 | A notice on sites that need DRM | `docs/features/drm-notice.md` | Decided 2026-11-05: the page is not blocked; a bar under it says Stedding cannot play protected video yet, with a button that opens the page in Safari on the Mac and Edge on Windows. Built in patch 0131 (shortened in 0162), seen on the Mac. Left: a real press that opens Safari, and the Windows side, Open in Edge, on a real build. Widevine itself is S-270. |

@@ -298,6 +298,16 @@ still open is a BACKLOG row naming its id.
       the setting, once the checks ADR 0046 names pass, tested thoroughly (S-572).
     - A page showing in another window draws as its last picture, blurred, with "Open in
       another window" and Show Here (S-572 D8).
+52. Decided on 2026-12-17, for 0.7.10:
+    - It ships sooner, with what is built and four things left: S-654, a calmer look for a page
+      showing in another window, closed windows in Recently Closed, and the gate. The rest of
+      its plan moves to 0.7.11 (`BACKLOG.md`, "The next release").
+    - A page showing in another window: two or three new versions are rendered from a real build,
+      light and dark, to pick from; until then decision 51's blurred picture stands (S-572 D8).
+    - A window closed while another window shows the same tabs gets one entry in Recently Closed,
+      which opens the window again with no tab doubled; marking the entry as a window is welcome,
+      not required (S-655).
+    - A pin open in two windows and unpinned leaves a tab in each, as built (windows G15).
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

@@ -314,7 +314,10 @@ still open is a BACKLOG row naming its id.
 54. Decided on 2026-12-18, for 0.7.11 unless a row says otherwise:
     - Help › Report a Problem opens GitHub's new-issue form, prefilled with the version, the
       system and steps to fill in; for people without a GitHub account, a short form on
-      stedding.dev. Nothing is sent without the person's click. No crash reporter.
+      stedding.dev that files the issue itself, through a Cloudflare Worker on the free plan,
+      rate limited and behind Turnstile so it cannot be used to spam GitHub or run up a bill,
+      and that also emails the owner. Nothing is sent without the person's click. No crash
+      reporter.
     - S-641: an extension closing a pin with unsaved text asks "Leave site?" as ⌘W does (pins
       H31); a pane moved out of a split leaves the rest a split (splits J25); an extension's
       script or message aimed at an asleep tab wakes it (S-627); a tab an agent opened before
@@ -328,9 +331,12 @@ still open is a BACKLOG row naming its id.
       network log first, with ADRs (S-238). A new extension is not pinned to the toolbar
       (S-241). Dark pages gets its app-menu row and a mode that follows the window (S-100).
       Dia's sidebar is not imported, and Import says so (S-101 I33).
-    - Issues: 159, 161 and 164 for 0.7.11, or later if large; 167 and 168 for 0.7.11 after
-      renders to pick from; 152 and 146 in the backlog; 100 later; 40 not built. Issue 163
-      and S-57 wait on explanations with captures.
+    - Issues: 159, 161 and 164 for 0.7.11, or later if large; 167, 168 and 170's filled
+      group style for 0.7.11 after renders to pick from; 170's switch hiding the Space's
+      header for 0.7.11; both layouts of 163 for 0.7.11, shown first in real captures; 152,
+      146, 40 (a bookmarks row, as Zen has) and 171 (a live preview of an essential's page on
+      hover) in the backlog; 100 stays closed, its row kept. S-57 waits on captures.
+    - Once 0.7.10 is out, issues 144, 165 and 166 get their one shipped note and are closed.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

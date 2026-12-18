@@ -7,6 +7,23 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-17 -- 0.7.10's Mac round at the series' tip
+
+At tree `e5332dcb` (S-654 to S-658 folded), on the Mac's `release` build: units all passed,
+browser tests 2,023 of 2,023 (347 of them serial), and `run-mac.sh all` exit 0 for TST-6, TST-7
+and TST-9, with all 87 captures read as each step means but TST-9 steps 14 and 15, where another
+app took ⇧⌘C (trap 94); driven alone on a copy of the run's profile, Copy Link from the File menu
+shows the link toast, ⌃⌘N splits with its tab picker, and ⇧⌘] and ⇧⌘[ step to the next and the
+previous row. CI passed on the pushed series.
+
+The `mac-checks` build at the same tree passed its units. Of its browser tests 35 crashed in
+four stretches, each with `CompleteShutdown took more than 30 seconds` (S-257), and passed alone
+twice. One more, `ExternalExtensionsTest.ChromesFolderIsNotRead`, crashed among the others and
+alone: the dangling-pointer detector found the test's visitor holding the providers
+it had just shut down. The Windows branch of the same test already forgot them first; the Mac
+and Linux branch now does too (patch 0057), and it passes alone twice on `mac-checks`. The
+change is to the test alone; the tree is now `7eaa114d`.
+
 ## 2026-12-14 -- 0.7.9: the round's last fixes, the gate on three platforms, the release
 
 The night of 2026-12-13 to 14 finished S-572's step 7 on the Mac, the Linux half of S-328 (the

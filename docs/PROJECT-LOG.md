@@ -24,6 +24,13 @@ it had just shut down. The Windows branch of the same test already forgot them f
 and Linux branch now does too (patch 0057), and it passes alone twice on `mac-checks`. The
 change is to the test alone; the tree is now `7eaa114d`.
 
+The Mac's image was built at that tree, signed with the Developer ID, notarized and stapled:
+`Stedding-0.7.10-arm64.dmg`, SHA-256 `42044a11...`, and `syspolicy_check distribution` passes.
+From a local signed feed, a copy of the released 0.7.9 was offered it 25 seconds in, installed it
+and relaunched as 0.7.10 with its tabs, and so did a copy of 0.7.10 given a lower bundle version.
+Acceptance on a copy of the image: every part exit 0, the 87 captures as on `release`, and TST-9
+steps 14, 15 and 20 driven alone pass.
+
 ## 2026-12-14 -- 0.7.9: the round's last fixes, the gate on three platforms, the release
 
 The night of 2026-12-13 to 14 finished S-572's step 7 on the Mac, the Linux half of S-328 (the

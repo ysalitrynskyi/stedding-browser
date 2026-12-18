@@ -311,6 +311,26 @@ still open is a BACKLOG row naming its id.
 53. Decided on 2026-12-17, for 0.7.10: a page showing in another window is drawn with no card,
     "Open in another window" and a quiet Show Here on the page's picture, well blurred and
     faded into the Space's colour (S-572 D8; replaces decision 51's look).
+54. Decided on 2026-12-18, for 0.7.11 unless a row says otherwise:
+    - Help › Report a Problem opens GitHub's new-issue form, prefilled with the version, the
+      system and steps to fill in; for people without a GitHub account, a short form on
+      stedding.dev. Nothing is sent without the person's click. No crash reporter.
+    - S-641: an extension closing a pin with unsaved text asks "Leave site?" as ⌘W does (pins
+      H31); a pane moved out of a split leaves the rest a split (splits J25); an extension's
+      script or message aimed at an asleep tab wakes it (S-627); a tab an agent opened before
+      grouping it moves to the agents' session, reloading once (agents Ag20).
+    - A tab whose address changes does not change on the other computers (Sf80, as built).
+    - The copy of a PDF opened in the system viewer is deleted at quit (S-125). A fresh
+      profile's first launch writes no backup (S-497). A Space duplicated by an old sync is
+      offered for merging once, only where one exists (S-494). A notification of a Space whose
+      own session was turned off opens in the Space on screen (S-318, as built).
+    - The Google services that cannot work here are removed or turned off, each checked with a
+      network log first, with ADRs (S-238). A new extension is not pinned to the toolbar
+      (S-241). Dark pages gets its app-menu row and a mode that follows the window (S-100).
+      Dia's sidebar is not imported, and Import says so (S-101 I33).
+    - Issues: 159, 161 and 164 for 0.7.11, or later if large; 167 and 168 for 0.7.11 after
+      renders to pick from; 152 and 146 in the backlog; 100 later; 40 not built. Issue 163
+      and S-57 wait on explanations with captures.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

@@ -7,6 +7,45 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-18 -- 0.7.10 on Chromium 159.0.8154.113, the gate on three platforms, the release
+
+Chromium 159.0.8154.113 (Chrome's stable update of 17 December: 16 more security fixes, one of
+them critical) came in over 159.0.8154.108; upstream's focus-listener fix in the Mac full-screen
+controller met patch 0120, and both are kept. One fix came with it: the sidebar's list could lay
+itself out on every frame (sidebar Y30), because a measured height lower than its rows made the
+list take its room and then give it back, so the main thread never went idle (a Windows test
+hung in about three runs of four). The test that covers it,
+`TabRowRulesTest.TheListAsksTheSameHeightWithItsRoomAndWithout`, was seen red on the Mac (314
+against 301) before the fix; its commit went out without the `Seen red:` line, so that one CI
+run's `check-seen-red` failed, and this is its record. The release's tree is `1d02231c`.
+
+On Linux (WSL2, `linux-release`): units all passed; of the browser tests (1,694, 378 of them
+serial) two failed among the others and passed alone,
+`PinnedRunTest.APrivateWindowsEmptyEssentialsSayNothing` and
+`SidebarSyncTest.AFailedWriteIsTriedAfterTenAndSixtySeconds`. The x64 and ARM64 packages were
+built and signed, the apt and dnf repositories and both Flatpak builds made from them. On the
+GNOME VM 0.7.9 took 0.7.10 from the signed apt repository and started, with and without
+`XDG_CURRENT_DESKTOP`.
+
+On Windows (`win-release`): units all passed (2,180); of the browser tests (1,995 and 367 serial)
+four failed among the others and passed alone twice, `CompactRowTest.TheKeyboardInTheRowKeepsIt`
+and three of `PeekOverPageTest`'s leave-site cases. The installer updated an installed 0.7.9 and
+kept its pins. Acceptance on the installed copy: TST-7 5 of 5, TST-6 14 of 14, TST-9 20 of 20.
+The first try failed at its start because the shell's search panel stayed over the browser after
+eight days of uptime; with that panel's process restarted the run was clean. The ARM64
+installer was built from the same tree.
+
+On the Mac (`release`): units all passed, and the browser tests 2,023 of 2,023 (348 of them
+serial). The image was signed with the Developer ID, notarized and stapled, `verify-build` passed
+(full screen left out) and `syspolicy_check distribution` passes. From a local signed feed, a copy
+of the released 0.7.9 took the image and relaunched as 0.7.10 with its tabs. Acceptance on a copy
+of the image: TST-6 and TST-7 exit 0 with every capture as each step means; TST-9 exit 0, with every capture
+as each step means but steps 14 and 15, where another app took ⇧⌘C (trap 94); driven alone on
+the same copy, Copy Link from the File menu shows the link toast, ⌃⌘N splits with its tab picker,
+and ⇧⌘] and ⇧⌘[ step to the next and the previous row.
+
+Checksums are in the release notes.
+
 ## 2026-12-17 -- 0.7.10's Mac round at the series' tip
 
 At tree `e5332dcb` (S-654 to S-658 folded), on the Mac's `release` build: units all passed,

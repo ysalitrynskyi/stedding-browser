@@ -7,6 +7,33 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-21 -- Audit 2's fixes, each seen red, folded into their patches
+
+A reading audit of the series at `cee3db72969b` on 2026-12-20 listed 26 faults and the small
+things beside them. This round fixed what could be fixed without the owner (the rest is
+S-662 to S-668), had the fixes reviewed, fixed the review's five important and thirteen minor
+findings, and folded each file's change into the patch that owns its code (18 patches, from
+0016 to 0256; two test files split by hunk). S-649's cause, found on 0.7.10 in a window restored
+into macOS full screen, is fixed in patch 0249; S-661's fractional-scale overlap in 0071.
+
+Green with every fix in: Windows `win-release` (15 unit tests and 52 browser tests, scale forced
+to 1), the Mac's `release` (the unit tests built there, and 51 browser tests with S-649's), and
+Linux (the unit tests built there, and 51 browser tests). Red first: 47 of the new tests failed
+on Windows with all eight areas' fixes taken out at once, and passed with them back. One stayed
+green: the Boosts picker's named-elements test, because Blink gives a document's named items to
+the main world only (`html_document.cc`), so the picker's isolated world never saw them. Its page
+now puts the paragraph in a form whose controls are named after the members the picker reads, which
+shadow a form's members in every world; with the picker reading members off each element it
+fails, through the prototypes it passes. Four guards of the review's fixes were seen red with
+their first versions put back, `setup_unittests`' path test with the updater's fix out, and
+S-649's test on the Mac with the native view host's change out. One test is a guard on release
+builds only (`AgentManyGroupsTest.AFolderDroppedFromAnotherSpaceGivesEveryCopy`, red under ASan).
+
+Not yet run: the thirteen tests of S-661 at the PC's own 150%, and the DCHECK and ASan sweeps;
+the next gate runs them. `tooling/seen-red --pc` copied two diffs of one file name to one place
+on the PC; each copy now has a name of its own (e52b5f6). Its new tooling test failed twice on the
+script before the fix, but that commit carries no `Seen red:` line, so its CI run's seen-red step failed.
+
 ## 2026-12-18 -- 0.7.10 on Chromium 159.0.8154.113, the gate on three platforms, the release
 
 Chromium 159.0.8154.113 (Chrome's stable update of 17 December: 16 more security fixes, one of

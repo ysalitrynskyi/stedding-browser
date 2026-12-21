@@ -13,11 +13,11 @@ Removable when: Chromium's vertical tab strip corners take no events.
 ---
  chrome/browser/ui/views/frame/browser_view.cc |   5 +
  chrome/test/stedding/BUILD.gn                 |   6 +
- chrome/test/stedding/pointer_target_mac.h     |  45 ++
- chrome/test/stedding/pointer_target_mac.mm    | 126 +++++
- .../stedding/sidebar_forms_browsertest.cc     | 432 ++++++++++++++++++
+ chrome/test/stedding/pointer_target_mac.h     |  70 +++
+ chrome/test/stedding/pointer_target_mac.mm    | 193 +++++++
+ .../stedding/sidebar_forms_browsertest.cc     | 499 ++++++++++++++++++
  .../render_widget_host_view_cocoa.mm          |   9 +-
- 6 files changed, 622 insertions(+), 1 deletion(-)
+ 6 files changed, 781 insertions(+), 1 deletion(-)
  create mode 100644 chrome/test/stedding/pointer_target_mac.h
  create mode 100644 chrome/test/stedding/pointer_target_mac.mm
 
@@ -70,10 +70,10 @@ index 3848504a67883..5f104b60e6f73 100644
        "scroll_events_mac.mm",
 diff --git a/chrome/test/stedding/pointer_target_mac.h b/chrome/test/stedding/pointer_target_mac.h
 new file mode 100644
-index 0000000000000..b3770221c9ea9
+index 0000000000000..49f257f22e5c7
 --- /dev/null
 +++ b/chrome/test/stedding/pointer_target_mac.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,70 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -84,11 +84,10 @@ index 0000000000000..b3770221c9ea9
 +#include <optional>
 +#include <string>
 +
++#include "ui/gfx/geometry/point.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/size.h"
 +#include "ui/gfx/native_ui_types.h"
-+
-+namespace gfx {
-+class Point;
-+}
 +
 +namespace views {
 +class Widget;
@@ -116,15 +115,41 @@ index 0000000000000..b3770221c9ea9
 +                                     gfx::NativeView page,
 +                                     std::optional<gfx::Point> over_views);
 +
++// updates Up31 (BACKLOG S-649): the frame of `view`, a native view in
++// `widget`'s window, in the coordinates of `widget`'s root view: from the top
++// left of the window's content view, as the views have their bounds.
++gfx::Rect NativeFrameInRoot(views::Widget* widget, gfx::NativeView view);
++
++// updates Up31: where a press at `point_in_root`, a point of `widget`'s root
++// view, reaches the page whose own view is `page` (its RenderWidgetHostView's
++// native view), as AppKit delivers it. The window's hit test must find
++// `page` or a view inside it, as -[RenderWidgetHostViewCocoa
++// shouldIgnoreMouseEvent:] asks; the page's view then turns the press's place
++// in the window into a point of the page from its top left, as
++// components/input/web_input_event_builders_mac.mm does. Empty when the press
++// goes to another view.
++std::optional<gfx::Point> PagePointOfAPressAt(views::Widget* widget,
++                                              const gfx::Point& point_in_root,
++                                              gfx::NativeView page);
++
++// updates Up31: gives `widget`'s root view `size` the way
++// -[BridgedContentView setFrameSize:] does when it skips the window's
++// geometry: through the window's host, before the host has the window's new
++// client area. Laid out then, the window's views are at `size` while the
++// widget still reports its old client area, the order the code allows a
++// window going into macOS full screen (BACKLOG S-649).
++void SetRootViewSizeBeforeTheClientArea(views::Widget* widget,
++                                        const gfx::Size& size);
++
 +}  // namespace stedding::test
 +
 +#endif  // CHROME_TEST_STEDDING_POINTER_TARGET_MAC_H_
 diff --git a/chrome/test/stedding/pointer_target_mac.mm b/chrome/test/stedding/pointer_target_mac.mm
 new file mode 100644
-index 0000000000000..86db19baeec3f
+index 0000000000000..a15a9486ce36d
 --- /dev/null
 +++ b/chrome/test/stedding/pointer_target_mac.mm
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,193 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -133,11 +158,15 @@ index 0000000000000..86db19baeec3f
 +
 +#import <Cocoa/Cocoa.h>
 +
++#include <cmath>
++
 +#include "base/check.h"
 +#include "base/strings/strcat.h"
 +#include "base/strings/sys_string_conversions.h"
++#include "components/remote_cocoa/common/native_widget_ns_window_host.mojom.h"
 +#include "ui/gfx/geometry/point.h"
 +#include "ui/gfx/mac/coordinate_conversion.h"
++#include "ui/views/cocoa/native_widget_mac_ns_window_host.h"
 +#include "ui/views/view.h"
 +#include "ui/views/widget/widget.h"
 +
@@ -250,9 +279,72 @@ index 0000000000000..86db19baeec3f
 +  return shown == [NSCursor arrowCursor] ? "arrow" : "another";
 +}
 +
++gfx::Rect NativeFrameInRoot(views::Widget* widget, gfx::NativeView view) {
++  CHECK(widget);
++  NSWindow* const window = widget->GetNativeWindow().GetNativeNSWindow();
++  NSView* const ns_view = view.GetNativeNSView();
++  CHECK(window);
++  CHECK(ns_view);
++  CHECK(ns_view.window == window);
++  // The content view is not flipped: its origin is its bottom left, and the
++  // root view's top is the content view's top.
++  NSView* const content = window.contentView;
++  const NSRect in_content = [content convertRect:ns_view.bounds
++                                        fromView:ns_view];
++  return gfx::Rect(
++      static_cast<int>(std::round(NSMinX(in_content))),
++      static_cast<int>(
++          std::round(NSHeight(content.bounds) - NSMaxY(in_content))),
++      static_cast<int>(std::round(NSWidth(in_content))),
++      static_cast<int>(std::round(NSHeight(in_content))));
++}
++
++std::optional<gfx::Point> PagePointOfAPressAt(views::Widget* widget,
++                                              const gfx::Point& point_in_root,
++                                              gfx::NativeView page) {
++  CHECK(widget);
++  NSWindow* const window = widget->GetNativeWindow().GetNativeNSWindow();
++  NSView* const page_view = page.GetNativeNSView();
++  CHECK(window);
++  CHECK(page_view);
++  gfx::Point in_screen = point_in_root;
++  views::View::ConvertPointToScreen(widget->GetRootView(), &in_screen);
++  const NSPoint in_window =
++      [window convertPointFromScreen:gfx::ScreenPointToNSPoint(in_screen)];
++
++  // The page's view takes a press only where the window's hit test finds it
++  // or a view inside it; -hitTest: takes a point in the coordinates of the
++  // content view's superview.
++  NSView* const content = window.contentView;
++  NSView* const hit = [content hitTest:[content.superview convertPoint:in_window
++                                                              fromView:nil]];
++  if (!hit || ![hit isDescendantOf:page_view]) {
++    return std::nullopt;
++  }
++
++  // The press's place in the page: the point in the page's view, flipped by
++  // the view's own height.
++  const NSPoint in_view = [page_view convertPoint:in_window fromView:nil];
++  return gfx::Point(
++      static_cast<int>(std::floor(in_view.x)),
++      static_cast<int>(std::floor(NSHeight(page_view.frame) - in_view.y)));
++}
++
++void SetRootViewSizeBeforeTheClientArea(views::Widget* widget,
++                                        const gfx::Size& size) {
++  CHECK(widget);
++  // The notice arrives through the window's mojo interface, as it does from
++  // the window's content view.
++  remote_cocoa::mojom::NativeWidgetNSWindowHost* const host =
++      views::NativeWidgetMacNSWindowHost::GetFromNativeWindow(
++          widget->GetNativeWindow());
++  CHECK(host);
++  host->OnViewSizeChanged(size);
++}
++
 +}  // namespace stedding::test
 diff --git a/chrome/test/stedding/sidebar_forms_browsertest.cc b/chrome/test/stedding/sidebar_forms_browsertest.cc
-index b01ad92bb94a4..2da488e8f4d6a 100644
+index b01ad92bb94a4..7998d4ad829c8 100644
 --- a/chrome/test/stedding/sidebar_forms_browsertest.cc
 +++ b/chrome/test/stedding/sidebar_forms_browsertest.cc
 @@ -23,6 +23,7 @@
@@ -308,7 +400,15 @@ index b01ad92bb94a4..2da488e8f4d6a 100644
  #include "ui/base/dragdrop/drag_drop_types.h"
  #include "ui/base/dragdrop/drop_target_event.h"
  #include "ui/base/dragdrop/os_exchange_data.h"
-@@ -147,6 +155,7 @@
+@@ -131,6 +139,7 @@
+ #include "ui/compositor/layer.h"
+ #include "ui/compositor/test/draw_waiter_for_test.h"
+ #include "ui/display/display.h"
++#include "ui/display/display_switches.h"
+ #include "ui/display/screen.h"
+ #include "ui/events/event.h"
+ #include "ui/events/event_constants.h"
+@@ -147,6 +156,7 @@
  #include "ui/views/controls/button/label_button.h"
  #include "ui/views/controls/resize_area.h"
  #include "ui/views/controls/scroll_view.h"
@@ -316,7 +416,7 @@ index b01ad92bb94a4..2da488e8f4d6a 100644
  #include "ui/views/focus/focus_manager.h"
  #include "ui/views/test/views_test_utils.h"
  #include "ui/views/view_utils.h"
-@@ -159,6 +168,10 @@
+@@ -159,6 +169,10 @@
  #include "ui/views/window/non_client_view.h"
  #endif
  
@@ -327,7 +427,7 @@ index b01ad92bb94a4..2da488e8f4d6a 100644
  namespace {
  
  // sidebar Y59: a tab drag's target that keeps the dragged row where it is in
-@@ -515,6 +528,68 @@ class SidebarFormsTest
+@@ -515,6 +529,68 @@ class SidebarFormsTest
          << HoverState();
    }
  
@@ -396,7 +496,7 @@ index b01ad92bb94a4..2da488e8f4d6a 100644
    // The collapse command toggles, so it is only sent while the sidebar is
    // closed. A step that measures the open card would otherwise shut it.
    void OpenTheSidebar() {
-@@ -603,6 +678,278 @@ class SidebarFormsTest
+@@ -603,6 +679,278 @@ class SidebarFormsTest
        EXPECT_EQ(edge.right(), drawn.right()) << "inside the strip's own edge";
      }
    }
@@ -675,7 +775,7 @@ index b01ad92bb94a4..2da488e8f4d6a 100644
  };
  
  
-@@ -1357,6 +1704,17 @@ IN_PROC_BROWSER_TEST_F(SidebarFormsTest, TheEdgeResizesAndResetsTheWidth) {
+@@ -1357,6 +1705,17 @@ IN_PROC_BROWSER_TEST_F(SidebarFormsTest, TheEdgeResizesAndResetsTheWidth) {
    }
  }
  
@@ -693,7 +793,7 @@ index b01ad92bb94a4..2da488e8f4d6a 100644
  // A page's own full screen, the restore bar over it, and a full screen of
  // the window are edge to edge. The leading edge does not open the sidebar
  // there. Each step leaves full screen before the next.
-@@ -2888,6 +3246,68 @@ IN_PROC_BROWSER_TEST_F(SidebarRightTest,
+@@ -2888,6 +3247,68 @@ IN_PROC_BROWSER_TEST_F(SidebarRightTest,
    }
  }
  
@@ -762,7 +862,7 @@ index b01ad92bb94a4..2da488e8f4d6a 100644
  // sidebar Y40: the drop arrow of a link dragged in from outside the window.
  IN_PROC_BROWSER_TEST_F(SidebarRightTest,
                         TheDropArrowComesFromTheRightAndStaysOnTheScreen) {
-@@ -3109,4 +3529,16 @@ IN_PROC_BROWSER_TEST_F(SidebarRightTest,
+@@ -3109,4 +3530,82 @@ IN_PROC_BROWSER_TEST_F(SidebarRightTest,
    ASSERT_NO_FATAL_FAILURE(DragAtTheHiddenEdge());
  }
  
@@ -776,6 +876,72 @@ index b01ad92bb94a4..2da488e8f4d6a 100644
 +IN_PROC_BROWSER_TEST_F(SidebarRightRtlTest, TheHoverEdgeIsOnThePageSide) {
 +  ASSERT_TRUE(base::i18n::IsRTL());
 +  ASSERT_NO_FATAL_FAILURE(ExpectTheHoverEdgeOnThePageSide());
++}
++
++// sidebar Y23, Y35, Y62 (BACKLOG S-661): at a fractional scale the card keeps
++// its whole gutter beside the sidebar, on either side, and the page meets the
++// sidebar when flush, as at a whole scale. Off the Mac the window is forced to
++// 1.5, Windows' 150%: there Chromium overlapped the page a DIP over its
++// vertical strip, which took that DIP from the gutter. The Mac draws at whole
++// scales and keeps its own; Chromium's overlap is not built there, so on the
++// Mac this test is a guard of the whole-scale gutter and cannot fail for it.
++class SidebarFormsFractionalScaleTest : public SidebarFormsTest {
++ protected:
++  void SetUpCommandLine(base::CommandLine* command_line) override {
++    SidebarFormsTest::SetUpCommandLine(command_line);
++#if !BUILDFLAG(IS_MAC)
++    command_line->AppendSwitchASCII(switches::kForceDeviceScaleFactor, "1.5");
++#endif
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(SidebarFormsFractionalScaleTest,
++                       TheCardKeepsItsWholeGutterBesideTheSidebar) {
++  AppendTab();
++  Settle();
++#if !BUILDFLAG(IS_MAC)
++  {
++    // The scale Chromium's overlap reads
++    // (BrowserViewTabbedLayoutImpl::GetVerticalTabStripContentOverlap).
++    const std::optional<display::Display> display =
++        browser_view()->GetWidget()->GetNearestDisplay();
++    ASSERT_TRUE(display);
++    ASSERT_EQ(1.5f, display->device_scale_factor())
++        << "the window is not at the forced scale, so this checks nothing";
++  }
++#endif
++  const int gutter = stedding::kCardGutter.Get();
++  ASSERT_GT(gutter, 0);
++  for (const bool on_right : {false, true}) {
++    SCOPED_TRACE(on_right ? "the sidebar on the right"
++                          : "the sidebar on the left");
++    prefs()->SetBoolean(stedding::prefs::kSidebarOnRight, on_right);
++    Settle();
++    ASSERT_EQ(on_right, region()->IsOnRight());
++    ASSERT_FALSE(controller()->IsCollapsed());
++    ASSERT_GT(Strip().width(), 0);
++    if (on_right) {
++      EXPECT_EQ(Strip().x(), Page().right() + gutter)
++          << "the card is not a whole gutter left of the sidebar";
++    } else {
++      EXPECT_EQ(Strip().right() + gutter, Page().x())
++          << "the card is not a whole gutter right of the sidebar";
++    }
++
++    prefs()->SetBoolean(stedding::prefs::kSidebarPageFlush, true);
++    Settle();
++    EXPECT_EQ(0,
++              VerticalTabStripRegionView::SteddingCardGutter(browser_view()));
++    if (on_right) {
++      EXPECT_EQ(Strip().x(), Page().right())
++          << "flush, the page does not meet the sidebar";
++    } else {
++      EXPECT_EQ(Strip().right(), Page().x())
++          << "flush, the page does not meet the sidebar";
++    }
++    prefs()->SetBoolean(stedding::prefs::kSidebarPageFlush, false);
++    Settle();
++  }
 +}
 +
  }  // namespace

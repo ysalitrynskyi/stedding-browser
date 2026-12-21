@@ -22,19 +22,21 @@ archive.md, commandbar.md; BACKLOG S-616).
 Removable when: never; the sleep rules are Stedding's own.
 Seen red: TabResourceLineTest.TheKeepAwakeNoteCutsNoFigure: one line for both, Mac release: tab_resource_line_unittest.cc:167
 ---
+ chrome/browser/extensions/BUILD.gn            |   4 +
+ .../browser/extensions/api/tabs/tabs_api.cc   |  12 +-
  chrome/browser/ui/archive/tab_archiver.cc     |  67 ++++-
  chrome/browser/ui/archive/tab_archiver.h      |  14 +-
- .../ui/archive/tab_archiver_unittest.cc       |  65 +++++
+ .../ui/archive/tab_archiver_unittest.cc       |  65 ++++
  chrome/browser/ui/browser_tabrestore.cc       |   4 +
- chrome/browser/ui/stedding/sleep_tabs.cc      | 271 +++++++++++++++++-
- chrome/browser/ui/stedding/sleep_tabs.h       |  75 ++++-
- .../ui/stedding/sleep_tabs_unittest.cc        |  96 +++++++
+ chrome/browser/ui/stedding/sleep_tabs.cc      | 282 +++++++++++++++++-
+ chrome/browser/ui/stedding/sleep_tabs.h       |  83 +++++-
+ .../ui/stedding/sleep_tabs_unittest.cc        |  96 ++++++
  chrome/browser/ui/stedding/startup_load.cc    |   7 +-
  chrome/browser/ui/stedding/startup_load.h     |   7 +-
  .../ui/stedding/startup_load_unittest.cc      |   6 +-
- chrome/browser/ui/stedding/tab_menu_verbs.cc  | 113 ++++++++
+ chrome/browser/ui/stedding/tab_menu_verbs.cc  | 113 +++++++
  chrome/browser/ui/stedding/tab_menu_verbs.h   |  47 +++
- .../ui/stedding/tab_menu_verbs_unittest.cc    |  97 +++++++
+ .../ui/stedding/tab_menu_verbs_unittest.cc    |  97 ++++++
  chrome/browser/ui/tabs/tab_menu_model.cc      |  23 ++
  chrome/browser/ui/tabs/tab_menu_model.h       |   2 +
  chrome/browser/ui/tabs/tab_strip_model.cc     |   2 +
@@ -49,10 +51,55 @@ Seen red: TabResourceLineTest.TheKeepAwakeNoteCutsNoFigure: one line for both, M
  .../hovercard/tab_resource_line_unittest.cc   |  38 +++
  .../test/stedding/folder_tabs_browsertest.cc  |  18 +-
  .../stedding/sidebar_click_browsertest.cc     |   3 +
- .../test/stedding/sleep_timer_browsertest.cc  | 214 ++++++++++++++
+ .../test/stedding/sleep_timer_browsertest.cc  | 253 ++++++++++++++++
  .../tabs/public/tab_context_menu_command.h    |   3 +
- 29 files changed, 1253 insertions(+), 35 deletions(-)
+ 31 files changed, 1324 insertions(+), 38 deletions(-)
 
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+index d41fb65230160..03791be2ba472 100644
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -764,6 +764,10 @@ source_set("extensions") {
+       # Stedding (docs/features/pins.md H31, BACKLOG S-614): chrome.tabs.remove
+       # on a pin sends it home asleep and answers once it is there.
+       "//chrome/browser/ui/stedding:pin_lifecycle",
++
++      # Stedding (docs/features/tabs.md R70): chrome.tabs.update's
++      # autoDiscardable while a tab is kept awake.
++      "//chrome/browser/ui/stedding:sleep_tabs",
+       "//chrome/browser/ui/user_education",
+       "//chrome/browser/ui/web_applications:launch_utils",
+       "//extensions/browser/mime_handler",
+diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
+index 5c2c3324b2c12..640251f977018 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -39,6 +39,7 @@
+ #include "chrome/browser/ui/stedding/agent_marks.h"
+ #include "chrome/browser/ui/stedding/extension_visible_page.h"
+ #include "chrome/browser/ui/stedding/pin_lifecycle.h"
++#include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+ #include "chrome/browser/ui/incognito_allowed_url.h"
+@@ -1589,9 +1590,14 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+ #if !BUILDFLAG(IS_ANDROID)
+   if (params->update_properties.auto_discardable) {
+     bool state = *params->update_properties.auto_discardable;
+-    resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
+-        original_contents)
+-        ->SetAutoDiscardable(state);
++    // Stedding (tabs R70): while Keep Awake holds the flag off, the
++    // extension's choice is the one the flag goes back to when it ends.
++    if (!stedding::TakeAutoDiscardableDuringKeepAwake(original_contents,
++                                                      state)) {
++      resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
++          original_contents)
++          ->SetAutoDiscardable(state);
++    }
+   }
+ #endif
+ 
 diff --git a/chrome/browser/ui/archive/tab_archiver.cc b/chrome/browser/ui/archive/tab_archiver.cc
 index cc9016993036b..45a2421678256 100644
 --- a/chrome/browser/ui/archive/tab_archiver.cc
@@ -334,7 +381,7 @@ index 3e5ae23dce074..944b2bd0c3051 100644
    glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);
    contextual_tasks::ContextualTasksTabRestoreData::RestoreFromExtraData(
 diff --git a/chrome/browser/ui/stedding/sleep_tabs.cc b/chrome/browser/ui/stedding/sleep_tabs.cc
-index 9378cf2a71d3c..8a67cfc2dad15 100644
+index 9378cf2a71d3c..cd53a607eac00 100644
 --- a/chrome/browser/ui/stedding/sleep_tabs.cc
 +++ b/chrome/browser/ui/stedding/sleep_tabs.cc
 @@ -5,8 +5,16 @@
@@ -541,7 +588,7 @@ index 9378cf2a71d3c..8a67cfc2dad15 100644
    if (resource_coordinator::TabLifecycleUnitExternal* const unit =
            resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
                tab->GetContents())) {
-@@ -366,4 +495,130 @@ bool PageMayAskBeforeLeaving(content::WebContents* contents) {
+@@ -366,4 +495,141 @@ bool PageMayAskBeforeLeaving(content::WebContents* contents) {
    return contents && CouldPromptBeforeUnload(contents);
  }
  
@@ -647,6 +694,17 @@ index 9378cf2a71d3c..8a67cfc2dad15 100644
 +  data->ends = base::Time::Max();
 +}
 +
++bool TakeAutoDiscardableDuringKeepAwake(content::WebContents* contents,
++                                        bool auto_discardable) {
++  KeptAwake* const data =
++      contents ? KeptAwake::FromWebContents(contents) : nullptr;
++  if (!data || !data->was_auto_discardable.has_value()) {
++    return false;
++  }
++  data->was_auto_discardable = auto_discardable;
++  return true;
++}
++
 +void ApplyKeepAwake(tabs::TabInterface* tab) {
 +  content::WebContents* const contents = tab ? tab->GetContents() : nullptr;
 +  if (!contents || GetKeepAwake(tab) == KeepAwake::kOff) {
@@ -673,7 +731,7 @@ index 9378cf2a71d3c..8a67cfc2dad15 100644
 +
  }  // namespace stedding
 diff --git a/chrome/browser/ui/stedding/sleep_tabs.h b/chrome/browser/ui/stedding/sleep_tabs.h
-index 12cc5cb77eb4d..75fdce465124d 100644
+index 12cc5cb77eb4d..2b6203ebf0c7d 100644
 --- a/chrome/browser/ui/stedding/sleep_tabs.h
 +++ b/chrome/browser/ui/stedding/sleep_tabs.h
 @@ -5,9 +5,14 @@
@@ -713,7 +771,7 @@ index 12cc5cb77eb4d..75fdce465124d 100644
  bool TabIsInUse(tabs::TabInterface* tab);
  
  // tabs R42 (BACKLOG S-111): TabIsInUse() for the page `contents` shows, as
-@@ -99,6 +106,68 @@ void UnloadTabNow(tabs::TabInterface* tab);
+@@ -99,6 +106,76 @@ void UnloadTabNow(tabs::TabInterface* tab);
  // beforeunload handler and a user gesture.
  bool PageMayAskBeforeLeaving(content::WebContents* contents);
  
@@ -773,6 +831,14 @@ index 12cc5cb77eb4d..75fdce465124d 100644
 +void RestoreKeepAwakeFromExtraData(
 +    content::WebContents* contents,
 +    const std::map<std::string, std::string>& extra_data);
++
++// tabs R70: an extension's `autoDiscardable` for `contents`
++// (chrome.tabs.update). While a keep-awake holds the tab's flag off, the flag
++// stays off and the extension's choice is what the flag goes back to when the
++// keep-awake ends: true. False when no keep-awake holds the flag, for the
++// caller to set it.
++bool TakeAutoDiscardableDuringKeepAwake(content::WebContents* contents,
++                                        bool auto_discardable);
 +
 +// Turns off the auto-discardable flag of a tab kept awake whose lifecycle unit
 +// did not exist when its keep-awake began, as for a restored tab. Called as a
@@ -1401,10 +1467,10 @@ index 37bc62be71ba1..cccedd3b11cf8 100644
    std::unique_ptr<ui::SimpleMenuModel> contextual_tasks_tab_sub_menu_model_;
    std::unique_ptr<ui::SimpleMenuModel> send_tab_to_self_submenu_;
 diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
-index 2e608aeb9121b..fad10243771fa 100644
+index ad9d47f1d905c..acb6d4c9323e0 100644
 --- a/chrome/browser/ui/tabs/tab_strip_model.cc
 +++ b/chrome/browser/ui/tabs/tab_strip_model.cc
-@@ -3256,6 +3256,7 @@ bool TabStripModel::IsContextMenuCommandEnabled(
+@@ -3269,6 +3269,7 @@ bool TabStripModel::IsContextMenuCommandEnabled(
      case CommandSteddingRouteToSpaceMenu:
      case CommandSteddingRouteToSpaceFirst:
      case CommandSteddingRouteToSpaceLast:
@@ -1412,7 +1478,7 @@ index 2e608aeb9121b..fad10243771fa 100644
        return false;
  
      case CommandGoBack:
-@@ -3738,6 +3739,7 @@ void TabStripModel::ExecuteContextMenuCommand(tabs::TabHandle context_tab,
+@@ -3751,6 +3752,7 @@ void TabStripModel::ExecuteContextMenuCommand(tabs::TabHandle context_tab,
      case CommandSteddingRouteToSpaceMenu:
      case CommandSteddingRouteToSpaceFirst:
      case CommandSteddingRouteToSpaceLast:
@@ -1747,7 +1813,7 @@ index bb2cd03fbb8aa..cf51edc2e0929 100644
  }  // namespace
  }  // namespace stedding
 diff --git a/chrome/test/stedding/folder_tabs_browsertest.cc b/chrome/test/stedding/folder_tabs_browsertest.cc
-index 327128a08cb3e..67bbcc907c517 100644
+index 14463815dd2e5..ac3fd1a5282d9 100644
 --- a/chrome/test/stedding/folder_tabs_browsertest.cc
 +++ b/chrome/test/stedding/folder_tabs_browsertest.cc
 @@ -45,6 +45,8 @@
@@ -1759,7 +1825,7 @@ index 327128a08cb3e..67bbcc907c517 100644
  #include "chrome/browser/sessions/session_service.h"
  #include "chrome/browser/sessions/session_service_factory.h"
  #include "chrome/browser/sessions/session_service_test_helper.h"
-@@ -918,10 +920,24 @@ IN_PROC_BROWSER_TEST_F(FolderTabsTest, ASplitKeepsItsRowWhileAPaneIsAwake) {
+@@ -989,10 +991,24 @@ IN_PROC_BROWSER_TEST_F(FolderTabsTest, ASplitKeepsItsRowWhileAPaneIsAwake) {
    ASSERT_EQ(elsewhere, tab_strip_model()->GetActiveTab());
    ASSERT_TRUE(DrawnRow(left)) << "the collapsed folder did not list the split";
  
@@ -1814,10 +1880,10 @@ index 0f34113c1b69a..2e5490a875ec0 100644
            u"Reset to Pinned Page",
            u"Make This the Pinned Page",
 diff --git a/chrome/test/stedding/sleep_timer_browsertest.cc b/chrome/test/stedding/sleep_timer_browsertest.cc
-index 214d98530a479..31c11a5069bac 100644
+index 214d98530a479..2917f13a1acc7 100644
 --- a/chrome/test/stedding/sleep_timer_browsertest.cc
 +++ b/chrome/test/stedding/sleep_timer_browsertest.cc
-@@ -12,6 +12,7 @@
+@@ -12,32 +12,42 @@
  
  #include <algorithm>
  #include <memory>
@@ -1825,7 +1891,17 @@ index 214d98530a479..31c11a5069bac 100644
  #include <string>
  #include <vector>
  
-@@ -26,18 +27,24 @@
++#include "base/memory/scoped_refptr.h"
+ #include "base/run_loop.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/test/bind.h"
+ #include "base/test/run_until.h"
+ #include "base/test/simple_test_clock.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "chrome/browser/extensions/api/tabs/tabs_api.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/performance_manager/policies/cannot_discard_reason.h"
  #include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
  #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
  #include "chrome/browser/performance_manager/policies/stedding_discard_veto.h"
@@ -1850,7 +1926,7 @@ index 214d98530a479..31c11a5069bac 100644
  #include "chrome/browser/ui/views/tabs/tab/tab_title.h"
  #include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
  #include "chrome/test/base/in_process_browser_test.h"
-@@ -48,6 +55,8 @@
+@@ -48,16 +58,22 @@
  #include "components/prefs/pref_service.h"
  #include "components/split_tabs/split_tab_visual_data.h"
  #include "components/tabs/public/tab_interface.h"
@@ -1859,7 +1935,13 @@ index 214d98530a479..31c11a5069bac 100644
  #include "content/public/browser/visibility.h"
  #include "content/public/browser/web_contents.h"
  #include "content/public/common/content_features.h"
-@@ -58,6 +67,7 @@
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
++#include "extensions/browser/api_test_utils.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/extension_builder.h"
+ #include "net/test/embedded_test_server/embedded_test_server.h"
+ #include "third_party/skia/include/core/SkColor.h"
  #include "ui/base/window_open_disposition.h"
  #include "ui/events/event.h"
  #include "ui/events/keycodes/keyboard_codes.h"
@@ -1867,7 +1949,7 @@ index 214d98530a479..31c11a5069bac 100644
  #include "ui/views/test/views_test_utils.h"
  #include "ui/views/widget/widget.h"
  #include "url/gurl.h"
-@@ -416,4 +426,208 @@ IN_PROC_BROWSER_TEST_F(SleepPressureTest, TheTerminationPolicyAsksOnceAPage) {
+@@ -416,4 +432,241 @@ IN_PROC_BROWSER_TEST_F(SleepPressureTest, TheTerminationPolicyAsksOnceAPage) {
  }
  #endif  // BUILDFLAG(IS_WIN)
  
@@ -2014,6 +2096,39 @@ index 214d98530a479..31c11a5069bac 100644
 +  EXPECT_TRUE(base::test::RunUntil([&]() { return !kept_handle.Get(); }))
 +      << "idle past the threshold since it was stopped, it stayed";
 +  prefs->SetInteger(stedding::prefs::kArchiveIdleHours, 0);
++}
++
++// tabs R70 (audit 2): an extension's `autoDiscardable: false`, set through
++// chrome.tabs.update while the tab is kept awake, is the tab's flag once the
++// keep-awake ends. The end set the flag back to what it was before the
++// keep-awake began, and undid the extension's choice.
++IN_PROC_BROWSER_TEST_F(KeepAwakeTest, AnExtensionsFlagSetMeanwhileStays) {
++  using stedding::KeepAwakeMenuModel;
++  tabs::TabInterface* const kept = Open("/title1.html");
++  Open("/title2.html");
++  ASSERT_TRUE(UnitOf(kept));
++  ASSERT_TRUE(UnitOf(kept)->IsAutoDiscardable());
++  ASSERT_NO_FATAL_FAILURE(Choose(kept, KeepAwakeMenuModel::kFor1Hour));
++  ASSERT_FALSE(UnitOf(kept)->IsAutoDiscardable());
++
++  scoped_refptr<const extensions::Extension> extension =
++      extensions::ExtensionBuilder("Stedding keep awake test").Build();
++  auto update = base::MakeRefCounted<extensions::TabsUpdateFunction>();
++  update->set_extension(extension.get());
++  ASSERT_TRUE(extensions::api_test_utils::RunFunction(
++      update,
++      "[" +
++          base::NumberToString(
++              extensions::ExtensionTabUtil::GetTabId(kept->GetContents())) +
++          ", {\"autoDiscardable\": false}]",
++      browser()->GetProfile()))
++      << "chrome.tabs.update failed";
++  EXPECT_FALSE(UnitOf(kept)->IsAutoDiscardable());
++
++  ASSERT_NO_FATAL_FAILURE(Choose(kept, KeepAwakeMenuModel::kStop));
++  EXPECT_EQ(stedding::KeepAwake::kOff, stedding::GetKeepAwake(kept));
++  EXPECT_FALSE(UnitOf(kept)->IsAutoDiscardable())
++      << "the end of the keep-awake undid the extension's own setting";
 +}
 +
 +// tabs R70: Until It Closes outlasts restarts, through the session; a timed

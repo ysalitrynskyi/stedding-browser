@@ -38,15 +38,17 @@ translator's languages.
  .../languages_page_index.html.ts              |   5 +-
  .../languages_page/translate_page.html.ts     |  43 +++
  .../settings/languages_page/translate_page.ts |  55 ++++
- chrome/browser/ui/webui/settings/BUILD.gn     |  16 ++
+ chrome/browser/ui/webui/settings/BUILD.gn     |  22 ++
  .../settings_localized_strings_provider.cc    |  44 ++-
  .../browser/ui/webui/settings/settings_ui.cc  |   9 +
- .../stedding_translation_languages_handler.cc | 192 +++++++++++++
- .../stedding_translation_languages_handler.h  |  68 +++++
+ .../stedding_translation_languages_handler.cc | 223 +++++++++++++++
+ .../stedding_translation_languages_handler.h  |  80 ++++++
+ ..._translation_languages_handler_unittest.cc | 132 +++++++++
  .../stedding/settings_security_browsertest.cc | 258 ++++++++++++++++--
- 14 files changed, 937 insertions(+), 28 deletions(-)
+ 15 files changed, 1118 insertions(+), 28 deletions(-)
  create mode 100644 chrome/browser/ui/webui/settings/stedding_translation_languages_handler.cc
  create mode 100644 chrome/browser/ui/webui/settings/stedding_translation_languages_handler.h
+ create mode 100644 chrome/browser/ui/webui/settings/stedding_translation_languages_handler_unittest.cc
 
 diff --git a/chrome/browser/component_updater/translate_kit_component_installer.cc b/chrome/browser/component_updater/translate_kit_component_installer.cc
 index e45f1504f2a74..0dc2b3b67e4f5 100644
@@ -599,7 +601,7 @@ index 47acef82187b1..81f6c1abc359d 100644
      this.supportedLanguages_ = languages.supported;
      this.translateTarget_ = languages.translateTarget;
 diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
-index 443f295cbd96a..5325980b37dd0 100644
+index 443f295cbd96a..c020c9b5e2598 100644
 --- a/chrome/browser/ui/webui/settings/BUILD.gn
 +++ b/chrome/browser/ui/webui/settings/BUILD.gn
 @@ -4,6 +4,7 @@
@@ -639,6 +641,19 @@ index 443f295cbd96a..5325980b37dd0 100644
    if (is_mac) {
      sources += [
        "mac_system_settings_handler.cc",
+@@ -792,6 +808,12 @@ if (!is_android) {
+       deps += [ "//components/optimization_guide/core:ondevice" ]
+     }
+ 
++    # translate Tr10: Languages' "Downloaded for translation".
++    if (enable_on_device_translation) {
++      sources += [ "stedding_translation_languages_handler_unittest.cc" ]
++      deps += [ "//components/on_device_translation:public" ]
++    }
++
+     if (toolkit_views && !is_chromeos) {
+       sources += [ "settings_default_browser_handler_unittest.cc" ]
+       deps += [
 diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 index 05864411a4132..7f71ff811c49c 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
@@ -731,10 +746,10 @@ index c364dc81acc96..b16e2434f0c1b 100644
    AddSettingsPageUIHandler(
 diff --git a/chrome/browser/ui/webui/settings/stedding_translation_languages_handler.cc b/chrome/browser/ui/webui/settings/stedding_translation_languages_handler.cc
 new file mode 100644
-index 0000000000000..39d66bcb7c19a
+index 0000000000000..11aa692e84011
 --- /dev/null
 +++ b/chrome/browser/ui/webui/settings/stedding_translation_languages_handler.cc
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,223 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -752,6 +767,8 @@ index 0000000000000..39d66bcb7c19a
 +#include "base/files/file_path.h"
 +#include "base/files/file_util.h"
 +#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/no_destructor.h"
 +#include "base/path_service.h"
 +#include "base/strings/utf_string_conversions.h"
 +#include "base/task/thread_pool.h"
@@ -797,8 +814,17 @@ index 0000000000000..39d66bcb7c19a
 +      ui::FormatBytes(base::ByteSize(static_cast<uint64_t>(bytes))));
 +}
 +
++// Run at the start of each measure, for a test (SetMeasureHookForTesting).
++base::RepeatingClosure& MeasureHook() {
++  static base::NoDestructor<base::RepeatingClosure> hook;
++  return *hook;
++}
++
 +// Off the main sequence: the size each installed pack and the engine take.
 +base::DictValue Measure(std::vector<Pack> packs, base::FilePath engine) {
++  if (MeasureHook()) {
++    MeasureHook().Run();
++  }
 +  base::ListValue languages;
 +  bool any_installed = false;
 +  for (const Pack& pack : packs) {
@@ -826,6 +852,12 @@ index 0000000000000..39d66bcb7c19a
 +    default;
 +SteddingTranslationLanguagesHandler::~SteddingTranslationLanguagesHandler() =
 +    default;
++
++// static
++void SteddingTranslationLanguagesHandler::SetMeasureHookForTesting(
++    base::RepeatingClosure hook) {
++  MeasureHook() = std::move(hook);
++}
 +
 +void SteddingTranslationLanguagesHandler::RegisterMessages() {
 +  web_ui()->RegisterMessageCallback(
@@ -877,7 +909,7 @@ index 0000000000000..39d66bcb7c19a
 +
 +void SteddingTranslationLanguagesHandler::OnPrefChanged(
 +    const std::string& pref_name) {
-+  // Removing a pack changes two prefs; each sends a state, the last one wins.
++  // Each change sends a state; OnMeasured() keeps the page on the newest.
 +  SendState(std::nullopt);
 +}
 +
@@ -910,14 +942,28 @@ index 0000000000000..39d66bcb7c19a
 +      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
 +      base::BindOnce(&Measure, std::move(packs), std::move(engine)),
 +      base::BindOnce(&SteddingTranslationLanguagesHandler::OnMeasured,
-+                     weak_factory_.GetWeakPtr(), std::move(callback_id)));
++                     weak_factory_.GetWeakPtr(), std::move(callback_id),
++                     ++states_read_));
 +}
 +
 +void SteddingTranslationLanguagesHandler::OnMeasured(
 +    std::optional<std::string> callback_id,
++    int number,
 +    base::DictValue state) {
 +  if (!IsJavascriptAllowed()) {
 +    return;
++  }
++  // A state read before the one the page has, whose measure took longer, as
++  // when two languages are removed one after the other: an event with it is
++  // dropped, and a call is answered with the newer state.
++  if (number < newest_sent_) {
++    if (!callback_id) {
++      return;
++    }
++    state = newest_state_.Clone();
++  } else {
++    newest_sent_ = number;
++    newest_state_ = state.Clone();
 +  }
 +  if (callback_id) {
 +    ResolveJavascriptCallback(base::Value(*callback_id), state);
@@ -929,10 +975,10 @@ index 0000000000000..39d66bcb7c19a
 +}  // namespace settings
 diff --git a/chrome/browser/ui/webui/settings/stedding_translation_languages_handler.h b/chrome/browser/ui/webui/settings/stedding_translation_languages_handler.h
 new file mode 100644
-index 0000000000000..6f7a67dd2174b
+index 0000000000000..5027dcae82320
 --- /dev/null
 +++ b/chrome/browser/ui/webui/settings/stedding_translation_languages_handler.h
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,80 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -943,6 +989,7 @@ index 0000000000000..6f7a67dd2174b
 +#include <optional>
 +#include <string>
 +
++#include "base/functional/callback_forward.h"
 +#include "base/memory/weak_ptr.h"
 +#include "base/values.h"
 +#include "chrome/browser/ui/webui/settings/settings_page_ui_handler.h"
@@ -982,6 +1029,10 @@ index 0000000000000..6f7a67dd2174b
 +  void OnJavascriptAllowed() override;
 +  void OnJavascriptDisallowed() override;
 +
++  // Runs `hook` at the start of each measure, off the main sequence, so that
++  // a test can hold one measure while a later one overtakes it.
++  static void SetMeasureHookForTesting(base::RepeatingClosure hook);
++
 + private:
 +  void HandleGet(const base::ListValue& args);
 +  void HandleRemove(const base::ListValue& args);
@@ -992,15 +1043,160 @@ index 0000000000000..6f7a67dd2174b
 +  // when there is none.
 +  void SendState(std::optional<std::string> callback_id);
 +  void OnMeasured(std::optional<std::string> callback_id,
++                  int number,
 +                  base::DictValue state);
 +
 +  PrefChangeRegistrar local_state_;
++  // Measures run side by side and end in any order. Each state read gets the
++  // next number; the newest state sent to the page, and its number, are kept,
++  // so that an older one never replaces it.
++  int states_read_ = 0;
++  int newest_sent_ = 0;
++  base::DictValue newest_state_;
 +  base::WeakPtrFactory<SteddingTranslationLanguagesHandler> weak_factory_{this};
 +};
 +
 +}  // namespace settings
 +
 +#endif  // CHROME_BROWSER_UI_WEBUI_SETTINGS_STEDDING_TRANSLATION_LANGUAGES_HANDLER_H_
+diff --git a/chrome/browser/ui/webui/settings/stedding_translation_languages_handler_unittest.cc b/chrome/browser/ui/webui/settings/stedding_translation_languages_handler_unittest.cc
+new file mode 100644
+index 0000000000000..e9ccc7caa1a7b
+--- /dev/null
++++ b/chrome/browser/ui/webui/settings/stedding_translation_languages_handler_unittest.cc
+@@ -0,0 +1,132 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/settings/stedding_translation_languages_handler.h"
++
++#include <atomic>
++#include <string>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/functional/callback.h"
++#include "base/synchronization/waitable_event.h"
++#include "base/test/bind.h"
++#include "base/test/run_until.h"
++#include "base/threading/thread_restrictions.h"
++#include "base/values.h"
++#include "chrome/test/base/testing_browser_process.h"
++#include "components/on_device_translation/public/language_pack.h"
++#include "components/prefs/pref_service.h"
++#include "components/prefs/testing_pref_service.h"
++#include "content/public/test/browser_task_environment.h"
++#include "content/public/test/test_web_ui.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace settings {
++namespace {
++
++using on_device_translation::GetComponentPathPrefName;
++using on_device_translation::GetRegisteredFlagPrefName;
++using on_device_translation::kLanguagePackComponentConfigMap;
++using on_device_translation::LanguagePackKey;
++
++// The handler, with the WebUI a test gives it.
++class TestHandler : public SteddingTranslationLanguagesHandler {
++ public:
++  using SteddingTranslationLanguagesHandler::set_web_ui;
++};
++
++class SteddingTranslationLanguagesHandlerTest : public testing::Test {
++ protected:
++  void SetUp() override {
++    handler_.set_web_ui(&web_ui_);
++    handler_.RegisterMessages();
++  }
++
++  void TearDown() override {
++    SteddingTranslationLanguagesHandler::SetMeasureHookForTesting(
++        base::RepeatingClosure());
++  }
++
++  PrefService* local_state() {
++    return TestingBrowserProcess::GetGlobal()->GetTestingLocalState();
++  }
++
++  // Registers the pack for `key` and records it as installed in `folder`.
++  void Install(LanguagePackKey key, const std::string& folder) {
++    const auto& config = *kLanguagePackComponentConfigMap.at(key);
++    local_state()->SetBoolean(GetRegisteredFlagPrefName(config), true);
++    local_state()->SetFilePath(GetComponentPathPrefName(config),
++                               base::FilePath::FromASCII(folder));
++  }
++
++  // Unregisters the pack for `key`, as a removal does first.
++  void Remove(LanguagePackKey key) {
++    local_state()->SetBoolean(
++        GetRegisteredFlagPrefName(*kLanguagePackComponentConfigMap.at(key)),
++        false);
++  }
++
++  // The codes of the languages in the last state sent to the page.
++  std::vector<std::string> LastSentLanguages() {
++    std::vector<std::string> codes;
++    const content::TestWebUI::CallData& last = *web_ui_.call_data().back();
++    EXPECT_EQ("cr.webUIListenerCallback", last.function_name());
++    EXPECT_EQ("stedding-translation-languages-changed",
++              last.arg1()->GetString());
++    for (const base::Value& language :
++         *last.arg2()->GetDict().FindList("languages")) {
++      codes.push_back(*language.GetDict().FindString("code"));
++    }
++    return codes;
++  }
++
++  content::BrowserTaskEnvironment task_environment_;
++  content::TestWebUI web_ui_;
++  TestHandler handler_;
++};
++
++// translate Tr10 (audit 2): each change of the language packs sends the page
++// a state, measured off the main sequence, and measures end in any order.
++// When two languages are removed one after the other, the first state still
++// lists the second language and takes longer to measure; arriving last, it
++// showed the language removed second again, until the next change. The page
++// keeps the newest state.
++TEST_F(SteddingTranslationLanguagesHandlerTest,
++       AnOlderStateNeverReplacesANewerOne) {
++  Install(LanguagePackKey::kDe_En, "de_en");
++  Install(LanguagePackKey::kEn_Fr, "en_fr");
++  handler_.AllowJavascriptForTesting();
++
++  // The first measure waits until the test lets it go.
++  base::WaitableEvent let_go;
++  std::atomic<int> measures = 0;
++  SteddingTranslationLanguagesHandler::SetMeasureHookForTesting(
++      base::BindLambdaForTesting([&] {
++        if (measures++ == 0) {
++          base::ScopedAllowBaseSyncPrimitivesForTesting allow;
++          let_go.Wait();
++        }
++      }));
++  // German removed: the state lists French, and is held.
++  Remove(LanguagePackKey::kDe_En);
++  ASSERT_TRUE(base::test::RunUntil([&] { return measures.load() == 1; }))
++      << "the first state was never measured";
++  // French removed: the state lists nothing, and is sent.
++  Remove(LanguagePackKey::kEn_Fr);
++  const bool sent =
++      base::test::RunUntil([&] { return !web_ui_.call_data().empty(); });
++  // Let go whatever happened, so that the held worker ends with the test.
++  let_go.Signal();
++  ASSERT_TRUE(sent) << "the second state was not sent";
++  EXPECT_TRUE(LastSentLanguages().empty());
++
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(2, measures.load());
++  EXPECT_TRUE(LastSentLanguages().empty())
++      << "the state from before French was removed came last and was shown";
++}
++
++}  // namespace
++}  // namespace settings
 diff --git a/chrome/test/stedding/settings_security_browsertest.cc b/chrome/test/stedding/settings_security_browsertest.cc
 index 77d4b5da92ceb..d7c9454e3b44f 100644
 --- a/chrome/test/stedding/settings_security_browsertest.cc

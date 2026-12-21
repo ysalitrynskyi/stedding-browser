@@ -104,8 +104,10 @@ Spaces…** are in Settings › Stedding › Sync and import, as on the Mac.
 
 ### Uninstalling
 
-Uninstall from **Settings › Apps**. That removes the program and keeps the profile. To
-remove your data as well, delete `%LOCALAPPDATA%\Stedding\User Data`.
+Close Stedding, then uninstall it from **Settings › Apps**. Stedding asks first. Left
+unticked, its box **Also delete your browsing data?** keeps the profile and removes only
+the program; ticked, it deletes the profile too. To remove your data later, delete
+`%LOCALAPPDATA%\Stedding\User Data`.
 
 ## Updating
 
@@ -118,7 +120,10 @@ the background, and **New Stedding Version Available** shows at the foot of the
 sidebar, above the Spaces. Click it to restart into the new version. If you quit
 instead, the Mac installs the new version as it quits, and on Windows the next start is
 the new version. On Windows, Stedding checks that installer against the signed update
-feed before running it.
+feed before running it. From 0.7.9 a machine-wide copy on Windows updates itself too, but
+never as it quits: when you click **New Stedding Version Available**, Windows asks for an
+administrator's permission, then Stedding closes, the new version installs, and Stedding
+opens again with its tabs.
 
 On the Mac, **Stedding › Check for Updates…** looks at once; on the Mac and Windows,
 so does **Check for Updates** in the command bar. **Update Stedding automatically**, in
@@ -196,8 +201,10 @@ same way ([below](#arm64)).
 
 **0.7.5 and 0.7.6 do not start on GNOME, XFCE, COSMIC and the other desktops that use
 GTK's theme** ([issue 156](https://github.com/ysalitrynskyi/stedding-browser/issues/156)):
-it closes at once, before its window shows. The fix comes with 0.7.7. Until then, start
-it from a terminal with the desktop's name hidden from it, each time:
+it closes at once, before its window shows. 0.7.7 fixed it: the system's updates and
+`flatpak update` bring the fix, and for the tarball or the AppImage, download 0.7.7 or
+later. A copy still on 0.7.5 or 0.7.6 starts from a terminal with the desktop's name
+hidden from it, each time:
 
 ```bash
 XDG_CURRENT_DESKTOP=X-Generic stedding
@@ -271,9 +278,17 @@ Installing the package also adds Stedding's signing key and its repository, so t
 system's updates bring each new version, as they do for Chrome. The key's fingerprint
 is `9172 30E3 52DF 025D 0556 2A2E 8DBF 07FB 3183 4BCF`
 ([updates/linux/stedding.asc](../updates/linux/stedding.asc)). Stedding itself
-downloads nothing on Linux and has no update switch. To stop the updates, remove
-`/etc/apt/sources.list.d/stedding.sources` (or `/etc/yum.repos.d/stedding.repo`);
-removing the package removes Stedding.
+downloads nothing on Linux and has no update switch. To stop the updates, remove the
+repository's file: `/etc/apt/sources.list.d/stedding.sources` with the `.deb`,
+`/etc/yum.repos.d/stedding.repo` on Fedora, RHEL and its rebuilds, and
+`/etc/zypp/repos.d/stedding.repo` on openSUSE. With the `.rpm`, also run this, or the
+package's daily job can write the file again:
+
+```bash
+echo 'repo_add_once="false"' | sudo tee /etc/default/stedding
+```
+
+Removing the package removes Stedding.
 
 On GNOME, the desktop keeps a few Ctrl+Alt shortcuts for itself
 ([SHORTCUTS.md](SHORTCUTS.md), Notes).
@@ -300,17 +315,17 @@ tar -xJf stedding-*-linux-x86_64.tar.xz
 
 On Ubuntu 23.10 and later, AppArmor keeps the sandbox from starting a program no
 package installed, and Stedding stops at once with "The SUID sandbox helper binary was
-found, but is not configured correctly". Make the helper setuid root, once, in the
-unpacked folder:
+found, but is not configured correctly". Make the helper setuid root in the unpacked
+folder, once for each version you unpack:
 
 ```bash
 sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox
 ```
 
 The tarball adds no repository, makes no menu entry and does not update itself: for a
-new version, unpack the next release's tarball and start that one. Its profile is
-`~/.config/stedding`, the packages' own, so nothing is lost moving between the tarball
-and a package.
+new version, unpack the next release's tarball and start that one (on Ubuntu 23.10 and
+later, after the same step in its folder). Its profile is `~/.config/stedding`, the
+packages' own, so nothing is lost moving between the tarball and a package.
 
 ### The AppImage
 
@@ -336,7 +351,7 @@ own.
 
 From 0.7.6, Stedding is also a Flatpak, `dev.stedding.Stedding`, from Stedding's own
 repository at `flatpak.stedding.dev` (not Flathub). One command adds the repository, its
-signing key and the app; Flatpak fetches the runtime and Chromium's base from Flathub:
+signing key and the app; Flatpak fetches the runtime from Flathub:
 
 ```bash
 flatpak install --user https://flatpak.stedding.dev/stedding.flatpakref

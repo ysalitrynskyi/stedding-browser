@@ -12,9 +12,14 @@ It is open source and needs no account. A Space can keep its own sign-ins inside
 profile, so one site can be signed in as work in one Space and as you in another. One
 switch turns every website dark. A web page can become an app with a window of its own.
 **Clear Site Cookies and Reload** clears the cookies of the site in front of you, in
-that tab’s sign-in, and reloads it, leaving other sites alone. Arc still has Boosts,
-Easels, the sidebar’s mini player, the Library panel, shared Spaces, and AI. Live
-Folders came in 0.6.0, for GitHub pull requests. Both lists are in the README:
+that tab’s sign-in, and reloads it, leaving other sites alone. Arc still has Easels,
+the Library panel, shared Spaces, AI, and the rest of Boosts: colour, font and contrast
+presets, scripts, and sharing a Boost. Stedding has the basic part of Boosts: **Zap an
+Element** hides a part of a site for good, and a site can have CSS of your own
+(Settings → Stedding → Boosts). A video in picture in picture can play in a card at the
+sidebar’s foot, with **Play picture in picture in the sidebar** in Settings → Stedding →
+Pages and menus, off until you turn it on. Live Folders came in 0.6.0, for GitHub pull
+requests. Both lists are in the README:
 [What Arc never had](../README.md#what-arc-never-had) and
 [what Arc has that Stedding does not](../README.md#what-arc-has-that-stedding-does-not).
 
@@ -168,9 +173,11 @@ dimmed, until the peek closes, and the peek goes and comes back with its tab. Es
 a tab. Settings → Stedding → Peek and little windows → **Show a peek** → In a small
 window opens peeks in a little window of their own instead. **Open a peek with** can
 require a press held for 0.3 or 0.5 seconds, so a plain click follows the link in the
-tab. **Open links from pinned tabs in a peek**, the switch above it, turns Peek off.
-While a peek is open, ⇧⌘C (Ctrl+Shift+C) and the link button on its bar copy the
-peek's page, not the pinned tab's.
+tab. **Open links from pinned tabs in a peek**, a switch further up, stops links from
+pinned tabs and essentials from peeking. Shift-click on a link opens a peek from any
+tab; **Shift-click a link to peek at it** turns that off. While a peek is open, ⇧⌘C
+(Ctrl+Shift+C) and the link button on its bar copy the peek's page, not the pinned
+tab's.
 
 **Can ⌘Q quit at once?**
 Yes. By default a tap of ⌘Q shows a reminder and holding the keys quits, as in Chrome.
@@ -290,11 +297,15 @@ no other Space uses it, and asks first.
 There is no account. Settings → Stedding → Sync and import → **Sync through a folder**
 keeps your Spaces, pins, pinned folders and essentials the same on your computers,
 through a folder you choose: one your own sync app keeps (iCloud, Dropbox, Syncthing and
-the like) or a shared drive. A folder in your home that no known sync app keeps gets a
-note that nothing seems to sync it; the file still works there, but your tool has to
-move it. Through a folder, Stedding sends nothing, and there is no Stedding server. Open
-tabs, history, passwords and sign-ins are not in the file. You can also export a Space
-(**Export Space…**) and import that file on the other computer.
+the like) or a shared drive. Under **Also sync**, four boxes add your Stedding settings,
+the list of your extensions, Boosts, and each Space's open tabs, by address and title,
+which arrive asleep on your other computers. When you set sync up, all four start ticked
+(Open tabs unless you turned it off earlier, as the welcome flow lets you), and any can
+be unticked. A folder in your home that no known sync app keeps gets a note that nothing
+seems to sync it; the file still works there, but your tool has to move it. Through a
+folder, Stedding sends nothing, and there is no Stedding server. History, passwords and
+sign-ins are not in the file. You can also export a Space (**Export Space…**) and import
+that file on the other computer.
 
 **Can I sync with no sync app?**
 Yes, with WebDAV or S3 storage. **Sync through WebDAV** and **Sync through S3 storage**
@@ -433,10 +444,17 @@ Settings → Stedding → Pages and menus → turn off **Short context menus**.
 **Does it send anything to Google, or to you?**
 No telemetry, crash reports, experiments or identifiers, and no Google sign-in.
 Chromium itself still contacts Google for component updates, Safe Browsing lists and
-network time. The Safe Browsing requests carry no API key and are refused, so Safe
-Browsing’s warning pages are not active yet (`S-75`). The Web Store is contacted only
-when you install or update an extension. [PRIVACY.md](PRIVACY.md) lists every
-connection; anything else is a bug.
+network time. The Safe Browsing list requests carry no API key and are refused, so Safe
+Browsing’s warning pages are not active yet (`S-75`). Chromium’s code also does three
+more things by default: it checks some downloads with Google, checks a password you
+save against Google’s list of leaked passwords, and, on Linux and for some languages on
+Windows, downloads spell check’s dictionaries from Google. No network log has confirmed
+these three yet (`S-238`, `S-669`). The Web Store is contacted only when you install or
+update an extension. As for the project: the update check on the Mac and Windows reads
+its releases on GitHub, and stedding.dev’s thank-you page opens once when the welcome
+flow ends and once after each update, as a plain page request. Settings → Stedding →
+Updates → **Show a thank-you page after an update** turns the second off.
+[PRIVACY.md](PRIVACY.md) lists every connection; anything else is a bug.
 
 **What is on by default?**
 Third-party cookies blocked, HTTPS-First, Global Privacy Control, quiet permission
@@ -448,8 +466,9 @@ on a site (a page that breaks, a referral that is not credited).
 
 **Where is my data?**
 On your own computer: `~/Library/Application Support/Stedding` on macOS,
-`%LOCALAPPDATA%\Stedding\User Data` on Windows and `~/.config/stedding` on Linux. The
-project runs no server that keeps a copy, so back it up as you would any other files.
+`%LOCALAPPDATA%\Stedding\User Data` on Windows and `~/.config/stedding` on Linux (the
+Flatpak keeps its own, in `~/.var/app/dev.stedding.Stedding`). The project runs no
+server that keeps a copy, so back it up as you would any other files.
 
 **Why doesn't Stedding translate pages?**
 It does, from 0.7.4, on your own computer and with no Google key
@@ -459,12 +478,13 @@ the page with Chromium's on-device translator. The page's text stays on the comp
 The translator (21 MB) and each language (78 MB for English–German) come once from
 Google's component updater, the first time they are needed ([PRIVACY.md](PRIVACY.md)).
 Translate offers only the languages that translator has, and works with no network once
-they are on the computer. Translate's list of languages is not asked for, translating a
-selection, which would send it to Google, is not offered, and Settings → Languages does
-not list Translate's settings yet (`S-577`). Started with your own Google API key in the
-`GOOGLE_API_KEY` environment variable, Stedding asks for that list, offers Translate
-selection and shows Translate's settings, as Chromium does. A translation extension
-works as it does in Chrome.
+they are on the computer. Translate's list of languages is not asked for, and translating
+a selection, which would send it to Google, is not offered. Settings → Languages has
+Translate's settings, worded for translation on the computer, with the languages
+downloaded for it, each with a **Remove** button. Started with your own Google API key
+in the `GOOGLE_API_KEY` environment variable, Stedding asks for that list and offers
+Translate selection, as Chromium does. A translation extension works as it does in
+Chrome.
 
 **Does the hover card keep pictures of my tabs?**
 Only in memory. Hovering a tab that is not on screen shows a picture of its page as you

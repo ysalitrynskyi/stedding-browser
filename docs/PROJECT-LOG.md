@@ -7,6 +7,43 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-21 -- Audit 3 and a second review of audit 2's fixes, folded into nine patches
+
+A second reading review of audit 2's folded fixes, at `a25bcef67c3a`, confirmed 23 findings in five
+areas. Five were important: in sync, a tab still open here was written as closed, and the next read
+closed it, when a session's stand-in gave its place or another tab of its address closed
+(sidebar-file Sf81, Sf82); in Translate, a ticking value put its sentence back into the page's
+language until the new answer came, and a title a page hides and puts back was translated twice.
+Audit 3 was to read the series part by part and in nine sweeps across it. Eight sweeps finished,
+with 20 findings, 19 confirmed: three crashes an extension could cause by calling `tabs.group`,
+`tabs.discard` or `sidePanel.close` with the tab id of a peek's page; Translate's ranker asking
+`www.gstatic.com` for a model, and spell check's dictionary download on Linux, two connections
+`docs/PRIVACY.md` did not list; a Settings handler that stopped the browser on a message of the
+wrong shape; a form whose controls are named after DOM members, which hung or broke Translate; a
+page's write that split a translated sentence; and eleven faults left unfixed. The part-by-part
+read did not finish and left no findings. 0.7.11's first Linux gate failed one test,
+`SharedTabsTest.AWindowReopenedHasItsSpaceSplitFolderAndPins`: audit 2's change to where a stand-in
+goes put a window's first stand-in of a Space at the strip's end.
+
+Each fix was reviewed and repaired, then folded into the patch that owns its code: the crashes in
+0176 (peek P24); the ranker turned off in 0195 (privacy Q20, now in `docs/PRIVACY.md`); Translate's
+handling of what a page writes into translated text and attributes, and the named controls, in 0207
+(translate Tr3, Tr4, Tr6); the handler's checks in 0217 (Tr10); Boosts' card and picker in 0238
+(Bo2, Bo8); older Chromium cookie files in 0149 (import I51); the Windows updater's 1002 line in 0249
+(updates Up30); a reopened row's place before a folder or split, a close called off at "Leave
+site?", and the stand-in's place, which mends the gate's test, in 0254 (windows G29); sync in 0256.
+
+On Linux (linux-release), 26 of the 30 new tests failed with the round's fixes taken out and passed
+with them in, and so did the gate's failing test. Three are guards that pass before the fixes too;
+the Windows updater's test waits for the Windows gate. In that run, two at a time, two tests that
+`tooling/dev` runs alone failed (`SharedTabsPictureTest.ShowHeresRingFollowsTheKeyboard`,
+`OnDeviceTranslateDownloadTest.TheFirstTranslationSaysTheSizeAndDownloads`); run alone afterwards
+on the same build, one at a time, each passed three times out of three.
+
+Owed: the gates on the folded tree on all three platforms; the part-by-part read; S-669, spell
+check's download, the owner's choice; the eleven faults left unfixed, S-670 to S-680; what the
+fixes left, S-681 to S-684, among it Q20 seen on the wire.
+
 ## 2026-12-21 -- Audit 2's fixes, each seen red, folded into their patches
 
 A reading audit of the series at `cee3db72969b` on 2026-12-20 listed 26 faults and the small

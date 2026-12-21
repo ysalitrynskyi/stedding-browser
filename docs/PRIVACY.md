@@ -47,6 +47,7 @@ choose are run by others, under their own terms. Using them is your choice.
 | Download check | `sb-ssl.google.com`, while Safe Browsing is on, for a file Chromium's download check covers. | The check, with the placeholder API key. | Not the page check above. Turning it off is open (`BACKLOG.md` S-238). |
 | Password leak check | `passwordsleakcheck-pa.googleapis.com`, when a password is saved. The preference defaults on. | A short hash of the username and an encrypted copy of the username and password, with the placeholder API key. No account. | Chromium's leak check. Turning it off is open (`BACKLOG.md` S-238). |
 | Network time | `clients2.google.com` | A request for the current time. | Chromium judges certificate dates with it. Turning it off is still to do (below). |
+| Spell check dictionaries (Linux; Windows for some languages) | `redirector.gvt1.com` (Google), and any host it redirects to (not yet recorded: `BACKLOG.md` S-669), while spell check is on, as it is by default: on Linux for each spell check language whose dictionary is not yet on the computer (a fresh profile's list starts with the language of the interface), and on Windows only for a language Windows' own spell checker does not have. On the Mac spell check uses the system's checker and downloads nothing. | A request for the dictionary file, whose name gives the language and the dictionary's version (`/edgedl/chrome/dict/<language>-<version>.bdic`), with no cookies. | Chromium's spell check dictionaries, fetched as stock Chromium fetches them. Turning the download off would leave Linux with no spell check; what to do instead is open (`BACKLOG.md` S-669). |
 | The user's own browsing | Sites the user visits, with the DNS, TLS (OCSP and certificate transparency) and favicon traffic browsing implies. | Whatever the user does. | This is a web browser. |
 | Extension install and update | Chrome Web Store (Google). | Ordinary store traffic. | Only when the user installs or updates an extension ("Extensions"). |
 
@@ -93,7 +94,10 @@ choose are run by others, under their own terms. Using them is your choice.
   environment variable, asks for the list and offers Translate selection, as Chromium
   does. Settings › Languages shows Translate's settings worded for translation on the
   computer, with the languages downloaded for it and a way to remove each
-  (`features/translate.md` Tr10, `features/privacy.md` Q19).
+  (`features/translate.md` Tr10, `features/privacy.md` Q19). Nor does Translate fetch the
+  model of Chromium's Translate ranker from `www.gstatic.com`, which Chromium asks for at a
+  fresh profile's first tab to decide when to hold back the offer to translate: the ranker
+  is off, and Translate is offered by its own rules (`features/privacy.md` Q20).
 - Nothing downloaded to tell a page's language. Chromium's TFLite language model comes from
   Google's optimization guide server (`optimizationguide-pa.googleapis.com`), only with a
   Google API key. Stedding does not use it, and detects a page's language on the computer

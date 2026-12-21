@@ -51,16 +51,16 @@ Removable when: the family's import leaves the series.
  chrome/browser/ui/spaces/BUILD.gn             |   4 +
  chrome/browser/ui/spaces/arc_data_importer.h  |   5 +-
  .../browser/ui/spaces/arc_sidebar_importer.cc |  15 +
- .../ui/spaces/chromium_family_importer.cc     | 897 +++++++++++++++++-
- .../ui/spaces/chromium_family_importer.h      | 166 +++-
- .../chromium_family_importer_unittest.cc      | 791 ++++++++++++++-
+ .../ui/spaces/chromium_family_importer.cc     | 927 +++++++++++++++++-
+ .../ui/spaces/chromium_family_importer.h      | 167 +++-
+ .../chromium_family_importer_unittest.cc      | 879 ++++++++++++++++-
  .../ui/views/commandbar/command_bar_view.cc   |   3 +-
  .../browser/ui/webui/settings/settings_ui.cc  |   4 +-
  .../stedding_welcome_handler.cc               |  54 +-
  .../stedding_welcome_handler.h                |   2 +-
  chrome/test/stedding/import_browsertest.cc    |   8 +
  .../stedding/safari_dia_import_browsertest.cc | 188 +++-
- 13 files changed, 2267 insertions(+), 96 deletions(-)
+ 13 files changed, 2386 insertions(+), 96 deletions(-)
 
 diff --git a/chrome/browser/resources/stedding_welcome/app.ts b/chrome/browser/resources/stedding_welcome/app.ts
 index ec36f2af1c61b..b1030fffc00b1 100644
@@ -589,7 +589,7 @@ index 658a2569915d8..27feb8a799a2b 100644
    // I27: Arc for Windows is a Store package; its own files are in the
    // package's LocalCache, under a publisher id after the package's name.
 diff --git a/chrome/browser/ui/spaces/chromium_family_importer.cc b/chrome/browser/ui/spaces/chromium_family_importer.cc
-index 3a8cf2a863b93..6bdec264b2366 100644
+index 3a8cf2a863b93..c6b060bab047e 100644
 --- a/chrome/browser/ui/spaces/chromium_family_importer.cc
 +++ b/chrome/browser/ui/spaces/chromium_family_importer.cc
 @@ -5,6 +5,7 @@
@@ -623,7 +623,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  #include "base/values.h"
  #include "build/build_config.h"
  #include "chrome/browser/bookmarks/bookmark_model_factory.h"
-@@ -39,10 +44,33 @@
+@@ -39,10 +44,34 @@
  #include "components/password_manager/core/browser/import/csv_password.h"
  #include "components/password_manager/core/browser/password_form.h"
  #include "components/prefs/pref_service.h"
@@ -633,6 +633,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
 +#include "crypto/aes_cbc.h"
 +#include "crypto/hash.h"
 +#include "mojo/public/cpp/bindings/callback_helpers.h"
++#include "net/base/schemeful_site.h"
 +#include "net/cookies/cookie_access_result.h"
 +#include "net/cookies/cookie_constants.h"
 +#include "net/cookies/cookie_inclusion_status.h"
@@ -657,7 +658,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  namespace spaces {
  
  namespace {
-@@ -68,6 +96,114 @@ KeyForTesting& TestKey() {
+@@ -68,6 +97,114 @@ KeyForTesting& TestKey() {
    return *key;
  }
  
@@ -772,7 +773,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  // import I31: the key the browser sealed its passwords with: on the Mac from
  // its keychain item (macOS asks the user), on Windows from its Local State.
  // Blocking.
-@@ -89,6 +225,16 @@ std::optional<std::vector<uint8_t>> ReadChromiumFamilyKey(
+@@ -89,6 +226,16 @@ std::optional<std::vector<uint8_t>> ReadChromiumFamilyKey(
      return std::nullopt;
    }
    return DeriveArcKey(*password);
@@ -789,7 +790,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  #else
    return std::nullopt;
  #endif
-@@ -97,11 +243,176 @@ std::optional<std::vector<uint8_t>> ReadChromiumFamilyKey(
+@@ -97,11 +244,197 @@ std::optional<std::vector<uint8_t>> ReadChromiumFamilyKey(
  ArcSeal SealOfThisPlatform() {
  #if BUILDFLAG(IS_WIN)
    return ArcSeal::kWindowsLocalState;
@@ -942,6 +943,27 @@ index 3a8cf2a863b93..6bdec264b2366 100644
 +    " FROM cookies WHERE is_persistent = 1 AND has_expires = 1 AND "
 +    "expires_utc > ?";
 +
++// I51: the query that reads the live cookies of `db`, the most recently used
++// first, so the cap keeps the cookies in use. The store gained source_type
++// and has_cross_site_ancestor after most of its columns; a file that
++// predates them is read with 0 for each. A file older than version 18 of the
++// store lacks a column named here, and the query does not prepare:
++// CountChromiumCookies checks it, so such a file is not counted either.
++std::string CookieRowsQuery(sql::Database& db) {
++  return base::StrCat(
++      {"SELECT host_key, top_frame_site_key, name, value, "
++       "encrypted_value, path, creation_utc, expires_utc, "
++       "last_access_utc, last_update_utc, is_secure, "
++       "is_httponly, samesite, priority, source_scheme, "
++       "source_port, ",
++       db.DoesColumnExist("cookies", "source_type") ? "source_type" : "0",
++       ", ",
++       db.DoesColumnExist("cookies", "has_cross_site_ancestor")
++           ? "has_cross_site_ancestor"
++           : "0",
++       kLiveCookies, " ORDER BY last_access_utc DESC, creation_utc DESC"});
++}
++
 +// I50, I32: a copy of the profile's cookie file, in a folder of its own under
 +// `into`, for reading; empty when there is no such file or it could not be
 +// copied (`not_copied` then says which).
@@ -966,7 +988,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  base::Time FromChromiumMicroseconds(std::string_view text) {
    int64_t value = 0;
    if (!base::StringToInt64(text, &value) || value <= 0) {
-@@ -110,6 +421,22 @@ base::Time FromChromiumMicroseconds(std::string_view text) {
+@@ -110,6 +443,22 @@ base::Time FromChromiumMicroseconds(std::string_view text) {
    return base::Time::FromDeltaSinceWindowsEpoch(base::Microseconds(value));
  }
  
@@ -989,7 +1011,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  // Walks one level of a Bookmarks file's tree.
  void WalkBookmarks(const base::ListValue& children,
                     std::vector<std::u16string>& path,
-@@ -118,6 +445,7 @@ void WalkBookmarks(const base::ListValue& children,
+@@ -118,6 +467,7 @@ void WalkBookmarks(const base::ListValue& children,
                     size_t cap,
                     size_t max_depth,
                     size_t& nodes,
@@ -997,7 +1019,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
                     ChromiumBookmarks& out) {
    for (const base::Value& child : children) {
      const base::DictValue* const node = child.GetIfDict();
-@@ -143,6 +471,10 @@ void WalkBookmarks(const base::ListValue& children,
+@@ -143,6 +493,10 @@ void WalkBookmarks(const base::ListValue& children,
        }
        const base::ListValue* const kids = node->FindList("children");
        if (!kids || kids->empty()) {
@@ -1008,7 +1030,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
          ImportedBookmarkEntry entry;
          entry.is_folder = true;
          entry.in_toolbar = toolbar;
-@@ -154,13 +486,14 @@ void WalkBookmarks(const base::ListValue& children,
+@@ -154,13 +508,14 @@ void WalkBookmarks(const base::ListValue& children,
        }
        path.push_back(title);
        WalkBookmarks(*kids, path, toolbar, depth + 1, cap, max_depth, nodes,
@@ -1025,7 +1047,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
        ++out.left_out;
        continue;
      }
-@@ -174,6 +507,7 @@ void WalkBookmarks(const base::ListValue& children,
+@@ -174,6 +529,7 @@ void WalkBookmarks(const base::ListValue& children,
    }
  }
  
@@ -1033,7 +1055,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  // Logins that are not blocked sites, in copies of the logins files. Each
  // copy goes into a folder of its own, so no journal or log of another file
  // lies beside it.
-@@ -203,6 +537,7 @@ size_t CountLogins(const base::FilePath& profile_dir) {
+@@ -203,6 +559,7 @@ size_t CountLogins(const base::FilePath& profile_dir) {
    }
    return count;
  }
@@ -1041,7 +1063,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  
  bool IsRunning(const ChromiumFamilySource& source,
                 const base::FilePath& user_data) {
-@@ -230,6 +565,41 @@ bool IsRunning(const ChromiumFamilySource& source,
+@@ -230,6 +587,41 @@ bool IsRunning(const ChromiumFamilySource& source,
    return base::GetProcessCount(process.value(), nullptr) > 0;
  }
  
@@ -1083,7 +1105,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  ChromiumFamilyInfo LoadInfoOnPool(const ChromiumFamilySource& source) {
    ChromiumFamilyInfo info;
    const base::FilePath user_data = FindUserDataDir(source);
-@@ -238,17 +608,28 @@ ChromiumFamilyInfo LoadInfoOnPool(const ChromiumFamilySource& source) {
+@@ -238,17 +630,28 @@ ChromiumFamilyInfo LoadInfoOnPool(const ChromiumFamilySource& source) {
    }
    info.found = true;
    info.running = IsRunning(source, user_data);
@@ -1115,7 +1137,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
      summary.profile = std::move(profile);
      info.profiles.push_back(std::move(summary));
    }
-@@ -268,6 +649,10 @@ struct FamilyRead {
+@@ -268,6 +671,10 @@ struct FamilyRead {
    std::vector<password_manager::CSVPassword> passwords;
    bool key_denied = false;
    LoginsLeftOut left_out;
@@ -1126,7 +1148,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  };
  
  FamilyRead ReadOnPool(const ChromiumFamilySource& source,
-@@ -288,9 +673,20 @@ FamilyRead ReadOnPool(const ChromiumFamilySource& source,
+@@ -288,9 +695,20 @@ FamilyRead ReadOnPool(const ChromiumFamilySource& source,
      return read;
    }
    if (parts.bookmarks) {
@@ -1149,7 +1171,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
    if (parts.history) {
      // I30: as I22 reads Arc's, from a copy; older visits than the history
      // keeps are not read at all.
-@@ -316,18 +712,16 @@ FamilyRead ReadOnPool(const ChromiumFamilySource& source,
+@@ -316,18 +734,16 @@ FamilyRead ReadOnPool(const ChromiumFamilySource& source,
          copies.push_back(copy);
        }
      }
@@ -1174,7 +1196,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
                               SealOfThisPlatform(), &read.left_out)) {
              // A site the user told the browser never to save for holds no
              // login to bring over.
-@@ -348,6 +742,44 @@ FamilyRead ReadOnPool(const ChromiumFamilySource& source,
+@@ -348,6 +764,44 @@ FamilyRead ReadOnPool(const ChromiumFamilySource& source,
        }
      }
    }
@@ -1219,7 +1241,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
    return read;
  }
  
-@@ -356,7 +788,8 @@ std::u16string FolderTitle(const ChromiumFamilySource& source,
+@@ -356,7 +810,8 @@ std::u16string FolderTitle(const ChromiumFamilySource& source,
                             const ChromiumProfile& profile) {
    std::u16string title = u"Imported from ";
    title.append(source.name);
@@ -1229,7 +1251,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
        !profile.name.empty()) {
      title.append(u" (");
      title.append(profile.name);
-@@ -395,6 +828,7 @@ class ChromiumFamilyImport : public stedding::ImportJob {
+@@ -395,6 +850,7 @@ class ChromiumFamilyImport : public stedding::ImportJob {
      parts_.history = parts_.history && allowed.history;
      parts_.passwords = parts_.passwords && allowed.passwords;
      result_.passwords_asked = parts_.passwords;
@@ -1237,7 +1259,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
      base::ThreadPool::PostTaskAndReplyWithResult(
          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
          base::BindOnce(&ReadOnPool, source_, source_profile_.dir, parts_,
-@@ -418,10 +852,16 @@ class ChromiumFamilyImport : public stedding::ImportJob {
+@@ -418,10 +874,16 @@ class ChromiumFamilyImport : public stedding::ImportJob {
      result_.passwords_bound = read_.left_out.bound_to_its_browser;
      result_.passwords_unreadable = read_.left_out.unreadable;
      result_.passwords_past_the_cap = read_.left_out.past_the_cap;
@@ -1255,7 +1277,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
      bookmarks::BookmarkModel* const model =
          bookmarks && profile_
              ? BookmarkModelFactory::GetForBrowserContext(profile_.get())
-@@ -460,9 +900,102 @@ class ChromiumFamilyImport : public stedding::ImportJob {
+@@ -460,9 +922,102 @@ class ChromiumFamilyImport : public stedding::ImportJob {
      } else if (passwords) {
        PartDone();
      }
@@ -1358,7 +1380,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
    void WriteBookmarks() {
      bookmarks::BookmarkModel* const model =
          profile_ ? BookmarkModelFactory::GetForBrowserContext(profile_.get())
-@@ -470,7 +1003,9 @@ class ChromiumFamilyImport : public stedding::ImportJob {
+@@ -470,7 +1025,9 @@ class ChromiumFamilyImport : public stedding::ImportJob {
      if (model) {
        const std::string key =
            std::string(source_.key) + ":" +
@@ -1369,7 +1391,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
        const stedding::BookmarkMergeResult merged =
            stedding::MergeImportedBookmarks(
                *model, *profile_->GetPrefs(), key,
-@@ -514,6 +1049,7 @@ class ChromiumFamilyImport : public stedding::ImportJob {
+@@ -514,6 +1071,7 @@ class ChromiumFamilyImport : public stedding::ImportJob {
    ChromiumFamilyResult result_;
    FamilyRead read_;
    int pending_ = 0;
@@ -1377,7 +1399,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
    std::unique_ptr<stedding::BookmarksLoadedWaiter> bookmarks_waiter_;
    std::unique_ptr<stedding::ImportedPasswordsWriter> passwords_writer_;
    base::CancelableTaskTracker history_tracker_;
-@@ -522,6 +1058,11 @@ class ChromiumFamilyImport : public stedding::ImportJob {
+@@ -522,6 +1080,11 @@ class ChromiumFamilyImport : public stedding::ImportJob {
  
  }  // namespace
  
@@ -1389,7 +1411,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  const ChromiumFamilySource* FindChromiumFamilySource(std::string_view key) {
    for (const ChromiumFamilySource* const source : kChromiumFamilySources) {
      if (source->key == key) {
-@@ -532,6 +1073,25 @@ const ChromiumFamilySource* FindChromiumFamilySource(std::string_view key) {
+@@ -532,6 +1095,25 @@ const ChromiumFamilySource* FindChromiumFamilySource(std::string_view key) {
  }
  
  base::FilePath FindUserDataDir(const ChromiumFamilySource& source) {
@@ -1415,7 +1437,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  #if BUILDFLAG(IS_MAC)
    base::FilePath home;
    if (source.mac_folder.empty() ||
-@@ -543,6 +1103,16 @@ base::FilePath FindUserDataDir(const ChromiumFamilySource& source) {
+@@ -543,6 +1125,16 @@ base::FilePath FindUserDataDir(const ChromiumFamilySource& source) {
                                   .AppendASCII(source.mac_folder);
    return base::DirectoryExists(dir) ? dir : base::FilePath();
  #elif BUILDFLAG(IS_WIN)
@@ -1432,7 +1454,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
    base::FilePath local;
    if (source.windows_folder.empty() ||
        !base::PathService::Get(base::DIR_LOCAL_APP_DATA, &local)) {
-@@ -575,13 +1145,34 @@ base::FilePath FindUserDataDir(const ChromiumFamilySource& source) {
+@@ -575,13 +1167,34 @@ base::FilePath FindUserDataDir(const ChromiumFamilySource& source) {
      }
    }
    return base::FilePath();
@@ -1468,7 +1490,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
    std::vector<ChromiumProfile> profiles;
    std::string json;
    const base::FilePath local_state =
-@@ -624,6 +1215,18 @@ std::vector<ChromiumProfile> ListChromiumProfiles(
+@@ -624,6 +1237,18 @@ std::vector<ChromiumProfile> ListChromiumProfiles(
      profile.last_used = true;
      profiles.push_back(std::move(profile));
    }
@@ -1487,7 +1509,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
    std::ranges::stable_sort(profiles, [](const ChromiumProfile& a,
                                          const ChromiumProfile& b) {
      return a.last_used && !b.last_used;
-@@ -669,25 +1272,203 @@ ChromiumBookmarks ReadChromiumBookmarks(const base::FilePath& bookmarks_file,
+@@ -669,25 +1294,211 @@ ChromiumBookmarks ReadChromiumBookmarks(const base::FilePath& bookmarks_file,
        {"other", false, nullptr},
        {"synced", false, u"Mobile bookmarks"},
    };
@@ -1563,22 +1585,9 @@ index 3a8cf2a863b93..6bdec264b2366 100644
 +    return cookies;
 +  }
 +  const bool hashed = CookieStoreVersion(db) >= kCookieHashVersion;
-+  // I51: the most recently used first, so the cap keeps the cookies in use.
-+  // The store gained source_type and has_cross_site_ancestor after most of
-+  // its columns; a file that predates them is read with 0 for each, as
-+  // CountChromiumCookies, which names neither, counts it.
-+  const bool has_source_type = db.DoesColumnExist("cookies", "source_type");
 +  const bool has_cross_site_ancestor =
 +      db.DoesColumnExist("cookies", "has_cross_site_ancestor");
-+  sql::Statement statement(db.GetUniqueStatement(base::StrCat(
-+      {"SELECT host_key, top_frame_site_key, name, value, "
-+       "encrypted_value, path, creation_utc, expires_utc, "
-+       "last_access_utc, last_update_utc, is_secure, "
-+       "is_httponly, samesite, priority, source_scheme, "
-+       "source_port, ",
-+       has_source_type ? "source_type" : "0", ", ",
-+       has_cross_site_ancestor ? "has_cross_site_ancestor" : "0", kLiveCookies,
-+       " ORDER BY last_access_utc DESC, creation_utc DESC"})));
++  sql::Statement statement(db.GetUniqueStatement(CookieRowsQuery(db)));
 +  if (!statement.is_valid()) {
 +    out.file_unreadable = true;
 +    return cookies;
@@ -1620,9 +1629,23 @@ index 3a8cf2a863b93..6bdec264b2366 100644
 +      }
 +      value = std::string(text);
 +    }
++    // I51: a file older than has_cross_site_ancestor (version 23 of the
++    // store) does not say whether a partitioned cookie was set in a frame of
++    // another site. One whose own site is not its top-level site is taken as
++    // set in such a frame, as the store's own move to version 23 did: a
++    // request from the embed that set it asks for the cross-site key, and a
++    // page of the top-level site itself for the same-site one.
++    const std::string top_frame_site = statement.ColumnString(1);
++    bool cross_site_ancestor = statement.ColumnBool(17);
++    if (!has_cross_site_ancestor && !top_frame_site.empty()) {
++      cross_site_ancestor =
++          net::SchemefulSite(net::cookie_util::CookieOriginToURL(
++              domain, /*is_https=*/statement.ColumnBool(10))) !=
++          net::SchemefulSite::Deserialize(top_frame_site);
++    }
 +    base::expected<std::optional<net::CookiePartitionKey>, std::string>
-+        partition = net::CookiePartitionKey::FromStorage(
-+            statement.ColumnString(1), statement.ColumnBool(17));
++        partition = net::CookiePartitionKey::FromStorage(top_frame_site,
++                                                         cross_site_ancestor);
 +    if (!partition.has_value()) {
 +      ++out.unreadable;
 +      continue;
@@ -1667,6 +1690,13 @@ index 3a8cf2a863b93..6bdec264b2366 100644
 +    count.file_unreadable = true;
 +    return count;
 +  }
++  // I51, I55: a file the read cannot take, one older than a column it names,
++  // is not counted: the welcome page would promise its cookies, and the Mac
++  // ask for the key, for a read that then fails.
++  if (!db.IsSQLValid(CookieRowsQuery(db))) {
++    count.file_unreadable = true;
++    return count;
++  }
 +  // "763230" is "v20" in hex: a blob's first bytes compare as a blob.
 +  sql::Statement statement(db.GetUniqueStatement(base::StrCat(
 +      {"SELECT COUNT(*), SUM(CASE WHEN hex(substr(encrypted_value, 1, 3)) = "
@@ -1696,7 +1726,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
    std::vector<std::u16string> parts;
    if (summary.bookmarks > 0) {
      parts.push_back(
-@@ -700,10 +1481,25 @@ std::u16string SummariseChromiumProfile(const ChromiumProfileSummary& summary) {
+@@ -700,10 +1511,25 @@ std::u16string SummariseChromiumProfile(const ChromiumProfileSummary& summary) {
      parts.push_back(stedding::CountOf(summary.passwords, u"saved password",
                                        u"saved passwords"));
    }
@@ -1725,7 +1755,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  }
  
  ChromiumFamilyInfo::ChromiumFamilyInfo() = default;
-@@ -742,6 +1538,9 @@ std::u16string DescribeChromiumFamilyResult(
+@@ -742,6 +1568,9 @@ std::u16string DescribeChromiumFamilyResult(
      parts.push_back(
          stedding::CountOf(result.passwords.added, u"password", u"passwords"));
    }
@@ -1735,7 +1765,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
    std::u16string line =
        parts.empty() ? u"Nothing new came in from " + name + u"."
                      : u"Brought in from " + name + u": " +
-@@ -765,11 +1564,16 @@ std::u16string DescribeChromiumFamilyResult(
+@@ -765,11 +1594,16 @@ std::u16string DescribeChromiumFamilyResult(
      add(name + u"'s bookmarks file could not be read.");
    }
    if (result.key_denied) {
@@ -1755,7 +1785,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
  #endif
    }
    if (result.passwords_bound > 0) {
-@@ -806,6 +1610,39 @@ std::u16string DescribeChromiumFamilyResult(
+@@ -806,6 +1640,39 @@ std::u16string DescribeChromiumFamilyResult(
    if (result.passwords.unavailable) {
      add(u"This profile cannot save passwords.");
    }
@@ -1796,7 +1826,7 @@ index 3a8cf2a863b93..6bdec264b2366 100644
      add(u"Your administrator has turned off importing bookmarks.");
    }
 diff --git a/chrome/browser/ui/spaces/chromium_family_importer.h b/chrome/browser/ui/spaces/chromium_family_importer.h
-index 4a3c46e5cf2c8..4ded4c003a269 100644
+index 4a3c46e5cf2c8..f72a0dd91216e 100644
 --- a/chrome/browser/ui/spaces/chromium_family_importer.h
 +++ b/chrome/browser/ui/spaces/chromium_family_importer.h
 @@ -13,10 +13,14 @@
@@ -1928,7 +1958,7 @@ index 4a3c46e5cf2c8..4ded4c003a269 100644
  
  // import I29: at most this many bookmarks and folders are read, at most this
  // many folders deep, from a file of at most this size.
-@@ -147,31 +189,99 @@ struct ChromiumBookmarks {
+@@ -147,31 +189,100 @@ struct ChromiumBookmarks {
    std::vector<user_data_importer::ImportedBookmarkEntry> entries;
    // Pages that are not web pages, and what lies past the caps.
    size_t left_out = 0;
@@ -1998,7 +2028,8 @@ index 4a3c46e5cf2c8..4ded4c003a269 100644
 +  // the desktop's keyring (Linux).
 +  size_t keyring_sealed = 0;
 +  size_t sealed = 0;
-+  // The file is there but its rows could not be counted.
++  // The file is there but its rows could not be counted, or ReadChromiumCookies
++  // could not read them (import I51); nothing is counted then.
 +  bool file_unreadable = false;
 +};
 +ChromiumCookieCount CountChromiumCookies(const base::FilePath& cookies_copy,
@@ -2033,7 +2064,7 @@ index 4a3c46e5cf2c8..4ded4c003a269 100644
  
  struct ChromiumFamilyInfo {
    ChromiumFamilyInfo();
-@@ -190,11 +300,12 @@ struct ChromiumFamilyInfo {
+@@ -190,11 +301,12 @@ struct ChromiumFamilyInfo {
  void LoadChromiumFamilyInfo(const ChromiumFamilySource& source,
                              base::OnceCallback<void(ChromiumFamilyInfo)> done);
  
@@ -2047,7 +2078,7 @@ index 4a3c46e5cf2c8..4ded4c003a269 100644
  };
  
  // import I42: what an import did.
-@@ -216,6 +327,19 @@ struct ChromiumFamilyResult {
+@@ -216,6 +328,19 @@ struct ChromiumFamilyResult {
    // Logins past the 10,000 read (BACKLOG S-346).
    size_t passwords_past_the_cap = 0;
    stedding::PasswordWriteResult passwords;
@@ -2067,7 +2098,7 @@ index 4a3c46e5cf2c8..4ded4c003a269 100644
    bool bookmarks_blocked = false;
    bool history_blocked = false;
    bool passwords_blocked = false;
-@@ -224,12 +348,14 @@ struct ChromiumFamilyResult {
+@@ -224,12 +349,14 @@ struct ChromiumFamilyResult {
  // import I42: the one result line.
  std::u16string DescribeChromiumFamilyResult(const ChromiumFamilyResult& result);
  
@@ -2089,7 +2120,7 @@ index 4a3c46e5cf2c8..4ded4c003a269 100644
      Profile& profile,
      const ChromiumFamilySource& source,
 diff --git a/chrome/browser/ui/spaces/chromium_family_importer_unittest.cc b/chrome/browser/ui/spaces/chromium_family_importer_unittest.cc
-index a455e6e45932d..1050493108a25 100644
+index a455e6e45932d..f544be11439e7 100644
 --- a/chrome/browser/ui/spaces/chromium_family_importer_unittest.cc
 +++ b/chrome/browser/ui/spaces/chromium_family_importer_unittest.cc
 @@ -4,6 +4,8 @@
@@ -2284,7 +2315,7 @@ index a455e6e45932d..1050493108a25 100644
  // import I43: a browser that holds its profile's lock is running -- by its
  // process name, Chrome on Windows would be Stedding itself.
  TEST(ChromiumFamilyImporterTest, TheProfileLockSaysTheBrowserRuns) {
-@@ -452,6 +597,352 @@ TEST(ChromiumFamilyImporterTest, AV20ValueIsLeftOutAndCounted) {
+@@ -452,6 +597,440 @@ TEST(ChromiumFamilyImporterTest, AV20ValueIsLeftOutAndCounted) {
    EXPECT_EQ(1u, left_out.unreadable);
  }
  
@@ -2343,16 +2374,17 @@ index a455e6e45932d..1050493108a25 100644
 +  std::string top_frame_site;
 +};
 +
-+// A Cookies file of `rows` in the store's version 24 schema
++// A Cookies file of `rows` in the store's schema of `version`
 +// (net/extras/sqlite/sqlite_persistent_cookie_store.cc), its meta table
-+// saying `version`.
-+//
-+// `with_newer_columns` false writes the file of a browser that predates
-+// source_type and has_cross_site_ancestor.
++// saying so: before version 23 without has_cross_site_ancestor, before 22
++// without source_type, before 18 without last_update_utc. is_same_party,
++// which versions 13 to 20 held and nothing reads, is left out.
 +void WriteCookies(const base::FilePath& file,
 +                  const std::vector<CookieRow>& rows,
-+                  int version = 24,
-+                  bool with_newer_columns = true) {
++                  int version = 24) {
++  const bool with_last_update = version >= 18;
++  const bool with_source_type = version >= 22;
++  const bool with_cross_site_ancestor = version >= 23;
 +  ASSERT_TRUE(base::CreateDirectory(file.DirName()));
 +  sql::Database db(sql::DatabaseOptions().set_exclusive_locking(false),
 +                   sql::Database::Tag("Test"));
@@ -2364,8 +2396,7 @@ index a455e6e45932d..1050493108a25 100644
 +      db.GetUniqueStatement("INSERT INTO meta VALUES ('version', ?)"));
 +  meta.BindInt(0, version);
 +  ASSERT_TRUE(meta.Run());
-+  const std::string cookies_table =
-+      std::string(
++  std::string cookies_table =
 +      "CREATE TABLE cookies(creation_utc INTEGER NOT NULL, host_key TEXT NOT "
 +      "NULL, top_frame_site_key TEXT NOT NULL, name TEXT NOT NULL, value TEXT "
 +      "NOT NULL, encrypted_value BLOB NOT NULL, path TEXT NOT NULL, "
@@ -2373,19 +2404,27 @@ index a455e6e45932d..1050493108a25 100644
 +      "INTEGER NOT NULL, last_access_utc INTEGER NOT NULL, has_expires "
 +      "INTEGER NOT NULL, is_persistent INTEGER NOT NULL, priority INTEGER NOT "
 +      "NULL, samesite INTEGER NOT NULL, source_scheme INTEGER NOT NULL, "
-+      "source_port INTEGER NOT NULL, last_update_utc INTEGER NOT NULL") +
-+      (with_newer_columns ? ", source_type INTEGER NOT NULL, "
-+                            "has_cross_site_ancestor INTEGER NOT NULL)"
-+                          : ")");
++      "source_port INTEGER NOT NULL";
++  std::string insert =
++      "INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, '/', ?, ?, ?, ?, ?, ?, "
++      "1, ?, ?, ?";
++  if (with_last_update) {
++    cookies_table += ", last_update_utc INTEGER NOT NULL";
++    insert += ", ?";
++  }
++  if (with_source_type) {
++    cookies_table += ", source_type INTEGER NOT NULL";
++    insert += ", 1";
++  }
++  if (with_cross_site_ancestor) {
++    cookies_table += ", has_cross_site_ancestor INTEGER NOT NULL";
++    insert += ", ?";
++  }
++  cookies_table += ")";
++  insert += ")";
 +  ASSERT_TRUE(db.Execute(cookies_table));
 +  const base::Time created = base::Time::Now() - base::Days(2);
 +  for (const CookieRow& row : rows) {
-+    const std::string insert =
-+        with_newer_columns
-+            ? "INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, '/', ?, ?, ?, ?, "
-+              "?, ?, 1, ?, ?, ?, ?, 1, ?)"
-+            : "INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, '/', ?, ?, ?, ?, "
-+              "?, ?, 1, ?, ?, ?, ?)";
 +    sql::Statement s(db.GetUniqueStatement(insert));
 +    const bool persistent = !row.expires.is_null();
 +    s.BindTime(0, created);
@@ -2404,8 +2443,11 @@ index a455e6e45932d..1050493108a25 100644
 +    // CookieSourceScheme: 2 secure, 1 not.
 +    s.BindInt(13, row.secure ? 2 : 1);
 +    s.BindInt(14, row.secure ? 443 : 80);
-+    s.BindTime(15, created);
-+    if (with_newer_columns) {
++    if (with_last_update) {
++      s.BindTime(15, created);
++    }
++    // Every partitioned row here was set in a frame of another site.
++    if (with_cross_site_ancestor) {
 +      s.BindBool(16, !row.top_frame_site.empty());
 +    }
 +    ASSERT_TRUE(s.Run());
@@ -2536,8 +2578,8 @@ index a455e6e45932d..1050493108a25 100644
 +}
 +
 +// import I51: a browser whose Cookies file predates source_type and
-+// has_cross_site_ancestor is counted by the welcome page and read as well,
-+// not as an unreadable file.
++// has_cross_site_ancestor (version 21 of the store) is counted by the welcome
++// page and read as well, not as an unreadable file.
 +TEST(ChromiumFamilyImporterTest, ReadsACookieFileWithoutTheNewerColumns) {
 +  const base::Time now = base::Time::Now();
 +  const ArcSeal seal = ArcSeal::kMacKeychain;
@@ -2548,9 +2590,10 @@ index a455e6e45932d..1050493108a25 100644
 +  CookieRow cookie;
 +  cookie.host = "old.example";
 +  cookie.name = "sid";
-+  cookie.sealed = SealCookie("v1", "old.example", key, seal);
++  cookie.sealed =
++      SealCookie("v1", "old.example", key, seal, "v10", /*hashed=*/false);
 +  cookie.expires = now + base::Days(3);
-+  WriteCookies(file, {cookie}, /*version=*/24, /*with_newer_columns=*/false);
++  WriteCookies(file, {cookie}, /*version=*/21);
 +
 +  EXPECT_EQ(1u, CountChromiumCookies(file, now).readable);
 +  CookiesLeftOut left_out;
@@ -2559,6 +2602,82 @@ index a455e6e45932d..1050493108a25 100644
 +  EXPECT_FALSE(left_out.file_unreadable);
 +  ASSERT_EQ(1u, cookies.size());
 +  EXPECT_EQ("v1", cookies[0].Value());
++}
++
++// import I51: a Cookies file older than version 23 of the store does not say
++// whether a partitioned cookie was set in a frame of another site. One whose
++// site is not its top-level site comes back cross-site, the key a request
++// from the embed's frame asks for; one the top-level site set for itself
++// stays same-site, the key its own pages ask for.
++TEST(ChromiumFamilyImporterTest,
++     AnOlderFilesPartitionedCookieOfAnotherSiteComesBackCrossSite) {
++  const base::Time now = base::Time::Now();
++  const ArcSeal seal = ArcSeal::kMacKeychain;
++  base::ScopedTempDir dir;
++  ASSERT_TRUE(dir.CreateUniqueTempDir());
++  const std::vector<uint8_t> key = CookieKey(seal, 7);
++  const base::FilePath file = dir.GetPath().AppendASCII("Cookies");
++  const auto chip = [&](std::string host, std::string name,
++                        base::Time last_access) {
++    CookieRow cookie;
++    cookie.host = host;
++    cookie.name = std::move(name);
++    cookie.sealed = SealCookie("c1", host, key, seal, "v10", /*hashed=*/false);
++    cookie.expires = now + base::Days(5);
++    cookie.last_access = last_access;
++    cookie.samesite = 0;
++    cookie.top_frame_site = "https://top.example";
++    return cookie;
++  };
++  WriteCookies(file,
++               {chip("embed.example", "embedded", now - base::Minutes(1)),
++                chip("top.example", "own", now - base::Minutes(2))},
++               /*version=*/22);
++
++  CookiesLeftOut left_out;
++  const std::vector<net::CanonicalCookie> cookies =
++      ReadChromiumCookies(file, key, seal, now, kMaxChromiumCookies, &left_out);
++  EXPECT_EQ(0u, left_out.unreadable);
++  ASSERT_EQ(2u, cookies.size());
++  EXPECT_EQ("embedded", cookies[0].Name());
++  ASSERT_TRUE(cookies[0].IsPartitioned());
++  EXPECT_EQ(net::SchemefulSite(GURL("https://top.example")),
++            cookies[0].PartitionKey()->site());
++  EXPECT_TRUE(cookies[0].PartitionKey()->IsThirdParty())
++      << "the embed's frame would never be sent it";
++  EXPECT_EQ("own", cookies[1].Name());
++  ASSERT_TRUE(cookies[1].IsPartitioned());
++  EXPECT_FALSE(cookies[1].PartitionKey()->IsThirdParty())
++      << "the top-level site's own pages would never be sent it";
++}
++
++// import I51, I55: a Cookies file older than version 18 of the store has no
++// last_update_utc, which the read names. Its live cookies are not counted,
++// so the welcome page promises none and the Mac asks for no key, and the
++// file is said to be unreadable, as the read finds it.
++TEST(ChromiumFamilyImporterTest, DoesNotCountACookieFileItCannotRead) {
++  const base::Time now = base::Time::Now();
++  const ArcSeal seal = ArcSeal::kMacKeychain;
++  base::ScopedTempDir dir;
++  ASSERT_TRUE(dir.CreateUniqueTempDir());
++  const std::vector<uint8_t> key = CookieKey(seal, 7);
++  const base::FilePath file = dir.GetPath().AppendASCII("Cookies");
++  CookieRow cookie;
++  cookie.host = "old.example";
++  cookie.name = "sid";
++  cookie.sealed =
++      SealCookie("v1", "old.example", key, seal, "v10", /*hashed=*/false);
++  cookie.expires = now + base::Days(3);
++  WriteCookies(file, {cookie}, /*version=*/17);
++
++  const ChromiumCookieCount count = CountChromiumCookies(file, now);
++  EXPECT_EQ(0u, count.readable) << "counted cookies the read cannot take";
++  EXPECT_TRUE(count.file_unreadable);
++  CookiesLeftOut left_out;
++  EXPECT_TRUE(
++      ReadChromiumCookies(file, key, seal, now, kMaxChromiumCookies, &left_out)
++          .empty());
++  EXPECT_TRUE(left_out.file_unreadable);
 +}
 +
 +// import I56: Linux seals "v10" under the key of the fixed password
@@ -2637,7 +2756,7 @@ index a455e6e45932d..1050493108a25 100644
  // import I32: the summary counts bookmarks, says whether there is history,
  // and counts saved logins (not blocked sites) without a key: no keychain
  // prompt comes before the button.
-@@ -498,7 +989,7 @@ TEST(ChromiumFamilyImporterTest, SummaryReadsNoKey) {
+@@ -498,7 +1077,7 @@ TEST(ChromiumFamilyImporterTest, SummaryReadsNoKey) {
    EXPECT_TRUE(info.profiles[0].history);
    EXPECT_EQ(1u, info.profiles[0].passwords);
    EXPECT_EQ(u"4 bookmarks, history and 1 saved password",
@@ -2646,7 +2765,7 @@ index a455e6e45932d..1050493108a25 100644
  #endif
    EXPECT_EQ(0u, ChromiumFamilyKeyReadsForTesting())
        << "the summary asked for the key";
-@@ -543,7 +1034,301 @@ TEST(ChromiumFamilyImporterTest, DescribeCountsEveryPart) {
+@@ -543,7 +1122,301 @@ TEST(ChromiumFamilyImporterTest, DescribeCountsEveryPart) {
    busy.already_running = true;
    EXPECT_EQ(u"An import from Dia is running already.",
              DescribeChromiumFamilyResult(busy));

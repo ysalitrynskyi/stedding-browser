@@ -69,13 +69,13 @@ Removable when: never; Stedding's own model of pins.
  .../browser/ui/navigator/browser_navigator.cc |   41 +-
  .../ui/navigator/stedding_tab_elsewhere.h     |   27 +
  chrome/browser/ui/spaces/BUILD.gn             |   36 +
- chrome/browser/ui/spaces/pin_mirror.cc        | 1364 +++++++++++++++++
+ chrome/browser/ui/spaces/pin_mirror.cc        | 1368 +++++++++++++++++
  chrome/browser/ui/spaces/pin_mirror.h         |  200 +++
- chrome/browser/ui/spaces/pin_store.cc         |  699 +++++++++
- chrome/browser/ui/spaces/pin_store.h          |  205 +++
+ chrome/browser/ui/spaces/pin_store.cc         |  724 +++++++++
+ chrome/browser/ui/spaces/pin_store.h          |  213 +++
  chrome/browser/ui/spaces/pin_store_factory.cc |   93 ++
  chrome/browser/ui/spaces/pin_store_factory.h  |   53 +
- .../browser/ui/spaces/pin_store_unittest.cc   |  649 ++++++++
+ .../browser/ui/spaces/pin_store_unittest.cc   |  683 ++++++++
  .../ui/spaces/sidebar_backup_unittest.cc      |   13 +
  .../browser/ui/spaces/sidebar_sync_ledger.cc  |  184 ++-
  .../browser/ui/spaces/sidebar_sync_ledger.h   |   10 +-
@@ -102,7 +102,7 @@ Removable when: never; Stedding's own model of pins.
  .../test/stedding/command_bar_browsertest.cc  |   38 +-
  chrome/test/stedding/import_browsertest.cc    |   36 +-
  .../stedding/pins_every_window_browsertest.cc | 1346 ++++++++++++++++
- 45 files changed, 5677 insertions(+), 64 deletions(-)
+ 45 files changed, 5748 insertions(+), 64 deletions(-)
  create mode 100644 chrome/browser/ui/navigator/stedding_tab_elsewhere.h
  create mode 100644 chrome/browser/ui/spaces/pin_mirror.cc
  create mode 100644 chrome/browser/ui/spaces/pin_mirror.h
@@ -572,10 +572,10 @@ index 35302128e1b0e..0204e1d50fa0b 100644
      "sidebar_sync_place_unittest.cc",
 diff --git a/chrome/browser/ui/spaces/pin_mirror.cc b/chrome/browser/ui/spaces/pin_mirror.cc
 new file mode 100644
-index 0000000000000..85976893f3884
+index 0000000000000..220fadc833150
 --- /dev/null
 +++ b/chrome/browser/ui/spaces/pin_mirror.cc
-@@ -0,0 +1,1364 @@
+@@ -0,0 +1,1368 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1774,6 +1774,10 @@ index 0000000000000..85976893f3884
 +                   : UnpinnedBlock(*strip);
 +        if (container && folder->GetParentCollection() != container) {
 +          strip->MoveFolderInto(folder, container, container->ChildCount());
++          // Read again: a folder the move empties is gone (folders F26), and
++          // it can be the next of this path, where this window has the two
++          // the other way round. It is then made again in its place.
++          folders = FoldersById(*strip);
 +        }
 +      } else {
 +        std::optional<tabs::FolderId> id;
@@ -2148,10 +2152,10 @@ index 0000000000000..7162535702cb9
 +#endif  // CHROME_BROWSER_UI_SPACES_PIN_MIRROR_H_
 diff --git a/chrome/browser/ui/spaces/pin_store.cc b/chrome/browser/ui/spaces/pin_store.cc
 new file mode 100644
-index 0000000000000..cc76e6190e623
+index 0000000000000..8b78e08aeabd1
 --- /dev/null
 +++ b/chrome/browser/ui/spaces/pin_store.cc
-@@ -0,0 +1,699 @@
+@@ -0,0 +1,724 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2164,6 +2168,7 @@ index 0000000000000..cc76e6190e623
 +
 +#include "base/auto_reset.h"
 +#include "base/strings/utf_string_conversions.h"
++#include "base/time/time.h"
 +#include "base/token.h"
 +#include "chrome/browser/ui/stedding/stedding_prefs.h"
 +#include "chrome/browser/ui/stedding/tab_parents.h"
@@ -2184,6 +2189,10 @@ index 0000000000000..cc76e6190e623
 +constexpr char kSeparator[] = "separator";
 +constexpr char kTierPin[] = "pin";
 +constexpr char kTierEssential[] = "essential";
++
++// How often a run of changes is put on disk. Less than the 2.5 seconds after
++// which the session is saved, and the two after which sync stamps an edit.
++constexpr base::TimeDelta kWriteInterval = base::Seconds(1);
 +
 +std::vector<std::string> IdsOf(const std::vector<PinRecord>& records) {
 +  std::vector<std::string> ids;
@@ -2713,6 +2722,7 @@ index 0000000000000..cc76e6190e623
 +  if (prefs_) {
 +    prefs_->SetList(stedding::prefs::kPinStore, ToValue(records_));
 +    prefs_->SetBoolean(stedding::prefs::kPinStoreReady, ready_);
++    WriteSoon();
 +  }
 +  // A window told of a change may publish one of its own at once (a reconcile
 +  // with a publish pending), which changes the store again while the windows
@@ -2729,6 +2739,25 @@ index 0000000000000..cc76e6190e623
 +      observer.OnPinStoreChanged();
 +    }
 +  } while (changed_again_);
++}
++
++void PinStore::WriteSoon() {
++  // Preferences reach the disk up to ten seconds after a change, and the
++  // session, with the pins' tabs, after two and a half. A crash in between
++  // left the store behind the session: at the next launch a new pin was gone,
++  // an unpinned one was back in every window, and a rename or a move undone.
++  if (write_timer_.IsRunning()) {
++    return;
++  }
++  write_timer_.Start(FROM_HERE,
++                     std::max(base::TimeDelta(), written_at_ + kWriteInterval -
++                                                     base::TimeTicks::Now()),
++                     this, &PinStore::Write);
++}
++
++void PinStore::Write() {
++  written_at_ = base::TimeTicks::Now();
++  prefs_->CommitPendingWrite();
 +}
 +
 +// static
@@ -2853,10 +2882,10 @@ index 0000000000000..cc76e6190e623
 +}  // namespace spaces
 diff --git a/chrome/browser/ui/spaces/pin_store.h b/chrome/browser/ui/spaces/pin_store.h
 new file mode 100644
-index 0000000000000..2a86d64ceb4c0
+index 0000000000000..fe803e9a3532d
 --- /dev/null
 +++ b/chrome/browser/ui/spaces/pin_store.h
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,213 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2872,6 +2901,8 @@ index 0000000000000..2a86d64ceb4c0
 +#include "base/memory/raw_ptr.h"
 +#include "base/observer_list.h"
 +#include "base/observer_list_types.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
 +#include "base/values.h"
 +#include "chrome/browser/ui/spaces/space_id.h"
 +#include "components/keyed_service/core/keyed_service.h"
@@ -3045,6 +3076,10 @@ index 0000000000000..2a86d64ceb4c0
 +
 + private:
 +  void Changed();
++  // windows G13: puts the preferences on disk without waiting for their own
++  // write: a turn after a change, or, in a run of changes, once a second.
++  void WriteSoon();
++  void Write();
 +
 +  const raw_ptr<PrefService> prefs_;
 +  std::vector<PinRecord> records_;
@@ -3057,6 +3092,8 @@ index 0000000000000..2a86d64ceb4c0
 +  // Changed() is telling the observers; a change meanwhile is told after.
 +  bool notifying_ = false;
 +  bool changed_again_ = false;
++  base::OneShotTimer write_timer_;
++  base::TimeTicks written_at_;
 +};
 +
 +}  // namespace spaces
@@ -3222,10 +3259,10 @@ index 0000000000000..a50f1c40b9bab
 +#endif  // CHROME_BROWSER_UI_SPACES_PIN_STORE_FACTORY_H_
 diff --git a/chrome/browser/ui/spaces/pin_store_unittest.cc b/chrome/browser/ui/spaces/pin_store_unittest.cc
 new file mode 100644
-index 0000000000000..17bd5694e267c
+index 0000000000000..cd8f19acd9b67
 --- /dev/null
 +++ b/chrome/browser/ui/spaces/pin_store_unittest.cc
-@@ -0,0 +1,649 @@
+@@ -0,0 +1,683 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3240,6 +3277,8 @@ index 0000000000000..17bd5694e267c
 +#include "base/memory/raw_ref.h"
 +#include "base/scoped_observation.h"
 +#include "base/strings/utf_string_conversions.h"
++#include "base/test/task_environment.h"
++#include "base/time/time.h"
 +#include "base/token.h"
 +#include "base/values.h"
 +#include "chrome/browser/ui/spaces/sidebar_ids.h"
@@ -3315,6 +3354,14 @@ index 0000000000000..17bd5694e267c
 +    store.Fill({records});
 +  }
 +
++  // Whether every change so far is on its way to the disk.
++  bool Written() {
++    task_environment_.RunUntilIdle();
++    return prefs_.user_prefs_store()->committed();
++  }
++
++  base::test::SingleThreadTaskEnvironment task_environment_{
++      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
 +  TestingPrefServiceSimple prefs_;
 +};
 +
@@ -3512,6 +3559,30 @@ index 0000000000000..17bd5694e267c
 +                                                  stedding::prefs::kPinStore))
 +                              .front()
 +                              .title);
++}
++
++// windows G13: a new pin, a rename and an unpin are each written at once, not
++// with the preferences' own write ten seconds later: the session is saved
++// before that, and a crash in between undid the change in every window. A run
++// of changes is written once a second.
++TEST_F(PinStoreTest, AChangeIsWrittenAtOnce) {
++  const SpaceId work = NewSpace();
++  PinStore store(&prefs_);
++  Ready(store, {Pin("a", work, "https://a.example/")});
++  EXPECT_FALSE(prefs_.user_prefs_store()->committed());
++  EXPECT_TRUE(Written()) << "the new pin";
++
++  PinRecord renamed = Pin("a", work, "https://a.example/");
++  renamed.name = u"Alpha";
++  PublishAll(store, {renamed}, {});
++  EXPECT_FALSE(Written()) << "written again in the same second";
++  task_environment_.FastForwardBy(base::Seconds(1));
++  EXPECT_TRUE(prefs_.user_prefs_store()->committed()) << "the rename";
++
++  task_environment_.FastForwardBy(base::Seconds(1));
++  PublishAll(store, {}, {"a"});
++  EXPECT_TRUE(Written()) << "the unpin";
++  EXPECT_TRUE(store.records().empty());
 +}
 +
 +// windows G15, G16: a record missing from a window's view is not removed;
@@ -4188,7 +4259,7 @@ index 314f70b061740..6c442f2e140e8 100644
        if (!tokens.insert(token).second) {
          token = stedding::NewTabToken();
 diff --git a/chrome/browser/ui/spaces/sidebar_sync_unittest.cc b/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
-index fccfed63f8fdb..afb8f3450c420 100644
+index accfc8801b15f..1fbe14f26de16 100644
 --- a/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
 +++ b/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
 @@ -5,18 +5,26 @@
@@ -4218,7 +4289,7 @@ index fccfed63f8fdb..afb8f3450c420 100644
  #include "base/time/time.h"
  #include "base/token.h"
  #include "chrome/browser/ui/spaces/arc_sidebar_importer.h"
-@@ -1076,8 +1084,9 @@ TEST(SidebarSyncLedgerTest, BackupsRotateAtFive) {
+@@ -1113,8 +1121,9 @@ TEST(SidebarSyncLedgerTest, BackupsRotateAtFive) {
  }
  
  // Sf35 (BACKLOG S-353): of two backups made in the same second, the second is
@@ -4230,7 +4301,7 @@ index fccfed63f8fdb..afb8f3450c420 100644
  TEST(SidebarSyncLedgerTest, TheRotationKeepsTheNewerOfTwoBackupsInOneSecond) {
    base::ScopedTempDir profile;
    ASSERT_TRUE(profile.CreateUniqueTempDir());
-@@ -1098,6 +1107,146 @@ TEST(SidebarSyncLedgerTest, TheRotationKeepsTheNewerOfTwoBackupsInOneSecond) {
+@@ -1135,6 +1144,146 @@ TEST(SidebarSyncLedgerTest, TheRotationKeepsTheNewerOfTwoBackupsInOneSecond) {
    EXPECT_FALSE(base::PathExists(older));
  }
  
@@ -4913,7 +4984,7 @@ index 93e7d4b7bb7fa..d3f7f58b99d64 100644
    base::WeakPtrFactory<FolderSessionService> weak_factory_{this};
  };
 diff --git a/chrome/browser/ui/views/commandbar/command_bar_view.cc b/chrome/browser/ui/views/commandbar/command_bar_view.cc
-index bd3c55a231467..407ad3808ec8c 100644
+index 6453cda09a49f..1c06d73de55c4 100644
 --- a/chrome/browser/ui/views/commandbar/command_bar_view.cc
 +++ b/chrome/browser/ui/views/commandbar/command_bar_view.cc
 @@ -51,6 +51,8 @@
@@ -4925,7 +4996,7 @@ index bd3c55a231467..407ad3808ec8c 100644
  #include "chrome/browser/ui/spaces/space_model.h"
  #include "chrome/browser/ui/spaces/space_storage_partition.h"
  #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
-@@ -2223,6 +2225,14 @@ void CommandBarView::UpdateResults(const std::u16string& query,
+@@ -2244,6 +2246,14 @@ void CommandBarView::UpdateResults(const std::u16string& query,
    // where to show it. Hide Other Spaces keeps their names off screen, and an
    // "@Space" search is about this window's Spaces.
    if (!title_query.empty() && !parsed.space_prefix && !coat) {
@@ -4940,7 +5011,7 @@ index bd3c55a231467..407ad3808ec8c 100644
      ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
          [&](BrowserWindowInterface* window) {
            if (window == browser_ ||
-@@ -2234,6 +2244,13 @@ void CommandBarView::UpdateResults(const std::u16string& query,
+@@ -2255,6 +2265,13 @@ void CommandBarView::UpdateResults(const std::u16string& query,
            for (int i = 0; i < others->count() && tab_rows < kMaxTabResults;
                 ++i) {
              tabs::TabInterface* const tab = others->GetTabAtIndex(i);
@@ -4955,7 +5026,7 @@ index bd3c55a231467..407ad3808ec8c 100644
              if (title.empty()) {
                title = tab->GetTitle();
 diff --git a/chrome/browser/ui/views/spaces/space_tab_visibility_controller.cc b/chrome/browser/ui/views/spaces/space_tab_visibility_controller.cc
-index dc47a67b356b0..f27fc30933997 100644
+index de35f497d37f1..bb7c71f861967 100644
 --- a/chrome/browser/ui/views/spaces/space_tab_visibility_controller.cc
 +++ b/chrome/browser/ui/views/spaces/space_tab_visibility_controller.cc
 @@ -8,6 +8,7 @@
@@ -4966,7 +5037,7 @@ index dc47a67b356b0..f27fc30933997 100644
  #include <variant>
  #include <vector>
  
-@@ -578,12 +579,35 @@ void SpaceTabVisibilityController::OnSpaceModelDestroying() {
+@@ -582,12 +583,35 @@ void SpaceTabVisibilityController::OnSpaceModelDestroying() {
  }
  
  void SpaceTabVisibilityController::OnTabSpaceChanged(tabs::TabInterface* tab) {
@@ -5002,7 +5073,7 @@ index dc47a67b356b0..f27fc30933997 100644
  void SpaceTabVisibilityController::OnSpacePinsCollapsedChanged(
      const SpaceId& id) {
    // pins H17: the pin rows of the Space hide or come back at once, and the
-@@ -637,6 +661,11 @@ void SpaceTabVisibilityController::OnTabStripModelChanged(
+@@ -641,6 +665,11 @@ void SpaceTabVisibilityController::OnTabStripModelChanged(
      UpdateTabVisibility();
    }
    if (change.type() == TabStripModelChange::Type::kInserted) {
@@ -5014,7 +5085,7 @@ index dc47a67b356b0..f27fc30933997 100644
      AdoptChildren(change);
    } else if (change.type() == TabStripModelChange::Type::kRemoved) {
      ReparentClosedParents(change);
-@@ -671,9 +700,16 @@ void SpaceTabVisibilityController::OnChildMoved(
+@@ -675,9 +704,16 @@ void SpaceTabVisibilityController::OnChildMoved(
  
  void SpaceTabVisibilityController::OnCollectionDataChanged(
      const tabs::TabCollection::Handle& changed) {

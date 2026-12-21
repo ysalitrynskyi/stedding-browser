@@ -172,10 +172,14 @@ A Space with a session of its own keeps its cookies, cache and site data in its 
 this disk (`features/sessions.md`). Several Spaces can share one session, and so one jar.
 **Delete browsing data**, `chrome.browsingData` and deleting one site's data reach every
 Space's jar, with the same time range and sites (sessions S24). **Clear Session Data…**
-empties that jar for every Space that shares it. A jar stays while any Space names it, and
-also after its last Space has moved to another session: Settings → Stedding → Spaces lists
-such a session with **Delete Session…**, and **Delete browsing data** reaches it (sessions
-S43–S45). Deleting the Space deletes the jar.
+empties that jar for every Space that shares it: cookies and site data, the cache and
+compiled scripts, and what sites leave beside them (compression dictionaries, private state
+tokens, reporting and network-error-logging policies, which hosts asked for HTTPS only, and
+the answers to cross-origin checks). The zoom you chose for a site in that session stays
+(sessions S13). A jar stays while any Space names it, and also after its last Space has
+moved to another session: Settings → Stedding → Spaces lists such a session with **Delete
+Session…**, and **Delete browsing data** reaches it (sessions S43–S45). Deleting the Space
+deletes the jar.
 
 A Space's own session keeps sign-ins apart, not permissions. A site's permissions are the
 profile's, in every Space: camera, location, notifications, and the devices and files a
@@ -185,6 +189,14 @@ A device a site may use in one Space it may use in the others (`features/spaces.
 **Clear Site Cookies and Reload** (⌥⇧⌘R, Ctrl+Alt+Shift+R, or the command bar) deletes the
 cookies of the page's site from the jar that tab uses, and from no other, then reloads the
 tab. Site storage, cache, history and passwords stay (`features/commandbar.md` K24).
+
+## Press again for Stedding
+
+The first time a site or an installed app keeps one of Stedding's own keys, a message says
+to press it again (`features/shortcuts.md` Z31). So that each shows it once, the profile's
+`Preferences` file holds the sites and apps that have shown it, the newest 200 at most.
+Nothing sends the list. **Delete browsing data** with "Browsing history" ticked clears all of
+it, for any time range. A site from a private window is kept in memory for that session only.
 
 ## Dark pages
 

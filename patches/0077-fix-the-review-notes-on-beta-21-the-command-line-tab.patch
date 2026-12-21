@@ -77,6 +77,8 @@ its own (patches/README.md).
  .../policies/termination_target_policy.cc     |   11 +-
  chrome/browser/renderer_context_menu/BUILD.gn |    1 +
  .../render_view_context_menu.cc               |   55 +-
+ .../tab_contents/web_contents_collection.cc   |    4 +
+ .../tab_contents/web_contents_collection.h    |    4 +
  chrome/browser/ui/BUILD.gn                    |    3 +
  .../browser/ui/browser_command_controller.cc  |   37 +-
  .../ui/browser_window/internal/BUILD.gn       |    1 +
@@ -117,7 +119,8 @@ its own (patches/README.md).
  chrome/browser/ui/tabs/tab_menu_model.cc      |   14 +
  chrome/browser/ui/tabs/tab_strip_model.cc     |   40 +
  chrome/browser/ui/tabs/tab_strip_model.h      |    6 +
- chrome/browser/ui/unload_controller.cc        |   25 +
+ chrome/browser/ui/unload_controller.cc        |   59 +-
+ chrome/browser/ui/unload_controller.h         |    6 +
  chrome/browser/ui/views/animations/BUILD.gn   |    1 +
  .../views/animations/tab_strip_animations.cc  |   18 +-
  .../ui/views/commandbar/command_bar_view.cc   |   37 +
@@ -206,7 +209,7 @@ its own (patches/README.md).
  .../cert_verifier/cert_verifier_service.h     |    4 +
  .../cert_verifier_service_factory_unittest.cc |    7 +
  .../cert_verifier_service_unittest.cc         |   10 +-
- 135 files changed, 11831 insertions(+), 445 deletions(-)
+ 138 files changed, 11868 insertions(+), 456 deletions(-)
  create mode 100644 chrome/browser/ui/stedding/little_mark.cc
  create mode 100644 chrome/browser/ui/stedding/little_mark.h
  create mode 100644 chrome/browser/ui/stedding/pin_unload_request.cc
@@ -506,6 +509,36 @@ index f65c17a72231f..ca4f93f05fd84 100644
      case IDC_ROUTE_MEDIA:
        ExecRouteMedia();
        break;
+diff --git a/chrome/browser/tab_contents/web_contents_collection.cc b/chrome/browser/tab_contents/web_contents_collection.cc
+index c1f849863a6c1..424481973ebcc 100644
+--- a/chrome/browser/tab_contents/web_contents_collection.cc
++++ b/chrome/browser/tab_contents/web_contents_collection.cc
+@@ -39,6 +39,10 @@ class WebContentsCollection::ForwardingWebContentsObserver
+     observer_->DidStartLoading(web_contents());
+   }
+ 
++  void BeforeUnloadDialogCancelled() override {
++    observer_->BeforeUnloadDialogCancelled(web_contents());
++  }
++
+   // The observer that callbacks should forward to, annotating the
+   // web contents they were fired in.
+   raw_ptr<WebContentsCollection::Observer> observer_;
+diff --git a/chrome/browser/tab_contents/web_contents_collection.h b/chrome/browser/tab_contents/web_contents_collection.h
+index fddd87ddeeac3..5e10ed0cc45be 100644
+--- a/chrome/browser/tab_contents/web_contents_collection.h
++++ b/chrome/browser/tab_contents/web_contents_collection.h
+@@ -32,6 +32,10 @@ class WebContentsCollection {
+         content::WebContents* web_contents,
+         content::NavigationHandle* navigation_handle) {}
+     virtual void DidStartLoading(content::WebContents* web_contents) {}
++    // Stedding (BACKLOG S-348): the page asked "Leave site?" and the user
++    // stayed.
++    virtual void BeforeUnloadDialogCancelled(
++        content::WebContents* web_contents) {}
+ 
+    protected:
+     virtual ~Observer() = default;
 diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
 index 31ada670854e0..2714cd7dcd426 100644
 --- a/chrome/browser/ui/BUILD.gn
@@ -3542,7 +3575,7 @@ index 924d71273a6aa..390c849b0542b 100644
    // The tabs take on the pinnedness of the tabs already in the group. Tabs
    // before the group will move to the start, while tabs after the group will
 diff --git a/chrome/browser/ui/unload_controller.cc b/chrome/browser/ui/unload_controller.cc
-index 4fe44ed36b84d..d8662d69a565a 100644
+index 4fe44ed36b84d..f3369baeb8cf6 100644
 --- a/chrome/browser/ui/unload_controller.cc
 +++ b/chrome/browser/ui/unload_controller.cc
 @@ -31,6 +31,7 @@
@@ -3581,23 +3614,95 @@ index 4fe44ed36b84d..d8662d69a565a 100644
    if ((browser_->GetType() == BrowserWindowInterface::Type::TYPE_DEVTOOLS) &&
        DevToolsWindow::HandleBeforeUnload(web_contents, proceed,
                                           proceed_to_fire_unload)) {
-@@ -454,6 +469,16 @@ bool UnloadController::BeforeUnloadFired(content::WebContents* contents,
-     std::optional<tab_groups::TabGroupId> group =
-         browser_->tab_strip_model()->GetTabGroupForTab(
-             browser_->tab_strip_model()->GetIndexOfWebContents(contents));
-+    // Stedding (BACKLOG S-348): a close of the page's split or group was
-+    // recorded before the page asked. The page stays, so it leaves that
-+    // record; ⇧⌘T and Undo opened it a second time.
-+    if (sessions::TabRestoreService* const service =
-+            TabRestoreServiceFactory::GetForProfileIfExisting(
-+                browser_->GetProfile())) {
-+      service->TabCloseStopped(
-+          sessions::ContentLiveTab::GetOrCreateForWebContents(contents),
-+          group);
+@@ -451,17 +466,7 @@ bool UnloadController::BeforeUnloadFired(content::WebContents* contents,
+     performance_manager::priority::SetPageIsClosing(contents,
+                                                     /*is_closing=*/false);
+ 
+-    std::optional<tab_groups::TabGroupId> group =
+-        browser_->tab_strip_model()->GetTabGroupForTab(
+-            browser_->tab_strip_model()->GetIndexOfWebContents(contents));
+-    if (group.has_value()) {
+-      TabGroup* const tab_group =
+-          browser_->tab_strip_model()->group_model()->GetTabGroup(
+-              group.value());
+-      if (tab_group->IsGroupClosing()) {
+-        browser_->tab_strip_model()->GroupCloseStopped(group.value());
+-      }
+-    }
++    CloseStopped(contents);
+   }
+ 
+   if (!is_attempting_to_close_browser()) {
+@@ -493,6 +498,30 @@ bool UnloadController::BeforeUnloadFired(content::WebContents* contents,
+   return true;
+ }
+ 
++void UnloadController::CloseStopped(content::WebContents* contents) {
++  std::optional<tab_groups::TabGroupId> group =
++      browser_->tab_strip_model()->GetTabGroupForTab(
++          browser_->tab_strip_model()->GetIndexOfWebContents(contents));
++  // Stedding (BACKLOG S-348): a close of the page's split or group was
++  // recorded before the page asked. The page stays, so it leaves that
++  // record; ⇧⌘T and Undo opened it a second time.
++  if (sessions::TabRestoreService* const service =
++          TabRestoreServiceFactory::GetForProfileIfExisting(
++              browser_->GetProfile())) {
++    service->TabCloseStopped(
++        sessions::ContentLiveTab::GetOrCreateForWebContents(contents),
++        group);
++  }
++  if (group.has_value()) {
++    TabGroup* const tab_group =
++        browser_->tab_strip_model()->group_model()->GetTabGroup(
++            group.value());
++    if (tab_group->IsGroupClosing()) {
++      browser_->tab_strip_model()->GroupCloseStopped(group.value());
 +    }
-     if (group.has_value()) {
-       TabGroup* const tab_group =
-           browser_->tab_strip_model()->group_model()->GetTabGroup(
++  }
++}
++
+ BrowserWindowInterface::ClosingStatus
+ UnloadController::GetBrowserClosingStatus() const {
+   if (IsUnclosableApp()) {
+@@ -662,6 +691,14 @@ void UnloadController::RenderProcessGone(content::WebContents* web_contents,
+   web_contents_collection_.StopObserving(web_contents);
+ }
+ 
++void UnloadController::BeforeUnloadDialogCancelled(
++    content::WebContents* web_contents) {
++  // Stedding (archive A15): as Stay is chosen. The page's process says the same
++  // a moment later (BeforeUnloadFired), and a ⇧⌘T before that opened the page
++  // that stayed a second time.
++  CloseStopped(web_contents);
++}
++
+ ////////////////////////////////////////////////////////////////////////////////
+ // UnloadController, TabStripModelObserver implementation:
+ 
+diff --git a/chrome/browser/ui/unload_controller.h b/chrome/browser/ui/unload_controller.h
+index e8dac602beb8c..d28b2af06830f 100644
+--- a/chrome/browser/ui/unload_controller.h
++++ b/chrome/browser/ui/unload_controller.h
+@@ -120,6 +120,11 @@ class UnloadController : public WebContentsCollection::Observer,
+   // its BeforeUnloadHandler.
+   bool BeforeUnloadFired(content::WebContents* contents, bool proceed);
+ 
++  // Stedding (docs/features/archive.md A15, BACKLOG S-348): `contents` stays:
++  // the close of its split or group, recorded before it asked, was not a close
++  // of this page. Once is enough; a second call does nothing.
++  void CloseStopped(content::WebContents* contents);
++
+   // Browser closing consists of the following phases:
+   //
+   // 1. If the browser has WebContents with before unload handlers, then the
+@@ -297,6 +302,7 @@ class UnloadController : public WebContentsCollection::Observer,
+  private:
+   void RenderProcessGone(content::WebContents* web_contents,
+                          base::TerminationStatus status) override;
++  void BeforeUnloadDialogCancelled(content::WebContents* web_contents) override;
+ 
+   // Overridden from TabStripModelObserver:
+   void OnTabStripModelChanged(
 diff --git a/chrome/browser/ui/views/animations/BUILD.gn b/chrome/browser/ui/views/animations/BUILD.gn
 index 420af86a443db..0bae9c992c024 100644
 --- a/chrome/browser/ui/views/animations/BUILD.gn

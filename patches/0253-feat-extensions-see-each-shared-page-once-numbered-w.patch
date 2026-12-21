@@ -31,18 +31,20 @@ none.
 Why: windows G42-G46 (docs/features/windows.md; BACKLOG S-572; ADR 0046).
 Removable when: Chromium shares one tab across windows itself.
 ---
- .../browser/extensions/api/tabs/tabs_api.cc   |  87 ++--
+ .../browser/extensions/api/tabs/tabs_api.cc   | 117 +++--
  .../extensions/api/tabs/tabs_event_router.cc  |  34 +-
  .../extensions/api/tabs/tabs_event_router.h   |   6 +-
- .../browser/extensions/extension_tab_util.cc  |  55 ++-
- .../browser/extensions/extension_tab_util.h   |  23 +
+ .../browser_extension_window_controller.cc    |  19 +-
+ .../browser/extensions/extension_tab_util.cc  |  89 +++-
+ .../browser/extensions/extension_tab_util.h   |  38 ++
  chrome/browser/ui/spaces/BUILD.gn             |   2 +
  chrome/browser/ui/spaces/tab_list_mirror.cc   |  21 +-
+ .../stedding/peek_over_page_browsertest.cc    |  69 +++
  .../test/stedding/shared_tabs_browsertest.cc  | 407 ++++++++++++++++++
- 8 files changed, 600 insertions(+), 35 deletions(-)
+ 10 files changed, 746 insertions(+), 56 deletions(-)
 
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
-index 77518b18385fb..7e2aa85dcfde8 100644
+index 77518b18385fb..a314e518bb815 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
 @@ -716,22 +716,26 @@ base::ListValue TabsQueryFunction::BuildTabList(
@@ -78,15 +80,63 @@ index 77518b18385fb..7e2aa85dcfde8 100644
  
        // Stedding (docs/features/peek.md P26, GitHub issue 102): the page of a
        // peek over the active tab's page is the window's active tab while it
-@@ -755,7 +759,7 @@ base::ListValue TabsQueryFunction::BuildTabList(
+@@ -739,13 +743,9 @@ base::ListValue TabsQueryFunction::BuildTabList(
+       // place; a query that does not ask lists it after that tab. A password
+       // manager's popup and keys acted on the pinned page under the peek.
+       content::WebContents* const peek =
+-          tab->IsActivated() ? stedding::ExtensionVisiblePage::PageShownOver(
+-                                   tab->GetContents())
+-                             : nullptr;
+-      const bool peek_takes_its_place =
+-          peek && query_info_.active.value_or(false);
++          ExtensionTabUtil::GetPeekPageOver(*tab);
+ 
+-      if (!peek_takes_its_place && MatchesTab(tab, url_patterns)) {
++      if (MatchesTab(tab, url_patterns)) {
+         result.Append(CreateTabObjectHelper(tab->GetContents(), extension(),
+                                             source_context_type(), browser, i)
+                           .ToValue());
+@@ -753,14 +753,14 @@ base::ListValue TabsQueryFunction::BuildTabList(
+ 
+       if (peek && PeekPageMatches(query_info_, extension(),
                                    source_context_type(), *peek, url_patterns)) {
-         api::tabs::Tab page = CreateTabObjectHelper(
-             peek, extension(), source_context_type(), nullptr, -1);
+-        api::tabs::Tab page = CreateTabObjectHelper(
+-            peek, extension(), source_context_type(), nullptr, -1);
 -        page.index = i;
-+        page.index = extension_index;
-         page.window_id = ExtensionTabUtil::GetWindowId(browser);
-         page.active = true;
-         page.selected = true;
+-        page.window_id = ExtensionTabUtil::GetWindowId(browser);
+-        page.active = true;
+-        page.selected = true;
+-        page.highlighted = true;
+-        result.Append(page.ToValue());
++        result.Append(
++            ExtensionTabUtil::CreatePeekPageObject(
++                *peek,
++                ExtensionTabUtil::GetScrubTabBehavior(
++                    extension(), source_context_type(), peek),
++                extension(), ExtensionTabUtil::GetWindowId(browser),
++                extension_index)
++                .ToValue());
+       }
+     }
+   }
+@@ -837,11 +837,15 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+     return false;
+   }
+ 
+-  if (!MatchesBool(query_info_.highlighted, candidate_tab->IsSelected())) {
++  // Stedding (docs/features/peek.md P26): as its Tab object says.
++  const bool under_peek = ExtensionTabUtil::GetPeekPageOver(*candidate_tab);
++  if (!MatchesBool(query_info_.highlighted,
++                   candidate_tab->IsSelected() && !under_peek)) {
+     return false;
+   }
+ 
+-  if (!MatchesBool(query_info_.active, candidate_tab->IsActivated())) {
++  if (!MatchesBool(query_info_.active,
++                   candidate_tab->IsActivated() && !under_peek)) {
+     return false;
+   }
+ 
 @@ -1087,6 +1091,13 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
        // tab.
        if (create_properties.index) {
@@ -317,8 +367,38 @@ index a52eb19089b76..46eb5185502e3 100644
  
    // Dispatches the events of `contents` becoming its window's active tab:
    // `tabs.onActivated` and the deprecated two it replaced.
+diff --git a/chrome/browser/extensions/browser_extension_window_controller.cc b/chrome/browser/extensions/browser_extension_window_controller.cc
+index 7c31738c4ac6c..285f5512dab3f 100644
+--- a/chrome/browser/extensions/browser_extension_window_controller.cc
++++ b/chrome/browser/extensions/browser_extension_window_controller.cc
+@@ -298,10 +298,21 @@ base::ListValue BrowserExtensionWindowController::CreateTabList(
+ 
+     const ExtensionTabUtil::ScrubTabBehavior scrub_tab_behavior =
+         ExtensionTabUtil::GetScrubTabBehavior(extension, context, web_contents);
+-    tab_list.Append(
+-        ExtensionTabUtil::CreateTabObject(web_contents, scrub_tab_behavior,
+-                                          extension, &tab_list_.get(), i)
+-            .ToValue());
++    const api::tabs::Tab tab_object = ExtensionTabUtil::CreateTabObject(
++        web_contents, scrub_tab_behavior, extension, &tab_list_.get(), i);
++    tab_list.Append(tab_object.ToValue());
++
++    // Stedding (docs/features/peek.md P26): the page of a peek over the page is
++    // the window's active tab, listed after that tab as `tabs.query` lists it.
++    if (content::WebContents* const peek =
++            ExtensionTabUtil::GetPeekPageOver(*tab)) {
++      tab_list.Append(
++          ExtensionTabUtil::CreatePeekPageObject(
++              *peek,
++              ExtensionTabUtil::GetScrubTabBehavior(extension, context, peek),
++              extension, GetWindowId(), tab_object.index)
++              .ToValue());
++    }
+   }
+ 
+   return tab_list;
 diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
-index 2055e390bbd31..bfd097d05e756 100644
+index 2055e390bbd31..f66f2f7fd2722 100644
 --- a/chrome/browser/extensions/extension_tab_util.cc
 +++ b/chrome/browser/extensions/extension_tab_util.cc
 @@ -365,7 +365,9 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
@@ -332,7 +412,57 @@ index 2055e390bbd31..bfd097d05e756 100644
    tab_object.window_id = GetWindowIdOfTab(contents);
    tab_object.status = GetLoadingStatus(contents);
    tab_object.last_accessed =
-@@ -587,6 +589,57 @@ bool ExtensionTabUtil::GetTabListInterface(content::WebContents& web_contents,
+@@ -374,10 +376,15 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+   tabs::TabInterface* tab_interface =
+       tab_list ? tab_list->GetTab(tab_index) : nullptr;
+ 
+-  bool is_active = tab_interface ? tab_interface->IsActivated() : true;
++  // Stedding (docs/features/peek.md P26): under a peek over the page, the
++  // peek's page is the window's active tab, and its only one.
++  const bool under_peek = tab_interface && GetPeekPageOver(*tab_interface);
++  bool is_active =
++      tab_interface ? tab_interface->IsActivated() && !under_peek : true;
+   tab_object.active = is_active;
+   tab_object.selected = is_active;
+-  tab_object.highlighted = tab_interface && tab_interface->IsSelected();
++  tab_object.highlighted =
++      tab_interface && tab_interface->IsSelected() && !under_peek;
+   tab_object.pinned = tab_interface && tab_interface->IsPinned();
+ 
+   tab_object.group_id = -1;
+@@ -470,6 +477,31 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+   return tab_object;
+ }
+ 
++// static
++content::WebContents* ExtensionTabUtil::GetPeekPageOver(
++    const tabs::TabInterface& tab) {
++  return tab.IsActivated() ? stedding::ExtensionVisiblePage::PageShownOver(
++                                 tab.GetContents())
++                           : nullptr;
++}
++
++// static
++api::tabs::Tab ExtensionTabUtil::CreatePeekPageObject(
++    content::WebContents& peek_page,
++    ScrubTabBehavior scrub_tab_behavior,
++    const Extension* extension,
++    int window_id,
++    int index) {
++  api::tabs::Tab page =
++      CreateTabObject(&peek_page, scrub_tab_behavior, extension);
++  page.index = index;
++  page.window_id = window_id;
++  page.active = true;
++  page.selected = true;
++  page.highlighted = true;
++  return page;
++}
++
+ // static
+ base::DictValue ExtensionTabUtil::CreateWindowValueForExtension(
+     BrowserWindowInterface& browser,
+@@ -587,6 +619,57 @@ bool ExtensionTabUtil::GetTabListInterface(content::WebContents& web_contents,
    return true;
  }
  
@@ -391,7 +521,7 @@ index 2055e390bbd31..bfd097d05e756 100644
  // static
  bool ExtensionTabUtil::GetTabStripModel(const WebContents* web_contents,
 diff --git a/chrome/browser/extensions/extension_tab_util.h b/chrome/browser/extensions/extension_tab_util.h
-index e521e103384d7..39b76a10b442e 100644
+index e521e103384d7..c0d6c4bcf7bd7 100644
 --- a/chrome/browser/extensions/extension_tab_util.h
 +++ b/chrome/browser/extensions/extension_tab_util.h
 @@ -36,6 +36,10 @@ class BrowserContext;
@@ -405,7 +535,29 @@ index e521e103384d7..39b76a10b442e 100644
  namespace tab_groups {
  class TabGroupId;
  class TabGroupVisualData;
-@@ -164,6 +168,25 @@ class ExtensionTabUtil {
+@@ -126,6 +130,21 @@ class ExtensionTabUtil {
+                                         const Extension* extension,
+                                         TabListInterface* tab_list,
+                                         int tab_index);
++
++  // Stedding (docs/features/peek.md P26, GitHub issue 102): the page of a peek
++  // over the page of `tab`, or null. While it shows, that page is the window's
++  // active and highlighted tab to extensions, and `tab`, the tab strip's active
++  // tab, is not.
++  static content::WebContents* GetPeekPageOver(const tabs::TabInterface& tab);
++  // Its Tab object, as the active tab of window `window_id` in the place of the
++  // tab it shows over, whose index extensions see as `index`.
++  static api::tabs::Tab CreatePeekPageObject(
++      content::WebContents& peek_page,
++      ScrubTabBehavior scrub_tab_behavior,
++      const Extension* extension,
++      int window_id,
++      int index);
++
+   // Creates a base::DictValue representing the window for the given
+   // `browser`, and scrubs any privacy-sensitive data that `extension` does not
+   // have access to. `populate_tab_behavior` determines whether tabs will be
+@@ -164,6 +183,25 @@ class ExtensionTabUtil {
                                    TabListInterface** tab_list_out,
                                    int* tab_index_out);
  
@@ -445,7 +597,7 @@ index 8f67e136ccdbc..66d7d028c90ff 100644
      "//chrome/browser/sessions",
      "//chrome/browser/tab_list",
 diff --git a/chrome/browser/ui/spaces/tab_list_mirror.cc b/chrome/browser/ui/spaces/tab_list_mirror.cc
-index 5928c287939ee..ded9fbdadd3db 100644
+index cbc0945e8ec43..e53bca462d29d 100644
 --- a/chrome/browser/ui/spaces/tab_list_mirror.cc
 +++ b/chrome/browser/ui/spaces/tab_list_mirror.cc
 @@ -20,10 +20,12 @@
@@ -501,6 +653,93 @@ index 5928c287939ee..ded9fbdadd3db 100644
      return;
    }
    // G39: a split goes whole, as the one row it is.
+diff --git a/chrome/test/stedding/peek_over_page_browsertest.cc b/chrome/test/stedding/peek_over_page_browsertest.cc
+index e4afa8e4762fe..b445f2208a46b 100644
+--- a/chrome/test/stedding/peek_over_page_browsertest.cc
++++ b/chrome/test/stedding/peek_over_page_browsertest.cc
+@@ -1515,6 +1515,16 @@ class PeekOverPageTabIdTest : public PeekOverPageTest {
+     return said.is_string() ? said.GetString() : std::string("not a string");
+   }
+ 
++  // What `call`, a promise too, comes to, as text.
++  std::string Ask(const std::string& call) {
++    base::Value said = extensions::BackgroundScriptExecutor::ExecuteScript(
++        browser()->GetProfile(), extension_->id(),
++        call + ".then(String, error => error.message)"
++               ".then(said => chrome.test.sendScriptResult(said));",
++        extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
++    return said.is_string() ? said.GetString() : std::string("not a string");
++  }
++
+   static int IdOf(content::WebContents* page) {
+     return sessions::SessionTabHelper::IdForTab(page).id();
+   }
+@@ -1571,6 +1581,65 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTabIdTest, TabsDiscardRefusesThePeeksPage) {
+   EXPECT_EQ("b.test", peek->page()->GetLastCommittedURL().host());
+ }
+ 
++// P26: a window has one active tab to extensions. While a peek over the page
++// shows, that is its page, in what tabs.query, tabs.get and windows.get say of
++// each tab: the pinned tab under it said that it was active too, so that an
++// extension that looks through the tabs for the active one found it first, and
++// windows.get left the peek's page out. After the close the pinned tab is
++// active again.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTabIdTest, OnlyThePeeksPageIsActive) {
++  ASSERT_NO_FATAL_FAILURE(LoadExtension(""));
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title2.html")));
++  tabs::TabInterface* const pin = tab();
++  const int pinned = IdOf(pin->GetContents());
++  const int window =
++      sessions::SessionTabHelper::IdForWindowContainingTab(pin->GetContents())
++          .id();
++  // The tabs that say they are active, and those that say they are
++  // highlighted, among `tabs`.
++  const auto active_of = [&](const std::string& tabs) {
++    return Ask(tabs +
++               ".then(tabs => ['active', 'highlighted'].map(said =>"
++               " tabs.filter(tab => tab[said]).map(tab => tab.id).join(' '))"
++               ".join(', '))");
++  };
++  const std::string queried =
++      base::StringPrintf("chrome.tabs.query({windowId: %d})", window);
++  const std::string listed = base::StringPrintf(
++      "chrome.windows.get(%d, {populate: true}).then(window => window.tabs)",
++      window);
++  const std::string only_pin = base::StringPrintf("%d, %d", pinned, pinned);
++  ASSERT_EQ(only_pin, active_of(queried));
++  ASSERT_EQ(only_pin, active_of(listed));
++
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  const int page = IdOf(peek->page());
++  const std::string only_page = base::StringPrintf("%d, %d", page, page);
++  EXPECT_EQ(only_page, active_of(queried));
++  EXPECT_EQ(only_page, active_of(listed));
++  EXPECT_EQ("false", Ask(base::StringPrintf(
++                         "chrome.tabs.get(%d).then(tab => tab.active)",
++                         pinned)));
++  EXPECT_EQ(base::NumberToString(page),
++            Ask(base::StringPrintf(
++                "chrome.tabs.query({windowId: %d, highlighted: true})"
++                ".then(tabs => tabs.map(tab => tab.id).join(' '))",
++                window)));
++  EXPECT_EQ("true",
++            Ask(base::StringPrintf(
++                "chrome.tabs.query({windowId: %d, active: false})"
++                ".then(tabs => tabs.some(tab => tab.id === %d))",
++                window, pinned)))
++      << "a query for the tabs that are not active left the pinned tab out";
++
++  Press(peek->view()->close_button());
++  ASSERT_TRUE(WaitForNoPeek(pin));
++  EXPECT_EQ(only_pin, active_of(queried));
++  EXPECT_EQ(only_pin, active_of(listed));
++}
++
+ // sidePanel.close with the peek's page's id, as an extension that toggles
+ // its panel from its button closes it for the click's tab, the peek's page
+ // while the peek shows: the page's window, null, was read. sidePanel.open
 diff --git a/chrome/test/stedding/shared_tabs_browsertest.cc b/chrome/test/stedding/shared_tabs_browsertest.cc
 index 7500a6b59a748..7bd41bcf00f64 100644
 --- a/chrome/test/stedding/shared_tabs_browsertest.cc

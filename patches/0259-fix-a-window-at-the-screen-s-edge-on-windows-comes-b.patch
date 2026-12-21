@@ -23,15 +23,15 @@ Not seen red: WindowEdgeTest.AWindowPastTheEdgeIsBroughtBack: it passed before; 
  chrome/browser/ui/views/window_sizer_linux.cc |   2 +-
  chrome/browser/ui/views/window_sizer_linux.h  |   2 +-
  chrome/browser/ui/window_sizer/BUILD.gn       |   5 +-
- .../browser/ui/window_sizer/window_sizer.cc   |  37 +++-
+ .../browser/ui/window_sizer/window_sizer.cc   |  37 ++-
  chrome/browser/ui/window_sizer/window_sizer.h |   2 +-
- .../window_sizer_common_unittest.cc           |  34 +++-
+ .../window_sizer_common_unittest.cc           |  34 ++-
  .../window_sizer_common_unittest.h            |   5 +
  .../ui/window_sizer/window_sizer_unittest.cc  |   6 +-
  chrome/test/stedding/BUILD.gn                 |   4 +
- .../test/stedding/window_edge_browsertest.cc  | 167 ++++++++++++++++++
+ .../test/stedding/window_edge_browsertest.cc  | 263 ++++++++++++++++++
  ui/views/win/hwnd_message_handler.cc          |  15 +-
- 11 files changed, 265 insertions(+), 14 deletions(-)
+ 11 files changed, 361 insertions(+), 14 deletions(-)
  create mode 100644 chrome/test/stedding/window_edge_browsertest.cc
 
 diff --git a/chrome/browser/ui/views/window_sizer_linux.cc b/chrome/browser/ui/views/window_sizer_linux.cc
@@ -279,10 +279,10 @@ index 5fae75f880ec9..c821bbc156461 100644
  
    {  // width and height too small
 diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
-index 5b6459ebff644..a62d22eb29f4e 100644
+index cabe486e3ff74..e2f6e3e1976e5 100644
 --- a/chrome/test/stedding/BUILD.gn
 +++ b/chrome/test/stedding/BUILD.gn
-@@ -209,6 +209,7 @@ test("stedding_browser_tests") {
+@@ -212,6 +212,7 @@ test("stedding_browser_tests") {
      "welcome_browsertest.cc",
      # welcome W27 (BACKLOG S-630): the welcome flow's pictures and renders.
      "welcome_pictures_browsertest.cc",
@@ -290,7 +290,7 @@ index 5b6459ebff644..a62d22eb29f4e 100644
    ]
  
    deps = [
-@@ -719,6 +720,9 @@ test("stedding_browser_tests") {
+@@ -724,6 +725,9 @@ test("stedding_browser_tests") {
        "//chrome/browser/ui/views/frame:browser_caption_button_container_win",
        "//chrome/browser/ui/views/frame:browser_frame_view_win",
      ]
@@ -302,16 +302,17 @@ index 5b6459ebff644..a62d22eb29f4e 100644
      deps += [
 diff --git a/chrome/test/stedding/window_edge_browsertest.cc b/chrome/test/stedding/window_edge_browsertest.cc
 new file mode 100644
-index 0000000000000..9574eaaaafb07
+index 0000000000000..30deba63e4bcc
 --- /dev/null
 +++ b/chrome/test/stedding/window_edge_browsertest.cc
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,263 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +// windows G58 (BACKLOG S-642): a window at the screen's edge on Windows comes
-+// back, and stays, where it was.
++// back, and stays, where it was. BACKLOG S-661: and at a fractional scale at
++// the size it was given.
 +
 +#include "build/build_config.h"
 +
@@ -323,16 +324,30 @@ index 0000000000000..9574eaaaafb07
 +#include <shellapi.h>
 +
 +#include <algorithm>
++#include <optional>
 +#include <utility>
 +
++#include "base/command_line.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
 +#include "base/test/run_until.h"
++#include "base/values.h"
++#include "chrome/browser/devtools/devtools_window.h"
++#include "chrome/browser/devtools/devtools_window_testing.h"
++#include "chrome/browser/profiles/profile.h"
 +#include "chrome/browser/ui/browser_window.h"
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 +#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 +#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/common/pref_names.h"
 +#include "chrome/test/base/in_process_browser_test.h"
++#include "components/prefs/pref_service.h"
++#include "components/prefs/scoped_user_pref_update.h"
 +#include "content/public/test/browser_test.h"
++#include "ui/display/display.h"
++#include "ui/display/display_switches.h"
 +#include "ui/gfx/geometry/rect.h"
++#include "ui/views/widget/widget.h"
 +#include "ui/views/win/hwnd_util.h"
 +
 +namespace {
@@ -468,6 +483,87 @@ index 0000000000000..9574eaaaafb07
 +  EXPECT_NEAR(work.bottom(), seen.bottom(), kRounding)
 +      << "the desktop shows below it";
 +  EXPECT_TRUE(base::test::RunUntil([&] { return WorkArea(hwnd) == before; }));
++}
++
++// BACKLOG S-661: at a fractional scale a window keeps the bounds it was
++// given. Windows reads a window's bounds back from its pixels with the far
++// edges rounded out: at 150% the bounds 123 to 567 DIP came back as 123 to
++// 568, and an undocked DevTools window grew a DIP each time it opened.
++// Chromium's BrowserViewTest.DevToolsWindowKeepsSize, with the same numbers,
++// runs at the screen's own scale; this runs at 125% and 150% on any screen,
++// so the release build's tests, which run at 100%, see it too.
++class WindowScaleTest : public InProcessBrowserTest,
++                        public testing::WithParamInterface<double> {
++ protected:
++  void SetUpCommandLine(base::CommandLine* command_line) override {
++    InProcessBrowserTest::SetUpCommandLine(command_line);
++    command_line->AppendSwitchASCII(switches::kForceDeviceScaleFactor,
++                                    base::NumberToString(GetParam()));
++  }
++
++  // As BrowserViewTest's SetDevToolsWindowSizePrefs: where an undocked
++  // DevTools window opens.
++  void SetDevToolsPlacement(int left, int right, int top, int bottom) {
++    ScopedDictPrefUpdate update(browser()->GetProfile()->GetPrefs(),
++                                prefs::kAppWindowPlacement);
++    update->Set(DevToolsWindow::kDevToolsApp, base::DictValue()
++                                                  .Set("left", left)
++                                                  .Set("right", right)
++                                                  .Set("top", top)
++                                                  .Set("bottom", bottom)
++                                                  .Set("maximized", false)
++                                                  .Set("always_on_top", false));
++  }
++
++  // Where it was saved at, or an empty rect.
++  gfx::Rect DevToolsPlacement() {
++    const base::DictValue* const placement =
++        browser()
++            ->GetProfile()
++            ->GetPrefs()
++            ->GetDict(prefs::kAppWindowPlacement)
++            .FindDict(DevToolsWindow::kDevToolsApp);
++    if (!placement) {
++      return gfx::Rect();
++    }
++    const int left = placement->FindInt("left").value_or(0);
++    const int top = placement->FindInt("top").value_or(0);
++    return gfx::Rect(left, top, placement->FindInt("right").value_or(0) - left,
++                     placement->FindInt("bottom").value_or(0) - top);
++  }
++};
++
++INSTANTIATE_TEST_SUITE_P(,
++                         WindowScaleTest,
++                         testing::Values(1.25, 1.5),
++                         [](const testing::TestParamInfo<double>& info) {
++                           return info.param == 1.25 ? "At125" : "At150";
++                         });
++
++IN_PROC_BROWSER_TEST_P(WindowScaleTest, ADevToolsWindowKeepsItsSize) {
++  // Odd edges, which these scales put between two pixels.
++  const gfx::Rect given(123, 234, 444, 444);
++  SetDevToolsPlacement(given.x(), given.right(), given.y(), given.bottom());
++  // With an odd left edge at 150% the window grew at every opening.
++  for (int opened = 1; opened <= 3; ++opened) {
++    SCOPED_TRACE(base::StrCat(
++        {"opened ", base::NumberToString(opened), " times"}));
++    DevToolsWindow* const devtools =
++        DevToolsWindowTesting::OpenDevToolsWindowSync(browser(),
++                                                      /*is_docked=*/false);
++    ASSERT_TRUE(devtools);
++    const std::optional<display::Display> display =
++        BrowserView::GetBrowserViewForBrowser(
++            DevToolsWindowTesting::Get(devtools)->browser())
++            ->GetWidget()
++            ->GetNearestDisplay();
++    ASSERT_TRUE(display);
++    ASSERT_FLOAT_EQ(static_cast<float>(GetParam()),
++                    display->device_scale_factor())
++        << "the window is not at the forced scale, so this checks nothing";
++    DevToolsWindowTesting::CloseDevToolsWindowSync(devtools);
++    EXPECT_EQ(given, DevToolsPlacement()) << "the window was saved bigger";
++  }
 +}
 +
 +}  // namespace

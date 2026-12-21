@@ -7,6 +7,87 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-21 -- Audit 3's part-by-part read and four diagnosed faults, folded into their patches
+
+Audit 3's part-by-part read of the series, which the round below left open, finished the same day,
+as did the ninth of its sweeps, which found nothing. The read's 34 parts gave 56 findings; each was
+checked again against the code, two were refuted, and 53 of the other 54 are fixed here. The one
+left, high contrast in the sidebar and the address row, needs a pick from renders (S-685). Beside
+it, four rows long open were diagnosed (S-450, S-646, S-619, S-661), and so were three tests that
+failed in a sweep: two showed faults in the product, the third only itself.
+
+Fixed, by area:
+
+- **Tabs and pins.** With the same tabs in every window, folders nested the other way round in two
+  windows could crash the browser (windows G30; pinned folders had the same fault, G13). A pin
+  dragged to another window while sync read the sidebar was written twice (G20). Pins are on disk
+  before the session and sync's stamps (G13). Child tabs of popups and of pins (tabs R56, R60), an
+  extension's keep-awake flag on new contents (R69, R70), a popped-out video whose tab or page
+  changes windows (player Mp4, Mp14), the important update's bar (updates Up24), a page that stays
+  when its group closes (archive A15).
+- **Spaces and their sessions.** A Space deleted under the agents' view in a Blank Window crashed
+  (agents Ag7). Clear Session Data reloaded tabs of other jars, left what the network service keeps
+  for sites, and could clear a session chosen after its question was asked (sessions S13, S17, S46;
+  `docs/PRIVACY.md`). A session's change and the pages that came from forms (S9, S21), the drop
+  beside the Agents dot (Ag4), the essentials after a session is turned on or off (spaces B6).
+- **Sync.** The far-ahead check now covers Boosts and open tabs (sidebar-file Sf27, Sf37); a join
+  takes the sidebar as it is at the answer (Sf9); an edit just before an answer is stamped first
+  (Sf12); what a removed folder still holds is in the backups and the files (Sf21); a failed write
+  is tried again after 10 and 60 seconds, then by no read within a minute of a failure, where every
+  read had tried it (Sf31, Sf52); and three faults in testing and
+  leaving a place on a server (Sf48, Sf49).
+- **Keys, the sidebar's field and splits.** Ctrl-Tab when a tab closes in mid-run, and the
+  essentials in its strip (switcher X1, X3); Reload and Copy Link in the sidebar's field (sidebar
+  Y46, Y51); a split of essentials takes no pane more (splits J20, J23); stacked panes' corners and
+  a drag of their edge (J7, J26); the command bar's keywords and what is pasted into it (commandbar
+  K18, K46); the list of sites that showed "Press again for Stedding" goes with the history
+  (shortcuts Z31).
+- **Peek and Translate.** The end of a long host in a peek's bar, the window's own keys over it,
+  a Ctrl-Tab run that never ended there, Open as Tab while it closes, one active tab for extensions
+  (peek P7, P20, P26; switcher X3); Show Original ends
+  another language's translation (translate Tr9, Tr17).
+- **Stedding's own pages.** The panels' page in a private or Guest window, a second click on
+  Imported, the Sidebar width slider by key, a recording left on, a name typed for a Space, a live
+  folder before its first answer, the blocker's wider exceptions, About's "Checking" and the
+  Archive's "Yesterday" (sidebar-panels Pn3, welcome W3, shortcuts Z19, settings T9, live-folders
+  Lf5, blocker Bk5, updates Up5, archive A9).
+
+The diagnoses. S-450, issue 90: Chromium's bounce tracking mitigation, on since third-party cookies
+are blocked, took finished downloads from another site's host off the list an hour or two later; it
+no longer does (privacy Q21), which waits for the reporter to confirm. S-619, issue 162: a page's or
+a Space's colour changed the profile's stored avatar colours, and on Windows each change redraws the
+shell's icons; those colours now follow the look alone (toolbar T71), likely the cause and not
+proven. S-646: a toast placed a DIP too high, and a row that stopped reading its page's colour
+(T35, T31). S-661: a DevTools window at 125% or 150% keeps its size (windows G60), and a page is
+taken only if its row is still on screen (G38). The split restore that fails under ASan has a likely
+cause, not yet confirmed there: the session file could be rebuilt while a tab or a split was between
+two windows, and the next launch came back without it; the rebuild now waits for the next save (G50).
+S-575's two tests put the pointer and the focus where they need them, and a Linux drag test
+now runs alone (`tooling/dev`) and fails at once with its reason where it had waited for the run's
+timeout.
+
+S-628's draft, the Space slide that does not wait for the page, is not in this round: the wait is
+not measured as the cause, and the change trades the pause for a moment of the page's background.
+
+Two reviews of the fixes found faults in three of them, corrected before the fold: a change made
+while a sync place was away would have waited for the next change (Sf52), a held Ctrl-Tab over a peek
+would have taken one step, and a theme set by policy would have lost its colour in the profile's icon
+(T71).
+
+Tests: 78 new and 12 changed. On Linux (linux-release), with every fix in, 630 unit and 58 component
+tests passed, and 877 browser tests, of which the ones that depend on the screen were run again one
+at a time and passed. With the fixes switched off there, 73 of the new tests and seven of the
+changed ones failed, each at what its fix is for; four of them needed a build with only their own
+fix off to show it. The other five changed ones pass either way: the test itself was what changed.
+Two of the new ones are guards (`SharedTabsRestoreAsSavedTest.ASplitComesBackAsSaved`,
+`SidebarSyncTest.AChangeMadeWhileTheFolderWasAwayIsWrittenOnItsReturn`), and three can fail only
+elsewhere: the right ⌘ on the Mac, About's "Checking" on the Mac and Windows, the DevTools window on
+Windows. Neither the Mac nor Windows has run the folded tree yet.
+
+Owed: the gates on the folded tree on all three platforms; `win-asan` for S-646 and S-661's split
+restore; S-575's runs on the Mac; the reporters' answers on issues 90 and 162. What was found and
+not fixed is S-685 to S-695.
+
 ## 2026-12-21 -- Audit 3 and a second review of audit 2's fixes, folded into nine patches
 
 A second reading review of audit 2's folded fixes, at `a25bcef67c3a`, confirmed 23 findings in five

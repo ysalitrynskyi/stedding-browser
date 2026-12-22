@@ -17,7 +17,8 @@
 #                                       the same for ARM64, from the arm64 tarball (package.sh
 #                                       --arm64), into the same repository; after the x86_64
 #                                       build, before publish
-#   tooling/linux/flatpak.sh publish <dir>   on the release Mac, after the release: uploads <dir>
+#   tooling/linux/flatpak.sh publish <dir>   on the release Mac, after the release and once its
+#                                       ARM check has passed (tooling/arm-check): uploads <dir>
 #                                       (the repository with its two files, copied from WSL) to
 #                                       $STEDDING_FLATPAK_REMOTE, an rclone destination such as
 #                                       <remote>:<bucket>; objects first, the refs and summary
@@ -144,7 +145,7 @@ publish() {
   # The repository must hold this release for both architectures: with a build step skipped,
   # it still answers with the version before, and the new release would offer that one. Each
   # commit's subject is "Stedding <VERSION>" (signed_build), readable without ostree.
-  local product arch commit
+  local product arch commit github
   product="$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")"
   for arch in x86_64 aarch64; do
     commit="$(cat "$dir/repo/refs/heads/app/$APP_ID/$arch/$BRANCH" 2>/dev/null || true)"
@@ -153,6 +154,11 @@ publish() {
       die "$dir/repo does not hold Stedding $product for $arch: build it (tooling/linux/flatpak.sh build), then publish"
     fi
   done
+  # ADR 0041, point 4: no aarch64 build goes up before an ARM machine has run the release. The
+  # tool says itself what to run.
+  github="$(git -C "$STEDDING_ROOT" remote get-url origin | sed -E 's#^git@github\.com:#https://github.com/#; s#\.git$##; s#^https://github\.com/##')"
+  python3 -I "$STEDDING_ROOT/tooling/arm-check" passed "$product" --repo "$github" >&2 ||
+    die "the Flatpak repository, which holds $product for aarch64, is not published"
   # New objects and deltas first, so no published summary ever names an object that is not there.
   rclone copy "$dir/repo" "$remote/repo" --exclude "summary*" --exclude "refs/**" --exclude "config" \
     --header-upload "Cache-Control: public, max-age=31536000, immutable" --transfers 16 ||
@@ -172,13 +178,11 @@ publish() {
     code="$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$URL/$path" || true)"
     [ "$code" = 200 ] || die "$URL/$path answers $code; the release does not get the .flatpakref yet"
   done
-  local tag repo
-  tag="v$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")"
-  repo="$(git -C "$STEDDING_ROOT" remote get-url origin | sed -E 's#^git@github\.com:#https://github.com/#; s#\.git$##; s#^https://github\.com/##')"
-  gh release upload "$tag" --repo "$repo" --clobber "$dir/stedding.flatpakref" ||
+  local tag="v$product"
+  gh release upload "$tag" --repo "$github" --clobber "$dir/stedding.flatpakref" ||
     die "the repository is live but $tag did not get stedding.flatpakref; upload it again"
   log "published $URL and added stedding.flatpakref to $tag; check: flatpak install --user $URL/stedding.flatpakref"
-  rebuild_site "$repo"
+  rebuild_site "$github"
 }
 
 main() {
@@ -186,7 +190,7 @@ main() {
     build) shift; build "$@" ;;
     publish) shift; publish "$@" ;;
     signed-build) shift; signed_build "$@" ;;
-    -h|--help|"") sed -n '2,40p' "$0"; exit 0 ;;
+    -h|--help|"") sed -n '2,41p' "$0"; exit 0 ;;
     *) die "unknown command: $1" ;;
   esac
 }

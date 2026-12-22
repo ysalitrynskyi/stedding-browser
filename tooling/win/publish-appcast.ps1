@@ -17,9 +17,9 @@ gets it, trap 47):
                                                 copies, one more every seventh of the time
   tooling\win\publish-appcast.ps1 -Arch arm64 [-Check] [-Push]
                                                 the ARM64 installer's item, sparkle:os
-                                                windows-arm64 (ADR 0041): only after the
+                                                windows-arm64 (ADR 0041): refused until the
                                                 release's ARM check on GitHub's ARM runner
-                                                passed (ADR 0041, point 4)
+                                                has passed (point 4; tooling\arm-check)
   tooling\win\publish-appcast.ps1 -Pause 0.7.8 [-Push]
   tooling\win\publish-appcast.ps1 -Resume 0.7.8 [-Push]
                                                 ADR 0042: mark the release paused in the feed
@@ -35,6 +35,8 @@ downloading the installer, within a day: pushing is the release's own step and n
 operator's yes for that release, like publishing it.
 
 What it refuses:
+  * the ARM64 installer of a version whose ARM check has not passed, or when GitHub cannot be
+    asked (tooling\arm-check passed; not checked for a local feed, which that check itself reads);
   * an installer that is not the release's: dist\Stedding-<VERSION>-win-<Arch>.exe must match the
     .sha256 the GitHub release carries (not checked for a local feed);
   * an installer built for another processor than -Arch (its PE header);
@@ -113,6 +115,14 @@ $github = $github -replace '\.git$', '' -replace '^https://github\.com/', ''
 if ($github -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw "cannot read owner/name from the origin remote of $Repo" }
 
 function Report([string]$what, [string]$value) { '  {0,-16} {1}' -f $what, $value }
+
+if ($Arch -eq 'arm64' -and -not $local) {
+  # ADR 0041, point 4: an item cannot be withdrawn, so none is written before an ARM machine has
+  # run this release. The tool says itself what to run.
+  $python = (Get-Command python -ErrorAction Stop).Source
+  & $python -I (Join-Path $Repo 'tooling\arm-check') passed $version --repo $github
+  if ($LASTEXITCODE -ne 0) { throw "$version is not offered to ARM64 copies: its ARM check has not passed" }
+}
 
 $fileVersion = (Get-Item $Installer).VersionInfo.FileVersion
 Report 'version' "$version (Windows $windowsVersion), $Arch"

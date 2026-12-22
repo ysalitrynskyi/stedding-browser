@@ -72,6 +72,22 @@ stub() {
   chmod +x "$STUBS/$1"
 }
 
+# for_python NAME: the stub NAME for a Python script too. Windows' Python starts programs and
+# not bash scripts, and would pass over the stub to the real NAME; elsewhere there is nothing to do.
+for_python() {
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      printf '@"%s" "%s" %%*\r\n' "$(cygpath -w "$TEST_BASH")" "$(cygpath -w "$STUBS/$1")" > "$STUBS/$1.cmd" ;;
+  esac
+}
+
+# arm_run TITLE STATUS CONCLUSION [CREATED]: a run of arm.yml as `gh run list --json` gives it,
+# for the stub of gh in the tests of tooling/arm-check and of what asks it.
+arm_run() {
+  printf '{"displayTitle":"%s","status":"%s","conclusion":"%s","createdAt":"%s","databaseId":%s,"url":"https://github.com/test/stedding/actions/runs/%s"}' \
+    "$1" "$2" "$3" "${4:-2026-12-01T00:00:00Z}" 77 77
+}
+
 # A stub `uname` saying Darwin arm64, for a script that refuses to run off the Mac.
 stub_mac_uname() {
   stub uname <<'EOF'

@@ -8,7 +8,7 @@
 
 repo="$WORK/repo"
 make_repo "$repo"
-install_tooling "$repo" lib.sh linux/flatpak.sh || finish
+install_tooling "$repo" lib.sh arm-check linux/flatpak.sh || finish
 printf '0.9.1\n' > "$repo/VERSION"
 write_pin "$repo" 150.0.1.1
 git -C "$repo" remote add origin https://github.com/test/stedding
@@ -18,9 +18,12 @@ STUB
 stub curl <<'STUB'
 printf 200
 STUB
+# The ARM check of this version has passed (s736-flatpak-publish-arm-check.sh is about it).
 stub gh <<STUB
 echo "gh \$*" >> "$WORK/calls"
+if [ "\$1 \$2" = "run list" ]; then echo '[$(arm_run "arm check 0.9.1" completed success)]'; fi
 STUB
+for_python gh
 
 pub="$WORK/pub"
 mkdir -p "$pub/repo"

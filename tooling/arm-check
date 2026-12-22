@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""The ARM check of ADR 0041, point 4: no ARM64 item reaches a feed or a repository before an
+ARM machine has run it. The machines are GitHub's (.github/workflows/arm.yml, in check mode).
+
+    tooling/arm-check passed [<version>]
+        Whether arm.yml has passed in check mode for this version (default: VERSION). Reads
+        GitHub's list of runs and nothing else. tooling/linux/publish.sh,
+        tooling/linux/flatpak.sh publish and tooling/win/publish-appcast.ps1 -Arch arm64 ask it
+        first, and stop unless it answers yes. The newest run for the version decides, so a
+        check that failed after a rebuild is not covered by the one that passed before it.
+        Exit status: 0 it passed; 1 it did not (never run, still running, or failed); 2 GitHub
+        could not be asked, which is a refusal too.
+
+    tooling/arm-check files [--linux <dist/linux>]
+        The files of the side release that the check runs on, as arm.yml's header lists them,
+        and its notes, in dist/arm-check-<VERSION>/. Publishes nothing: it prints the two
+        commands that do, for the operator's yes. Run it on the PC, where the Windows update
+        key signs the feed's copy, after package-installer.ps1 -Arch arm64, and after
+        tooling/linux/package.sh --arm64 and repo.sh in WSL, whose dist/linux --linux names
+        (//wsl.localhost/<distribution>/home/<user>/stedding-browser/dist/linux). The earlier
+        copies, which the check updates, are the newest earlier release's own, from GitHub. A
+        beta (ADR 0042) takes the Windows files alone.
+
+        --installer <file>  the release's ARM64 installer (default: dist/'s)
+        --feed <file>       a signed copy of the Windows feed made elsewhere, for a machine
+                            without the key
+        --flatpak <file>    the Flatpak's aarch64 build as a bundle, which the check then
+                            starts too. In WSL: flatpak build-bundle --arch=aarch64
+                            ~/stedding-flatpak/repo <file> dev.stedding.Stedding stable
+        --out <dir>         instead of dist/arm-check-<VERSION>
+
+Both read owner/name from origin, or take --repo <owner>/<name>.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW = "arm.yml"
+VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$")
+SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+# Where the feed's copy says the installer is: arm.yml serves the files there.
+SERVED = "http://127.0.0.1:8766/"
+APT_INDEX = ("InRelease", "Release", "Release.gpg", "Packages", "Packages.gz")
+
+
+class Unanswered(Exception):
+    """GitHub could not be asked, or did not answer in a form this reads."""
+
+
+def run_title(version: str) -> str:
+    """The name arm.yml gives its run (its run-name) in check mode. GitHub's list of runs
+    does not carry a run's inputs, so the name is where the version is read."""
+    return f"arm check {version}"
+
+
+def gh(*args: str, timeout: int = 60) -> str:
+    # By its full path: on Windows a bare name finds gh.exe alone, not a gh.cmd before it.
+    program = shutil.which("gh")
+    if not program:
+        raise Unanswered("gh is not installed here")
+    try:
+        result = subprocess.run([program, *args], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Unanswered(f"gh {args[0]} {args[1]} did not answer in {timeout} s") from None
+    except OSError as error:
+        raise Unanswered(f"gh did not start: {error}") from None
+    if result.returncode != 0:
+        said = (result.stderr or result.stdout).strip().splitlines()
+        raise Unanswered(said[-1] if said else f"gh exited {result.returncode}")
+    return result.stdout
+
+
+def gh_list(*args: str) -> list[dict]:
+    try:
+        answer = json.loads(gh(*args))
+    except ValueError:
+        raise Unanswered("gh's answer is not JSON") from None
+    if not isinstance(answer, list) or not all(isinstance(entry, dict) for entry in answer):
+        raise Unanswered("gh's answer is not a list")
+    return answer
+
+
+def origin_repo() -> str:
+    url = subprocess.run(["git", "-C", str(ROOT), "remote", "get-url", "origin"],
+                         capture_output=True, text=True).stdout.strip()
+    match = re.search(r"github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?$", url)
+    if not match:
+        sys.exit("arm-check: cannot read owner/name from origin; give --repo <owner>/<name>")
+    return match.group(1)
+
+
+def this_version() -> str:
+    return (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    match = VERSION_RE.match(version)
+    if not match:
+        sys.exit(f"arm-check: {version!r} is not a version")
+    return tuple(int(part or 999) if i == 3 else int(part)
+                 for i, part in enumerate(match.groups()))
+
+
+# ---------------------------------------------------------------------------- passed
+
+def passed(args: argparse.Namespace) -> int:
+    version = args.version or this_version()
+    version_key(version)
+    repo = args.repo or origin_repo()
+
+    def refuse(why: str, *what: str) -> None:
+        print(f"REFUSED: {why}", file=sys.stderr)
+        for line in what:
+            print(f"  {line}", file=sys.stderr)
+
+    rule = "No ARM64 item goes into a feed or a repository before an ARM machine has run it (ADR 0041)."
+    start = f"gh workflow run {WORKFLOW} -R {repo} -f mode=check -f side={version}"
+    try:
+        runs = gh_list("run", "list", "--repo", repo, "--workflow", WORKFLOW, "--limit", "100",
+                       "--json", "displayTitle,status,conclusion,createdAt,databaseId,url")
+    except Unanswered as error:
+        refuse(f"GitHub could not be asked whether the ARM check of {version} passed: {error}",
+               rule, "Check the network and `gh auth status`, then run this again.")
+        return 2
+    mine = [run for run in runs if run.get("displayTitle") == run_title(version)]
+    if not mine:
+        refuse(f"GitHub lists no run of {WORKFLOW} that is the ARM check of {version}.", rule, "Run:",
+               "  tooling/arm-check files --linux <WSL's dist/linux>    (on the PC)",
+               "then the two commands it prints, which publish the side release and start the check:",
+               f"  tooling/publish-side arm-check {version} --notes <file> <file>...",
+               f"  {start}",
+               "and, once that run has passed, this again.")
+        return 1
+    newest = max(mine, key=lambda run: (str(run.get("createdAt")), run.get("databaseId") or 0))
+    url, number = newest.get("url"), newest.get("databaseId")
+    if newest.get("status") != "completed":
+        refuse(f"the ARM check of {version} is not finished ({newest.get('status')}): {url}", rule,
+               "Run:", f"  gh run watch {number} -R {repo} --exit-status",
+               "and, once it has passed, this again.")
+        return 1
+    if newest.get("conclusion") != "success":
+        refuse(f"the newest ARM check of {version} did not pass ({newest.get('conclusion')}): {url}",
+               rule, "See what failed:", f"  gh run view {number} -R {repo} --log-failed",
+               "With that put right in the side release's files, check again:", f"  {start}",
+               "and, once it has passed, this again.")
+        return 1
+    print(f"ARM check: {version} passed, {url}")
+    return 0
+
+
+# ---------------------------------------------------------------------------- files
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def linux_set(version: str, dist: Path, problems: list[str]) -> dict[str, Path]:
+    """dist/linux's ARM64 files by what they are, each matching its SHA256SUMS, with the
+    signed apt repository holding the same .deb."""
+    milestone = re.search(r"^CHROMIUM_TAG=(\d+)\.", (ROOT / "tooling" / "chromium-version")
+                          .read_text(encoding="utf-8"), re.M)
+    major, minor, patch, beta = version_key(version)
+    # The package version is the product's (docs/features/linux.md X3).
+    package = f"{milestone.group(1)}.{100 * major + minor}.{patch}.{beta}-1" if milestone else "?"
+    found = {
+        "deb": dist / f"stedding-stable_{package}_arm64.deb",
+        "rpm": dist / f"stedding-stable-{package}.aarch64.rpm",
+        "tarball": dist / f"stedding-{version}-linux-arm64.tar.xz",
+        "appimage": dist / f"stedding-{version}-aarch64.AppImage",
+    }
+    sums = dist / "SHA256SUMS"
+    listed = {}
+    if sums.is_file():
+        for line in sums.read_text(encoding="utf-8").splitlines():
+            digest, _, name = line.partition(" ")
+            listed[name.strip().lstrip("*")] = digest
+    missing = [path.name for path in found.values() if not path.is_file()]
+    if missing:
+        problems.append(f"{dist} has no {', '.join(missing)}: name WSL's dist/linux with --linux, "
+                        "after tooling/linux/package.sh --arm64 and repo.sh")
+        return found
+    for path in found.values():
+        if listed.get(path.name) != sha256(path):
+            problems.append(f"{path.name} is not the one {sums} lists: run tooling/linux/repo.sh again")
+    apt = dist / "apt"
+    absent = [name for name in (*APT_INDEX, found["deb"].name) if not (apt / name).is_file()]
+    if absent:
+        problems.append(f"{apt} has no {', '.join(absent)}: run tooling/linux/repo.sh again")
+    elif sha256(apt / found["deb"].name) != sha256(found["deb"]):
+        problems.append(f"{apt} holds another build of {found['deb'].name}: run tooling/linux/repo.sh again")
+    return found
+
+
+def earlier(releases: list[dict], version: str, pattern: str) -> tuple[str, str, str] | None:
+    """The newest main release before this version that carries a file named so: its version,
+    the file's name and its SHA-256. A release can lack a platform (ADR 0042)."""
+    best = None
+    for release in releases:
+        tag = str(release.get("tag_name", ""))
+        if release.get("draft") or release.get("prerelease") or not re.match(r"^v\d+\.\d+\.\d+$", tag):
+            continue
+        if version_key(tag[1:]) >= version_key(version):
+            continue
+        for asset in release.get("assets") or []:
+            if re.match(pattern, asset["name"]):
+                entry = (tag[1:], asset["name"], str(asset.get("digest") or "").removeprefix("sha256:"))
+                if best is None or version_key(entry[0]) > version_key(best[0]):
+                    best = entry
+    return best
+
+
+def fetch(repo: str, entry: tuple[str, str, str], target: Path) -> None:
+    version, name, digest = entry
+    print(f"  {'earlier':<10} {name}, from v{version}", flush=True)
+    gh("release", "download", f"v{version}", "--repo", repo, "--pattern", name,
+       "--output", str(target), "--clobber", timeout=3600)
+    if not target.is_file() or sha256(target) != digest:
+        raise Unanswered(f"{name} came down as something other than v{version}'s ({digest or 'no checksum'})")
+
+
+def apt_tar(apt: Path, deb: str, target: Path) -> None:
+    """The signed repository for arm.yml's apt to read, without the x86_64 .deb, which no ARM
+    machine asks for. No name of the account that made the files goes into it."""
+    with tarfile.open(target, "w", format=tarfile.GNU_FORMAT) as tar:
+        for name in (*APT_INDEX, deb):
+            entry = tar.gettarinfo(str(apt / name), arcname=name)
+            entry.uid = entry.gid = 0
+            entry.uname = entry.gname = "root"
+            entry.mode = 0o644
+            with (apt / name).open("rb") as handle:
+                tar.addfile(entry, handle)
+
+
+def feed_problem(feed: Path, url: str, length: int) -> str | None:
+    text = feed.read_text(encoding="utf-8")
+    if "sparkle-signatures:" not in text:
+        return "it is not signed"
+    try:
+        items = [e for e in ET.fromstring(text).iter("enclosure") if e.get(SPARKLE + "os") == "windows-arm64"]
+    except ET.ParseError as error:
+        return f"it does not parse: {error}"
+    if not any(e.get("url") == url and e.get("length") == str(length) for e in items):
+        return f"no windows-arm64 item of it is {url}, {length} bytes"
+    return None
+
+
+NOTES = """\
+Files for the ARM64 check of {version} (ADR 0041): **not for installing.** GitHub's ARM runners install {earlier} here and update it to {version}, {how}, before {version}'s ARM64 items go into Stedding's own feed and repositories.
+
+- `-from-` files are that earlier release's own ARM64 files.
+- The feed copy points at `127.0.0.1`: it works only on the machine running the check.
+- To use Stedding on ARM64, take the [newest release](https://github.com/{repo}/releases/latest), which updates itself.
+"""
+
+
+def files(args: argparse.Namespace) -> int:
+    version = this_version()
+    version_key(version)
+    repo = args.repo or origin_repo()
+    beta = "-beta." in version
+    out = Path(args.out).absolute() if args.out else ROOT / "dist" / f"arm-check-{version}"
+    prefix = f"Stedding-side-arm-check-{version}-"
+    problems: list[str] = []
+
+    installer = Path(args.installer).absolute() if args.installer else ROOT / "dist" / f"Stedding-{version}-win-arm64.exe"
+    if not installer.is_file():
+        problems.append(f"no {installer}: tooling\\win\\package-installer.ps1 -Arch arm64, on the PC")
+    url = f"{SERVED}{prefix}win-arm64.exe"
+    powershell = shutil.which("powershell.exe")
+    if args.feed:
+        if not Path(args.feed).is_file():
+            problems.append(f"no {args.feed}")
+    elif not powershell:
+        problems.append("the feed's copy is signed on the PC: run this there, or make it there and name it with "
+                        f"--feed: tooling\\win\\publish-appcast.ps1 -Arch arm64 -Feed <file> -Url {url}")
+    linux = {} if beta else linux_set(version, Path(args.linux).absolute() if args.linux else ROOT / "dist" / "linux", problems)
+    if args.flatpak and not Path(args.flatpak).is_file():
+        problems.append(f"no {args.flatpak}")
+    try:
+        releases = gh_list("api", f"repos/{repo}/releases?per_page=100")
+    except Unanswered as error:
+        releases = []
+        problems.append(f"GitHub's releases could not be read: {error}")
+    from_win = earlier(releases, version, r"^Stedding-[0-9.]+-win-arm64\.exe$")
+    from_deb = None if beta else earlier(releases, version, r"^stedding-stable_.*_arm64\.deb$")
+    if releases and not from_win:
+        problems.append(f"no release before {version} carries an ARM64 installer to update from")
+    if releases and not beta and not from_deb:
+        problems.append(f"no release before {version} carries an ARM64 .deb to update from")
+    if problems:
+        print("not ready:", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        return 1
+
+    # An earlier run's files make way; nothing else in the folder is touched.
+    out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob("Stedding-side-arm-check-*"):
+        old.unlink()
+
+    made: list[Path] = []
+
+    def target(suffix: str) -> Path:
+        made.append(out / (prefix + suffix))
+        return made[-1]
+
+    try:
+        release_exe = target("win-arm64.exe")
+        shutil.copyfile(installer, release_exe)
+        feed = target("appcast-windows.xml")
+        if args.feed:
+            shutil.copyfile(args.feed, feed)
+        else:
+            # -Feed and -Url: a local feed, written and signed, and never committed or pushed.
+            result = subprocess.run(
+                [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                 str(ROOT / "tooling" / "win" / "publish-appcast.ps1"), "-Arch", "arm64",
+                 "-Installer", str(installer), "-Feed", str(feed), "-Url", url],
+                capture_output=True, text=True, errors="replace")
+            if result.returncode != 0 or not feed.is_file():
+                said = (result.stdout + result.stderr).strip().splitlines()[-6:]
+                print("publish-appcast.ps1 made no copy of the feed:", *said, sep="\n  ", file=sys.stderr)
+                return 1
+        wrong = feed_problem(feed, url, installer.stat().st_size)
+        if wrong:
+            print(f"the feed's copy is not this installer's: {wrong}", file=sys.stderr)
+            return 1
+        fetch(repo, from_win, target("from-win-arm64.exe"))
+        if not beta:
+            fetch(repo, from_deb, target("from-arm64.deb"))
+            apt_tar(linux["deb"].parent / "apt", linux["deb"].name, target("apt.tar"))
+            shutil.copyfile(linux["rpm"], target("aarch64.rpm"))
+            shutil.copyfile(linux["tarball"], target("linux-arm64.tar.xz"))
+            shutil.copyfile(linux["appimage"], target("aarch64.AppImage"))
+            if args.flatpak:
+                shutil.copyfile(args.flatpak, target("aarch64.flatpak"))
+    except Unanswered as error:
+        print(f"an earlier release's file did not come down: {error}", file=sys.stderr)
+        return 1
+
+    versions = sorted({entry[0] for entry in (from_win, from_deb) if entry}, key=version_key)
+    how = "on Windows from a copy of the update feed"
+    if not beta:
+        how += " and on Linux from a copy of the apt repository"
+    notes = out / "notes.md"
+    with notes.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(NOTES.format(version=version, earlier=" and ".join(versions), how=how, repo=repo))
+
+    for path in made:
+        print(f"  {path.stat().st_size / 1e6:>8.1f} MB  {path.name}")
+    if not beta and not args.flatpak:
+        print("  no Flatpak bundle (--flatpak): this check does not start the Flatpak")
+    print(f"in {out}. Nothing is published. Next, on the operator's yes:")
+    names = [shlex.quote(path.as_posix()) for path in (notes, *made)]
+    print(f"  tooling/publish-side arm-check {version} --notes {' '.join(names)}")
+    print(f"  gh workflow run {WORKFLOW} -R {repo} -f mode=check -f side={version}")
+    print("and, when that run is over:")
+    print(f"  tooling/arm-check passed {version}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    ask = commands.add_parser("passed")
+    ask.add_argument("version", nargs="?")
+    ask.add_argument("--repo")
+    make = commands.add_parser("files")
+    for option in ("--repo", "--linux", "--installer", "--feed", "--flatpak", "--out"):
+        make.add_argument(option)
+    args = parser.parse_args()
+    return passed(args) if args.command == "passed" else files(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

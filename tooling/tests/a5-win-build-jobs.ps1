@@ -19,7 +19,7 @@ $file = Join-Path $Tooling 'win\build.ps1'
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$errors)
 if ($errors) { throw "$file does not parse: $($errors[0])" }
-foreach ($name in 'Get-JobCount', 'Get-JobPressure', 'Stop-ThisBuild') {
+foreach ($name in 'Get-JobCount', 'Get-JobPressure', 'Stop-ThisBuild', 'Test-OutOfMemory') {
   $f = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
       $n.Name -eq $name }, $false) | Select-Object -First 1
   if (-not $f) { "FAIL: $file has no $name to check"; exit 1 }
@@ -37,8 +37,8 @@ function Count($free, $config, $low, $high) {
   if ($n -lt $low -or $n -gt $high) { Fail "$config with $free GB free: $n jobs, not $low to $high" }
 }
 # A PC with nothing else running has about 40 GB free.
-Count 40 'win-asan' 16 22
-Count 40 'win-checks' 14 18
+Count 40 'win-asan' 13 17
+Count 40 'win-checks' 12 16
 Count 40 'win-release' 22 28
 Count 40 'win-arm64-release' 22 28
 # Beside a Linux build: fewer, not two.
@@ -47,7 +47,7 @@ Count 14 'win-checks' 3 6
 # The ends.
 Count 3 'win-release' 2 2
 Count 200 'win-release' 32 32
-Count 40 'win-something-new' 14 18
+Count 40 'win-something-new' 11 14
 
 function Pressure($want, $what, $jobs, $compilers, $free, $own, $commit) {
   $p = Get-JobPressure $jobs $compilers $free $own $commit 80 'win-release' 32
@@ -60,6 +60,15 @@ Pressure 'high' 'the other build ended' 5 5 34 4 50
 Pressure '' 'the count that fits' 26 26 14 24 66
 Pressure '' 'a little more room is not worth a restart' 18 18 16 17 60
 Pressure '' 'only links left' 5 1 34 4 50
+
+# A step that died for lack of memory is told from one that does not compile.
+$log = [IO.Path]::GetTempFileName()
+foreach ($c in @(@($true, 'LLVM ERROR: out of memory'), @($true, 'OSError: [WinError 1455] The paging file is too small for this operation to complete'),
+    @($false, "error: use of undeclared identifier 'memory'"))) {
+  Set-Content -LiteralPath $log -Value "FAILED: 1 CXX obj/a.obj`n$($c[1])"
+  if ((Test-OutOfMemory $log) -ne $c[0]) { Fail "a log saying '$($c[1])' reads as out of memory: $(-not $c[0])" }
+}
+Remove-Item -LiteralPath $log
 
 # Stopping one checkout's build leaves another's alone: both run siso on out\win-release.
 $Src = 'C:\one\src'; $out = 'out\win-release'

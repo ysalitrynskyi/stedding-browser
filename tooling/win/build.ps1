@@ -40,7 +40,7 @@ running WSL distro holding more than 4 GB is told to drop its cache (measured 20
 GB came back to Windows within a minute). The number then follows the memory while the build
 runs: when memory has all but run out for two minutes, or there has been room for half as many
 jobs again for three, the build stops and goes on at once with the count that fits (siso keeps
-what it built), at most once in ten minutes. The progress line shows the commit charge and the
+what it built); a run whose steps died for lack of memory goes on with half the jobs. The progress line shows the commit charge and the
 free memory; every run of a minute or more appends its start and lowest free memory and its
 peak commit to out\<config>\memory.log, which build-until-done.ps1 copies into supervisor.log
 (docs/HANDOFF.md, trap 54).
@@ -63,27 +63,26 @@ param(
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 
-# Memory one job of each config takes, for -Jobs 0. Measured on this PC: win-release at 22
-# jobs reached 45 GB of commit (2026-09-30); win-asan at 16 reached 77 GB and stalled the PC
-# (2026-11-06). win-checks has no clean measurement: it ran out of commit at 22 jobs where
-# release did not, so it sits between the two. Each build's line in memory.log (start and
-# lowest free memory over its jobs) is what these numbers are corrected from.
-# What a build takes, from the peak memory siso_metrics.json records for each step (2026-12-22,
-# twelve builds): a compile averages 0.4 to 1.1 GB over its time in every configuration, and one
-# large link takes this much on top (chrome.dll, unit_tests, stedding_browser_tests). Until then
-# this said 2, 3 and 4.5 GB a job, and an ASan build kept 8 of 32 threads busy.
-$GbPerCompile = 1.1
+# What a build takes, for -Jobs 0: this much for each compile, and one large link on top
+# (chrome.dll, unit_tests, stedding_browser_tests). From the peak memory siso_metrics.json
+# records for each step (2026-12-22, twelve builds): a compile averages 0.4 to 1.1 GB over its
+# time in every configuration. Until then this said 2, 3 and 4.5 GB a job, and an ASan build
+# kept 8 of 32 threads busy. The checks and ASan builds have more here than was read, since
+# both have run out before: win-checks of commit at 22 jobs, win-asan at 16 on 32 GB of RAM
+# (77 GB of commit, 2026-11-06). memory.log says what each run came down to.
+$GbPerCompile = @{ "win-release" = 1.1; "win-arm64-release" = 1.1; "win-checks" = 1.3; "win-asan" = 1.4 }
 $LinkGb = @{ "win-release" = 7; "win-arm64-release" = 7; "win-checks" = 18; "win-asan" = 15 }
 $KeepFreeGb = 4
 
-# How many jobs this much free memory carries: room for the largest link, a compile for each
-# 1.1 GB of the rest; with too little for that, one for each 2.2 GB, since links are few and
-# come late. Between 2 and the number of threads.
+# How many jobs this much free memory carries: room for the largest link, and compiles in the
+# rest; with too little for that, half the compiles the whole would carry, since links are few
+# and come late. Between 2 and the number of threads.
 function Get-JobCount([double]$FreeGb, [string]$Config, [int]$Threads) {
   $link = if ($LinkGb.ContainsKey($Config)) { $LinkGb[$Config] } else { 18 }
+  $each = if ($GbPerCompile.ContainsKey($Config)) { $GbPerCompile[$Config] } else { 1.4 }
   $room = $FreeGb - $KeepFreeGb
-  $byLink = [math]::Floor(($room - $link) / $GbPerCompile)
-  $byHalf = [math]::Floor($room / (2 * $GbPerCompile))
+  $byLink = [math]::Floor(($room - $link) / $each)
+  $byHalf = [math]::Floor($room / (2 * $each))
   return [int][math]::Max(2, [math]::Min($Threads, [math]::Max($byLink, $byHalf)))
 }
 
@@ -114,6 +113,13 @@ function Get-BuiltTree {
   throw "git could not read the tree of the checkout at $Src"
 }
 function Get-StampPath([string]$target) { Join-Path $Src "$out\.stedding-built-$($target -replace '[^A-Za-z0-9_.-]', '_')" }
+
+# Whether a build's log says a step died for lack of memory.
+function Test-OutOfMemory([string]$Path) {
+  return [bool](Select-String -LiteralPath $Path -Quiet -Pattern 'LLVM ERROR: out of memory',
+    'paging file is too small', 'MemoryError', 'std::bad_alloc', 'not enough memory resources',
+    'virtual memory exhausted')
+}
 
 # Stops the build started as $Id: its processes, and any siso of this checkout and output
 # directory that outlived the cmd it was started from. Returns once that siso is gone, so
@@ -326,6 +332,12 @@ try {
       $peakLine = "{0:yyyy-MM-dd HH:mm} jobs {1} ({2}), free {3:n0} GB at start, lowest {4:n0} GB, peak commit {5:n0} of {6:n0} GB, RAM {7:n0} GB, {8:n0} min, {9} steps" -f (Get-Date), $Jobs, $jobsHow, $startFreeGB, $lowFreeGB, $peakGB, $limitGB, $ramGB, ((Get-Date) - $runStart).TotalMinutes, ($steps - $stepsBefore)
       Write-Host "memory: $peakLine"
       Add-Content -Path (Join-Path (Get-Location).Path "$out\memory.log") -Value $peakLine
+    }
+    # Out of memory between two looks: the failed steps are memory's fault, not the code's.
+    if ($resizeTo -eq 0 -and -not $stoppedByBudget -and $jobsHow -eq "auto" -and $Jobs -gt 2 -and
+        $proc.ExitCode -ne 0 -and (Test-OutOfMemory $log)) {
+      $resizeTo = [math]::Max(2, [math]::Floor($Jobs / 2))
+      Write-Host "jobs: $Jobs -> $resizeTo, steps failed for lack of memory"
     }
   }
   if (Test-Path $log) {

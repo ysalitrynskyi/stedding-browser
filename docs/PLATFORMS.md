@@ -22,7 +22,7 @@ Windows and Linux can build at once. Both count what the PC has free: `tooling/w
 when it starts and again while it runs (it stops and goes on with fewer jobs when memory runs
 out, with more when there is room for half as many again), and `tooling/build-chromium` in WSL
 when it starts, by what Windows has left and not by WSL's own count. What a build takes: about
-1.1 GB a job, and one large link of 7 GB (`win-release`), 18 (`win-checks`) or 15 (`win-asan`).
+1.1 to 1.4 GB a job, and one large link of 7 GB (`win-release`), 18 (`win-checks`) or 15 (`win-asan`).
 
 - The build that starts second still gets the leftovers. Beside a Windows build, give Linux
   about a third yourself: `STEDDING_LINUX_JOBS=6`. Tests in WSL and Windows' own suites run

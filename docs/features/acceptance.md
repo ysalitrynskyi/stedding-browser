@@ -1629,10 +1629,9 @@ The live checks of [linux.md](linux.md), run on Linux desktops: what its tests c
 
 ### Runs
 
-None recorded.
-
 | Date | Build | Platform | `lx_install` | `lx_updates` | `lx_portable` | `lx_own_folders` | `lx_frame` | `lx_keys` | `lx_mouse` | `lx_links_from_apps` | `lx_clipboard` | `lx_trash_and_drm` | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-22 | 0.7.11 (Chromium 159.0.8154.113), its signed x86_64 packages | Ubuntu 24.04, GNOME on X11, a VM | part | part | part | | | | | | | | Tried: the `.deb`, upgraded from 0.7.10 by apt from the signed repository's files, and its start. Not tried: a saved password, the `.rpm`, dnf, the `.flatpakref`. The tarball before and after its sandbox helper is set up, the AppImage's message where user namespaces are restricted (not started on a system that allows them), the Flatpak updated from the build's own repository |
 
 ## The tests beside the script
 

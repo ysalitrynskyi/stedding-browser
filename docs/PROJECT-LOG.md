@@ -14,7 +14,14 @@ The tree is `7e756e79` (260 patches on Chromium 159.0.8154.113), the same on all
 On Linux (WSL2, `linux-release`): 2,170 unit tests pass. Of the 2,219 browser tests three failed
 in the parallel leg and passed alone, then three of three again. Each needs the window in front or
 the pointer, which four windows on one display take from each other, so `tooling/dev` now runs
-them one at a time (peek P20, boosts Bo2, translate Tr8). The x64 and ARM64 packages are built.
+them one at a time (peek P20, boosts Bo2, translate Tr8). The x64 and ARM64 packages are built and
+signed, and the apt and dnf repositories and both Flatpaks made from them. On the GNOME VM (Ubuntu
+24.04, X11) an installed 0.7.10 took 0.7.11 from the signed apt repository's files and started
+named as GNOME, as XFCE and not named; the tarball stops with its message until its sandbox helper
+is set up, then starts; the AppImage says why it cannot start there; the installed Flatpak took
+the new build and started. Ten states were captured and looked at. Two of them had shown the wrong
+thing for some time: `vm-states.sh` wrote the Dark choice without leaving the desktop's GTK theme,
+as Settings does, so "dark" came out light, and "hidden" named another setting.
 
 On Windows: every unit test passes in `win-release`, `win-checks` and `win-asan`, and so does every
 browser test in `win-release` and in `win-checks` at the display's own 200%. The installer took an

@@ -34,12 +34,13 @@ shoot() {  # name prefs-json settle extra-args...
 WANT="$*"
 run() { local n="$1"; shift; [ -z "$WANT" ] || [[ " $WANT " == *" $n "* ]] || return 0; shoot "$n" "$@"; }
 run light   '{"browser":{"theme":{"color_scheme2":1}}}' 14 --no-first-run --enable-features="$FEAT" "${URLS[@]}"
-run dark    '{"browser":{"theme":{"color_scheme2":2}}}' 14 --no-first-run --enable-features="$FEAT" "${URLS[@]}"
+# Choosing Dark in Settings leaves the desktop's GTK theme first, which always follows the desktop.
+run dark    '{"browser":{"theme":{"color_scheme2":2}},"extensions":{"theme":{"system_theme":0}}}' 14 --no-first-run --enable-features="$FEAT" "${URLS[@]}"
 run command '{"browser":{"theme":{"color_scheme2":1}}}' 14 --no-first-run --enable-features="$FEAT/open_command_bar/true" "${URLS[@]}"
 run rail    '{"vertical_tabs":{"collapsed_state":true},"browser":{"theme":{"color_scheme2":1}}}' 14 --no-first-run --enable-features="$FEAT" "${URLS[@]}"
 run right   '{"stedding":{"sidebar":{"on_right":true}},"browser":{"theme":{"color_scheme2":1}}}' 14 --no-first-run --enable-features="$FEAT" "${URLS[@]}"
 run address '{"stedding":{"sidebar":{"address_in_sidebar":true}},"browser":{"theme":{"color_scheme2":1}}}' 14 --no-first-run --enable-features="$FEAT" "${URLS[@]}"
-run hidden  '{"stedding":{"toolbar":{"hide_with_sidebar":true}},"vertical_tabs":{"collapsed_state":true},"browser":{"theme":{"color_scheme2":1}}}' 14 --no-first-run --enable-features="$FEAT" "${URLS[@]}"
+run hidden  '{"stedding":{"toolbar":{"hide_in_compact":true}},"vertical_tabs":{"collapsed_state":true},"browser":{"theme":{"color_scheme2":1}}}' 14 --no-first-run --enable-features="$FEAT" "${URLS[@]}"
 run private '{"browser":{"theme":{"color_scheme2":1}}}' 12 --no-first-run --incognito https://example.com/
 run welcome '' 14 --stedding-welcome
 run newtab  '{"browser":{"theme":{"color_scheme2":1}}}' 12 --no-first-run

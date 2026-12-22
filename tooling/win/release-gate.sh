@@ -133,9 +133,27 @@ clean
 legs win-release unit browser
 mark RELEASE_DONE
 
-run_ps package-installer.ps1 -Config win-release -Src "$STEDDING_CHROMIUM_SRC" 2>&1 | tail -2
-mark "packaged: $(cat "dist/Stedding-$version-win-x64.exe.sha256" 2>/dev/null)"
-if [ -f "dist/Stedding-$from-win-x64.exe" ]; then
+# package ARCH [package-installer.ps1's arguments]: this gate's installer, or none. One of
+# this version from an earlier round stays in dist/ when packaging fails, and was then
+# checked, and counted for ARM64, as this gate's.
+package() {
+  local arch="$1" name rc
+  shift
+  name="dist/Stedding-$version-win-$arch.exe"
+  rm -f "$name" "$name.sha256" "$name.build"
+  run_ps package-installer.ps1 -Arch "$arch" "$@" -Src "$STEDDING_CHROMIUM_SRC" 2>&1 | tail -4
+  rc="${PIPESTATUS[0]}"
+  if [ "$rc" -ne 0 ] || [ ! -f "$name" ]; then
+    mark "packaged $arch: FAILED (exit $rc)"
+    return 1
+  fi
+  mark "packaged $arch: $(cat "$name.sha256" 2>/dev/null)"
+}
+ok_package=0
+package x64 -Config win-release && ok_package=1
+if [ "$ok_package" -ne 1 ]; then
+  mark "no installer of this build: the installer checks did not run"
+elif [ -f "dist/Stedding-$from-win-x64.exe" ]; then
   run_ps installer-gate.ps1 -Version "$version" -From "$from" -Log "$(win "$D/installer-$version.log")"
   grep -a -E 'refusing|installed:|after install|pill:|before the update|pins after|pin store|application dir|uninstall entry|^---|INSTALLER_CHECKS_DONE' \
     "$D/installer-$version.log" | cut -c1-240
@@ -191,9 +209,7 @@ mark ACCEPTANCE_DONE
 # one, and publish-appcast.ps1 -Arch arm64 signs it and writes its feed item.
 if [ "$arm" -eq 1 ]; then
   if build win-arm64-release 0 chrome,mini_installer; then
-    run_ps package-installer.ps1 -Arch arm64 -Src "$STEDDING_CHROMIUM_SRC" 2>&1 | tail -2
-    [ -f "dist/Stedding-$version-win-arm64.exe" ] && ok_arm=1
-    mark "packaged arm64: $(cat "dist/Stedding-$version-win-arm64.exe.sha256" 2>/dev/null)"
+    package arm64 && ok_arm=1
   fi
 fi
 mark "ARM_DONE built=$ok_arm"

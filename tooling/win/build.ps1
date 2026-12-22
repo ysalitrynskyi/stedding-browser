@@ -70,6 +70,22 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $GbPerJob = @{ "win-release" = 2.0; "win-arm64-release" = 2.0; "win-checks" = 3.0; "win-asan" = 4.5 }
 $KeepFreeGb = 4
 
+# What a build is made from: the tree of the checkout's HEAD, or "changed" when tracked files
+# other than the branding differ from it (tooling/lib.sh: BRANDING_PATHS_ERE, built_tree).
+# Kept per target in out\<config>\.stedding-built-<target> for package-installer.ps1.
+function Get-BuiltTree {
+  $line = Get-Content (Join-Path $root "tooling\lib.sh") | Where-Object { $_ -match "^BRANDING_PATHS_ERE='(.*)'$" } | Select-Object -First 1
+  if (-not $line -or $line -notmatch "^BRANDING_PATHS_ERE='(.*)'$") { throw "tooling/lib.sh has no BRANDING_PATHS_ERE" }
+  $branding = $Matches[1]
+  $changed = @(& git -C $Src -c core.quotePath=false diff --name-only --no-renames --ignore-submodules=all HEAD --)
+  if ($LASTEXITCODE -ne 0) { throw "git could not compare the checkout at $Src with its HEAD" }
+  if (@($changed | Where-Object { $_ -and $_ -cnotmatch $branding }).Count -gt 0) { return "changed" }
+  # Not rev-parse "HEAD^{tree}": depot_tools' git.bat would lose the caret.
+  foreach ($line in @(& git -C $Src cat-file -p HEAD)) { if ($line -match '^tree ([0-9a-f]+)$') { return $Matches[1] } }
+  throw "git could not read the tree of the checkout at $Src"
+}
+function Get-StampPath([string]$target) { Join-Path $Src "$out\.stedding-built-$($target -replace '[^A-Za-z0-9_.-]', '_')" }
+
 function Get-FreeGb { (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB }
 
 # A running WSL distro keeps its page cache, up to the VM's memory cap, until it is told to
@@ -95,6 +111,7 @@ function Release-WslCache {
 }
 if (-not $Src) { throw "set STEDDING_CHROMIUM_SRC to the checkout's src directory, or pass -Src" }
 if (-not (Test-Path (Join-Path $Src "BUILD.gn"))) { throw "no Chromium checkout at $Src" }
+$Src = (Resolve-Path $Src).Path
 $argsFile = Join-Path $root "tooling\args\$Config.gn"
 if (-not (Test-Path $argsFile)) { throw "no gn args for '$Config' (expected $argsFile)" }
 $version = (Get-Content (Join-Path $root "VERSION") -Raw).Trim()
@@ -201,6 +218,12 @@ try {
   $budgetNote = if ($BudgetMinutes -eq 0) { "no budget: -BudgetMinutes 0" } else { "budget: $BudgetMinutes min; progress every minute" }
   Write-Host "autoninja $($ninjaArgs -join ' ')  ($budgetNote)"
 
+  # Forget what this build may change: its own targets' records, and those of another tree.
+  $builtFrom = Get-BuiltTree
+  $Targets | ForEach-Object { Remove-Item -LiteralPath (Get-StampPath $_) -Force -ErrorAction SilentlyContinue }
+  Get-ChildItem $out -File -Force -Filter ".stedding-built-*" |
+    Where-Object { (Get-Content $_.FullName -Raw).Trim() -ne $builtFrom } | Remove-Item -Force
+
   $log = Join-Path (Get-Location).Path "$out\build.log"
   $start = Get-Date
   # autoninja is a batch file; cmd runs it and owns the redirect, so the output
@@ -264,6 +287,11 @@ try {
     Select-String -Path $log -Pattern "^FAILED:" | Select-Object -First 40 | ForEach-Object { Write-Host $_.Line }
     exit 1
   }
+  if ((Get-BuiltTree) -ne $builtFrom) {
+    Write-Warning "the checkout changed while this build was running; build again before trusting or packaging it"
+    $builtFrom = "changed"
+  }
+  $Targets | ForEach-Object { [IO.File]::WriteAllText((Get-StampPath $_), "$builtFrom`n", (New-Object Text.UTF8Encoding $false)) }
   Write-Host "built: $($Targets -join ', ') in $out"
 } finally {
   Pop-Location

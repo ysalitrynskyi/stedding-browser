@@ -141,6 +141,18 @@ publish() {
   [ -d "$dir/repo" ] && [ -f "$dir/stedding.flatpakref" ] || die "publish <dir>: a folder with repo/ and stedding.flatpakref"
   [ -n "$remote" ] || die "set STEDDING_FLATPAK_REMOTE to the rclone destination (<remote>:<bucket>)"
   command -v rclone >/dev/null || die "missing rclone"
+  # The repository must hold this release for both architectures: with a build step skipped,
+  # it still answers with the version before, and the new release would offer that one. Each
+  # commit's subject is "Stedding <VERSION>" (signed_build), readable without ostree.
+  local product arch commit
+  product="$(tr -d '[:space:]' < "$STEDDING_ROOT/VERSION")"
+  for arch in x86_64 aarch64; do
+    commit="$(cat "$dir/repo/refs/heads/app/$APP_ID/$arch/$BRANCH" 2>/dev/null || true)"
+    if [ -z "$commit" ] || ! tr '\0' '\n' < "$dir/repo/objects/${commit:0:2}/${commit:2}.commit" 2>/dev/null |
+        LC_ALL=C grep -a -q -E "Stedding ${product//./\\.}([^0-9.]|\$)"; then
+      die "$dir/repo does not hold Stedding $product for $arch: build it (tooling/linux/flatpak.sh build), then publish"
+    fi
+  done
   # New objects and deltas first, so no published summary ever names an object that is not there.
   rclone copy "$dir/repo" "$remote/repo" --exclude "summary*" --exclude "refs/**" --exclude "config" \
     --header-upload "Cache-Control: public, max-age=31536000, immutable" --transfers 16 ||

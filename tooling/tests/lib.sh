@@ -209,6 +209,8 @@ make_sync_fixture() {
 #                         written nothing (a supervisor that died before its finish line)
 #   s173-live.ps1         $WORK/part-<part> says how: "ok" writes results.txt with three
 #                         passes, "throw" exits 1 having written nothing
+#   package-installer.ps1 writes dist/'s installer of that architecture and its checksum,
+#                         unless $WORK/package-<arch> says "fail": then exit 1
 #   anything else         "nothing left over" (leftovers.ps1) and exit 0
 # tooling/dev answers for the suites. The gate's log is $GATE_LOG for version 0.2.1.
 make_gate_repo() {
@@ -236,13 +238,14 @@ EOF
   # A -Command asks for a file's version resource: $WORK/version-<file name> says it (an
   # empty file: none), else 1.0.0.0, the same for the installer and the installed copy.
   stub powershell.exe <<EOF
-script="" config="" src="" part="" command=""
+script="" config="" src="" part="" command="" arch=x64
 while [ \$# -gt 0 ]; do
   case "\$1" in
     -File) script="\$(basename "\$2")"; shift ;;
     -Config) config="\$2"; shift ;;
     -Src) src="\$2"; shift ;;
     -Part) part="\$2"; shift ;;
+    -Arch) arch="\$2"; shift ;;
     -Command) command="\$2"; shift ;;
   esac
   shift
@@ -265,6 +268,12 @@ case "\$script" in
     mkdir -p "$WORK/temp/stedding-s173"
     printf '%s PASS one\n%s PASS two\n%s PASS three\n' "\$part" "\$part" "\$part" \
       > "$WORK/temp/stedding-s173/results.txt"
+    ;;
+  package-installer.ps1)
+    [ "\$(cat "$WORK/package-\$arch" 2>/dev/null)" != fail ] || exit 1
+    mkdir -p "$repo/dist"
+    echo "an installer" > "$repo/dist/Stedding-0.2.1-win-\$arch.exe"
+    echo "new  Stedding-0.2.1-win-\$arch.exe" > "$repo/dist/Stedding-0.2.1-win-\$arch.exe.sha256"
     ;;
   *) echo "nothing left over" ;;
 esac

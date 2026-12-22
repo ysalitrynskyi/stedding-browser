@@ -104,6 +104,16 @@ main() {
   # build's packages uncompressed, four times the size.
   export STEDDING_PACKAGE_XZ=1
 
+  # The installer targets bring chrome up to date themselves, so what they package is the
+  # checkout as it is: it must be this commit's series, or packages from before the last
+  # fixes would go out under it. STEDDING_PACKAGE_ANY_TREE=1 packages a build to try.
+  local tree
+  tree="$(built_tree "$CHROMIUM_SRC")"
+  if [ "$tree" != "$(series_tree)" ]; then
+    [ "${STEDDING_PACKAGE_ANY_TREE:-0}" = 1 ] ||
+      die "the checkout is not this commit's series (its tree is $tree, patches/series.tree says $(series_tree)); STEDDING_PACKAGE_ANY_TREE=1 packages it to try, not to publish"
+    warn "packaging a tree that is not this commit's series: to try, not to publish"
+  fi
   if [ "$build" -eq 1 ]; then
     "$STEDDING_ROOT/tooling/build-chromium" "$config" chrome --budget 0
   fi

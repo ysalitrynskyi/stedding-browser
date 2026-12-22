@@ -18,6 +18,9 @@ printf '0.9.1\n' > "$repo/VERSION"
 mkdir -p "$repo/docs/release-notes" "$repo/patches"
 printf '# Stedding 0.9.1\n' > "$repo/docs/release-notes/v0.9.1.md"
 printf 'From 0\nSubject: x\n' > "$repo/patches/0001-x.patch"
+# The tree patches/ make, which the build beside the app was made from.
+tree=1111111111111111111111111111111111111111
+printf 'base 0\ntree %s\n' "$tree" > "$repo/patches/series.tree"
 git -C "$repo" remote add origin https://github.com/test/stedding
 git -C "$repo" add -A
 git -C "$repo" commit -q -m "0.9.1"
@@ -34,6 +37,7 @@ app() {
   printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleName</key><string>Stedding</string><key>CFBundleShortVersionString</key><string>150.0.1.1</string><key>CFBundleVersion</key><string>B-%s</string></dict></plist>\n' \
     "$2" > "$out/Stedding.app/Contents/Info.plist"
   printf 'is_debug = false\nstedding_version = "%s"\n' "$2" > "$out/args.gn"
+  echo "$tree" > "$out/.stedding-built-chrome"
 }
 # The image tools: hdiutil makes a file; codesign says how the app is signed
 # ($WORK/authority), and the app is not notarised, so the image is left unsigned.
@@ -80,6 +84,7 @@ capture "$WORK/package.out" "$repo/tooling/package-dmg"
 image="$(find "$repo/dist" -name '*-0.9.1-arm64.dmg' 2>/dev/null | head -1)"
 [ -n "$image" ] || { fail "package-dmg wrote no image for 0.9.1"; finish; }
 [ -f "$image.build" ] || fail "no $(basename "$image").build beside the image"
+has "$image.build" "^tree=$tree\$" || fail "the record does not name the tree the app was built from"
 has "$image.build" '^config=release$' || fail "the record does not name the config"
 has "$image.build" '^signing=developer-id$' || fail "the record does not name the signing"
 capture "$WORK/good.out" "$repo/tooling/publish-release" --check
@@ -101,6 +106,19 @@ capture "$WORK/dev-package.out" "$repo/tooling/package-dmg" release
 capture "$WORK/dev.out" "$repo/tooling/publish-release" --check
 image_lines dev | grep -q 'MISSING.*signed for development' ||
   fail "publish-release does not refuse a development-signed app: $(image_lines dev | tail -1)"
+
+# A record that names another tree, or none (a packager from before it was recorded): refused.
+echo "Developer ID Application: Test (TEAMID)" > "$WORK/authority"
+capture "$WORK/again.out" "$repo/tooling/package-dmg" release
+cp "$image.build" "$WORK/record"
+sed 's/^tree=.*/tree=2222/' "$WORK/record" > "$image.build"
+capture "$WORK/tree.out" "$repo/tooling/publish-release" --check
+image_lines tree | grep -q 'MISSING.*built from another tree' ||
+  fail "publish-release takes an image of another tree: $(image_lines tree | tail -1)"
+grep -v '^tree=' "$WORK/record" > "$image.build"
+capture "$WORK/notree.out" "$repo/tooling/publish-release" --check
+image_lines notree | grep -q 'MISSING.*built from another tree' ||
+  fail "publish-release takes an image whose record names no tree: $(image_lines notree | tail -1)"
 
 # An image without its record, and a lone image named for another version: refused.
 rm -f "$image.build"

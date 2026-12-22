@@ -15,9 +15,13 @@ The checksum file is "<sha256>  <name>", the shape shasum writes and
 tooling/publish-release reads; paste the number into docs/release-notes/v<VERSION>.md
 under Windows, or publish-release refuses the notes.
 
+The installer must be built from this commit's series: build.ps1 keeps the tree each target
+was built from in out\<config>\.stedding-built-<target>, and one that is not
+patches/series.tree's, such as an installer from before the last fixes, is refused.
+
 <image>.build beside it records the build the installer came from (ADR 0044): VERSION,
-the configuration, the commit and series (the tree of patches/) it was packaged at, and
-how it is signed. publish-release publishes only an installer of the configuration
+the configuration, the commit and series (the tree of patches/) it was packaged at, the
+tree it was built from, and how it is signed. publish-release publishes only an installer of the configuration
 tooling/shipping-config names for its architecture.
 #>
 param(
@@ -69,6 +73,20 @@ if ($machine -ne $expect) {
   throw ("mini_installer.exe in out\$Config is built for machine 0x{0:X4}, not {1} (0x{2:X4})" -f $machine, $Arch, $expect)
 }
 
+# The installer must be this commit's series: a fix round changes the patches and not the
+# version, so one built before it passes everything above (tooling/lib.sh, built_write).
+$tree = ""
+foreach ($line in @(& git -C $root show HEAD:patches/series.tree)) { if ($line -match '^tree ([0-9a-f]+)') { $tree = $Matches[1] } }
+if (-not $tree) { throw "patches/series.tree names no tree at this commit" }
+$stamp = Join-Path $Src "out\$Config\.stedding-built-mini_installer"
+$from = if (Test-Path $stamp) { (Get-Content $stamp -Raw).Trim() } else { "" }
+if ($from -ne $tree) {
+  $why = if (-not $from) { "nothing says which tree it was built from" }
+    elseif ($from -eq "changed") { "it was built from a checkout with uncommitted changes, or one that changed during the build" }
+    else { "it was built from tree $($from.Substring(0, 12)), and this commit's series is $($tree.Substring(0, 12))" }
+  throw "mini_installer.exe in out\$Config is another build: $why. Build it at this commit: tooling\win\build.ps1 -Config $Config"
+}
+
 $dist = Join-Path $root "dist"
 New-Item -ItemType Directory -Force $dist | Out-Null
 $name = "Stedding-$version-win-$Arch.exe"
@@ -83,7 +101,7 @@ if (-not $patches) { $patches = "none" }
 $record = @(
   "# Written by tooling/package-dmg or tooling/win/package-installer.ps1 (ADR 0044).",
   "version=$version", "platform=$platform", "config=$Config", "commit=$commit",
-  "patches=$($patches.Trim())", "signing=unsigned"
+  "patches=$($patches.Trim())", "tree=$tree", "signing=unsigned"
 ) -join "`n"
 [IO.File]::WriteAllText("$target.build", "$record`n", (New-Object Text.UTF8Encoding $false))
 

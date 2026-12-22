@@ -185,10 +185,63 @@ shipping_config() {
   awk -v p="$1" '$1 == p { print $2; exit }' "$STEDDING_ROOT/tooling/shipping-config" 2>/dev/null || true
 }
 
+# What a build was made from, kept beside it: out/<config>/.stedding-built-<target> holds
+# the tree of the checkout's HEAD when <target> was last built there, or "changed" when
+# the checkout held uncommitted work or moved during the build. The packagers compare it
+# with patches/series.tree, so a build from before the last fixes cannot be packaged
+# under a commit that has them (the version is the same: only the tree tells them apart).
+# tooling/win/build.ps1 and package-installer.ps1 write and read the same file.
+#
+# built_clear OUT TREE TARGET...: before a build: forget TARGET's record, and every record
+# of another tree, since this build may change what it stands for.
+built_clear() {
+  local out="$1" tree="$2" target file
+  shift 2
+  for target in "$@"; do rm -f "$out/.stedding-built-${target//[^A-Za-z0-9_.-]/_}"; done
+  for file in "$out"/.stedding-built-*; do
+    [ -f "$file" ] || continue
+    [ "$(cat "$file")" = "$tree" ] || rm -f "$file"
+  done
+}
+# built_write OUT TREE TARGET...: after a build that succeeded.
+built_write() {
+  local out="$1" tree="$2" target
+  shift 2
+  for target in "$@"; do printf '%s\n' "$tree" > "$out/.stedding-built-${target//[^A-Za-z0-9_.-]/_}"; done
+}
+# built_tree SRC: the tree a build of the checkout at SRC is made from now, or "changed".
+built_tree() {
+  local changed
+  changed="$(unbranded_changes "$1")" || return 1
+  if [ -n "$changed" ]; then echo changed; else git -C "$1" rev-parse 'HEAD^{tree}'; fi
+}
+# series_tree: the tree this commit's patches/ make over their base.
+series_tree() {
+  git -C "$STEDDING_ROOT" show HEAD:patches/series.tree 2>/dev/null | sed -n 's/^tree //p' | tail -1
+}
+# require_built_from_series FILE WHAT AGAIN: stop unless FILE, the record beside a build,
+# names the tree of this commit's series.
+require_built_from_series() {
+  local have want
+  want="$(series_tree)"
+  [ -n "$want" ] || die "patches/series.tree names no tree at this commit; export the series (tooling/update-patches)"
+  have="$(cat "$1" 2>/dev/null || true)"
+  case "$have" in
+    "$want") return 0 ;;
+    "") die "nothing says which tree $2 was built from (no $(basename "$1") beside it).
+     $3" ;;
+    changed) die "$2 was built from a checkout with uncommitted changes, or one that changed during the build.
+     $3" ;;
+    *) die "$2 was built from tree ${have:0:12}, and this commit's series is ${want:0:12}: it is another build, without these patches.
+     $3" ;;
+  esac
+}
+
 # build_record IMAGE PLATFORM CONFIG SIGNING: write IMAGE.build, the build an image was
 # made from, which tooling/publish-release checks before it publishes the image: the
 # version the build was made for (out/<config>/args.gn), the configuration, the commit
-# and the series (the tree of patches/) it was packaged at, and how the app is signed.
+# and the series (the tree of patches/) it was packaged at, the tree it was built from
+# (the packager has held it to that series), and how the app is signed.
 build_record() {
   local image="$1" platform="$2" config="$3" signing="$4"
   {
@@ -198,6 +251,7 @@ build_record() {
     echo "config=$config"
     echo "commit=$(git -C "$STEDDING_ROOT" rev-parse HEAD)"
     echo "patches=$(git -C "$STEDDING_ROOT" rev-parse HEAD:patches 2>/dev/null || echo none)"
+    echo "tree=$(series_tree)"
     echo "signing=$signing"
   } > "$image.build"
 }

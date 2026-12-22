@@ -18,6 +18,9 @@ write_pin "$repo" 150.0.1.1
 printf '0.9.1\n' > "$repo/VERSION"
 mkdir -p "$repo/patches"
 printf 'From 0\nSubject: x\n' > "$repo/patches/0001-x.patch"
+# The tree patches/ make, which the build beside the app was made from.
+tree=1111111111111111111111111111111111111111
+printf 'base 0\ntree %s\n' "$tree" > "$repo/patches/series.tree"
 git -C "$repo" add -A
 git -C "$repo" commit -q -m "0.9.1"
 
@@ -61,8 +64,24 @@ has "$WORK/old.out" "CFBundleVersion B-0.9.0" ||
   fail "package-dmg does not say the app is another build's: $(tail -1 "$WORK/old.out")"
 [ -z "$(find "$repo/dist" -name '*.dmg' 2>/dev/null)" ] || fail "an image was written for the 0.9.0 app"
 
-# Signed again from this build: packaged.
+# Signed from this VERSION's build of before the last fixes, or with nothing that says
+# which build it is: refused. The version is the same, only the tree tells them apart.
 bundle "$WORK/signed" 0.9.1
+stamp="$WORK/signed/.stedding-built-chrome"
+capture "$WORK/none.out" "$repo/tooling/package-dmg" release --app "$WORK/signed/Stedding.app"
+[ "$RC" -ne 0 ] || fail "package-dmg packaged an app nothing says the tree of"
+echo 2222222222222222222222222222222222222222 > "$stamp"
+capture "$WORK/before.out" "$repo/tooling/package-dmg" release --app "$WORK/signed/Stedding.app"
+[ "$RC" -ne 0 ] || fail "package-dmg packaged an app built before the last fixes"
+has "$WORK/before.out" "built from tree 222222222222, and this commit's series is 111111111111" ||
+  fail "package-dmg does not say the app is of another tree: $(tail -1 "$WORK/before.out")"
+echo changed > "$stamp"
+capture "$WORK/changed.out" "$repo/tooling/package-dmg" release --app "$WORK/signed/Stedding.app"
+[ "$RC" -ne 0 ] || fail "package-dmg packaged an app built with uncommitted changes"
+[ -z "$(find "$repo/dist" -name '*.dmg' 2>/dev/null)" ] || fail "an image was written for another build's app"
+
+# Signed again from this build: packaged.
+echo "$tree" > "$stamp"
 capture "$WORK/new.out" "$repo/tooling/package-dmg" release --app "$WORK/signed/Stedding.app"
 [ "$RC" -eq 0 ] || fail "package-dmg of a 0.9.1 app exited $RC: $(tail -1 "$WORK/new.out")"
 finish

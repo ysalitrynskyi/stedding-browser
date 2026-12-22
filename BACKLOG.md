@@ -25,7 +25,7 @@ spec rows, patches and `docs/PROJECT-LOG.md` entries it names, and in this file'
 faults people reported.
 
 First come the two tests S-728 and S-733 correct, so that a sweep has no known failure. Then what
-the audits left open, S-662 to S-734 under "Defects", S-685 (high contrast) among them, and what is
+the audits left open, S-662 to S-736 under "Defects", S-685 (high contrast) among them, and what is
 not built yet of `PLAN.md` decision 54, each visual choice after its renders. Chromium 160 is a step of
 its own (decision 50).
 
@@ -248,6 +248,8 @@ Crashes and broken privacy promises first, then what a user sees.
 | S-732 | Ctrl-Tab held over a peek shows no strip of tabs: the strip is drawn behind the peek | `docs/features/switcher.md` X3; `docs/features/peek.md` P20 | Found 2026-12-22 on 0.7.11's build in the Mac's virtual machine. Letting go of Ctrl shows the right tab. The strip is a layered child of `BrowserView`, and the peek over the page is a widget above it, so the strip has been behind it since peeks open over the page. Done when the strip shows over the peek while the key is held, on every platform |
 | S-733 | `PageColourRowTest.AColourOfTheSameLevelsPaintsTheRowAlone` fails on a Mac: it sets its first colour before the page's first paint, which reads the page's white again | `docs/features/toolbar.md` T7 | Found 2026-12-22 by 0.7.11's suite in the Mac's virtual machine, the test's first run on a Mac. The row is right to follow the page's paint. With a wait for that paint the test passed there. Its correction goes into the series after 0.7.11, with S-728's |
 | S-734 | `BoostsTest.ATapsTouchesStopAtThePicker` fails now and then on `win-asan`: "the touches never came to the page" | `docs/features/boosts.md` Bo2 | Seen 2026-12-22 in 0.7.11's sweep, twice of three runs; it passes on `win-release` and `win-checks`. It sends one touch as soon as the picker's overlay is in the page, and on this slow build perhaps before the page's touch listeners are known to the browser; not checked. It ends before it asks whether the page heard the tap. Done when it waits for the listeners, or touches until one arrives, and passes ten times of ten there |
+| S-735 | dnf prints "error: /tmp/google.sig...: key 1 import failed" while it installs an update | `docs/features/linux.md` X4 | Seen 2026-12-22 in a Fedora 45 container, 0.7.10 to 0.7.11. The update works, and dnf checked the package with the key its repository file names. The line comes from the package's own script, upstream's, which imports Stedding's key a second time while rpm is running, under a file name of Google's. Done when an update prints no error, and the file's name is Stedding's |
+| S-736 | Nothing stops an ARM64 item from going into a feed or a repository before ADR 0041's check has passed | `docs/decisions/0041-arm64-joins-the-main-line.md` point 4; `docs/HANDOFF.md` | The check was not run for 0.7.9 and 0.7.10, and for 0.7.11 it was started only once publishing had begun. Done when `tooling/linux/publish.sh`, `flatpak.sh publish` and `publish-appcast.ps1 -Arch arm64` refuse a version with no passed `arm.yml` run in check mode, and one command makes the side release's files |
 
 ### Checks still owed
 

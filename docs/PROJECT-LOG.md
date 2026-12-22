@@ -64,6 +64,15 @@ does not have.
 
 Checksums are in the release notes.
 
+Published on 2026-12-22 on all three platforms (release commit 54197d8). ADR 0041's check ran before any ARM64 item
+went out: on GitHub's ARM runners the 0.7.10 release updated itself to this one, on Windows from a copy of the
+feed and on Linux from a copy of the apt repository (`arm.yml`, run 51167311735). It had not been run for 0.7.9 and
+0.7.10 (S-736). Then each update was taken from what is live, starting at the released 0.7.10: on macOS in the
+Mac's virtual machine, from its public image, 0.7.11 came back two seconds after the press with its tabs and a valid signature, and the
+page after the update took clicks; on Windows the pill came after 25 seconds and the restart kept the tabs; apt on
+Ubuntu 24.04, dnf in a Fedora 45 container and `flatpak update` each took 0.7.10 to 0.7.11. The AppImage's own
+update was not tried.
+
 ## 2026-12-22 -- Audit 4: the series read a fourth time, and what it found fixed
 
 0.7.11's gates had passed on the tree of the entry below when a fourth audit of the whole series,

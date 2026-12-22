@@ -20,40 +20,65 @@ spec rows, patches and `docs/PROJECT-LOG.md` entries it names, and in this file'
 
 ### The next release
 
-0.7.12, on macOS, Windows and Linux, x64 and ARM64 alike (`PLAN.md` decisions 33, 35 and 37).
-0.7.11 shipped on 2026-12-22 on Chromium 159.0.8154.113: the fixes of audits 2, 3 and 4 and of the
-faults people reported.
+0.7.12, on macOS, Windows and Linux, x64 and ARM64 alike (`PLAN.md` decisions 33, 35 and 37), on
+Chromium 159's newest point release. Chromium 160 is a step of its own (decision 50) and not part of it.
 
-First come the two tests S-728 and S-733 correct, so that a sweep has no known failure. Then what
-the audits left open, S-662 to S-736 under "Defects", S-685 (high contrast) among them, and what is
-not built yet of `PLAN.md` decision 54, each visual choice after its renders. Chromium 160 is a step of
-its own (decision 50).
+The plan, drawn up on 2026-12-22, in its order. Parts 1 to 3 are the release. Of parts 4 to 6, what
+is ready when the code is frozen goes in, and the rest leads the release after.
 
-The plan drawn up on 2026-12-14, what is still open of it, in its order:
+1. **A clean start.** The tests S-728, S-733 and S-734 correct, so that a sweep has no known failure.
+   S-736, the guard for the ARM check, before anything is published again, and S-735. Then the rows
+   that wait only for a suite 0.7.11 has run on the Mac, Windows and Linux are closed, each once its
+   tests are found passing in those logs: S-286, S-353, S-450, S-594, S-595, S-600, S-606, S-638.
+2. **Faults, the ones people meet first.**
+   - Important: S-717 (the Mac's Select Next Tab changes no tab), S-718 (a full-page screenshot leaves
+     the tab changed), S-722's first (cookies a policy clears at quit), S-685 (high contrast, after
+     its looks are picked), S-705's first (Windows misses a later important update), S-700.
+   - Seen every day: S-731, S-694 with S-732, S-729, S-730, S-662 with S-721, S-704, S-686, S-699,
+     S-670, S-680, S-672, S-671, S-713.
+3. **Decided on 2026-12-18 and not built** (decision 54): S-737 (Report a Problem), S-641, S-238, S-241,
+   S-100, S-494, S-497, S-125, S-101's line in Import, and S-318's spec row and test.
+4. **Asked for on GitHub** (decision 54), each visual one after renders from a real build: S-659 (issue
+   170), S-652 (167), S-653 (168), S-645 (163: the layout with the sidebar is built as Y46, the one with
+   the tabs along the top is not), S-644 (164), S-617 (159). S-620 (161) starts with finding out whether
+   Chromium 159 can still draw text that way at all.
+5. **The other faults of audits 2 to 4, by area,** so that each area's patches are opened once:
+   - sync and live folders: S-664, S-673, S-674, S-687, S-688, S-708;
+   - peeks and splits: S-683, S-691, S-692, S-695, S-696, S-697, S-703, S-719;
+   - Spaces, sessions, import and closing: S-668, S-689, S-690, S-707, S-709, S-716, S-720, S-726;
+   - Boosts and translation: S-663, S-666, S-681, S-682, S-684;
+   - keys, screen readers and right to left: S-693, S-701, S-710, S-711, S-715, S-724, S-725;
+   - extensions and agents: S-665, S-698;
+   - the updaters and the packages: S-667, S-675, S-676, S-677, S-678, S-679, S-706, S-712;
+   - the Mac: S-702, S-723; speed and the spell checker's lists: S-714, S-669.
+6. **Looks owed that need no choice,** in the Mac's virtual machine, on the PC and on the Linux VM: S-558,
+   S-582, S-590, S-592, S-593, S-601, S-607, S-654, S-655, S-95, S-630, S-650, S-612, S-323, S-374, S-118.
+7. **Freeze, then the gate below, once** (`docs/AGENT-LOOP.md`, "A release round").
 
-- **Faults people reported.** S-649, S-450, S-619, S-642: each is fixed in a release, and waits for its
-  reporter's word.
-- **Left of built features.** S-572; the looks on the Mac and Linux of S-601, S-95 (Linux), S-621
-  and S-628 (the real swipe); S-630's W24 on Windows; S-600's tests on all three; S-323 on
-  Windows' installed copy.
-- **Real-build passes.** The 2026-10-28 review's faults (S-338, S-342 to S-351, S-353); S-374's
-  snap layouts on Windows 11; S-612's setting on Windows; S-247, S-258 and S-279 on an installed
-  copy; S-172 overnight; S-353's two-computer check with Windows and the Linux VM as the pair.
-- **Test health and the code review.** S-603 (the 200% tests), S-302, S-544; S-579's
-  low ones; S-174.
+**What waits for the owner's pick:** the questions behind S-662 with S-721, S-663, S-664, S-666, S-669,
+S-687, S-688, S-689, S-691, S-692, S-694, S-696, S-698, S-700, S-725 and S-726; and looks to choose from, once
+rendered, for S-685, S-652, S-653, S-659, S-645 and S-57. An item without its pick waits for the next
+release and holds nothing up.
+
+**What only the owner can give:** a new Developer ID certificate before 2027-02-01 (S-444), without which
+no Mac release can be signed; S-48, Arc's passwords on a profile that has some; the steps for S-490;
+S-458 at 150%.
+
+**After 0.7.12,** in this order:
+
+- **Left of built features.** S-572; S-621's battery cost; S-628 (the real swipe).
+- **Real-build passes.** The 2026-10-28 review's faults (S-338, S-342 to S-351); S-353's two-computer check
+  with Windows and the Linux VM as the pair; S-247, S-258 and S-279 on an installed copy; S-172 overnight.
+- **Test health and the code review.** S-603 (the 200% tests), S-302, S-544; S-579's low ones; S-174.
 - **Leftovers of built features that need no choice.** S-158, S-161, S-165, S-151, S-160, S-170,
-  S-337, S-96, S-90, S-117, S-421, S-235, S-98, S-118, S-479; S-478's and S-426's tests; S-282's
+  S-337, S-96, S-90, S-117, S-421, S-235, S-98, S-479; S-478's and S-426's tests; S-282's
   unbuilt rows; S-328's research; S-88's slices; S-577's owed parts (shipping waits on Google's
   word); the parts of S-61 that need no visual pick; S-331's harness on Windows.
-- **Tooling and docs.** S-167, S-168, S-169, S-176, S-177, S-216, S-234, S-580, and S-175, the
+- **Tooling and docs.** S-727, S-167, S-168, S-169, S-176, S-177, S-216, S-234, S-580, and S-175, the
   series re-cut, last.
+- **Asked for, kept for later:** S-581 (issue 146), S-647 (152), S-660 (171), S-738 (130), S-320 (40).
 
-The PC's and its VMs' steps run there, the Mac's looks when it is free, and the rest beside them.
-
-The owner's answers of 2026-12-18 (`PLAN.md` decision 54) are in the rows they settle. What only
-the owner can still give: a new Developer ID certificate before 2027-02-01 (S-444), without
-which no Mac release can be signed; the captures S-57 waits on, to choose from; S-48, Arc's
-passwords on a profile that has some; the steps for S-490; and S-458 at 150%.
+The PC's and its VMs' steps run there, the Mac's in its virtual machine or when it is free.
 
 Decided on 2026-11-13: more of what people leaving Arc expect, not only fixes. Each feature is
 built to the quality bar, and each visual choice is shown to the owner as rendered options
@@ -69,13 +94,14 @@ first. Still to choose from the small rows: S-158's open items.
 | S-628 | On the Mac a two-finger swipe between Spaces stalls for a moment halfway | `docs/features/spaces.md` B15; `docs/features/motion.md` | Sliding between Spaces with the touchpad freezes for a split second around the middle. The double re-theme that caused one stall is fixed (patch 0197, `MotionFramesTest.TheSlideNeverStopsWhereTheSpaceChanges`). Left: a person's fingers on the Mac's touchpad. A second change (show the frame without waiting for the page) is written and held back, since that wait is not measured as the cause: next, frame times of a swipe to a cold Space with and without `--deadline-to-synchronize-surfaces=0`. If it is the cause, the owner picks the pause, the page's background, or a wait of a frame or two. |
 | S-630 | The welcome sets Stedding up: its own choices, each with a picture of what it does | `docs/features/welcome.md` W1-W21; `docs/features/settings.md` | First run offers Stedding's own choices, each with real captures, a sentence and its catch (patch 0239). Left: the review's fixes, and W24 again on Windows. |
 | S-621 | The address row often shows no page colour until the page is scrolled | `docs/features/toolbar.md` T3, T4, T21, T31, T62, T63 | The address row often had no page colour until a scroll. Fixed: the page's edge is read on a timer (patch 0160, `PLAN.md` decision 44). Left: measure the reads' cost on battery on the Mac (TBD). |
-| S-619 | On Windows 10 the taskbar and desktop redraw at each page load and tab open or close (GitHub issue 162) | — | The reporter (Windows 10, AMD and Intel graphics) sees explorer.exe redraw at page loads and tab changes, normal profile only; not reproduced on the `stedding-win10` VM. A likely cause is fixed (patch 0118, toolbar T71): a placeholder avatar's colours were rewritten at each theme change, which tells the shell; one rewrite is still expected at the first start after the update. In the light look with one Space nothing changes, so then the cause is elsewhere. Left: its tests on the Mac and Windows; the reporter's answer, or the VM with two Spaces of two colours. Not done: telling the shell nothing when the icon's bytes are the same. |
+| S-619 | On Windows 10 the taskbar and desktop redraw at each page load and tab open or close (GitHub issue 162) | — | The reporter (Windows 10, AMD and Intel graphics) sees explorer.exe redraw at page loads and tab changes, normal profile only; not reproduced on the `stedding-win10` VM. A likely cause is fixed (patch 0118, toolbar T71): a placeholder avatar's colours were rewritten at each theme change, which tells the shell; one rewrite is still expected at the first start after the update. In the light look with one Space nothing changes, so then the cause is elsewhere. Shipped in 0.7.11; the issue was closed on 2026-12-22, to be opened again if the reporter still sees it. Left: its tests found passing in the Mac's and Windows' logs, or the VM with two Spaces of two colours. Not done: telling the shell nothing when the icon's bytes are the same. |
 | S-649 | The page Stedding opens after an update takes no clicks | `docs/features/updates.md` Up10 | Opened in a window restored into macOS full screen, the page's native view sat 82 pt below what is drawn, so clicks landed wrong (`NativeViewHostMac` was not placed again when the widget's bounds changed). Fixed in patch 0249; `ThanksAfterRestoreTest.TheUpdatesPageTakesClicksWhereDrawnAfterALateClientArea` passes. On the real 0.7.11 build the page takes clicks in a window restored into full screen, with the toolbar shown and hidden; 0.7.10 passes the same script, so the script does not bring the fault about and the browser test is the proof. Left: the word of someone who saw it, once their copy has updated to 0.7.11. |
 | S-650 | A page whose process cannot start was an empty tab | `docs/features/tabs.md` R76; `chrome/browser/ui/sad_tab.cc` | The app's files deleted or moved under a running Stedding left every new tab blank; it now shows an error with Reload, and a toast when a link to another site does nothing for the same reason (tabs R76). Left: check on Windows that only a process that never started counts (the first form crashed `BrowserViewTest.CloseWidgetWithTabsNoCrash` there). |
 | S-125 | Three small conveniences | `docs/features/toolbar.md` T65–T70; `docs/features/spaces.md`; `docs/features/settings.md` | The copy button, the empty essentials hint (during a drag only, sidebar Y63), each Space's stored size and "Open in the system viewer" for PDFs are built (patches 0228, 0230). Decided on 2026-12-18 (`PLAN.md` decision 54): the viewer's temporary copy of a PDF is deleted at quit. Not built. |
 | S-601 | A session of their own for agents' groups, without stopping them (asked for 2026-12-04) | `docs/features/agents.md` Ag20 | Built in patch 0232 (agents Ag20, Ag22 to Ag26, settings T87, menus M17, sessions S54, S55; `PLAN.md` decision 45): agents' tabs can have their own session, and Move to Session waits for the group's quiet moment. A tab changes session only with new contents, so its page loads again and a debugger detaches. Left: a look on Linux and the Mac, the waiting move's mark included. |
 | S-95 | The mini player | `docs/features/player.md` | Picture in picture, the background audio card and the video inside the card (patches 0180, 0182, 0231; player Mp1 to Mp16, settings T86; `PLAN.md` decisions 24, 29, 36, 45) are built and seen on the Mac. Left: a look on Linux. |
 | S-641 | Four answers from the 0.7.9 round, to build | `docs/features/pins.md` H31; `docs/features/splits.md` J25; `docs/features/agents.md` Ag32 | Decided on 2026-12-18 (`PLAN.md` decision 54): an extension that closes a pin holding unsaved text asks "Leave site?" as ⌘W does (H31; patches 0161, 0176); a pane moved out of a split to another window leaves the rest a split (J25; patch 0237); an extension's script or message aimed at an asleep tab wakes it (S-627, Ag32); a tab an agent opened before grouping it moves to the agents' session, reloading once (Ag20). Not built. Done when each has its spec row and a test. |
+| S-737 | Help › Report a Problem | `docs/PRIVACY.md`; the site's repository for the form | Decided on 2026-12-18 (`PLAN.md` decision 54): the menu item opens GitHub's new-issue form, prefilled with the version, the system and steps to fill in. For people without a GitHub account, a short form on stedding.dev files the issue through a Cloudflare Worker on the free plan, rate limited and behind Turnstile, and emails the owner. Nothing is sent without a click; no crash reporter. Not built. Done when both ways have filed a test issue, a run of repeated posts is refused, and a spec row and its test exist. |
 
 Every release then waits until each line of the gate has passed:
 
@@ -335,6 +361,7 @@ do with no person: S-172, S-247, S-258, S-279.
 | S-644 | Windows' own materials, Mica or Acrylic, behind the sidebar (GitHub issue 164) | `docs/features/sidebar.md` | Asked 2026-12-11, a suggestion: a setting for Windows 11's Mica or Acrylic behind the sidebar. Decided on 2026-12-18 (`PLAN.md` decision 54): build it, after 0.7.11. The Mac's glass frame (S-96, a flag) is the same idea there. |
 | S-645 | The address in the row of tabs along the top, and in the sidebar with no row above the page (GitHub issue 163) | `docs/features/sidebar.md` Y46; `docs/features/toolbar.md` | Asked 2026-12-09, a suggestion with two mockups. With the sidebar, it is close to "Show the address in the sidebar" (Y46) as built. With the tabs along the top, the address would share one row with the tabs. Decided on 2026-12-18 (`PLAN.md` decision 54): both layouts, shown first in real captures. |
 | S-647 | A zoom step of the user's own, and Zoom Text Only (GitHub issue 152) | `docs/features/settings.md` | Asked 2026-12-03, a suggestion: choose the step Zoom In and Zoom Out take, and zoom a page's text alone, both with shortcuts. Chromium zooms whole pages by its fixed steps and has no text-only zoom (its old `--text-zoom` setting covers fonts on Android only). Decided on 2026-12-18 (`PLAN.md` decision 54): stays in the backlog. |
+| S-738 | Chromium's own settings in sync (GitHub issue 130, its second half) | `docs/features/sidebar-file.md` Sf59 | Stedding's own settings, the routes and the shortcuts travel in sync and in the export file (S-479, S-594); Chromium's own do not. Decided on 2026-12-03 (`PLAN.md` decision 36): later. To settle first: which settings are safe to carry to another computer, and which belong to one. Not started. |
 | S-652 | A ring around the active essential, and folders with a colour (GitHub issue 167) | `docs/features/pins.md`; `docs/features/folders.md` | Asked in December 2026, a suggestion with a picture: the essential whose page is on screen gets a ring or glow, and a folder a colour of its own. Two separate pieces. Decided 2026-12-18 (`PLAN.md` decision 54): for 0.7.11, after renders to pick from. |
 | S-653 | A thin strip along the top while the sidebar is hidden (GitHub issue 168) | `docs/features/toolbar.md` T3, T13, T22, T31 | Asked in December 2026, a suggestion from Windows, with Arc's as the model: a third choice for the address row, beside shown and hidden, about 28 DIP tall, in the Space's colour rather than the page's, the buttons at the left, the site's name alone in the middle, the caption buttons at the right. On Windows and Linux the row stays today where the caption buttons sit over it (T22). Decided 2026-12-18 (`PLAN.md` decision 54): for 0.7.11, after renders to pick from. |
 | S-659 | Tab group styles, and hiding the Space's header (GitHub issue 170) | `docs/features/sidebar.md`; `docs/features/tabs.md` | Asked 2026-12-16: a "Tab group style" setting under Settings › Stedding › Sidebar: the current line (default), a tinted header, or one tinted block behind the header and all its tabs (the main ask, as Dia draws it); and a switch that hides the Space's name row with its Clear button, Clear staying in the command bar. Decided 2026-12-18 (`PLAN.md` decision 54): both for 0.7.11, the filled style after renders to pick from. |

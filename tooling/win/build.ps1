@@ -33,16 +33,17 @@ introduced (docs/HANDOFF.md, trap 50) instead of stopping at the first.
 -Jobs passes -j to autoninja. siso's own default (one step per thread) is too many: with 32
 GB the first full build of the M155 tree ran out of commit (46 "LLVM ERROR: out of memory",
 MemoryError in Blink's Python binding generators, even the tool's own shell dying). -Jobs 0,
-the default, sizes the build from the memory free when it starts: the free gigabytes, less 4
-kept for Windows, over what one job of this config takes ($GbPerJob below, from measured
-builds), between 2 and the number of threads. A Linux build in WSL shares the PC: the VM keeps
-its page cache, up to its memory cap, until something takes it back, so before sizing, a
+the default, sizes the build from the memory free when it starts (Get-JobCount below, its
+figures read from siso's own record of each step). A Linux build in WSL shares the PC: the VM
+keeps its page cache, up to its memory cap, until something takes it back, so before sizing, a
 running WSL distro holding more than 4 GB is told to drop its cache (measured 2026-12-01: 21
-GB came back to Windows within a minute). build-until-done.ps1 calls this script once a
-chunk, so the number follows the memory as other builds start and stop. The progress line
-shows the commit charge and the free memory; every build of a minute or more appends its
-start and lowest free memory and its peak commit to out\<config>\memory.log, which
-build-until-done.ps1 copies into supervisor.log (docs/HANDOFF.md, trap 54).
+GB came back to Windows within a minute). The number then follows the memory while the build
+runs: when memory has all but run out for two minutes, or there has been room for half as many
+jobs again for three, the build stops and goes on at once with the count that fits (siso keeps
+what it built), at most once in ten minutes. The progress line shows the commit charge and the
+free memory; every run of a minute or more appends its start and lowest free memory and its
+peak commit to out\<config>\memory.log, which build-until-done.ps1 copies into supervisor.log
+(docs/HANDOFF.md, trap 54).
 
 Two rules this script keeps for you: the Windows toolchain is the installed Visual
 Studio, never Google's (DEPOT_TOOLS_WIN_TOOLCHAIN=0), and a build is refused while a
@@ -67,8 +68,36 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 # (2026-11-06). win-checks has no clean measurement: it ran out of commit at 22 jobs where
 # release did not, so it sits between the two. Each build's line in memory.log (start and
 # lowest free memory over its jobs) is what these numbers are corrected from.
-$GbPerJob = @{ "win-release" = 2.0; "win-arm64-release" = 2.0; "win-checks" = 3.0; "win-asan" = 4.5 }
+# What a build takes, from the peak memory siso_metrics.json records for each step (2026-12-22,
+# twelve builds): a compile averages 0.4 to 1.1 GB over its time in every configuration, and one
+# large link takes this much on top (chrome.dll, unit_tests, stedding_browser_tests). Until then
+# this said 2, 3 and 4.5 GB a job, and an ASan build kept 8 of 32 threads busy.
+$GbPerCompile = 1.1
+$LinkGb = @{ "win-release" = 7; "win-arm64-release" = 7; "win-checks" = 18; "win-asan" = 15 }
 $KeepFreeGb = 4
+
+# How many jobs this much free memory carries: room for the largest link, a compile for each
+# 1.1 GB of the rest; with too little for that, one for each 2.2 GB, since links are few and
+# come late. Between 2 and the number of threads.
+function Get-JobCount([double]$FreeGb, [string]$Config, [int]$Threads) {
+  $link = if ($LinkGb.ContainsKey($Config)) { $LinkGb[$Config] } else { 18 }
+  $room = $FreeGb - $KeepFreeGb
+  $byLink = [math]::Floor(($room - $link) / $GbPerCompile)
+  $byHalf = [math]::Floor($room / (2 * $GbPerCompile))
+  return [int][math]::Max(2, [math]::Min($Threads, [math]::Max($byLink, $byHalf)))
+}
+
+# What a minute of a running build says about its job count: "low" when memory has all but run
+# out, "high" when there is room for half as many jobs again (and four more), "" otherwise.
+# $OwnGb is what this build's own processes hold, which a restart gives back. A build with few
+# compilers left has only its links to do: more jobs would not help it.
+function Get-JobPressure([int]$Jobs, [int]$Compilers, [double]$FreeGb, [double]$OwnGb, [double]$CommitGb, [double]$LimitGb, [string]$Config, [int]$Threads) {
+  if ($Jobs -gt 2 -and ($FreeGb -lt 1.5 -or $CommitGb -gt $LimitGb - 3)) { return "low" }
+  if ($Compilers -lt 0.75 * $Jobs) { return "" }
+  $fits = Get-JobCount ($FreeGb + $OwnGb) $Config $Threads
+  if ($fits -ge 1.5 * $Jobs -and $fits - $Jobs -ge 4) { return "high" }
+  return ""
+}
 
 # What a build is made from: the tree of the checkout's HEAD, or "changed" when tracked files
 # other than the branding differ from it (tooling/lib.sh: BRANDING_PATHS_ERE, built_tree).
@@ -85,6 +114,20 @@ function Get-BuiltTree {
   throw "git could not read the tree of the checkout at $Src"
 }
 function Get-StampPath([string]$target) { Join-Path $Src "$out\.stedding-built-$($target -replace '[^A-Za-z0-9_.-]', '_')" }
+
+# Stops the build started as $Id: its processes, and any siso of this checkout and output
+# directory that outlived the cmd it was started from. Returns once that siso is gone, so
+# another can start. The checkout counts: siso's command line names only out\<config>, and a
+# run on a second checkout once stopped a release build of the first (2026-12-22).
+function Stop-ThisBuild([int]$Id) {
+  & taskkill /F /T /PID $Id | Out-Null
+  for ($i = 0; $i -lt 15; $i++) {
+    $left = @(Get-CimInstance Win32_Process -Filter "Name='siso.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$out*" -and $_.ExecutablePath -like "$Src\*" })
+    if ($left.Count -eq 0) { return }
+    $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 2
+  }
+}
 
 function Get-FreeGb { (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB }
 
@@ -205,18 +248,14 @@ try {
   $ninjaArgs = @("-C", $out)
   if ($KeepGoing) { $ninjaArgs += @("-k", "0") }
   $jobsHow = "set"
+  $threads = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
   if ($Jobs -le 0) {
     Release-WslCache
-    $perJob = if ($GbPerJob.ContainsKey($Config)) { $GbPerJob[$Config] } else { 3.0 }
-    $threads = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
-    $Jobs = [math]::Max(2, [math]::Min($threads, [math]::Floor(((Get-FreeGb) - $KeepFreeGb) / $perJob)))
+    $Jobs = Get-JobCount (Get-FreeGb) $Config $threads
     $jobsHow = "auto"
-    Write-Host ("jobs: {0} from free memory ({1:n0} GB free, {2} GB kept, {3} GB a job for {4})" -f $Jobs, (Get-FreeGb), $KeepFreeGb, $perJob, $Config)
+    Write-Host ("jobs: {0} from free memory ({1:n0} GB free) for {2}" -f $Jobs, (Get-FreeGb), $Config)
   }
-  $ninjaArgs += @("-j", "$Jobs")
-  $ninjaArgs += $Targets
   $budgetNote = if ($BudgetMinutes -eq 0) { "no budget: -BudgetMinutes 0" } else { "budget: $BudgetMinutes min; progress every minute" }
-  Write-Host "autoninja $($ninjaArgs -join ' ')  ($budgetNote)"
 
   # Forget what this build may change: its own targets' records, and those of another tree.
   $builtFrom = Get-BuiltTree
@@ -226,49 +265,68 @@ try {
 
   $log = Join-Path (Get-Location).Path "$out\build.log"
   $start = Get-Date
-  # autoninja is a batch file; cmd runs it and owns the redirect, so the output
-  # reaches the log whole and this script only reads the log's tail at the end.
-  $cmdLine = "/c autoninja $($ninjaArgs -join ' ') > `"$log`" 2>&1"
-  $proc = Start-Process -FilePath "cmd.exe" -ArgumentList $cmdLine -NoNewWindow -PassThru
-  # Touching the handle keeps the exit code readable after the process is gone
-  # (Windows PowerShell 5.1 returns $null for a -PassThru process otherwise).
-  $null = $proc.Handle
   $stoppedByBudget = $false
   $steps = 0
-  $peakGB = 0
-  $limitGB = 0
-  $startFreeGB = Get-FreeGb
-  $lowFreeGB = $startFreeGB
-  while (-not $proc.WaitForExit(60000)) {
-    $elapsed = (Get-Date) - $start
-    $steps = Get-StepsDone (Join-Path (Get-Location).Path $out) $start
-    $compilers = @(Get-Process clang-cl -ErrorAction SilentlyContinue).Count
-    $os = Get-CimInstance Win32_OperatingSystem
-    $commitGB = ($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / 1MB
-    $limitGB = $os.TotalVirtualMemorySize / 1MB
-    if ($commitGB -gt $peakGB) { $peakGB = $commitGB }
-    $freeGB = $os.FreePhysicalMemory / 1MB
-    if ($freeGB -lt $lowFreeGB) { $lowFreeGB = $freeGB }
-    Write-Host ("progress: {0} min, {1} steps done, {2} compilers, commit {3:n0} of {4:n0} GB, {5:n0} GB free" -f [int]$elapsed.TotalMinutes, $steps, $compilers, $commitGB, $limitGB, $freeGB)
-    if ($BudgetMinutes -gt 0 -and $elapsed.TotalMinutes -ge $BudgetMinutes) {
-      Write-Warning "build budget of $BudgetMinutes min exceeded at $steps steps; stopping it."
-      $stoppedByBudget = $true
-      & taskkill /F /T /PID $proc.Id | Out-Null
-      # siso may outlive the cmd that started it; stop only the ones for this output directory.
-      Get-CimInstance Win32_Process -Filter "Name='siso.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like "*$out*" } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  $ramGB = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB
+  $resizeTo = $Jobs
+  while ($resizeTo -gt 0) {
+    $Jobs = $resizeTo
+    $resizeTo = 0
+    $runArgs = $ninjaArgs + @("-j", "$Jobs") + $Targets
+    Write-Host "autoninja $($runArgs -join ' ')  ($budgetNote)"
+    $runStart = Get-Date
+    $stepsBefore = $steps
+    # autoninja is a batch file; cmd runs it and owns the redirect, so the output
+    # reaches the log whole and this script only reads the log's tail at the end.
+    $cmdLine = "/c autoninja $($runArgs -join ' ') > `"$log`" 2>&1"
+    $proc = Start-Process -FilePath "cmd.exe" -ArgumentList $cmdLine -NoNewWindow -PassThru
+    # Touching the handle keeps the exit code readable after the process is gone
+    # (Windows PowerShell 5.1 returns $null for a -PassThru process otherwise).
+    $null = $proc.Handle
+    $peakGB = 0
+    $limitGB = 0
+    $startFreeGB = Get-FreeGb
+    $lowFreeGB = $startFreeGB
+    $lowMinutes = 0
+    $highMinutes = 0
+    while (-not $proc.WaitForExit(60000)) {
+      $elapsed = (Get-Date) - $start
+      $steps = Get-StepsDone (Join-Path (Get-Location).Path $out) $start
       $compilers = @(Get-Process clang-cl -ErrorAction SilentlyContinue).Count
+      $os = Get-CimInstance Win32_OperatingSystem
+      $commitGB = ($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / 1MB
+      $limitGB = $os.TotalVirtualMemorySize / 1MB
+      if ($commitGB -gt $peakGB) { $peakGB = $commitGB }
+      $freeGB = $os.FreePhysicalMemory / 1MB
+      if ($freeGB -lt $lowFreeGB) { $lowFreeGB = $freeGB }
+      Write-Host ("progress: {0} min, {1} steps done, {2} compilers, commit {3:n0} of {4:n0} GB, {5:n0} GB free" -f [int]$elapsed.TotalMinutes, $steps, $compilers, $commitGB, $limitGB, $freeGB)
+      if ($BudgetMinutes -gt 0 -and $elapsed.TotalMinutes -ge $BudgetMinutes) {
+        Write-Warning "build budget of $BudgetMinutes min exceeded at $steps steps; stopping it."
+        $stoppedByBudget = $true
+        Stop-ThisBuild $proc.Id
+        $compilers = @(Get-Process clang-cl -ErrorAction SilentlyContinue).Count
+        break
+      }
+      if ($jobsHow -ne "auto") { continue }
+      $ownGB = ((Get-Process clang-cl, lld-link, siso -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum).Sum) / 1GB
+      $pressure = Get-JobPressure $Jobs $compilers $freeGB $ownGB $commitGB $limitGB $Config $threads
+      $lowMinutes = if ($pressure -eq "low") { $lowMinutes + 1 } else { 0 }
+      $highMinutes = if ($pressure -eq "high") { $highMinutes + 1 } else { 0 }
+      if ($lowMinutes -lt 2 -and ($highMinutes -lt 3 -or ((Get-Date) - $runStart).TotalMinutes -lt 10)) { continue }
+      Stop-ThisBuild $proc.Id
+      Release-WslCache
+      $fits = Get-JobCount (Get-FreeGb) $Config $threads
+      $resizeTo = if ($lowMinutes -ge 2) { [math]::Max(2, [math]::Min($fits, [math]::Floor($Jobs / 2))) } else { [math]::Max($Jobs, $fits) }
+      Write-Host ("jobs: {0} -> {1}, {2:n0} GB free" -f $Jobs, $resizeTo, (Get-FreeGb))
       break
     }
-  }
 
-  if ($peakGB -gt 0) {
-    # The measurement a -Jobs number is set from: kept, one line per build.
-    $ramGB = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB
-    $peakLine = "{0:yyyy-MM-dd HH:mm} jobs {1} ({2}), free {3:n0} GB at start, lowest {4:n0} GB, peak commit {5:n0} of {6:n0} GB, RAM {7:n0} GB, {8:n0} min, {9} steps" -f (Get-Date), $Jobs, $jobsHow, $startFreeGB, $lowFreeGB, $peakGB, $limitGB, $ramGB, ((Get-Date) - $start).TotalMinutes, $steps
-    Write-Host "memory: $peakLine"
-    Add-Content -Path (Join-Path (Get-Location).Path "$out\memory.log") -Value $peakLine
+    if ($peakGB -gt 0) {
+      # The measurement the figures above are checked against: kept, one line per run.
+      $peakLine = "{0:yyyy-MM-dd HH:mm} jobs {1} ({2}), free {3:n0} GB at start, lowest {4:n0} GB, peak commit {5:n0} of {6:n0} GB, RAM {7:n0} GB, {8:n0} min, {9} steps" -f (Get-Date), $Jobs, $jobsHow, $startFreeGB, $lowFreeGB, $peakGB, $limitGB, $ramGB, ((Get-Date) - $runStart).TotalMinutes, ($steps - $stepsBefore)
+      Write-Host "memory: $peakLine"
+      Add-Content -Path (Join-Path (Get-Location).Path "$out\memory.log") -Value $peakLine
+    }
   }
   if (Test-Path $log) {
     Write-Host "--- build.log (last 12 lines)"

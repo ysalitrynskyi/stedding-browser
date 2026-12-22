@@ -26,7 +26,7 @@ Read the traps for what you are doing, not the whole list. Retired: 10, 18, 28, 
 
 | You are doing | Traps |
 |---|---|
-| Building; build failures; rebuild cost | 1, 9, 13, 14, 16, 19, 21, 23, 54, 57, 70, 73, 74, 83, 90, 100, 123, 144, 149 |
+| Building; build failures; rebuild cost | 1, 9, 13, 14, 16, 19, 21, 23, 54, 57, 70, 73, 74, 83, 90, 100, 123, 144, 149, 156 |
 | Syncing, moving the pin, disk, leftovers | 16, 44, 45, 53, 146, 147 |
 | Folding, porting, editing the series and the tooling | 5, 13, 17, 22, 44, 50, 51, 89, 92, 134, 139, 151 |
 | Writing views and layout code | 6, 8, 20, 24, 25, 26, 33, 35, 41, 42, 43, 60, 72, 75, 92, 101, 108, 109, 135, 148 |
@@ -194,7 +194,7 @@ Each trap is the symptom, the cause and the rule. Code and docs cite traps by nu
 
 53. **`gclient sync --no-history` shallows a new clone, not an update**: an existing shallow dependency is fetched to its boundary, so a milestone move pulls history and the tree grows by many GB. Cloning the dependencies again keeps them shallow. Free space dips while packs arrive: do not read it a minute in.
 
-54. **A full Windows build at siso's default parallelism runs out of memory** (compile failures, "paging file is too small", the starting shell can die and orphan siso: `taskkill /F /T /PID`). Keep `-Jobs 0`, the default: jobs = (free GB − 4) / 2 GB for release, 3 for checks, 4.5 for ASan, between 2 and 32, after WSL drops its page cache. Correct those figures from `memory.log` lines in `supervisor.log`. A long full-size overlap with a Linux build is not measured.
+54. **A full Windows build at siso's default parallelism runs out of memory** (compile failures, "paging file is too small", the starting shell can die and orphan siso: `taskkill /F /T /PID`). Keep `-Jobs 0`, the default: one job for each 1.1 GB free after 4 GB for Windows and the largest link (7 GB for release, 18 for checks, 15 for ASan), after WSL drops its page cache, and it changes while the build runs as memory comes and goes. The figures come from the `max_rss` of each step in `out/<config>/siso_metrics.*.json`; read them there before changing one. Until 2026-12-22 they were guesses of 2 to 4.5 GB a job, and ASan built on 8 of 32 threads.
 
 55. **Tests written on the Mac carry the Mac.** On Windows `<windows.h>` makes `near`/`far` macros; `FilePath::Append` takes no narrow literal (`AppendASCII`, `FILE_PATH_LITERAL`); compare paths via `NormalizePathSeparatorsTo('/')`; use `ui::EF_PLATFORM_ACCELERATOR` (`EF_COMMAND_DOWN` is the Windows key); chords read `Ctrl+Shift+K`. Keep a tab's handle, not its title. One-platform assertions say why; the other platform gets its own case.
 
@@ -397,6 +397,8 @@ Each trap is the symptom, the cause and the rule. Code and docs cite traps by nu
 154. **A fixed port in a Linux test must be below 32768**: Linux hands out 32768 to 60999 to outgoing connections, so `EmbeddedTestServer::Start(port)` can fail with `ERR_ADDRESS_IN_USE`, a `PRE_` step's port too. The WebDAV restart tests use 20001 to 29000 on Linux. Windows and macOS hand out from 49152.
 
 155. **An elevated window in front stops the cursor moving (Windows)**, such as Task Manager or an elevated console: `SetCursorPos` from a normal process fails, often leaving the cursor where test windows open (trap 78). `tooling/win/park-cursor.ps1` then says CURSOR NOT PARKED (exit 2), which fails a `tooling/pc-round` round; minimize that window (which takes an elevated console of its own) and run again.
+
+156. **A script that stops processes by name reaches the real job too.** A trial of `build.ps1` on a made-up checkout stopped the release gate's build on 2026-12-22: both ran `siso` on `out\win-release`, and siso's command line does not say whose. `build.ps1` now also asks for the program's path. Try such a script on a machine with nothing running, or with the stop replaced.
 
 ## The Windows build
 

@@ -321,6 +321,30 @@ is_linux() {
   [ "$(uname -s)" = Linux ]
 }
 
+# The gigabytes free on the PC under WSL; nothing on any other host, or when Windows does not say.
+windows_free_gb() {
+  local powershell=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+  grep -qi microsoft /proc/version 2>/dev/null && [ -x "$powershell" ] || return 0
+  "$powershell" -NoProfile -Command \
+    '[int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB)' </dev/null 2>/dev/null | tr -dc '0-9' || true
+}
+
+# The gigabytes a Linux build may take. WSL's own count is of its cap, not of the PC's memory:
+# with a Windows build running it is no more than what Windows has free, less 4 kept for it,
+# and the page cache the VM already holds. The argument is /proc/meminfo, or a test's copy.
+linux_memory_gb() {
+  local avail cache windows
+  read -r avail cache <<<"$(awk '/^MemAvailable:/ { a = $2 } /^MemFree:/ { f = $2 }
+    END { c = a - f; printf "%d %d", a / 1048576, (c > 0 ? c : 0) / 1048576 }' "${1:-/proc/meminfo}")"
+  windows="$(windows_free_gb)"
+  if [ -n "$windows" ]; then
+    windows=$((windows - 4 + cache))
+    [ "$windows" -ge 0 ] || windows=0
+    [ "$windows" -ge "$avail" ] || avail="$windows"
+  fi
+  echo "$avail"
+}
+
 # The hosts whose checkout is shallow, with no git cache: one commit of the pinned tag,
 # fetched by name, and dependencies synced with --no-history. Windows has always been
 # made this way, and the Linux build is made the same way.

@@ -18,24 +18,20 @@ The PC has 32 threads and 64 GB. WSL may take up to 48 GB and 32 GB of swap; the
 
 ## Two builds on the PC
 
-Windows and Linux can build at once, but neither knows of the other. `tooling/win/build.ps1`
-takes what is free when a chunk starts, 2 GB a job for `win-release`, and keeps that for the
-chunk; `tooling/build-chromium` in WSL counts the memory WSL has, not the PC's
-(`STEDDING_LINUX_JOBS` sets it). So the build that starts second gets the leftovers.
+Windows and Linux can build at once. Both count what the PC has free: `tooling/win/build.ps1`
+when it starts and again while it runs (it stops and goes on with fewer jobs when memory runs
+out, with more when there is room for half as many again), and `tooling/build-chromium` in WSL
+when it starts, by what Windows has left and not by WSL's own count. What a build takes: about
+1.1 GB a job, and one large link of 7 GB (`win-release`), 18 (`win-checks`) or 15 (`win-asan`).
 
-Measured on 2026-12-22, with both going: the Linux build at 16 jobs held about 20 GB and an idle
-VM 6 GB, and the Windows build began with 14 GB, five jobs, and 1,271 steps in its first hour.
-Alone, minutes later, it ran 19 jobs.
+- The build that starts second still gets the leftovers. Beside a Windows build, give Linux
+  about a third yourself: `STEDDING_LINUX_JOBS=6`. Tests in WSL and Windows' own suites run
+  beside a build of the other.
+- Save the VM when no check uses it (`Save-VM stedding-linux`): idle, it holds 6 GB.
+- Never run a build script under test against a second checkout's output folder of the same
+  name while a gate builds, unless it stops only its own processes (trap 156).
 
-- Start the longer build first: Windows has four to make (`win-release`, `win-arm64-release`,
-  `win-checks`, `win-asan`), Linux two.
-- Beside a Windows build, give Linux about a third: `STEDDING_LINUX_JOBS=6`. Tests in WSL and
-  Windows' own suites run beside a build of the other.
-- Save the VM when no check uses it (`Save-VM stedding-linux`).
-- When one ends, the other's next chunk takes the room. A chunk that began with few jobs may be
-  stopped and started again: siso keeps what it has built.
-
-Sizing that shares by itself is `BACKLOG.md` S-727.
+What is left to see is `BACKLOG.md` S-727.
 
 ## One series, four checkouts
 

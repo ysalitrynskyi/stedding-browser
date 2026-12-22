@@ -26,10 +26,10 @@ only_the_feed() {
     fail "$what: no commit"
     return
   fi
-  if changed_in "$repo" HEAD | grep -qv '^updates/'; then
+  if changed_in "$repo" HEAD | matches -v '^updates/'; then
     fail "$what: the commit holds $(changed_in "$repo" HEAD | grep -v '^updates/' | paste -sd' ' -) too"
   fi
-  git -C "$repo" diff --cached --name-only | grep -qx notes.txt ||
+  git -C "$repo" diff --cached --name-only | matches -x notes.txt ||
     fail "$what: notes.txt is no longer staged"
 }
 

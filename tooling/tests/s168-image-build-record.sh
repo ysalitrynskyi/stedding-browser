@@ -88,23 +88,23 @@ has "$image.build" "^tree=$tree\$" || fail "the record does not name the tree th
 has "$image.build" '^config=release$' || fail "the record does not name the config"
 has "$image.build" '^signing=developer-id$' || fail "the record does not name the signing"
 capture "$WORK/good.out" "$repo/tooling/publish-release" --check
-image_lines good | grep -q 'built with release for 0.9.1, app signed: developer-id' ||
+image_lines good | matches 'built with release for 0.9.1, app signed: developer-id' ||
   fail "publish-release does not accept the shipping build: $(image_lines good | tail -1)"
-image_lines good | grep -q MISSING && fail "publish-release refuses the shipping build: $(image_lines good | grep MISSING)"
+image_lines good | matches MISSING && fail "publish-release refuses the shipping build: $(image_lines good | grep MISSING)"
 
 # Another configuration: refused.
 app official 0.9.1
 capture "$WORK/official-package.out" "$repo/tooling/package-dmg" official
 [ "$RC" -eq 0 ] || fail "package-dmg official exited $RC: $(tail -1 "$WORK/official-package.out")"
 capture "$WORK/official.out" "$repo/tooling/publish-release" --check
-image_lines official | grep -q 'MISSING.*built with official' ||
+image_lines official | matches 'MISSING.*built with official' ||
   fail "publish-release does not refuse an image of another configuration: $(image_lines official | tail -1)"
 
 # Signed for development: refused.
 echo "Apple Development: Test (TEAMID)" > "$WORK/authority"
 capture "$WORK/dev-package.out" "$repo/tooling/package-dmg" release
 capture "$WORK/dev.out" "$repo/tooling/publish-release" --check
-image_lines dev | grep -q 'MISSING.*signed for development' ||
+image_lines dev | matches 'MISSING.*signed for development' ||
   fail "publish-release does not refuse a development-signed app: $(image_lines dev | tail -1)"
 
 # A record that names another tree, or none (a packager from before it was recorded): refused.
@@ -113,20 +113,20 @@ capture "$WORK/again.out" "$repo/tooling/package-dmg" release
 cp "$image.build" "$WORK/record"
 sed 's/^tree=.*/tree=2222/' "$WORK/record" > "$image.build"
 capture "$WORK/tree.out" "$repo/tooling/publish-release" --check
-image_lines tree | grep -q 'MISSING.*built from another tree' ||
+image_lines tree | matches 'MISSING.*built from another tree' ||
   fail "publish-release takes an image of another tree: $(image_lines tree | tail -1)"
 grep -v '^tree=' "$WORK/record" > "$image.build"
 capture "$WORK/notree.out" "$repo/tooling/publish-release" --check
-image_lines notree | grep -q 'MISSING.*built from another tree' ||
+image_lines notree | matches 'MISSING.*built from another tree' ||
   fail "publish-release takes an image whose record names no tree: $(image_lines notree | tail -1)"
 
 # An image without its record, and a lone image named for another version: refused.
 rm -f "$image.build"
 capture "$WORK/norecord.out" "$repo/tooling/publish-release" --check
-image_lines norecord | grep -q 'MISSING: no .*\.build' || fail "publish-release takes an image without its record"
+image_lines norecord | matches 'MISSING: no .*\.build' || fail "publish-release takes an image without its record"
 mv "$image" "${image%-0.9.1-arm64.dmg}-0.9.0-arm64.dmg"
 mv "$image.sha256" "${image%-0.9.1-arm64.dmg}-0.9.0-arm64.dmg.sha256"
 capture "$WORK/lone.out" "$repo/tooling/publish-release" --check
-image_lines lone | grep -q 'MISSING: no \*-0.9.1-arm64.dmg' ||
+image_lines lone | matches 'MISSING: no \*-0.9.1-arm64.dmg' ||
   fail "publish-release takes a lone image named for another version: $(image_lines lone | head -1)"
 finish

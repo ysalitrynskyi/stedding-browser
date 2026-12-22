@@ -149,7 +149,7 @@ publish() {
   for arch in x86_64 aarch64; do
     commit="$(cat "$dir/repo/refs/heads/app/$APP_ID/$arch/$BRANCH" 2>/dev/null || true)"
     if [ -z "$commit" ] || ! tr '\0' '\n' < "$dir/repo/objects/${commit:0:2}/${commit:2}.commit" 2>/dev/null |
-        LC_ALL=C grep -a -q -E "Stedding ${product//./\\.}([^0-9.]|\$)"; then
+        LC_ALL=C matches -a -E "Stedding ${product//./\\.}([^0-9.]|\$)"; then
       die "$dir/repo does not hold Stedding $product for $arch: build it (tooling/linux/flatpak.sh build), then publish"
     fi
   done

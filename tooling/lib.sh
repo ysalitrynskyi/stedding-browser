@@ -317,6 +317,16 @@ is_windows() {
 
 # Linux on x86_64: the trial Linux build, in WSL2 on the Windows PC (BACKLOG S-216;
 # docs/HANDOFF.md, "The Linux build"). Not a shipped platform (ADR 0006).
+# Whether a line of standard input matches, with grep's own options: `cmd | matches 'text'`.
+# Not `cmd | grep -q`: that stops reading at the first match, a command with more to say dies
+# writing it (SIGPIPE), and pipefail turns the match into "no" now and then. A GNU grep whose
+# output is /dev/null stops early too, so the count is read.
+matches() {
+  local count
+  count="$(grep -c "$@")" || true
+  [ "${count:-0}" -gt 0 ]
+}
+
 is_linux() {
   [ "$(uname -s)" = Linux ]
 }

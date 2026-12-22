@@ -32,12 +32,12 @@ capture "$WORK/out" env STEDDING_FOLD_FROM="$WORK/mine" "$repo/tooling/fold-fix"
 [ "$RC" -eq 0 ] || fail "the fold did not run: $(tail -2 "$WORK/out")"
 git -C "$src" show HEAD:a.txt | cmp -s - "$WORK/mine/a.txt" ||
   fail "the tip's a.txt is not the folder's: $(git -C "$src" show HEAD:a.txt | sed -n 2p)"
-git -C "$src" show HEAD~1:a.txt | grep -qx 'eight (mine)' || fail "the commit named did not take the change"
+git -C "$src" show HEAD~1:a.txt | matches -x 'eight (mine)' || fail "the commit named did not take the change"
 [ "$(git -C "$src" rev-list --count HEAD)" -eq "$tip_count" ] || fail "the number of commits changed"
 cmp -s "$src/a.txt" "$WORK/both.txt" || fail "the working tree lost a change"
 [ "$(git -C "$src" diff --cached --name-only)" = "" ] || fail "the index does not match the new tip"
 if ! { [ "$(git -C "$src" diff -U0 a.txt | grep -c '^[-+][^-+]')" -eq 2 ] &&
-  git -C "$src" diff a.txt | grep -qx '+two (theirs)'; }; then
+  git -C "$src" diff a.txt | matches -x '+two (theirs)'; }; then
   fail "the working tree's difference from the tip is not their change alone"
 fi
 finish

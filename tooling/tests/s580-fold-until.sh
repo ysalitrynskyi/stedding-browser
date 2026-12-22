@@ -44,10 +44,10 @@ capture "$WORK/out" env STEDDING_FOLD_UNTIL="$owner" STEDDING_FOLD_FROM="$WORK/f
 [ "$RC" -eq 0 ] || fail "the fold did not run: $(tail -2 "$WORK/out")"
 [ "$(git -C "$src" rev-parse 'HEAD^{tree}')" = "$old_tip_tree" ] || fail "the tip's tree changed"
 [ "$(git -C "$src" rev-list --count HEAD)" -eq "$tip_count" ] || fail "the number of commits changed"
-git -C "$src" show HEAD~3:a.txt | grep -qx 'uses owner' && fail "the early commit still uses the owner's code"
-git -C "$src" show HEAD~2:a.txt | grep -qx 'uses owner' && fail "the commit between still uses the owner's code"
-git -C "$src" show HEAD~2:a.txt | grep -qx 'eight (between)' || fail "the commit between lost its own change"
-git -C "$src" show HEAD~1:a.txt | grep -qx 'uses owner' || fail "the owner does not have the code"
+git -C "$src" show HEAD~3:a.txt | matches -x 'uses owner' && fail "the early commit still uses the owner's code"
+git -C "$src" show HEAD~2:a.txt | matches -x 'uses owner' && fail "the commit between still uses the owner's code"
+git -C "$src" show HEAD~2:a.txt | matches -x 'eight (between)' || fail "the commit between lost its own change"
+git -C "$src" show HEAD~1:a.txt | matches -x 'uses owner' || fail "the owner does not have the code"
 [ "$(git -C "$src" rev-parse 'HEAD~1^{tree}')" = "$(git -C "$src" rev-parse "$owner^{tree}")" ] ||
   fail "the owner's tree changed"
 [ "$(git -C "$src" log -1 --format=%s HEAD~1)" = "owner, and the line that uses it" ] ||

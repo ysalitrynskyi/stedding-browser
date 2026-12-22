@@ -30,6 +30,6 @@ capture "$WORK/out" "$repo/tooling/fold-fix" "$target" gen.h
 [ "$RC" -eq 0 ] || fail "the fold did not run: $(tail -2 "$WORK/out")"
 git -C "$src" show HEAD:gen.h | cmp -s - "$src/gen.h" ||
   fail "the tip's gen.h is not the working tree's: its line ends changed"
-git -C "$src" show HEAD~1:gen.h | grep -q $'^one (fixed)\r$' ||
+git -C "$src" show HEAD~1:gen.h | matches $'^one (fixed)\r$' ||
   fail "the commit named did not keep the CRLF ends"
 finish

@@ -50,6 +50,12 @@ git config --global advice.detachedHead false
 FAILURES=0
 fail() { printf 'FAIL: %s\n' "$*"; FAILURES=$((FAILURES + 1)); }
 note() { printf '  %s\n' "$*"; }
+# Whether a line of standard input matches: tooling/lib.sh's matches, and why not grep -q.
+matches() {
+  local count
+  count="$(grep -c "$@")" || true
+  [ "${count:-0}" -gt 0 ]
+}
 # The test's verdict: every FAIL above it counts.
 finish() {
   if [ "$FAILURES" -gt 0 ]; then

@@ -41,11 +41,11 @@ check_apt_signed() {
   trap "rm -rf '$home'" EXIT
   gpg --homedir "$home" --batch --quiet --import "$STEDDING_ROOT/updates/linux/stedding.asc" 2>/dev/null ||
     die "updates/linux/stedding.asc is not a key"
-  fpr="$(gpg --homedir "$home" --batch --with-colons --list-keys | awk -F: '/^fpr:/{print $10; exit}')"
+  fpr="$(gpg --homedir "$home" --batch --with-colons --list-keys | awk -F: '/^fpr:/ && !n++ {print $10}')"
   gpg --homedir "$home" --batch --status-fd 1 --verify "$apt/InRelease" 2>/dev/null |
-    grep -q "^\[GNUPG:\] VALIDSIG $fpr " || die "InRelease is not signed with $fpr"
+    matches "^\[GNUPG:\] VALIDSIG $fpr " || die "InRelease is not signed with $fpr"
   gpg --homedir "$home" --batch --status-fd 1 --verify "$apt/Release.gpg" "$apt/Release" 2>/dev/null |
-    grep -q "^\[GNUPG:\] VALIDSIG $fpr " || die "Release.gpg is not a signature of Release by $fpr"
+    matches "^\[GNUPG:\] VALIDSIG $fpr " || die "Release.gpg is not a signature of Release by $fpr"
   gpg --homedir "$home" --batch --quiet --decrypt "$apt/InRelease" 2>/dev/null | cmp -s - "$apt/Release" ||
     die "InRelease does not hold this Release"
   log "apt repository: Release matches Packages; InRelease and Release.gpg signed with $fpr"
@@ -58,9 +58,9 @@ check_file_signed() {
   home="$(mktemp -d)"
   gpg --homedir "$home" --batch --quiet --import "$STEDDING_ROOT/updates/linux/stedding.asc" 2>/dev/null ||
     { rm -rf "$home"; die "updates/linux/stedding.asc is not a key"; }
-  fpr="$(gpg --homedir "$home" --batch --with-colons --list-keys | awk -F: '/^fpr:/{print $10; exit}')"
+  fpr="$(gpg --homedir "$home" --batch --with-colons --list-keys | awk -F: '/^fpr:/ && !n++ {print $10}')"
   gpg --homedir "$home" --batch --status-fd 1 --verify "$tarball.asc" "$tarball" 2>/dev/null |
-    grep -q "^\[GNUPG:\] VALIDSIG $fpr " || { rm -rf "$home"; die "$(basename "$tarball").asc is not a signature of it by $fpr"; }
+    matches "^\[GNUPG:\] VALIDSIG $fpr " || { rm -rf "$home"; die "$(basename "$tarball").asc is not a signature of it by $fpr"; }
   rm -rf "$home"
   log "$(basename "$tarball").asc signed with $fpr"
 }
@@ -234,7 +234,7 @@ main() {
   body="$(gh release view "$tag" --repo "$repo" --json body --jq .body)"
   for f in "${hashed[@]}"; do
     h="$(sha256sum "$f" | cut -d' ' -f1)"
-    if grep -F "$(basename "$f")" <<<"$body" | grep -Eo '\b[0-9a-f]{64}\b' | grep -vqx "$h"; then
+    if grep -F "$(basename "$f")" <<<"$body" | grep -Eo '\b[0-9a-f]{64}\b' | matches -v -x "$h"; then
       die "the notes of $tag name $(basename "$f") with another SHA-256 than this file's ($h): correct the notes first"
     fi
   done

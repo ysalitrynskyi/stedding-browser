@@ -177,8 +177,8 @@ main() {
     "${rpms[@]}" >/dev/null
   rm -f "$private/p"
   for f in "${rpms[@]}"; do
-    rpm -qpi "$f" 2>/dev/null | grep -qi "^Signature.*${fpr: -16}" ||
-      rpm --checksig -v "$f" 2>/dev/null | grep -qi "${fpr: -8}" ||
+    rpm -qpi "$f" 2>/dev/null | matches -i "^Signature.*${fpr: -16}" ||
+      rpm --checksig -v "$f" 2>/dev/null | matches -i "${fpr: -8}" ||
       die "the signature of $(basename "$f") does not name ${fpr: -16}: nothing is published unsigned"
   done
   local sums=("$(basename "$deb")" "$(basename "$rpm")" "$(basename "$tarball")" \

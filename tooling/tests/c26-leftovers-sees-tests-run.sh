@@ -37,20 +37,26 @@ mkdir -p "$repo/tooling/tests" "$TMPDIR/stedding-test.running"
 echo out > "$TMPDIR/stedding-test.running/out"
 cat > "$repo/tooling/tests/run" <<'EOF2'
 #!/usr/bin/env bash
-sleep 30
+sleep 120
 EOF2
 chmod +x "$repo/tooling/tests/run"
 # Its output goes nowhere, and its sleep is ended with it: a sleep left holding this test's
 # output would keep tooling/tests/run waiting for it.
 "$repo/tooling/tests/run" >/dev/null 2>&1 &
 runner=$!
-sleep 1
+# Until ps shows it, not for a second.
+for _ in $(seq 1 200); do
+  /bin/ps -o command= -p "$runner" | matches -F "$repo/tooling/tests/run" && break
+  sleep 0.1
+done
 capture "$WORK/clean.out" "$repo/tooling/leftovers" --clean
+# It failed once in a full run on a loaded Mac and never alone (2026-12-22, cause not found).
+shown="$(/bin/ps -o stat=,etime=,command= -p "$runner" || echo gone)"
 pkill -P "$runner" 2>/dev/null || true
 kill "$runner" 2>/dev/null || true
 wait "$runner" 2>/dev/null || true
 has "$WORK/clean.out" 'another tooling command is running' ||
-  fail "leftovers --clean did not see tooling/tests/run running beside it"
+  fail "leftovers --clean did not see tooling/tests/run running beside it: ps shows [$shown], it said: $(tail -1 "$WORK/clean.out")"
 [ -f "$TMPDIR/stedding-test.running/out" ] ||
   fail "leftovers --clean deleted a running test's folder"
 

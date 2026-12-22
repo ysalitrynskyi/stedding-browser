@@ -2,7 +2,8 @@
 # Publishes Linux's part of a release (ADR 0039): the .deb, the .rpm, the signed tarball and
 # the signed AppImage with its .zsync (ADR 0040), for x86_64 and, when the release has them,
 # for ARM64 (ADR 0041: the arm64 .deb, the aarch64 .rpm, the arm64 tarball and the aarch64
-# AppImage), into the v<VERSION> release that tooling/publish-release made, and the apt
+# AppImage; only once the ARM check has passed, tooling/arm-check), into the v<VERSION>
+# release that tooling/publish-release made, and the apt
 # repository's files, both architectures' .debs among them, as the assets of the rolling
 # "linux-apt" release that installed packages read. Run on the Mac, where gh is signed in,
 # with dist/linux copied over, after tooling/linux/package.sh (and package.sh --arm64) and
@@ -113,6 +114,20 @@ upload_apt() {
   done
 }
 
+# ADR 0041, point 4, for the index alone: its ARM64 .deb is the one that its release carries,
+# where main() below put it once the ARM check had passed. $1: the repository folder, $2:
+# owner/name, $3: the .deb. The release is the one repo.sh names in Release.
+check_arm_released() {
+  local apt="$1" repo="$2" arm_deb="$3" release released
+  release="$(sed -n 's/^Description: Stedding //p' "$apt/Release")"
+  [ -n "$release" ] || die "Release does not say which release it is of; run tooling/linux/repo.sh --index-from <version>"
+  released="$(gh release view "v$release" --repo "$repo" --json assets \
+    --jq ".assets[] | select(.name == \"$arm_deb\") | .digest")" ||
+    die "REFUSED: GitHub could not be asked whether v$release carries $arm_deb; run this again"
+  [ "$released" = "sha256:$(sha256sum "$apt/$arm_deb" | cut -d' ' -f1)" ] ||
+    die "REFUSED: v$release does not carry this $arm_deb. --index-only puts up what a release already carries (tooling/linux/repo.sh --index-from); a new release's ARM64 packages go up without --index-only, after the ARM check (tooling/arm-check passed $release)"
+}
+
 publish_index() {
   local apt="$1" repo="$2" check="$3" deb arm_deb
   # shellcheck disable=SC2012  # the names are the build's own
@@ -122,6 +137,7 @@ publish_index() {
   [ -n "$deb" ] || die "no .deb in $apt; run tooling/linux/repo.sh --index-from <version>"
   check_apt_holds "$apt" "$deb" ${arm_deb:+"$arm_deb"}
   check_apt_signed "$apt"
+  if [ -n "$arm_deb" ]; then check_arm_released "$apt" "$repo" "$arm_deb"; fi
   log "linux-apt: $deb${arm_deb:+ and $arm_deb} with their index"
   [ "$check" -eq 0 ] || { log "--check: nothing published"; return 0; }
   upload_apt "$apt" "$repo" "$deb" ${arm_deb:+"$arm_deb"}
@@ -134,7 +150,7 @@ main() {
     case "$arg" in
       --check) check=1 ;;
       --index-only) index_only=1 ;;
-      -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
       *) [ -z "$dir" ] || die "one <dir>"; dir="$arg" ;;
     esac
   done
@@ -187,6 +203,9 @@ main() {
     done
     grep -q "^URL: $(basename "$arm_appimage")$" "$arm_appimage.zsync" ||
       die "$(basename "$arm_appimage").zsync does not name $(basename "$arm_appimage")"
+    # ADR 0041, point 4: not before an ARM machine has run it. The tool says itself what to run.
+    python3 -I "$STEDDING_ROOT/tooling/arm-check" passed "$version" --repo "$repo" >&2 ||
+      die "$version's ARM64 set is not published, nor anything else of $version's"
   else
     warn "no ARM64 set for $version ($want_ver) in $dir: this release carries x86_64 alone"
   fi

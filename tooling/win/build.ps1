@@ -69,8 +69,9 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 # time in every configuration. Until then this said 2, 3 and 4.5 GB a job, and an ASan build
 # kept 8 of 32 threads busy. The checks and ASan builds have more here than was read, since
 # both have run out before: win-checks of commit at 22 jobs, win-asan at 16 on 32 GB of RAM
-# (77 GB of commit, 2026-11-06). memory.log says what each run came down to.
-$GbPerCompile = @{ "win-release" = 1.1; "win-arm64-release" = 1.1; "win-checks" = 1.3; "win-asan" = 1.4 }
+# (77 GB of commit, 2026-11-06). At 1.4 an ASan build took 16 jobs of 42 GB free and came
+# down to 1 GB (2026-12-22). memory.log says what each run came down to.
+$GbPerCompile = @{ "win-release" = 1.1; "win-arm64-release" = 1.1; "win-checks" = 1.3; "win-asan" = 1.7 }
 $LinkGb = @{ "win-release" = 7; "win-arm64-release" = 7; "win-checks" = 18; "win-asan" = 15 }
 $KeepFreeGb = 4
 

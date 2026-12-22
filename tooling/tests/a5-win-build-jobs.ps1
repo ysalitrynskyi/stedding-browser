@@ -37,7 +37,7 @@ function Count($free, $config, $low, $high) {
   if ($n -lt $low -or $n -gt $high) { Fail "$config with $free GB free: $n jobs, not $low to $high" }
 }
 # A PC with nothing else running has about 40 GB free.
-Count 40 'win-asan' 13 17
+Count 40 'win-asan' 11 13
 Count 40 'win-checks' 12 16
 Count 40 'win-release' 22 28
 Count 40 'win-arm64-release' 22 28

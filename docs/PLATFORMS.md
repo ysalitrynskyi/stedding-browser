@@ -9,6 +9,7 @@ This is the plan for making all three in parallel with few rebuilds. The command
 | Machine | Builds | Tests | Release role |
 |---|---|---|---|
 | The Mac (Apple silicon) | `release`, `mac-checks` | the Mac's suites and acceptance, only while the Mac is free for them (`docs/AGENT-LOOP.md`) | signs, notarizes and publishes the DMG; the Sparkle feed (ADR 0022) |
+| The Mac's own VM, macOS (hidden) | nothing | the browser suite, and the acceptance scripts on an app, while the Mac is in use (below) | none |
 | The Windows PC, Windows | `win-release`, `win-checks`, `win-asan` | the Windows suites, in the signed-in session | the installer and its feed (ADR 0026 key) |
 | The Windows PC, WSL2 Ubuntu 24.04 | `linux-release`, the `.deb` and `.rpm` | the Linux suites under Xvfb, which never reach a screen | signs the Linux repositories (ADR 0039 key) |
 | The Windows PC, a Hyper-V VM: Ubuntu 24.04 GNOME | nothing | the real Linux desktop: launch, keys, the window's buttons, Wayland and X11, installing and upgrading the packages | none |
@@ -16,13 +17,40 @@ This is the plan for making all three in parallel with few rebuilds. The command
 The PC has 32 threads and 64 GB. WSL may take up to 48 GB and 32 GB of swap; the VM 8 GB to
 16 GB.
 
+## The Mac's own VM
+
+`tooling/mac-vm/vm.sh` makes and drives a macOS guest on the Mac: no window, no sound, a screen,
+pointer and keyboard of its own. The checks that need nobody at the Mac run in it while somebody
+is, and no other app takes a key there.
+
+```
+tooling/mac-vm/vm.sh make                    # once: 31 GB to download, 36 GB kept, 80 GB free to begin
+tooling/mac-vm/vm.sh app dist/signed/.../Stedding.app && tooling/mac-vm/vm.sh accept all OUT_DIR
+tooling/mac-vm/vm.sh tests && tooling/mac-vm/vm.sh test
+tooling/mac-vm/vm.sh stop
+```
+
+Measured on 2026-12-22 with 0.7.11: the browser suite's 2,591 tests took 71 minutes, three at a time, a
+test 1.6 times as long as on the Mac itself; the guest used 2.3 of the Mac's processors on average and
+13 GB at most. Its failures were those of the tests themselves (BACKLOG S-728, S-733), two that passed
+alone, and three for what the guest lacked: `make` and `tests` have given it that since. Every part of
+the acceptance scripts runs there too.
+
+- **Not there:** speed and smoothness (its graphics are Apple's virtual device), Touch ID, the notch,
+  a second display, sleep, protected video, signing. Those stay on the Mac.
+- **A failure in it is a failure** until the same test passes alone there and on the Mac.
+- It holds 4 processors and up to 13 GB: stop it when no check uses it.
+- `make` puts a key and a small helper on the guest's disk while it is off, and lets commands sent
+  that way record the guest's screen and use its pointer. That is the guest's own permission
+  list; the Mac's is not touched.
+
 ## Two builds on the PC
 
 Windows and Linux can build at once. Both count what the PC has free: `tooling/win/build.ps1`
 when it starts and again while it runs (it stops and goes on with fewer jobs when memory runs
 out, with more when there is room for half as many again), and `tooling/build-chromium` in WSL
 when it starts, by what Windows has left and not by WSL's own count. What a build takes: about
-1.1 to 1.4 GB a job, and one large link of 7 GB (`win-release`), 18 (`win-checks`) or 15 (`win-asan`).
+1.1 to 1.7 GB a job, and one large link of 7 GB (`win-release`), 18 (`win-checks`) or 15 (`win-asan`).
 
 - The build that starts second still gets the leftovers. Beside a Windows build, give Linux
   about a third yourself: `STEDDING_LINUX_JOBS=6`. Tests in WSL and Windows' own suites run
@@ -68,7 +96,8 @@ What keeps rebuilds few:
    and its browser tests). Under Xvfb they run beside anything else.
 3. Send the changed files to the Windows checkout, build `win-release`, and run the same
    tests there, in the signed-in session.
-4. When the Mac is free, the same on the Mac.
+4. The same on the Mac: its build when the Mac can spare it, the tests in its VM or, when nobody
+   is at it, on the Mac.
 5. Fold, `tooling/update-patches`, `tooling/check-repo`, commit, push (`docs/AGENT-LOOP.md`).
 
 ## Before a release

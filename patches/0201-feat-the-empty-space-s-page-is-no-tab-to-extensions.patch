@@ -50,7 +50,7 @@ the tabs API, is not planned.
 Removable when: the empty Space's page is no longer a tab of the strip.
 ---
  .../browser/extensions/api/tabs/tabs_api.cc   |   7 +
- .../extensions/api/tabs/tabs_event_router.cc  |  99 ++++
+ .../extensions/api/tabs/tabs_event_router.cc  |  99 +++
  .../extensions/api/tabs/tabs_event_router.h   |  19 +-
  .../extensions/api/web_navigation/BUILD.gn    |   8 +-
  .../web_navigation_tab_observer.cc            |  50 ++
@@ -60,11 +60,11 @@ Removable when: the empty Space's page is no longer a tab of the strip.
  .../browser/extensions/extension_tab_util.cc  |   5 +
  chrome/browser/ui/stedding/BUILD.gn           |   9 +-
  chrome/browser/ui/stedding/empty_space.cc     |   8 +
- .../ui/stedding/extension_visible_page.cc     |  95 ++++
- .../ui/stedding/extension_visible_page.h      |  64 +++
+ .../ui/stedding/extension_visible_page.cc     |  95 +++
+ .../ui/stedding/extension_visible_page.h      |  64 ++
  chrome/test/stedding/BUILD.gn                 |   1 +
- .../space_page_extensions_browsertest.cc      | 512 ++++++++++++++++++
- 15 files changed, 890 insertions(+), 4 deletions(-)
+ .../space_page_extensions_browsertest.cc      | 665 ++++++++++++++++++
+ 15 files changed, 1043 insertions(+), 4 deletions(-)
  create mode 100644 chrome/test/stedding/space_page_extensions_browsertest.cc
 
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
@@ -522,7 +522,7 @@ index 6cf3212cc6c65..2055e390bbd31 100644
            tab_id) {
          if (out_window) {
 diff --git a/chrome/browser/ui/stedding/BUILD.gn b/chrome/browser/ui/stedding/BUILD.gn
-index 9e0b4a16720b9..432c0e1e2f0ae 100644
+index 63a853bac9a55..7d23c3e0aeaf5 100644
 --- a/chrome/browser/ui/stedding/BUILD.gn
 +++ b/chrome/browser/ui/stedding/BUILD.gn
 @@ -180,6 +180,8 @@ source_set("empty_space") {
@@ -534,7 +534,7 @@ index 9e0b4a16720b9..432c0e1e2f0ae 100644
      "//base",
      "//chrome/browser/ui/browser_window",
      "//chrome/browser/ui/tabs:tab_strip",
-@@ -570,14 +572,17 @@ source_set("extension_keyword") {
+@@ -572,14 +574,17 @@ source_set("extension_keyword") {
  }
  
  # docs/features/peek.md P24 (BACKLOG S-469): a page extensions reach by its
@@ -813,10 +813,10 @@ index 44992362e85e7..f49fde7e6d7d6 100644
      "space_wheel_browsertest.cc",
 diff --git a/chrome/test/stedding/space_page_extensions_browsertest.cc b/chrome/test/stedding/space_page_extensions_browsertest.cc
 new file mode 100644
-index 0000000000000..259c994fc3dc7
+index 0000000000000..5464406b40c33
 --- /dev/null
 +++ b/chrome/test/stedding/space_page_extensions_browsertest.cc
-@@ -0,0 +1,512 @@
+@@ -0,0 +1,665 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -827,6 +827,9 @@ index 0000000000000..259c994fc3dc7
 +// it leaves that page it is an ordinary tab, and extensions hear of it then:
 +// `onCreated`, and `onActivated` while it is the active tab. A command run
 +// while it is on screen names no tab and grants no activeTab.
++//
++// docs/features/windows.md G43: a tab group an extension moves lands at the
++// place it names, counted in the tabs it sees.
 +
 +#include <algorithm>
 +#include <initializer_list>
@@ -836,17 +839,22 @@ index 0000000000000..259c994fc3dc7
 +
 +#include "base/functional/bind.h"
 +#include "base/memory/scoped_refptr.h"
++#include "base/run_loop.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "base/strings/string_split.h"
 +#include "base/strings/string_util.h"
 +#include "base/strings/stringprintf.h"
 +#include "base/test/run_until.h"
 +#include "base/values.h"
++#include "chrome/app/chrome_command_ids.h"
 +#include "chrome/browser/extensions/chrome_test_extension_loader.h"
 +#include "chrome/browser/extensions/commands/command_service.h"
++#include "chrome/browser/extensions/extension_tab_util.h"
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/browser/sessions/session_tab_helper_factory.h"
++#include "chrome/browser/ui/browser_commands.h"
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 +#include "chrome/browser/ui/spaces/space.h"
 +#include "chrome/browser/ui/spaces/space_id.h"
 +#include "chrome/browser/ui/spaces/space_model.h"
@@ -1326,6 +1334,151 @@ index 0000000000000..259c994fc3dc7
 +  EXPECT_TRUE(base::test::RunUntil([&]() { return Heard("onRemoved:" + id); }))
 +      << "its close is not announced";
 +  page.reset();
++}
++
++// Two windows that show the same tabs: each has a stand-in, no tab to
++// extensions, for every page the other holds.
++class GroupMovePlaceTest : public SpacePageExtensionsTest {
++ protected:
++  void LoadMover() {
++    dir_.WriteManifest(R"({
++        "name": "Moves groups",
++        "version": "1",
++        "manifest_version": 3,
++        "background": {"service_worker": "background.js"},
++        "permissions": ["tabs", "tabGroups"]
++    })");
++    dir_.WriteFile(FILE_PATH_LITERAL("background.js"), R"(
++        // The tabs of `windowId`, in order, by the names their addresses end
++        // with.
++        async function names(windowId) {
++          const tabs = await chrome.tabs.query({windowId});
++          return tabs.map(tab => new URL(tab.url).search.slice(1)).join(' ');
++        }
++        // Moves the group that holds `name`, a tab of any window, to `to`, and
++        // answers with the names in `windowId` then.
++        async function moveGroupOf(name, to, windowId) {
++          const tab = (await chrome.tabs.query({}))
++              .find(tab => tab.url.endsWith('?' + name));
++          try {
++            await chrome.tabGroups.move(tab.groupId, to);
++          } catch (error) {
++            return error.message;
++          }
++          return names(windowId);
++        }
++    )");
++    extensions::ChromeTestExtensionLoader loader(profile());
++    extension_ = loader.LoadExtension(dir_.UnpackedPath());
++    ASSERT_TRUE(extension_);
++  }
++
++  // Opens a page named `name` in a tab of `window`, last in its strip.
++  content::WebContents* OpenLast(BrowserWindowInterface* window,
++                                 const std::string& name) {
++    NavigateParams params(
++        window, embedded_test_server()->GetURL("/title1.html?" + name),
++        ui::PAGE_TRANSITION_TYPED);
++    params.disposition = WindowOpenDisposition::kNewBackgroundTab;
++    ui_test_utils::NavigateToURL(&params);
++    content::WebContents* const page = params.navigated_or_inserted_contents;
++    EXPECT_TRUE(page);
++    TabStripModel* const tabs = window->GetTabStripModel();
++    tabs->MoveWebContentsAt(tabs->GetIndexOfWebContents(page),
++                            tabs->count() - 1, /*select_after_move=*/false);
++    base::RunLoop().RunUntilIdle();
++    return page;
++  }
++
++  static int IndexOf(BrowserWindowInterface* window,
++                     content::WebContents* page) {
++    return window->GetTabStripModel()->GetIndexOfWebContents(page);
++  }
++
++  // How many tabs of `window` before `index` are none to extensions.
++  static int HiddenBefore(BrowserWindowInterface* window, int index) {
++    int hidden = 0;
++    for (int i = 0; i < index; ++i) {
++      hidden += stedding::ExtensionHiddenPage::IsHidden(
++                    window->GetTabStripModel()->GetWebContentsAt(i))
++                    ? 1
++                    : 0;
++    }
++    return hidden;
++  }
++
++  std::string Move(const std::string& name,
++                   const std::string& to,
++                   BrowserWindowInterface* window) {
++    std::string said = Run(base::StringPrintf(
++        "moveGroupOf('%s', %s, %d)", name.c_str(), to.c_str(),
++        extensions::ExtensionTabUtil::GetWindowId(window)));
++    base::RunLoop().RunUntilIdle();
++    return said;
++  }
++};
++
++// windows G43: chrome.tabGroups.move takes the index an extension reads from
++// chrome.tabs.query. Taken for a place in the strip, which counts the stand-ins
++// too, it put the group before tabs it was asked to follow.
++IN_PROC_BROWSER_TEST_F(GroupMovePlaceTest, AGroupMovesToThePlaceItIsGiven) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  ASSERT_NO_FATAL_FAILURE(LoadMover());
++  for (const char* const name : {"P1", "P2", "P3"}) {
++    ASSERT_TRUE(OpenLast(browser(), name));
++  }
++  ui_test_utils::BrowserCreatedObserver opened;
++  chrome::ExecuteCommand(browser(), IDC_NEW_WINDOW);
++  BrowserWindowInterface* const second = opened.Wait();
++  ASSERT_TRUE(second);
++  TabStripModel* const tabs = second->GetTabStripModel();
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return HiddenBefore(second, tabs->count()) >= 3;
++  })) << "the second window has no stand-ins for the first one's pages";
++
++  // The second window's own tabs, after the stand-ins: A, B and a group of C
++  // and D.
++  content::WebContents* const a = OpenLast(second, "A");
++  content::WebContents* const b = OpenLast(second, "B");
++  content::WebContents* const c = OpenLast(second, "C");
++  content::WebContents* const d = OpenLast(second, "D");
++  ASSERT_TRUE(a && b && c && d);
++  tabs->AddToNewGroup({IndexOf(second, c), IndexOf(second, d)});
++  base::RunLoop().RunUntilIdle();
++  ASSERT_EQ("A B C D", Run(base::StringPrintf(
++                           "names(%d)",
++                           extensions::ExtensionTabUtil::GetWindowId(second))));
++  ASSERT_GE(HiddenBefore(second, IndexOf(second, a)), 3)
++      << "the premise: the stand-ins are before the window's own tabs";
++
++  EXPECT_EQ("A C D B", Move("C", "{index: 1}", second)) << "to the left";
++  EXPECT_EQ("A C D B", Move("C", "{index: 1}", second)) << "where it is";
++  EXPECT_EQ("A B C D", Move("C", "{index: 2}", second)) << "to the right";
++  EXPECT_EQ("C D A B", Move("C", "{index: 0}", second)) << "first";
++  EXPECT_EQ(IndexOf(second, a), IndexOf(second, d) + 1)
++      << "the group is not right before the tab it was put before";
++  EXPECT_EQ("A C D B", Move("C", "{index: 1}", second)) << "past one tab";
++  EXPECT_EQ("A B C D", Move("C", "{index: -1}", second)) << "last";
++
++  // From the other window, between A and B.
++  content::WebContents* grouped = nullptr;
++  for (int i = 0; i < strip().count(); ++i) {
++    content::WebContents* const page = strip().GetWebContentsAt(i);
++    if (!stedding::ExtensionHiddenPage::IsHidden(page) &&
++        page->GetLastCommittedURL().query() == "P3") {
++      grouped = page;
++    }
++  }
++  ASSERT_TRUE(grouped);
++  strip().AddToNewGroup({IndexOf(browser(), grouped)});
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ("A P3 B C D",
++            Move("P3",
++                 base::StringPrintf(
++                     "{windowId: %d, index: 1}",
++                     extensions::ExtensionTabUtil::GetWindowId(second)),
++                 second))
++      << "from another window";
 +}
 +
 +}  // namespace

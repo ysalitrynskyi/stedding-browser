@@ -7,6 +7,53 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-22 -- Audit 4: the series read a fourth time, and what it found fixed
+
+0.7.11's gates had passed on the tree of the entry below when a fourth audit of the whole series,
+by reading, found faults that should not ship. It ran in three waves (seven parts, nineteen, then
+six) and five reviews of its own fixes, which found faults in them too. Most of what it found is
+older than 0.7.10. What was left is BACKLOG S-696 to S-726. The tree of the entry below is not the
+one 0.7.11 is built from: every gate runs again on the folded one.
+
+Fixed, by area:
+
+- **One tab list in every window.** A split can hold a page of one window beside a page of another.
+  Brought to a window, or handed on by one that closes, it was moved whole, stand-ins and all; its
+  pages now go one by one, each into its own pane (windows G31, G34, G39). The new test for it found
+  one more: a split undone while its active pane showed only a picture left the other pane holding
+  its page, and the browser crashed when another window took that page. A peek stays, as a tab, when
+  the page under it goes to another window (G36). An extension that moves a tab group names the
+  place it sees (G43).
+- **Speed with many tabs.** A switch read the whole tree of child tabs once for each row, and an
+  extension's look at a window read the list once for each tab (tabs R56, windows G43).
+- **Pins** on an extension's page outlive its reload and update (pins H33).
+- **Links from other apps** stay over the session they brought back, and a file leaves no empty
+  little window (little E1, E10).
+- **Peek over the page:** the blocker, the settings a page is told of, the warning on a site with
+  no HTTPS, Darken This Site, and no card form where there is no place for it (peek P20, blocker
+  Bk1, dark-pages Dk14).
+- **A Space's own session:** what is deleted when Stedding closes, a search fetched ahead, and what
+  a restart keeps (sessions S20, S24, S29, S31; `docs/PRIVACY.md`).
+- **Sync:** the ledger's saves in order, what a deleted Space held, an Undo that would delete a
+  Space, the backups at Stop, and a pin put back after another computer removed it (sidebar-file
+  Sf18, Sf20 to Sf23, Sf26, Sf35, Sf37).
+- **Import and welcome:** another browser's data is read at the Import step alone; a refused or
+  empty import can be tried again; bookmarks added after a conversion can be converted (import I13,
+  I42, I46, I56; welcome W3).
+- **The rest:** an extension's suggestions and the chosen row in the command bar (commandbar K5,
+  K18), an empty Space's page counted as a tab (tabs R66), Translate's changed text (translate Tr4,
+  Tr6), a zoomed page's screenshot, Escape and an administrator's policy there (screenshot C2, C3,
+  C13), a blocking list turned off and on on Windows (blocker Bk11), a letter as a Space's icon
+  (spaces B42), the switcher right to left (switcher X7), the important update's bar (updates Up24).
+
+Tooling: each build keeps the tree it was made from beside it, and a package is made only from a
+build of the commit's own patches; an app or installer built before the last fixes could have been
+packaged again as the commit that has them (ADR 0044).
+
+Checked so far, on Windows (`win-release`): the new and changed unit tests with their whole suites,
+and the round's 63 browser tests, twice over. Then every new test with its fix off: 75 of the 81
+fail, each for its own reason, and the commit says why the other six do not.
+
 ## 2026-12-22 -- 0.7.11's gates on the folded tree
 
 The tree is `7e756e79` (260 patches on Chromium 159.0.8154.113), the same on all three machines.

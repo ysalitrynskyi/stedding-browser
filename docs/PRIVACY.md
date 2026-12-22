@@ -277,16 +277,24 @@ Dock tile points at (`stedding.apps.dock_tiles`). Both go when the app is remove
 
 ## Imports from Dia and from Safari's export file
 
-Nothing looks at another app's data before you ask for an import. The welcome flow looks
-for other browsers only when you reach its Import step. On the Mac, Stedding never looks at
-Safari's data, which macOS keeps for Safari alone: Chromium's own Safari importer is taken
-out (patch 0057), and Safari's export file is the way in (`features/import.md` I46, I34).
+The welcome flow's first screen looks only at which browsers are on this computer: whether
+Arc's files are there, and each other browser's folder, its list of profiles and whether it is
+running. What they hold is read when you reach the Import step, before you press anything, to
+say what an import would bring: Arc's sidebar, link rules and archive; from the others the
+number of bookmarks, of cookies and, except on Linux, of saved logins, and whether there is
+history. Logins and cookies are counted from temporary copies that are deleted at once. No
+password or cookie is unsealed and no key is asked for until you press the button. Opening
+Settings › Stedding reads the same files of Arc's, when they are there, for its import row.
+On the Mac, Stedding never looks at Safari's data, which macOS keeps for Safari alone:
+Chromium's own Safari importer is taken out (patch 0057), and Safari's export file is the way
+in (`features/import.md` I46, I34).
 
 Importing from Dia (welcome step 2) reads Dia's files on this computer: its bookmarks, and
-copies of its history and logins made in a temporary folder that is deleted when the read
-ends. Passwords are unsealed only after Passwords is ticked and the button is pressed. On
-the Mac, macOS asks before it hands over Dia's key; on Windows, the key is the one in Dia's
-Local State. The summary before that reads no key.
+copies of its history, logins and cookies made in a temporary folder that is deleted when the
+read ends. Chrome and the browsers related to it go the same way. Passwords are unsealed only
+when Passwords is left ticked and the button is pressed. On the Mac, macOS asks before it
+hands over Dia's key; on Windows, the key is the one in Dia's Local State. The summary before
+that reads no key.
 
 Safari's export file is read where you chose it; Stedding neither copies nor deletes it.
 Its passwords are plain text, so Passwords starts unticked. Ticked, they are held in memory
@@ -326,8 +334,8 @@ Space's open tabs. Each
 computer's profile also keeps a record of the merged sidebar, the last ten batches for
 Undo, and five backups (Sf7–Sf41,
 [ADR 0029](decisions/0029-sidebar-sync-through-a-folder.md)). **Stop syncing** leaves the
-sidebar as it is, and removes this computer's file from the folder only if that box is
-ticked.
+sidebar as it is, keeps the five backups in the profile, and removes this computer's file
+from the folder only if that box is ticked.
 
 **Settings and Extensions** each have a box, ticked on the join sheet for a new join and
 off for a computer that synced before them (Sf58–Sf69,

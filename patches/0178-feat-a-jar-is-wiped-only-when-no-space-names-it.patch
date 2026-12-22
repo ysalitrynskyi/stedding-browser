@@ -31,16 +31,91 @@ Why: the wipe was the one place this feature could lose a user's data (ADR
 
 Removable when: never; it is what makes a shared session safe.
 ---
+ .../browser/sessions/session_data_deleter.cc  |  43 +-
  chrome/browser/ui/spaces/space_model.cc       | 169 ++++++-
  chrome/browser/ui/spaces/space_model.h        |  25 ++
  .../ui/spaces/space_model_window_unittest.cc  | 416 ++++++++++++++++++
- 3 files changed, 589 insertions(+), 21 deletions(-)
+ content/browser/browser_context.cc            |  21 +-
+ 5 files changed, 641 insertions(+), 33 deletions(-)
 
+diff --git a/chrome/browser/sessions/session_data_deleter.cc b/chrome/browser/sessions/session_data_deleter.cc
+index c0637d6ba4896..8c454894d6d27 100644
+--- a/chrome/browser/sessions/session_data_deleter.cc
++++ b/chrome/browser/sessions/session_data_deleter.cc
+@@ -7,6 +7,10 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include <string>
++#include <vector>
++
++#include "base/barrier_closure.h"
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+@@ -21,13 +25,16 @@
+ #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/startup/startup_browser_creator.h"
++#include "chrome/common/stedding/space_partitions.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/keep_alive_registry/keep_alive_types.h"
+ #include "components/keep_alive_registry/scoped_keep_alive.h"
+ #include "components/media_device_salt/media_device_salt_service.h"
++#include "components/prefs/pref_service.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/storage_partition.h"
++#include "content/public/browser/storage_partition_config.h"
+ #include "content/public/browser/storage_usage_info.h"
+ #include "content/public/common/content_switches.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+@@ -188,8 +195,36 @@ void SessionDataDeleter::DeleteSessionOnlyData(bool skip_session_cookies,
+   bool delete_only_by_session_only_policy =
+       skip_session_cookies || startup_pref.ShouldRestoreLastSession();
+ 
+-  auto deleter = base::MakeRefCounted<SessionDataDeleterInternal>(
+-      profile_, delete_only_by_session_only_policy, std::move(callback));
+-  deleter->Run(profile_->GetDefaultStoragePartition(),
+-               HostContentSettingsMapFactory::GetForProfile(profile_));
++  std::vector<content::StoragePartition*> partitions = {
++      profile_->GetDefaultStoragePartition()};
++#if !BUILDFLAG(IS_ANDROID)
++  // Stedding (docs/features/sessions.md S24): and each Space's own session. One
++  // not loaded since the launch has set no session cookie: it is loaded only
++  // when some site's data goes as the windows close.
++  if (!profile_->IsOffTheRecord()) {
++    storage::SpecialStoragePolicy* const policy =
++        profile_->GetSpecialStoragePolicy();
++    const bool load = policy && policy->HasSessionOnlyOrigins();
++    for (const std::string& jar :
++         stedding::SpacePartitionNames(*profile_->GetPrefs())) {
++      if (content::StoragePartition* const partition =
++              profile_->GetStoragePartition(
++                  content::StoragePartitionConfig::Create(
++                      profile_, stedding::kSpacePartitionDomain, jar,
++                      /*in_memory=*/false),
++                  /*can_create=*/load)) {
++        partitions.push_back(partition);
++      }
++    }
++  }
++#endif  // !BUILDFLAG(IS_ANDROID)
++  // `callback` runs once every one of them is done.
++  const base::RepeatingClosure done =
++      base::BarrierClosure(partitions.size(), std::move(callback));
++  for (content::StoragePartition* const partition : partitions) {
++    auto deleter = base::MakeRefCounted<SessionDataDeleterInternal>(
++        profile_, delete_only_by_session_only_policy, done);
++    deleter->Run(partition,
++                 HostContentSettingsMapFactory::GetForProfile(profile_));
++  }
+ }
 diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
-index 698bed42931c9..44c128f768104 100644
+index 81e435c4e85de..9fad298f00a6c 100644
 --- a/chrome/browser/ui/spaces/space_model.cc
 +++ b/chrome/browser/ui/spaces/space_model.cc
-@@ -551,6 +551,12 @@ SpaceModel::~SpaceModel() {
+@@ -549,6 +549,12 @@ SpaceModel::~SpaceModel() {
      for (WaitingWipe& wipe : waiting_wipes_) {
        if (heir) {
          heir->waiting_wipes_.push_back(std::move(wipe));
@@ -53,7 +128,7 @@ index 698bed42931c9..44c128f768104 100644
        } else if (wipe.context && !IsJarInUse(wipe.context, wipe.jar)) {
          WipeIsolatedSpacePartition(
              wipe.context, wipe.jar,
-@@ -791,6 +797,7 @@ void SpaceModel::SyncWithRegistry(bool seed) {
+@@ -789,6 +795,7 @@ void SpaceModel::SyncWithRegistry(bool seed) {
    isolated_jars_.clear();
    std::map<SpaceId, std::string> jars;
    std::vector<SpaceId> jar_moved;
@@ -61,7 +136,7 @@ index 698bed42931c9..44c128f768104 100644
    for (const RegistryEntry& entry : registry_->entries()) {
      if (!entry.profile_id.empty()) {
        isolated_jars_[entry.id] = entry.profile_id;
-@@ -803,6 +810,9 @@ void SpaceModel::SyncWithRegistry(bool seed) {
+@@ -801,6 +808,9 @@ void SpaceModel::SyncWithRegistry(bool seed) {
      jars[entry.id] = jar;
    }
    effective_jars_ = std::move(jars);
@@ -71,7 +146,7 @@ index 698bed42931c9..44c128f768104 100644
    // The Space this window shows next is named before any tab moves: a moved
    // tab's observers ask for the active Space, and the deleted one is gone
    // (BACKLOG S-222; the window showing it stopped on active_space()'s check).
-@@ -965,10 +975,21 @@ bool SpaceModel::RemoveSpace(const SpaceId& space_id,
+@@ -963,10 +973,21 @@ bool SpaceModel::RemoveSpace(const SpaceId& space_id,
    // sessions S17, PLAN.md SPC-24: the jar is wiped once, here, after every
    // tab has left it. The rebinds that move the tabs to their new jar are
    // posted, so the wipe is posted behind them.
@@ -94,7 +169,7 @@ index 698bed42931c9..44c128f768104 100644
    // The wipe empties the jar; the next start's storage-partition collection
    // removes its directory, which no Space names now (the collection keeps
    // every jar a Space names).
-@@ -990,7 +1011,17 @@ bool SpaceModel::RemoveSpace(const SpaceId& space_id,
+@@ -988,7 +1009,17 @@ bool SpaceModel::RemoveSpace(const SpaceId& space_id,
              }
              model->WipeIsolatedJarOnceLeft(std::move(jar), std::move(done));
            },
@@ -113,7 +188,7 @@ index 698bed42931c9..44c128f768104 100644
    return true;
  }
  
-@@ -1577,10 +1608,15 @@ void SpaceModel::OnTabStripModelChanged(
+@@ -1575,10 +1606,15 @@ void SpaceModel::OnTabStripModelChanged(
      // with its own session) brings the first Space that shows it.
      if (tabs::TabInterface* const active = tab_strip_model->GetActiveTab();
          active) {
@@ -133,7 +208,7 @@ index 698bed42931c9..44c128f768104 100644
        if (space && *space != active_id_) {
          base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
              FROM_HERE,
-@@ -2456,6 +2492,29 @@ bool SpaceModel::SpaceIsIsolated(const SpaceId& id) const {
+@@ -2454,6 +2490,29 @@ bool SpaceModel::SpaceIsIsolated(const SpaceId& id) const {
    return entry && entry->isolated;
  }
  
@@ -163,7 +238,7 @@ index 698bed42931c9..44c128f768104 100644
  std::optional<SpaceId> SpaceModel::SpaceKeepingJar(
      const content::StoragePartitionConfig& config) const {
    const std::optional<SpaceId> id = SpaceNamingJar(config);
-@@ -2467,17 +2526,30 @@ std::optional<SpaceId> SpaceModel::SpaceNamingJar(
+@@ -2465,17 +2524,30 @@ std::optional<SpaceId> SpaceModel::SpaceNamingJar(
    if (!registry_ || !IsSpaceStoragePartition(config)) {
      return std::nullopt;
    }
@@ -199,7 +274,7 @@ index 698bed42931c9..44c128f768104 100644
  }
  
  bool SpaceModel::WipeIsolatedSession(const SpaceId& id) {
-@@ -2503,11 +2575,21 @@ bool SpaceModel::WipeIsolatedSession(const SpaceId& id,
+@@ -2501,11 +2573,21 @@ bool SpaceModel::WipeIsolatedSession(const SpaceId& id,
    return WipeIsolatedSpacePartition(
        BrowserContextForWipe(), entry->profile_id,
        base::BindOnce(
@@ -224,7 +299,7 @@ index 698bed42931c9..44c128f768104 100644
              } else if (self) {
                self->ReloadTabsInSpace(id);
              }
-@@ -2515,7 +2597,7 @@ bool SpaceModel::WipeIsolatedSession(const SpaceId& id,
+@@ -2513,7 +2595,7 @@ bool SpaceModel::WipeIsolatedSession(const SpaceId& id,
                std::move(done).Run();
              }
            },
@@ -233,7 +308,7 @@ index 698bed42931c9..44c128f768104 100644
  }
  
  content::BrowserContext* SpaceModel::BrowserContextForWipe() const {
-@@ -2585,6 +2667,15 @@ void SpaceModel::RetryWaitingWipes() {
+@@ -2583,6 +2665,15 @@ void SpaceModel::RetryWaitingWipes() {
    std::vector<WaitingWipe> waiting;
    std::vector<WaitingWipe> ready;
    for (WaitingWipe& wipe : waiting_wipes_) {
@@ -249,7 +324,7 @@ index 698bed42931c9..44c128f768104 100644
      if (!wipe.context) {
        wipe.context = BrowserContextForWipe();
      }
-@@ -2622,11 +2713,9 @@ void SpaceModel::ResumePendingWipes() {
+@@ -2620,11 +2711,9 @@ void SpaceModel::ResumePendingWipes() {
      if (!jar || jar->empty()) {
        continue;
      }
@@ -264,7 +339,7 @@ index 698bed42931c9..44c128f768104 100644
        named.push_back(*jar);
        continue;
      }
-@@ -2675,6 +2764,11 @@ void SpaceModel::PostRetryWaitingWipes() {
+@@ -2673,6 +2762,11 @@ void SpaceModel::PostRetryWaitingWipes() {
                       weak_factory_.GetWeakPtr()));
  }
  
@@ -276,7 +351,7 @@ index 698bed42931c9..44c128f768104 100644
  bool SpaceModel::IsJarInUse(content::BrowserContext* context,
                              std::string_view jar) const {
    const std::optional<content::StoragePartitionConfig> config =
-@@ -3325,8 +3419,10 @@ bool SpaceModel::IsTabInActiveSpace(const tabs::TabInterface* tab) const {
+@@ -3323,8 +3417,10 @@ bool SpaceModel::IsTabInActiveSpace(const tabs::TabInterface* tab) const {
    // 8; decided 2026-10-22).
    if (tab->IsPinned()) {
      if (IsOwnEssential(tab)) {
@@ -288,7 +363,7 @@ index 698bed42931c9..44c128f768104 100644
      }
      // With every Space on a session of its own, the shared essentials show
      // in each: hidden everywhere, they could not be reached at all.
-@@ -3383,6 +3479,37 @@ bool SpaceModel::KeepsJarItWasMadeIn(const tabs::TabInterface* tab) const {
+@@ -3381,6 +3477,37 @@ bool SpaceModel::KeepsJarItWasMadeIn(const tabs::TabInterface* tab) const {
    return contents && HasNoPageOfItsOwnYet(contents);
  }
  
@@ -377,7 +452,7 @@ index afeda343bd7d0..ccf140d5f1afe 100644
    // has no session of its own any more -- turned off, or deleted and its
    // tabs given to a Space without one -- become that Space's pinned tabs,
 diff --git a/chrome/browser/ui/spaces/space_model_window_unittest.cc b/chrome/browser/ui/spaces/space_model_window_unittest.cc
-index 64010cdc8aef4..363dd5250e6a5 100644
+index 4763377d4ca49..cabdbad2fa916 100644
 --- a/chrome/browser/ui/spaces/space_model_window_unittest.cc
 +++ b/chrome/browser/ui/spaces/space_model_window_unittest.cc
 @@ -40,6 +40,7 @@
@@ -396,7 +471,7 @@ index 64010cdc8aef4..363dd5250e6a5 100644
  #include "content/public/browser/storage_partition.h"
  #include "content/public/browser/storage_partition_config.h"
  #include "content/public/browser/web_contents.h"
-@@ -3867,5 +3869,419 @@ TEST_F(SpaceWindowTest, ARestoredTabsTagGoesWithItsFirstFiling) {
+@@ -3873,5 +3875,419 @@ TEST_F(SpaceWindowTest, ARestoredTabsTagGoesWithItsFirstFiling) {
    second->GetTabStripModel()->CloseAllTabs();
  }
  
@@ -816,3 +891,38 @@ index 64010cdc8aef4..363dd5250e6a5 100644
 +
  }  // namespace
  }  // namespace spaces
+diff --git a/content/browser/browser_context.cc b/content/browser/browser_context.cc
+index ef1e76c8b9123..cbdfb6064f2ea 100644
+--- a/content/browser/browser_context.cc
++++ b/content/browser/browser_context.cc
+@@ -361,17 +361,22 @@ void BrowserContext::EnsureResourceContextInitialized() {
+ }
+ 
+ void BrowserContext::SaveSessionState() {
+-  StoragePartition* storage_partition = GetDefaultStoragePartition();
++  // The default one is made if it is not there yet, as before.
++  GetDefaultStoragePartition();
+ 
+-  storage_partition->GetCookieManagerForBrowserProcess()
+-      ->SetForceKeepSessionState();
++  // Stedding (docs/features/sessions.md S31): each loaded partition, so a
++  // Space's own session outlives a restart as the profile's does.
++  ForEachLoadedStoragePartition([](StoragePartition* storage_partition) {
++    storage_partition->GetCookieManagerForBrowserProcess()
++        ->SetForceKeepSessionState();
+ 
+-  DOMStorageContextWrapper* dom_storage_context_proxy =
+-      static_cast<DOMStorageContextWrapper*>(
+-          storage_partition->GetDOMStorageContext());
+-  dom_storage_context_proxy->SetForceKeepSessionState();
++    DOMStorageContextWrapper* dom_storage_context_proxy =
++        static_cast<DOMStorageContextWrapper*>(
++            storage_partition->GetDOMStorageContext());
++    dom_storage_context_proxy->SetForceKeepSessionState();
+ 
+-  storage_partition->GetIndexedDBControl().SetForceKeepSessionState();
++    storage_partition->GetIndexedDBControl().SetForceKeepSessionState();
++  });
+ }
+ 
+ void BrowserContext::SetDownloadManagerForTesting(

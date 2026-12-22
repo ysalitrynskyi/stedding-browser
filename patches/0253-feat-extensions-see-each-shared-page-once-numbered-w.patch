@@ -31,35 +31,106 @@ none.
 Why: windows G42-G46 (docs/features/windows.md; BACKLOG S-572; ADR 0046).
 Removable when: Chromium shares one tab across windows itself.
 ---
- .../browser/extensions/api/tabs/tabs_api.cc   | 117 +++--
+ .../api/tab_groups/tab_groups_api.cc          |  39 ++
+ .../browser/extensions/api/tabs/tabs_api.cc   | 132 ++++--
  .../extensions/api/tabs/tabs_event_router.cc  |  34 +-
  .../extensions/api/tabs/tabs_event_router.h   |   6 +-
- .../browser_extension_window_controller.cc    |  19 +-
- .../browser/extensions/extension_tab_util.cc  |  89 +++-
- .../browser/extensions/extension_tab_util.h   |  38 ++
+ .../browser_extension_window_controller.cc    |  28 +-
+ .../extension_browser_window_helper.cc        |  98 ++++-
+ .../extension_browser_window_helper.h         |  17 +-
+ .../browser/extensions/extension_tab_util.cc  | 108 ++++-
+ .../browser/extensions/extension_tab_util.h   |  49 +++
+ .../extensions/extension_tab_util_unittest.cc | 121 ++++++
  chrome/browser/ui/spaces/BUILD.gn             |   2 +
  chrome/browser/ui/spaces/tab_list_mirror.cc   |  21 +-
  .../stedding/peek_over_page_browsertest.cc    |  69 +++
  .../test/stedding/shared_tabs_browsertest.cc  | 407 ++++++++++++++++++
- 10 files changed, 746 insertions(+), 56 deletions(-)
+ 14 files changed, 1061 insertions(+), 70 deletions(-)
 
+diff --git a/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc b/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
+index fb4007c635c66..38141ece1343c 100644
+--- a/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
++++ b/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
+@@ -52,6 +52,38 @@ constexpr char kCannotMoveGroupIntoMiddleOfPinnedTabsError[] =
+     "Cannot move the group to an index that is in the middle of pinned tabs.";
+ constexpr char kFailedToMoveGroupError[] = "Failed to move group.";
+ 
++// Stedding (docs/features/windows.md G43): the index an extension gives counts
++// only the tabs it sees, as every index it reads does; the checks and the move
++// take the list's own. The place in `tab_list`, without the tabs of `group`, of
++// the tab extensions see at `extension_index` once the group is out of the
++// list: the group goes right before it, or last past the last of them and for
++// -1. For the index the group has already, the place it has: only tabs the
++// extension does not see could lie between that place and the next.
++int PlaceForGroupWithoutIt(TabListInterface& tab_list,
++                           const gfx::Range& group,
++                           int extension_index) {
++  const int start = static_cast<int>(group.start());
++  const int end = static_cast<int>(group.end());
++  const int size = end - start;
++  if (extension_index < 0) {
++    return tab_list.GetTabCount() - size;
++  }
++  const int group_index = ExtensionTabUtil::ToExtensionIndex(tab_list, start);
++  if (extension_index == group_index) {
++    return start;
++  }
++  if (extension_index < group_index) {
++    return ExtensionTabUtil::FromExtensionIndex(tab_list, extension_index);
++  }
++  // After the group: past its own tabs in the list as it is now, which the
++  // place, in the list without them, leaves out again.
++  const int seen_in_group =
++      ExtensionTabUtil::ToExtensionIndex(tab_list, end) - group_index;
++  return ExtensionTabUtil::FromExtensionIndex(tab_list,
++                                              extension_index + seen_in_group) -
++         size;
++}
++
+ // Returns true if a group could be moved into the |target_index| of the given
+ // |tab_strip|. Sets the |error| string otherwise.
+ bool IndexSupportsGroupMove(TabListInterface* tab_list,
+@@ -442,6 +474,10 @@ bool TabGroupsMoveFunction::MoveGroup(int group_id,
+ 
+   // Perform a move within the same window.
+ 
++  // Stedding (docs/features/windows.md G43): from here on, the list's own
++  // place.
++  new_index = PlaceForGroupWithoutIt(*source_tab_list, tabs, new_index);
++
+   // When moving to the right, adjust the target index for the size of the
+   // group, since the group itself may occupy several indices to the right.
+   const int start_index = tabs.start();
+@@ -492,6 +528,9 @@ bool TabGroupsMoveFunction::MoveTabGroupBetweenBrowsers(
+     return false;
+   }
+ 
++  // Stedding (docs/features/windows.md G43): from here on, the list's own
++  // place: that of the tab extensions see at the index they give, or the end.
++  new_index = ExtensionTabUtil::FromExtensionIndex(*target_tab_list, new_index);
+   if (new_index > target_tab_list->GetTabCount() || new_index < 0) {
+     new_index = target_tab_list->GetTabCount();
+   }
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
-index 77518b18385fb..a314e518bb815 100644
+index 77518b18385fb..3e216a7e69c17 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
-@@ -716,22 +716,26 @@ base::ListValue TabsQueryFunction::BuildTabList(
+@@ -716,22 +716,27 @@ base::ListValue TabsQueryFunction::BuildTabList(
      if (!tab_list) {
        continue;
      }
-+    // Stedding (docs/features/windows.md G43): the tabs extensions see,
-+    // numbered with no gap for the pages they do not.
-+    int seen = 0;
-     for (int i = 0; i < tab_list->GetTabCount(); ++i) {
+-    for (int i = 0; i < tab_list->GetTabCount(); ++i) {
 -      if (tab_index > -1 && i != tab_index) {
 -        continue;
 -      }
 -
-       ::tabs::TabInterface* tab = tab_list->GetTab(i);
+-      ::tabs::TabInterface* tab = tab_list->GetTab(i);
++    // Stedding (docs/features/windows.md G43): the tabs extensions see,
++    // numbered with no gap for the pages they do not.
++    // Read once for the window: GetTab() walks the list from its start, and so
++    // would counting each tab's index anew. Nothing below changes the list.
++    int seen = 0;
++    for (::tabs::TabInterface* const tab : tab_list->GetAllTabs()) {
        if (!tab) {
          continue;
        }
@@ -80,7 +151,7 @@ index 77518b18385fb..a314e518bb815 100644
  
        // Stedding (docs/features/peek.md P26, GitHub issue 102): the page of a
        // peek over the active tab's page is the window's active tab while it
-@@ -739,13 +743,9 @@ base::ListValue TabsQueryFunction::BuildTabList(
+@@ -739,28 +744,28 @@ base::ListValue TabsQueryFunction::BuildTabList(
        // place; a query that does not ask lists it after that tab. A password
        // manager's popup and keys acted on the pinned page under the peek.
        content::WebContents* const peek =
@@ -89,14 +160,21 @@ index 77518b18385fb..a314e518bb815 100644
 -                             : nullptr;
 -      const bool peek_takes_its_place =
 -          peek && query_info_.active.value_or(false);
-+          ExtensionTabUtil::GetPeekPageOver(*tab);
- 
+-
 -      if (!peek_takes_its_place && MatchesTab(tab, url_patterns)) {
+-        result.Append(CreateTabObjectHelper(tab->GetContents(), extension(),
+-                                            source_context_type(), browser, i)
++          ExtensionTabUtil::GetPeekPageOver(*tab);
++
 +      if (MatchesTab(tab, url_patterns)) {
-         result.Append(CreateTabObjectHelper(tab->GetContents(), extension(),
-                                             source_context_type(), browser, i)
++        content::WebContents* const contents = tab->GetContents();
++        result.Append(ExtensionTabUtil::CreateTabObjectAt(
++                          contents,
++                          ExtensionTabUtil::GetScrubTabBehavior(
++                              extension(), source_context_type(), contents),
++                          extension(), tab_list, tab, extension_index)
                            .ToValue());
-@@ -753,14 +753,14 @@ base::ListValue TabsQueryFunction::BuildTabList(
+       }
  
        if (peek && PeekPageMatches(query_info_, extension(),
                                    source_context_type(), *peek, url_patterns)) {
@@ -119,7 +197,7 @@ index 77518b18385fb..a314e518bb815 100644
        }
      }
    }
-@@ -837,11 +837,15 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+@@ -837,11 +842,15 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
      return false;
    }
  
@@ -137,7 +215,7 @@ index 77518b18385fb..a314e518bb815 100644
      return false;
    }
  
-@@ -1087,6 +1091,13 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+@@ -1087,6 +1096,13 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
        // tab.
        if (create_properties.index) {
          int index = *create_properties.index;
@@ -151,7 +229,7 @@ index 77518b18385fb..a314e518bb815 100644
          if (index < target_index || index > target_index + 1) {
            return RespondNow(
                Error(tabs_constants::kSplitWithTabIndexNotAdjacentError));
-@@ -1243,6 +1254,12 @@ void TabsCreateFunction::OpenTabInBrowser(BrowserWindowInterface& browser,
+@@ -1243,6 +1259,12 @@ void TabsCreateFunction::OpenTabInBrowser(BrowserWindowInterface& browser,
    options.active = active_;
    options.pinned = pinned_;
    options.index = index_;
@@ -164,7 +242,7 @@ index 77518b18385fb..a314e518bb815 100644
    options.split_with_tab_id = split_with_tab_id_;
  
    // Stedding (docs/features/agents.md Ag20, BACKLOG S-601): the tab is made
-@@ -1458,13 +1475,17 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
+@@ -1458,13 +1480,17 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
  
    std::set<::tabs::TabHandle> tabs;
    for (int index : tab_indices) {
@@ -184,7 +262,7 @@ index 77518b18385fb..a314e518bb815 100644
      CHECK(tab);
      tabs.insert(tab->GetHandle());
  
-@@ -1482,6 +1503,8 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
+@@ -1482,6 +1508,8 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
  
    // We just checked all the indices above (of which active_tab_index is a
    // member), so it must be valid.
@@ -193,7 +271,7 @@ index 77518b18385fb..a314e518bb815 100644
    CHECK(active_tab_index >= 0 && active_tab_index <= tab_list->GetTabCount());
    ::tabs::TabInterface* active_tab = tab_list->GetTab(active_tab_index);
  
-@@ -2022,14 +2045,24 @@ bool TabsMoveFunction::MoveTab(int tab_id,
+@@ -2022,14 +2050,24 @@ bool TabsMoveFunction::MoveTab(int tab_id,
  
      BrowserWindowInterface* target_browser =
          target_controller->GetBrowserWindowInterface();
@@ -220,7 +298,7 @@ index 77518b18385fb..a314e518bb815 100644
  
      if (has_callback()) {
        content::WebContents* web_contents =
-@@ -2065,31 +2098,37 @@ bool TabsMoveFunction::MoveTab(int tab_id,
+@@ -2065,31 +2103,37 @@ bool TabsMoveFunction::MoveTab(int tab_id,
      *error = ExtensionTabUtil::kTabStripNotEditableError;
      return false;
    }
@@ -368,10 +446,26 @@ index a52eb19089b76..46eb5185502e3 100644
    // Dispatches the events of `contents` becoming its window's active tab:
    // `tabs.onActivated` and the deprecated two it replaced.
 diff --git a/chrome/browser/extensions/browser_extension_window_controller.cc b/chrome/browser/extensions/browser_extension_window_controller.cc
-index 7c31738c4ac6c..285f5512dab3f 100644
+index 7c31738c4ac6c..cea590d05eee9 100644
 --- a/chrome/browser/extensions/browser_extension_window_controller.cc
 +++ b/chrome/browser/extensions/browser_extension_window_controller.cc
-@@ -298,10 +298,21 @@ base::ListValue BrowserExtensionWindowController::CreateTabList(
+@@ -253,10 +253,12 @@ base::ListValue BrowserExtensionWindowController::CreateTabList(
+     const Extension* extension,
+     mojom::ContextType context) const {
+   base::ListValue tab_list;
+-  const int tab_count = tab_list_->GetTabCount();
+ 
+-  for (int i = 0; i < tab_count; ++i) {
+-    tabs::TabInterface* tab = tab_list_->GetTab(i);
++  // Stedding (docs/features/windows.md G43): the list read once and each tab's
++  // index counted on the way, as `tabs.query` lists a window: GetTab() walks
++  // the list from its start, and so would counting each index anew.
++  int seen = 0;
++  for (tabs::TabInterface* const tab : tab_list_->GetAllTabs()) {
+     // See GetWebContentsAt() for why the tab can be null.
+     if (!tab) {
+       continue;
+@@ -298,10 +300,22 @@ base::ListValue BrowserExtensionWindowController::CreateTabList(
  
      const ExtensionTabUtil::ScrubTabBehavior scrub_tab_behavior =
          ExtensionTabUtil::GetScrubTabBehavior(extension, context, web_contents);
@@ -379,8 +473,9 @@ index 7c31738c4ac6c..285f5512dab3f 100644
 -        ExtensionTabUtil::CreateTabObject(web_contents, scrub_tab_behavior,
 -                                          extension, &tab_list_.get(), i)
 -            .ToValue());
-+    const api::tabs::Tab tab_object = ExtensionTabUtil::CreateTabObject(
-+        web_contents, scrub_tab_behavior, extension, &tab_list_.get(), i);
++    const api::tabs::Tab tab_object = ExtensionTabUtil::CreateTabObjectAt(
++        web_contents, scrub_tab_behavior, extension, &tab_list_.get(), tab,
++        seen++);
 +    tab_list.Append(tab_object.ToValue());
 +
 +    // Stedding (docs/features/peek.md P26): the page of a peek over the page is
@@ -397,25 +492,238 @@ index 7c31738c4ac6c..285f5512dab3f 100644
    }
  
    return tab_list;
+diff --git a/chrome/browser/extensions/extension_browser_window_helper.cc b/chrome/browser/extensions/extension_browser_window_helper.cc
+index ab11a7517cac4..bb3a3fde2c292 100644
+--- a/chrome/browser/extensions/extension_browser_window_helper.cc
++++ b/chrome/browser/extensions/extension_browser_window_helper.cc
+@@ -4,13 +4,18 @@
+ 
+ #include "chrome/browser/extensions/extension_browser_window_helper.h"
+ 
++#include <vector>
++
+ #include "base/check_deref.h"
++#include "build/build_config.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/tab_list/tab_list_interface.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_muted_utils.h"
+ #include "chrome/common/url_constants.h"
+ #include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/reload_type.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
+ #include "extensions/browser/unloaded_extension_reason.h"
+@@ -21,6 +26,8 @@
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/extensions/app_tab_helper.h"
++#include "chrome/browser/ui/stedding/pin_lifecycle.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "extensions/browser/mime_handler/mime_handler_stream_manager.h"
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+@@ -94,6 +101,32 @@ void UnmuteIfMutedByExtension(content::WebContents* contents,
+   }
+ }
+ 
++#if !BUILDFLAG(IS_ANDROID)
++// Stedding (docs/features/pins.md H33): the tabs of `browser` that are pins on
++// a page of `extension`, awake or not. By the address too: a pin asleep since
++// the launch has loaded no page to have an origin.
++std::vector<::tabs::TabInterface*> PinsOnPagesOf(
++    const Extension* extension,
++    BrowserWindowInterface* browser) {
++  std::vector<::tabs::TabInterface*> pins;
++  TabListInterface* const tab_list = TabListInterface::From(browser);
++  if (!tab_list) {
++    return pins;
++  }
++  for (::tabs::TabInterface* const tab : tab_list->GetAllTabs()) {
++    content::WebContents* const contents = tab->GetContents();
++    const GURL& url = contents->GetLastCommittedURL();
++    if (stedding::PinOutlivesItsExtension(browser, tab,
++                                          /*uninstalled=*/false) &&
++        ((url.SchemeIs(kExtensionScheme) && url.host() == extension->id()) ||
++         ShouldCloseTabOnExtensionUnload(extension, contents))) {
++      pins.push_back(tab);
++    }
++  }
++  return pins;
++}
++#endif  // !BUILDFLAG(IS_ANDROID)
++
+ }  // namespace
+ 
+ ExtensionBrowserWindowHelper::ExtensionBrowserWindowHelper(
+@@ -112,15 +145,62 @@ void ExtensionBrowserWindowHelper::OnExtensionUnloaded(
+   // Clean up any tabs from |extension|, unless it was terminated. In the
+   // terminated case (as when the extension crashed), we let the sad tabs stay.
+   if (reason != extensions::UnloadedExtensionReason::TERMINATE)
+-    CleanUpTabsOnUnload(extension);
++    CleanUpTabsOnUnload(extension, reason);
+ }
+ 
+-void ExtensionBrowserWindowHelper::CleanUpTabsOnUnload(
++#if !BUILDFLAG(IS_ANDROID)
++void ExtensionBrowserWindowHelper::OnExtensionReady(
++    content::BrowserContext* browser_context,
+     const Extension* extension) {
++  // A pin asleep loads its page when it is next shown. One chosen while the
++  // extension was off shows that the page is blocked: it loads now.
++  for (::tabs::TabInterface* const pin :
++       PinsOnPagesOf(extension, &browser_.get())) {
++    content::WebContents* const contents = pin->GetContents();
++    if (!contents->WasDiscarded() &&
++        contents->GetPrimaryMainFrame()->IsErrorDocument()) {
++      contents->GetController().Reload(content::ReloadType::NORMAL,
++                                       /*check_for_repost=*/false);
++    }
++  }
++}
++
++void ExtensionBrowserWindowHelper::OnExtensionUninstalled(
++    content::BrowserContext* browser_context,
++    const Extension* extension,
++    UninstallReason reason) {
++  // An extension that was off is not unloaded again as it is uninstalled: the
++  // pins that waited for it go now.
++  std::vector<::tabs::TabHandle> sent_home;
++  std::vector<::tabs::TabHandle> closed;
++  for (::tabs::TabInterface* const pin :
++       PinsOnPagesOf(extension, &browser_.get())) {
++    (stedding::PinOutlivesItsExtension(&browser_.get(), pin,
++                                       /*uninstalled=*/true)
++         ? sent_home
++         : closed)
++        .push_back(pin->GetHandle());
++  }
++  stedding::UnloadPinsOfExtension(&browser_.get(), sent_home);
++  for (const ::tabs::TabHandle& handle : closed) {
++    if (handle.Get()) {
++      TabListInterface::From(&browser_.get())->CloseTab(handle);
++    }
++  }
++}
++#endif  // !BUILDFLAG(IS_ANDROID)
++
++void ExtensionBrowserWindowHelper::CleanUpTabsOnUnload(
++    const Extension* extension,
++    UnloadedExtensionReason reason) {
+   TabListInterface* tab_list = TabListInterface::From(&browser_.get());
+   if (!tab_list) {
+     return;
+   }
++#if !BUILDFLAG(IS_ANDROID)
++  // Stedding (docs/features/pins.md H33): the pins that stay, asleep.
++  std::vector<::tabs::TabHandle> staying;
++#endif  // !BUILDFLAG(IS_ANDROID)
+   // Iterate backwards as we may remove items while iterating.
+   for (int i = tab_list->GetTabCount() - 1; i >= 0; --i) {
+     content::WebContents* web_contents = tab_list->GetTab(i)->GetContents();
+@@ -132,6 +212,16 @@ void ExtensionBrowserWindowHelper::CleanUpTabsOnUnload(
+     }
+ #endif  // BUILDFLAG(IS_ANDROID)
+     if (ShouldCloseTabOnExtensionUnload(extension, web_contents)) {
++#if !BUILDFLAG(IS_ANDROID)
++      if (::tabs::TabInterface* const tab = tab_list->GetTab(i);
++          stedding::PinOutlivesItsExtension(
++              &browser_.get(), tab,
++              reason == UnloadedExtensionReason::UNINSTALL)) {
++        staying.push_back(tab->GetHandle());
++        UnmuteIfMutedByExtension(web_contents, extension->id());
++        continue;
++      }
++#endif  // !BUILDFLAG(IS_ANDROID)
+       // Do not close the last tab if it belongs to the extension. Instead
+       // replace it with the default NTP.
+       if (tab_list->GetTabCount() == 1) {
+@@ -149,6 +239,10 @@ void ExtensionBrowserWindowHelper::CleanUpTabsOnUnload(
+       UnmuteIfMutedByExtension(web_contents, extension->id());
+     }
+   }
++#if !BUILDFLAG(IS_ANDROID)
++  // Last: the row that comes on screen for a pin is none that closed above.
++  stedding::UnloadPinsOfExtension(&browser_.get(), staying);
++#endif  // !BUILDFLAG(IS_ANDROID)
+ }
+ 
+ }  // namespace extensions
+diff --git a/chrome/browser/extensions/extension_browser_window_helper.h b/chrome/browser/extensions/extension_browser_window_helper.h
+index 809af7245706d..7aa0b4d915812 100644
+--- a/chrome/browser/extensions/extension_browser_window_helper.h
++++ b/chrome/browser/extensions/extension_browser_window_helper.h
+@@ -7,8 +7,10 @@
+ 
+ #include "base/memory/raw_ref.h"
+ #include "base/scoped_observation.h"
++#include "build/build_config.h"
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_registry_observer.h"
++#include "extensions/browser/uninstall_reason.h"
+ #include "extensions/buildflags/buildflags.h"
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+@@ -38,9 +40,22 @@ class ExtensionBrowserWindowHelper : public ExtensionRegistryObserver {
+   void OnExtensionUnloaded(content::BrowserContext* browser_context,
+                            const Extension* extension,
+                            UnloadedExtensionReason reason) override;
++#if !BUILDFLAG(IS_ANDROID)
++  // Stedding (docs/features/pins.md H33): a pin on the extension's page, asleep
++  // while the extension was off, loads again once it is on, and goes when the
++  // extension is uninstalled.
++  void OnExtensionReady(content::BrowserContext* browser_context,
++                        const Extension* extension) override;
++  void OnExtensionUninstalled(content::BrowserContext* browser_context,
++                              const Extension* extension,
++                              UninstallReason reason) override;
++#endif  // !BUILDFLAG(IS_ANDROID)
+ 
+   // Closes any tabs owned by the extension and unmutes others if necessary.
+-  void CleanUpTabsOnUnload(const Extension* extension);
++  // Stedding (docs/features/pins.md H33): a pin is put to sleep instead,
++  // unless `reason` is an uninstall.
++  void CleanUpTabsOnUnload(const Extension* extension,
++                           UnloadedExtensionReason reason);
+ 
+   // These pointers come from the associated Browser object and it will ensure
+   // they outlive this object.
 diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
-index 2055e390bbd31..f66f2f7fd2722 100644
+index 2055e390bbd31..d90dbc40bca70 100644
 --- a/chrome/browser/extensions/extension_tab_util.cc
 +++ b/chrome/browser/extensions/extension_tab_util.cc
-@@ -365,7 +365,9 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+@@ -363,21 +363,38 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+   if (!tab_list) {
+     GetTabListInterface(*contents, &tab_list, &tab_index);
    }
++  // Stedding (windows G43): numbered among the tabs extensions see.
++  return CreateTabObjectAt(
++      contents, scrub_tab_behavior, extension, tab_list,
++      tab_list ? tab_list->GetTab(tab_index) : nullptr,
++      tab_list ? ToExtensionIndex(*tab_list, tab_index) : tab_index);
++}
++
++// static
++api::tabs::Tab ExtensionTabUtil::CreateTabObjectAt(
++    WebContents* contents,
++    ScrubTabBehavior scrub_tab_behavior,
++    const Extension* extension,
++    TabListInterface* tab_list,
++    ::tabs::TabInterface* tab_interface,
++    int extension_index) {
    api::tabs::Tab tab_object;
    tab_object.id = GetTabIdForExtensions(*contents);
 -  tab_object.index = tab_index;
-+  // Stedding (windows G43): numbered among the tabs extensions see.
-+  tab_object.index =
-+      tab_list ? ToExtensionIndex(*tab_list, tab_index) : tab_index;
++  tab_object.index = extension_index;
    tab_object.window_id = GetWindowIdOfTab(contents);
    tab_object.status = GetLoadingStatus(contents);
    tab_object.last_accessed =
-@@ -374,10 +376,15 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
-   tabs::TabInterface* tab_interface =
-       tab_list ? tab_list->GetTab(tab_index) : nullptr;
+       contents->GetLastActiveTime().InMillisecondsFSinceUnixEpoch();
  
+-  tabs::TabInterface* tab_interface =
+-      tab_list ? tab_list->GetTab(tab_index) : nullptr;
+-
 -  bool is_active = tab_interface ? tab_interface->IsActivated() : true;
 +  // Stedding (docs/features/peek.md P26): under a peek over the page, the
 +  // peek's page is the window's active tab, and its only one.
@@ -430,7 +738,7 @@ index 2055e390bbd31..f66f2f7fd2722 100644
    tab_object.pinned = tab_interface && tab_interface->IsPinned();
  
    tab_object.group_id = -1;
-@@ -470,6 +477,31 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+@@ -470,6 +487,31 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
    return tab_object;
  }
  
@@ -462,7 +770,7 @@ index 2055e390bbd31..f66f2f7fd2722 100644
  // static
  base::DictValue ExtensionTabUtil::CreateWindowValueForExtension(
      BrowserWindowInterface& browser,
-@@ -587,6 +619,57 @@ bool ExtensionTabUtil::GetTabListInterface(content::WebContents& web_contents,
+@@ -587,6 +629,60 @@ bool ExtensionTabUtil::GetTabListInterface(content::WebContents& web_contents,
    return true;
  }
  
@@ -484,8 +792,12 @@ index 2055e390bbd31..f66f2f7fd2722 100644
 +  }
 +  int place = 0;
 +  int seen = 0;
-+  for (int i = 0; i < tab_list.GetTabCount() && place < index; ++i) {
-+    const ::tabs::TabInterface* const tab = tab_list.GetTab(i);
++  // The list once, not GetTab() for each place: each such call walks the list
++  // from its start.
++  for (const ::tabs::TabInterface* const tab : tab_list.GetAllTabs()) {
++    if (place >= index) {
++      break;
++    }
 +    if (leaving && tab == leaving) {
 +      continue;
 +    }
@@ -501,8 +813,7 @@ index 2055e390bbd31..f66f2f7fd2722 100644
 +                                         const ::tabs::TabInterface* leaving) {
 +  int place = 0;
 +  int seen = 0;
-+  for (int i = 0; i < tab_list.GetTabCount(); ++i) {
-+    const ::tabs::TabInterface* const tab = tab_list.GetTab(i);
++  for (const ::tabs::TabInterface* const tab : tab_list.GetAllTabs()) {
 +    if (leaving && tab == leaving) {
 +      continue;
 +    }
@@ -521,7 +832,7 @@ index 2055e390bbd31..f66f2f7fd2722 100644
  // static
  bool ExtensionTabUtil::GetTabStripModel(const WebContents* web_contents,
 diff --git a/chrome/browser/extensions/extension_tab_util.h b/chrome/browser/extensions/extension_tab_util.h
-index e521e103384d7..c0d6c4bcf7bd7 100644
+index e521e103384d7..f3f5dea1e603a 100644
 --- a/chrome/browser/extensions/extension_tab_util.h
 +++ b/chrome/browser/extensions/extension_tab_util.h
 @@ -36,6 +36,10 @@ class BrowserContext;
@@ -535,10 +846,21 @@ index e521e103384d7..c0d6c4bcf7bd7 100644
  namespace tab_groups {
  class TabGroupId;
  class TabGroupVisualData;
-@@ -126,6 +130,21 @@ class ExtensionTabUtil {
+@@ -126,6 +130,32 @@ class ExtensionTabUtil {
                                          const Extension* extension,
                                          TabListInterface* tab_list,
                                          int tab_index);
++  // Stedding (docs/features/windows.md G43): the same for a caller that knows
++  // the tab in `tab_list` and the index extensions see for it, as one that
++  // lists a whole window does: it counts the tabs as it goes. Asked for each
++  // tab of a list, the count alone walks the list anew for every tab.
++  // `tab_list` and `tab` may be null, for a page in no tab list.
++  static api::tabs::Tab CreateTabObjectAt(content::WebContents* web_contents,
++                                          ScrubTabBehavior scrub_tab_behavior,
++                                          const Extension* extension,
++                                          TabListInterface* tab_list,
++                                          ::tabs::TabInterface* tab,
++                                          int extension_index);
 +
 +  // Stedding (docs/features/peek.md P26, GitHub issue 102): the page of a peek
 +  // over the page of `tab`, or null. While it shows, that page is the window's
@@ -557,7 +879,7 @@ index e521e103384d7..c0d6c4bcf7bd7 100644
    // Creates a base::DictValue representing the window for the given
    // `browser`, and scrubs any privacy-sensitive data that `extension` does not
    // have access to. `populate_tab_behavior` determines whether tabs will be
-@@ -164,6 +183,25 @@ class ExtensionTabUtil {
+@@ -164,6 +194,25 @@ class ExtensionTabUtil {
                                    TabListInterface** tab_list_out,
                                    int* tab_index_out);
  
@@ -583,11 +905,165 @@ index e521e103384d7..c0d6c4bcf7bd7 100644
  #if BUILDFLAG(ENABLE_EXTENSIONS)
    // Gets the `tab_strip_model` and `tab_index` for the given `web_contents`.
    static bool GetTabStripModel(const content::WebContents* web_contents,
+diff --git a/chrome/browser/extensions/extension_tab_util_unittest.cc b/chrome/browser/extensions/extension_tab_util_unittest.cc
+index 16bf1e7074061..c44046458bd3c 100644
+--- a/chrome/browser/extensions/extension_tab_util_unittest.cc
++++ b/chrome/browser/extensions/extension_tab_util_unittest.cc
+@@ -4,15 +4,25 @@
+ 
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ 
++#include <memory>
++#include <vector>
++
++#include "base/functional/callback_helpers.h"
+ #include "base/json/json_reader.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/test/gmock_expected_support.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++#include "chrome/browser/extensions/browser_extension_window_controller.h"
+ #include "chrome/browser/extensions/extension_service_test_base.h"
+ #include "chrome/browser/extensions/extension_util.h"
+ #include "chrome/browser/extensions/test_standalone_window_controller.h"
++#include "chrome/browser/tab_list/mock_tab_list_interface.h"
++#include "chrome/browser/tab_list/tab_list_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
++#include "chrome/browser/ui/stedding/extension_visible_page.h"
+ #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+ #include "components/sessions/content/session_tab_helper.h"
+ #include "components/sessions/core/session_id.h"
+@@ -29,7 +39,13 @@
+ #include "extensions/common/permissions/permission_set.h"
+ #include "extensions/common/permissions/permissions_data.h"
+ #include "extensions/common/url_pattern_set.h"
++#include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
++
++#if !BUILDFLAG(IS_ANDROID)
++#include "components/tabs/public/mock_tab_interface.h"
++#endif
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "ash/webui/os_feedback_ui/url_constants.h"
+@@ -529,4 +545,109 @@ TEST_F(ChromeExtensionNavigationTest,
+             ExtensionTabUtil::GetWindowControllerOfTab(web_contents.get()));
+ }
+ 
++#if !BUILDFLAG(IS_ANDROID)
++// Stedding (docs/features/windows.md G43): a window's tabs, every third no tab
++// to extensions, in a list that tells how it is read. In a browser GetTab()
++// walks the list from its start: an index counted with it cost the square of
++// the window's tabs, and the window listed with it their cube.
++class ExtensionTabIndexTest : public ChromeRenderViewHostTestHarness {
++ protected:
++  static constexpr int kTabs = 30;
++
++  static bool IsHidden(int index) { return index % 3 == 0; }
++
++  void SetUp() override {
++    ChromeRenderViewHostTestHarness::SetUp();
++    for (int i = 0; i < kTabs; ++i) {
++      pages_.push_back(content::WebContentsTester::CreateTestWebContents(
++          profile(), nullptr));
++      content::WebContents* const page = pages_.back().get();
++      sessions::SessionTabHelper::CreateForWebContents(page,
++                                                       base::NullCallback());
++      if (IsHidden(i)) {
++        stedding::ExtensionHiddenPage::Hide(*page);
++      }
++      tabs_.push_back(std::make_unique<::tabs::MockTabInterface>());
++      ON_CALL(*tabs_.back(), GetContents())
++          .WillByDefault(testing::Return(page));
++    }
++    ON_CALL(list_, GetTabCount()).WillByDefault(testing::Return(kTabs));
++    ON_CALL(list_, GetTab(testing::_)).WillByDefault([this](int index) {
++      return tabs_[index].get();
++    });
++    ON_CALL(list_, GetAllTabs()).WillByDefault([this]() {
++      std::vector<::tabs::TabInterface*> all;
++      for (const auto& tab : tabs_) {
++        all.push_back(tab.get());
++      }
++      return all;
++    });
++  }
++
++  void TearDown() override {
++    tabs_.clear();
++    pages_.clear();
++    ChromeRenderViewHostTestHarness::TearDown();
++  }
++
++  std::vector<std::unique_ptr<content::WebContents>> pages_;
++  std::vector<std::unique_ptr<::tabs::MockTabInterface>> tabs_;
++  testing::NiceMock<MockTabListInterface> list_;
++};
++
++// windows G43: the index of a place, and the place of an index, with one read
++// of the list each and no GetTab().
++TEST_F(ExtensionTabIndexTest, AnIndexIsCountedWithOneReadOfTheList) {
++  EXPECT_CALL(list_, GetTab(testing::_)).Times(0);
++  int seen = 0;
++  for (int i = 0; i < kTabs; ++i) {
++    EXPECT_EQ(seen, ExtensionTabUtil::ToExtensionIndex(list_, i)) << i;
++    if (!IsHidden(i)) {
++      EXPECT_EQ(i, ExtensionTabUtil::FromExtensionIndex(list_, seen)) << i;
++      ++seen;
++    }
++  }
++  // Past the last tab extensions see, and with no index: the end.
++  EXPECT_EQ(kTabs, ExtensionTabUtil::FromExtensionIndex(list_, seen));
++  EXPECT_EQ(kTabs, ExtensionTabUtil::FromExtensionIndex(list_, -1));
++  // With a tab taken out, the places after it close up.
++  EXPECT_EQ(1, ExtensionTabUtil::ToExtensionIndex(list_, 3, tabs_[1].get()));
++  EXPECT_EQ(3, ExtensionTabUtil::FromExtensionIndex(list_, 1, tabs_[1].get()));
++}
++
++// windows G43: `windows.getAll` with its tabs lists a window with one read of
++// its list, however many tabs it has: each tab extensions see, numbered from 0
++// with no gap.
++TEST_F(ExtensionTabIndexTest, AWindowIsListedWithOneReadOfTheList) {
++  testing::NiceMock<MockBrowserWindowInterface> window;
++  const SessionID window_id = SessionID::NewUnique();
++  ON_CALL(window, GetProfile()).WillByDefault(testing::Return(profile()));
++  ON_CALL(window, GetSessionID()).WillByDefault(testing::ReturnRef(window_id));
++  ON_CALL(window, GetType())
++      .WillByDefault(testing::Return(BrowserWindowInterface::TYPE_NORMAL));
++  ui::ScopedUnownedUserData<TabListInterface> registration(
++      window.GetUnownedUserDataHost(), list_);
++  BrowserExtensionWindowController controller(&window);
++
++  EXPECT_CALL(list_, GetTab(testing::_)).Times(0);
++  EXPECT_CALL(list_, GetAllTabs()).Times(1);
++  const base::ListValue listed = controller.CreateTabList(
++      /*extension=*/nullptr, mojom::ContextType::kPrivilegedExtension);
++
++  size_t seen = 0;
++  for (int i = 0; i < kTabs; ++i) {
++    if (IsHidden(i)) {
++      continue;
++    }
++    ASSERT_LT(seen, listed.size());
++    const base::DictValue& tab = listed[seen].GetDict();
++    EXPECT_EQ(static_cast<int>(seen), tab.FindInt("index").value_or(-1));
++    EXPECT_EQ(ExtensionTabUtil::GetTabId(pages_[i].get()),
++              tab.FindInt("id").value_or(-1));
++    ++seen;
++  }
++  EXPECT_EQ(seen, listed.size());
++}
++#endif  // !BUILDFLAG(IS_ANDROID)
++
+ }  // namespace extensions
 diff --git a/chrome/browser/ui/spaces/BUILD.gn b/chrome/browser/ui/spaces/BUILD.gn
-index 8f67e136ccdbc..66d7d028c90ff 100644
+index ca19cf7e56276..988e38ec3a517 100644
 --- a/chrome/browser/ui/spaces/BUILD.gn
 +++ b/chrome/browser/ui/spaces/BUILD.gn
-@@ -484,6 +484,8 @@ source_set("tab_list_mirror") {
+@@ -485,6 +485,8 @@ source_set("tab_list_mirror") {
      ":stand_ins",
      # windows G36 (BACKLOG S-572): the rows the user chose.
      ":tab_choice",
@@ -654,10 +1130,10 @@ index cbc0945e8ec43..e53bca462d29d 100644
    }
    // G39: a split goes whole, as the one row it is.
 diff --git a/chrome/test/stedding/peek_over_page_browsertest.cc b/chrome/test/stedding/peek_over_page_browsertest.cc
-index e4afa8e4762fe..b445f2208a46b 100644
+index b0c8ef4925e31..596a7836923ab 100644
 --- a/chrome/test/stedding/peek_over_page_browsertest.cc
 +++ b/chrome/test/stedding/peek_over_page_browsertest.cc
-@@ -1515,6 +1515,16 @@ class PeekOverPageTabIdTest : public PeekOverPageTest {
+@@ -1632,6 +1632,16 @@ class PeekOverPageTabIdTest : public PeekOverPageTest {
      return said.is_string() ? said.GetString() : std::string("not a string");
    }
  
@@ -674,7 +1150,7 @@ index e4afa8e4762fe..b445f2208a46b 100644
    static int IdOf(content::WebContents* page) {
      return sessions::SessionTabHelper::IdForTab(page).id();
    }
-@@ -1571,6 +1581,65 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTabIdTest, TabsDiscardRefusesThePeeksPage) {
+@@ -1688,6 +1698,65 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTabIdTest, TabsDiscardRefusesThePeeksPage) {
    EXPECT_EQ("b.test", peek->page()->GetLastCommittedURL().host());
  }
  
@@ -741,7 +1217,7 @@ index e4afa8e4762fe..b445f2208a46b 100644
  // its panel from its button closes it for the click's tab, the peek's page
  // while the peek shows: the page's window, null, was read. sidePanel.open
 diff --git a/chrome/test/stedding/shared_tabs_browsertest.cc b/chrome/test/stedding/shared_tabs_browsertest.cc
-index 7500a6b59a748..7bd41bcf00f64 100644
+index f1a958d3fa72f..bf196f52329ce 100644
 --- a/chrome/test/stedding/shared_tabs_browsertest.cc
 +++ b/chrome/test/stedding/shared_tabs_browsertest.cc
 @@ -30,6 +30,8 @@
@@ -770,7 +1246,7 @@ index 7500a6b59a748..7bd41bcf00f64 100644
  #include "chrome/browser/ui/color/chrome_color_id.h"
  #include "chrome/browser/ui/navigator/browser_navigator.h"
  #include "chrome/browser/ui/navigator/browser_navigator_params.h"
-@@ -80,9 +86,12 @@
+@@ -82,9 +88,12 @@
  #include "chrome/test/base/in_process_browser_test.h"
  #include "chrome/test/base/ui_test_utils.h"
  #include "chrome/test/stedding/sidebar_test_util.h"
@@ -783,7 +1259,7 @@ index 7500a6b59a748..7bd41bcf00f64 100644
  #include "components/sessions/core/tab_restore_service.h"
  #include "components/split_tabs/split_tab_visual_data.h"
  #include "components/tabs/public/folder_tab_collection.h"
-@@ -94,6 +103,10 @@
+@@ -96,6 +105,10 @@
  #include "content/public/browser/web_contents.h"
  #include "content/public/test/browser_test.h"
  #include "content/public/test/browser_test_utils.h"
@@ -794,7 +1270,7 @@ index 7500a6b59a748..7bd41bcf00f64 100644
  #include "net/test/embedded_test_server/embedded_test_server.h"
  #include "net/test/embedded_test_server/http_request.h"
  #include "net/test/embedded_test_server/http_response.h"
-@@ -1637,6 +1650,400 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest,
+@@ -1970,6 +1983,400 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest,
    EXPECT_TRUE(WaitForTheSameRows(browser(), second, 3u));
  }
  

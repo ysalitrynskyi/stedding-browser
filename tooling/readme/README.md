@@ -5,7 +5,7 @@ The README's pictures and animation, made on a Mac from a build, the same way ev
 | File | What it does |
 |---|---|
 | `capture-stills.sh` | **(macOS)** Every still, through `tooling/capture-state`: no input or focus change, so it runs while someone works. |
-| `make-animation.sh` | The README's current animation, `demo.webp` and `demo-dark.webp`: the site's tour cut in each look as animated WebP, at the lowest priority, ending on the end card as one lossless frame. `make-animation.sh <tour-video> <out>`; copy the pair into `docs/images/readme/` after a look. Needs `img2webp` (`brew install webp`). |
+| `make-animation.sh` | The README's current animation, `demo.webp` and `demo-dark.webp`: the site's tour cut in each look as animated WebP, at the lowest priority, each shot on a whole frame once it settles, ending on the end card as one lossless frame. `START`, `SHOTS_END` and `END_FRAME` are times in the cut: measure them again for a new one. `make-animation.sh <tour-video> <out>`; copy the pair into `docs/images/readme/` after a look. Needs `img2webp` (`brew install webp`). |
 | `record-demo.sh` | **(macOS)** The storyboard's animation, driven by `tooling/drive` with real input, recorded, then made into a GIF and an MP4. Modes: `check`, `layout`, `rehearse`, `record`, `convert`, `slideshow`, `probe`. |
 | `steps/` | One steps file per scene, plus `setup` (the fixture) and `preroll` (pages loaded first), in `tooling/drive`'s language plus `glide` (one eased `move`, rendered by `media.py render`). |
 | `captions.tsv` | One caption per scene and still: keys, then words. |

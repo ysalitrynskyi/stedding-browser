@@ -15,7 +15,7 @@
 # at most 8 MB, which promote-readme.py checks: too big, it is made again at the next of
 # STEPS (width:quality). Copy them into docs/images/readme/ once they pass a look.
 #
-# The 2026-12-22 cut never stands still, and at 15 even frames a second it was 12 MB at
+# The first 2026-12-22 cut never stood still, and at 15 even frames a second it was 12 MB at
 # quality 70. So the frames are 15 a second while the picture moves and 10 while it only
 # drifts (a mean difference of at most CALM, of 255, between frames 1/30 s apart), and each
 # time a movement settles the picture starts again on a whole frame: img2webp leaves a pixel
@@ -31,9 +31,13 @@
 # So the parts are made with img2webp and the file is assembled with webpmux, the card added
 # with blending off. The still is taken from the cut's CRF 16 master
 # (tour-ReelWide-master.mp4, tour-ReelWideLight-master.mp4) when it is there. The times are
-# the 2026-12-22 cut's (58.8 s): the title card is whole at START, the last shot ends in a
-# hard cut at SHOTS_END, the end card is whole at END_FRAME. A new cut needs its own: measure
-# them, or the end card's first, half-drawn frames get in.
+# those of the second 2026-12-22 cut (68.4 s): the title card is whole at START, the last shot
+# ends in a hard cut at SHOTS_END, the end card is whole at END_FRAME. A new cut needs its own:
+# measure them, or the end card's first, half-drawn frames get in.
+#
+# A picture that drifts or fades costs the most here: every frame changes, and WebP leaves
+# blotches of the old picture where a fade changes it a little at a time. The 2026-12-22 cut has
+# a version for this script with neither (the marketing repository's readme-cut.sh).
 #
 # Needs ffmpeg, img2webp, cwebp and webpmux (brew install ffmpeg webp). Both looks are made at
 # once, JOBS parts of each at a time, at the lowest priority, so the Mac stays usable meanwhile.
@@ -46,11 +50,12 @@ IMG2WEBP="${IMG2WEBP:-img2webp}"
 CWEBP="${CWEBP:-cwebp}"
 WEBPMUX="${WEBPMUX:-webpmux}"
 START="${START:-2.7}"
-SHOTS_END="${SHOTS_END:-52.75}"
-END_FRAME="${END_FRAME:-57.5}"
+SHOTS_END="${SHOTS_END:-62.35}"
+END_FRAME="${END_FRAME:-67.1}"
 END_HOLD_MS="${END_HOLD_MS:-3000}"
 CALM="${CALM:-2}"
-STEPS="${STEPS:-1200:70 1200:60 1100:60}"
+CUT="${CUT:-20}"
+STEPS="${STEPS:-1200:70 1200:66 1200:60 1100:60}"
 JOBS="${JOBS:-2}"
 [ $# -eq 2 ] || { echo "usage: $0 <tour-video> <out>" >&2; exit 2; }
 VIDEO="$1"
@@ -62,9 +67,10 @@ trap 'rm -rf "$WORK"' EXIT
 # <differences>: from each frame's mean difference to the one before (30 a second, one
 # number a line), the frames to keep, one a line: number, milliseconds, part. 15 a second
 # while the picture moves, 10 while it only drifts. A part ends once a movement has settled,
-# and the next one starts on a whole frame, which clears what the movement left behind.
+# and the next one starts on a whole frame, which clears what the movement left behind. A cut
+# (the picture changes at once, by CUT or more and twice the change before) starts one too.
 plan() {
-  awk -v calm="$CALM" '
+  awk -v calm="$CALM" -v cut="$CUT" '
     { d[NR] = $1 }
     END {
       last = 1; begun = 1; part = 1; busy = 0; n = 1; kept[1] = 1; of[1] = 1
@@ -72,7 +78,9 @@ plan() {
         moving = d[i] > calm || d[i + 1] > calm
         still = moving ? 0 : still + 1
         if (moving) busy = 1
-        if (i - last < (moving ? 2 : 3)) continue
+        jump = d[i] >= cut && d[i] >= 2 * d[i - 1]
+        if (!jump && i - last < (moving ? 2 : 3)) continue
+        if (jump) { part++; begun = i }
         if (busy && still >= 3 && i - begun >= 20) { part++; begun = i; busy = 0 }
         kept[++n] = i; of[n] = part; last = i
       }

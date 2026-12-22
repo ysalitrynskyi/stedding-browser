@@ -8,12 +8,46 @@
 #
 # The .ps1 tests are Windows PowerShell's, run where powershell.exe is (the PC); elsewhere
 # each says it was skipped. STEDDING_TEST_TOOLING and STEDDING_TEST_BASH: tooling/tests/lib.sh.
+#
+# Four run at once (STEDDING_TEST_JOBS), each in its own scratch folder; the lines come out in
+# the tests' order.
 set -euo pipefail
 
 dir="$(cd "$(dirname "$0")" && pwd)"
 bash_to_use="${STEDDING_TEST_BASH:-bash}"
-failed=0
-ran=0
+jobs="${STEDDING_TEST_JOBS:-4}"
+case "$jobs" in ''|*[!0-9]*|0) echo "STEDDING_TEST_JOBS is not a number above 0: $jobs" >&2; exit 2 ;; esac
+results="$(mktemp -d "${TMPDIR:-/tmp}/stedding-test.run.XXXXXX")"
+trap 'rm -rf "$results"' EXIT
+
+# Runs one test; its line goes to $results/<name>, and $results/<name>.failed if it failed.
+run_one() {
+  local test="$1" name out rc first
+  name="$(basename "$test")"
+  case "$name" in
+    *.ps1)
+      if ! command -v powershell.exe >/dev/null 2>&1; then
+        printf 'skip  %s (Windows PowerShell)\n' "$name" > "$results/$name"
+        return 0
+      fi
+      set -- powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$test")"
+      if [ -n "${STEDDING_TEST_TOOLING:-}" ]; then
+        set -- "$@" -Tooling "$(cygpath -w "$STEDDING_TEST_TOOLING")"
+      fi
+      ;;
+    *) set -- "$bash_to_use" "$test" ;;
+  esac
+  out="$("$@" 2>&1 < /dev/null)" && rc=0 || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    printf 'ok    %s\n' "$name" > "$results/$name"
+  else
+    first="$(printf '%s\n' "$out" | grep -m1 '^FAIL' || printf '%s\n' "$out" | tail -1)"
+    : > "$results/$name.failed"
+    printf 'FAIL  %s: %s\n' "$name" "$first" > "$results/$name"
+  fi
+}
+
+names=()
 for test in "$dir"/*.sh "$dir"/*.ps1; do
   [ -f "$test" ] || continue
   name="$(basename "$test")"
@@ -25,29 +59,23 @@ for test in "$dir"/*.sh "$dir"/*.ps1; do
     done
     [ "$wanted" -eq 1 ] || continue
   fi
-  ran=$((ran + 1))
-  case "$name" in
-    *.ps1)
-      if ! command -v powershell.exe >/dev/null 2>&1; then
-        printf 'skip  %s (Windows PowerShell)\n' "$name"
-        continue
-      fi
-      args=(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$test")")
-      if [ -n "${STEDDING_TEST_TOOLING:-}" ]; then
-        args+=(-Tooling "$(cygpath -w "$STEDDING_TEST_TOOLING")")
-      fi
-      ;;
-    *) args=("$bash_to_use" "$test") ;;
-  esac
-  out="$("${args[@]}" 2>&1)" && rc=0 || rc=$?
-  if [ "$rc" -eq 0 ]; then
-    printf 'ok    %s\n' "$name"
+  names+=("$name")
+  while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do sleep 0.1; done
+  run_one "$test" &
+done
+[ "${#names[@]}" -gt 0 ] || { echo "no test matches: $*" >&2; exit 2; }
+wait
+
+failed=0
+for name in "${names[@]}"; do
+  if [ -f "$results/$name" ]; then
+    cat "$results/$name"
+    [ ! -f "$results/$name.failed" ] || failed=$((failed + 1))
   else
+    # A test whose shell died before it could say how it went is a failure, not a pass.
+    printf 'FAIL  %s: it left no result\n' "$name"
     failed=$((failed + 1))
-    first="$(printf '%s\n' "$out" | grep -m1 '^FAIL' || printf '%s\n' "$out" | tail -1)"
-    printf 'FAIL  %s: %s\n' "$name" "$first"
   fi
 done
-[ "$ran" -gt 0 ] || { echo "no test matches: $*" >&2; exit 2; }
-[ "$failed" -eq 0 ] || { printf '%d of %d failed\n' "$failed" "$ran"; exit 1; }
+[ "$failed" -eq 0 ] || { printf '%d of %d failed\n' "$failed" "${#names[@]}"; exit 1; }
 exit 0

@@ -20,16 +20,19 @@ spec rows, patches and `docs/PROJECT-LOG.md` entries it names, and in this file'
 
 ### The next release
 
-0.7.12, on macOS, Windows and Linux, x64 and ARM64 alike (`PLAN.md` decisions 33, 35 and 37), on
-Chromium 159's newest point release. Chromium 160 is a step of its own (decision 50) and not part of it.
+0.8.0 (`PLAN.md` decision 56), on macOS, Windows and Linux, x64 and ARM64 alike (decisions 33, 35 and
+37), on Chromium 159's newest point release. Chromium 160 is a step of its own (decision 50) and not
+part of it.
 
-The plan, drawn up on 2026-12-22, in its order. Parts 1 to 3 are the release. Of parts 4 to 6, what
-is ready when the code is frozen goes in, and the rest leads the release after.
+The plan, drawn up on 2026-12-22, in its order. All of it is the release, and there is no fixed date.
+An item leaves it only with the owner's word.
 
 1. **A clean start.** The tests S-728, S-733 and S-734 correct, so that a sweep has no known failure.
    S-736, the guard for the ARM check, before anything is published again, and S-735. Then the rows
    that wait only for a suite 0.7.11 has run on the Mac, Windows and Linux are closed, each once its
    tests are found passing in those logs: S-286, S-353, S-450, S-594, S-595, S-600, S-606, S-638.
+   **S-739, the sidebar's collapse and expand,** starts beside it: it is what people see most often, and
+   its new motion is picked from recordings of a real build.
 2. **Faults, the ones people meet first.**
    - Important: S-717 (the Mac's Select Next Tab changes no tab), S-718 (a full-page screenshot leaves
      the tab changed), S-722's first (cookies a policy clears at quit), S-685 (high contrast, after
@@ -40,8 +43,8 @@ is ready when the code is frozen goes in, and the rest leads the release after.
    S-100, S-494, S-497, S-125, S-101's line in Import, and S-318's spec row and test.
 4. **Asked for on GitHub** (decision 54), each visual one after renders from a real build: S-659 (issue
    170), S-652 (167), S-653 (168), S-645 (163: the layout with the sidebar is built as Y46, the one with
-   the tabs along the top is not), S-644 (164), S-617 (159). S-620 (161) starts with finding out whether
-   Chromium 159 can still draw text that way at all.
+   the tabs along the top is not), S-644 (164), S-617 (159). S-620 (161) is not to be started: it
+   would take a protection out of the sandbox (its row), so the owner is asked to drop it.
 5. **The other faults of audits 2 to 4, by area,** so that each area's patches are opened once:
    - sync and live folders: S-664, S-673, S-674, S-687, S-688, S-708;
    - peeks and splits: S-683, S-691, S-692, S-695, S-696, S-697, S-703, S-719;
@@ -57,14 +60,14 @@ is ready when the code is frozen goes in, and the rest leads the release after.
 
 **What waits for the owner's pick:** the questions behind S-662 with S-721, S-663, S-664, S-666, S-669,
 S-687, S-688, S-689, S-691, S-692, S-694, S-696, S-698, S-700, S-725 and S-726; and looks to choose from, once
-rendered, for S-685, S-652, S-653, S-659, S-645 and S-57. An item without its pick waits for the next
-release and holds nothing up.
+rendered or recorded, for S-739, S-685, S-652, S-653, S-659, S-645 and S-57. Work on the rest goes on
+meanwhile.
 
 **What only the owner can give:** a new Developer ID certificate before 2027-02-01 (S-444), without which
 no Mac release can be signed; S-48, Arc's passwords on a profile that has some; the steps for S-490;
 S-458 at 150%.
 
-**After 0.7.12,** in this order:
+**After 0.8.0,** in this order:
 
 - **Left of built features.** S-572; S-621's battery cost; S-628 (the real swipe).
 - **Real-build passes.** The 2026-10-28 review's faults (S-338, S-342 to S-351); S-353's two-computer check
@@ -101,6 +104,7 @@ first. Still to choose from the small rows: S-158's open items.
 | S-601 | A session of their own for agents' groups, without stopping them (asked for 2026-12-04) | `docs/features/agents.md` Ag20 | Built in patch 0232 (agents Ag20, Ag22 to Ag26, settings T87, menus M17, sessions S54, S55; `PLAN.md` decision 45): agents' tabs can have their own session, and Move to Session waits for the group's quiet moment. A tab changes session only with new contents, so its page loads again and a debugger detaches. Left: a look on Linux and the Mac, the waiting move's mark included. |
 | S-95 | The mini player | `docs/features/player.md` | Picture in picture, the background audio card and the video inside the card (patches 0180, 0182, 0231; player Mp1 to Mp16, settings T86; `PLAN.md` decisions 24, 29, 36, 45) are built and seen on the Mac. Left: a look on Linux. |
 | S-641 | Four answers from the 0.7.9 round, to build | `docs/features/pins.md` H31; `docs/features/splits.md` J25; `docs/features/agents.md` Ag32 | Decided on 2026-12-18 (`PLAN.md` decision 54): an extension that closes a pin holding unsaved text asks "Leave site?" as ⌘W does (H31; patches 0161, 0176); a pane moved out of a split to another window leaves the rest a split (J25; patch 0237); an extension's script or message aimed at an asleep tab wakes it (S-627, Ag32); a tab an agent opened before grouping it moves to the agents' session, reloading once (Ag20). Not built. Done when each has its spec row and a test. |
+| S-739 | The sidebar's collapse and expand jump, and the page jumps with them | `docs/features/motion.md` O5, O6, O9; `docs/features/sidebar.md` Y8, Y19, Y50 | Reported on 2026-12-22: while the sidebar closes everything moves in steps, and the page jumps as it is resized. From the code: at every frame of the motion (350 ms to collapse, 400 ms to expand) the sidebar's column takes a new width and the page gets what is left, so the page is laid out again at each step and its picture arrives late. `MotionFramesTest.SidebarCollapseAndExpand` measures the interface's frames and not the page. Plan: record it on a real build first, on the Mac and Windows, with a plain page and a heavy one; then two or three ways in which the page is resized once and the rest is moved by the compositor, recorded beside today's for the owner to pick; both closed forms (icons, hidden), both directions, a split, a peek, the sidebar on the right, full screen, and the three speeds (O9). Done when a test counts the page's resizes in one motion (one), it was seen red on today's code, no frame of the recording shows a gap or a jump, and the picked motion is seen on all three platforms. |
 | S-737 | Help › Report a Problem | `docs/PRIVACY.md`; the site's repository for the form | Decided on 2026-12-18 (`PLAN.md` decision 54): the menu item opens GitHub's new-issue form, prefilled with the version, the system and steps to fill in. For people without a GitHub account, a short form on stedding.dev files the issue through a Cloudflare Worker on the free plan, rate limited and behind Turnstile, and emails the owner. Nothing is sent without a click; no crash reporter. Not built. Done when both ways have filed a test issue, a run of repeated posts is refused, and a spec row and its test exist. |
 
 Every release then waits until each line of the gate has passed:
@@ -356,7 +360,7 @@ do with no person: S-172, S-247, S-258, S-279.
 | S-581 | Mouse gestures, and paste with a middle click (GitHub issue 146) | — | Asked for on 2026-11-26. Chromium has no gestures of its own; extensions add them in pages but not on chrome:// pages, the Web Store or the sidebar. Middle-click paste is Linux's selection buffer in Chromium; on the Mac and Windows it would clash with autoscroll and paste the clipboard into a page on a stray click. Several days for gestures; about a day for the paste. Decided on 2026-12-18 (`PLAN.md` decision 54): stays in the backlog. |
 | S-617 | Chromium's command-line switches set from Settings (GitHub issue 159) | — | Asked for on 2026-12-07, a suggestion. Decided on 2026-12-18 (`PLAN.md` decision 54): build it, after 0.7.11. Chromium's flags page (`chrome://flags`) already sets its features; a switch that exists only on the command line has nowhere to be set and kept today. Not started. |
 | S-642 | A window snapped by PowerToys FancyZones comes back shifted after a restart of the computer (GitHub issue 165) | `docs/features/windows.md` | The saved bounds are right, but restore refitted each window inside the work area, shifting one that filled a side by the invisible resize border. Fixed (patch 0259, windows G58); Edge does the same. Left: the reporter's word once it ships; no screen at 125% or 150% tried. |
-| S-620 | Text on Windows drawn without DirectWrite, as Chromium's old `--disable-direct-write` did (GitHub issue 161) | — | Asked for on 2026-12-08, a suggestion: the switch, as Cent Browser kept it, or a setting, for the font rendering the reporter prefers. Chromium 159 has no such switch: text on Windows goes through DirectWrite only, so this would be a font path of Stedding's own, size TBD. Decided on 2026-12-18 (`PLAN.md` decision 54): build it, later if it is large. Not started. |
+| S-620 | Text on Windows drawn without DirectWrite, as Chromium's old `--disable-direct-write` did (GitHub issue 161) | — | Asked for on 2026-12-08, a suggestion: the switch, as Cent Browser kept it, or a setting, for the font rendering the reporter prefers. Chromium 159 has no such switch: text on Windows goes through DirectWrite only, so this would be a font path of Stedding's own. Read on 2026-12-22: Skia still holds the old GDI path, but Chromium's page processes run with Windows' win32k calls locked out, which GDI text needs, so the switch would mean taking that protection out of the sandbox. Recommended: do not build it. Decided on 2026-12-18 (`PLAN.md` decision 54): build it, later if it is large. Not started. |
 | S-643 | Open tabs travel with sync, per Space (GitHub issue 166) | `docs/features/sidebar-file.md` | Built (sidebar-file Sf78 to Sf84, welcome W29, settings T73; `PLAN.md` decision 51): a fourth box, Open tabs, on by default. Not built: an address changed elsewhere reaching a tab already here (Sf80). Left: `SidebarPanelsTest.TheDownloadsPanelFollowsAndActsOnEachDownload`'s Copy File check, which read an empty clipboard in a locked session, run unlocked. |
 | S-644 | Windows' own materials, Mica or Acrylic, behind the sidebar (GitHub issue 164) | `docs/features/sidebar.md` | Asked 2026-12-11, a suggestion: a setting for Windows 11's Mica or Acrylic behind the sidebar. Decided on 2026-12-18 (`PLAN.md` decision 54): build it, after 0.7.11. The Mac's glass frame (S-96, a flag) is the same idea there. |
 | S-645 | The address in the row of tabs along the top, and in the sidebar with no row above the page (GitHub issue 163) | `docs/features/sidebar.md` Y46; `docs/features/toolbar.md` | Asked 2026-12-09, a suggestion with two mockups. With the sidebar, it is close to "Show the address in the sidebar" (Y46) as built. With the tabs along the top, the address would share one row with the tabs. Decided on 2026-12-18 (`PLAN.md` decision 54): both layouts, shown first in real captures. |

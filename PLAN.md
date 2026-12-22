@@ -339,6 +339,10 @@ still open is a BACKLOG row naming its id.
     - Once 0.7.10 is out, issues 144, 165 and 166 get their one shipped note and are closed.
 55. Decided on 2026-12-22: 0.7.11 goes out only when every check of its frozen code has ended
     clean on all three platforms, the ASan sweep included.
+56. Decided on 2026-12-22: the next release is 0.8.0 and holds the whole plan in `BACKLOG.md`, "The
+    next release", with no fixed date. The motion of the sidebar as it collapses and expands is
+    reworked in it (S-739). What is large and matters little may move to a later release, each
+    only once the owner has confirmed it.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

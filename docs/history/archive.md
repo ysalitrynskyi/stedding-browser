@@ -10,6 +10,7 @@ history and, from 2026-10-15, under its date in [PROJECT-LOG.md](../PROJECT-LOG.
 
 | Id | Item | Closed by |
 |---|---|---|
+| S-620 | Text on Windows drawn without DirectWrite (GitHub issue 161) | Not built, decided on 2026-12-22 (`PLAN.md` decision 56). Text drawn the old way goes through Windows' GDI, which needs the win32k calls that Chromium locks page processes out of, so the switch would take that protection away. The issue was closed as not planned. |
 | S-661 | Fourteen browser tests fail alone in 0.7.10's DCHECK and ASan sweeps on Windows: thirteen from the display's 150%, one a split restored off screen under ASan | Shipped in 0.7.11 (patches 0071 and 0254): the thirteen pass at the display's own 150% on `win-release` and `win-checks`, the fourteenth three times of three on `win-asan`; what G60 leaves out is S-458's |
 | S-646 | Two browser tests time out on Windows' ASan build only | Shipped in 0.7.11 (patches 0060 and 0160): the two tests pass in the `win-asan` sweep of 2026-12-22 and three times of three there alone |
 | S-616 | Keep a tab awake for a while (GitHub issue 158) | Released in 0.7.10: patch 0229 adds Keep Awake to a tab's menu (tabs R70, archive A18, commandbar K50). The hover card's note has a line of its own (pins H25). |

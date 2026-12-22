@@ -342,7 +342,8 @@ still open is a BACKLOG row naming its id.
 56. Decided on 2026-12-22: the next release is 0.8.0 and holds the whole plan in `BACKLOG.md`, "The
     next release", with no fixed date. The motion of the sidebar as it collapses and expands is
     reworked in it (S-739). What is large and matters little may move to a later release, each
-    only once the owner has confirmed it.
+    only once the owner has confirmed it. Confirmed the same day: issue 161 is not built (S-620);
+    saved passwords in a peek (S-696), S-682, S-687 and S-714 wait for a later release.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

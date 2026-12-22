@@ -43,23 +43,22 @@ An item leaves it only with the owner's word.
    S-100, S-494, S-497, S-125, S-101's line in Import, and S-318's spec row and test.
 4. **Asked for on GitHub** (decision 54), each visual one after renders from a real build: S-659 (issue
    170), S-652 (167), S-653 (168), S-645 (163: the layout with the sidebar is built as Y46, the one with
-   the tabs along the top is not), S-644 (164), S-617 (159). S-620 (161) is not to be started: it
-   would take a protection out of the sandbox (its row), so the owner is asked to drop it.
+   the tabs along the top is not), S-644 (164), S-617 (159).
 5. **The other faults of audits 2 to 4, by area,** so that each area's patches are opened once:
-   - sync and live folders: S-664, S-673, S-674, S-687, S-688, S-708;
-   - peeks and splits: S-683, S-691, S-692, S-695, S-696, S-697, S-703, S-719;
+   - sync and live folders: S-664, S-673, S-674, S-688, S-708;
+   - peeks and splits: S-683, S-691, S-692, S-695, S-696 (but its saved passwords), S-697, S-703, S-719;
    - Spaces, sessions, import and closing: S-668, S-689, S-690, S-707, S-709, S-716, S-720, S-726;
-   - Boosts and translation: S-663, S-666, S-681, S-682, S-684;
+   - Boosts and translation: S-663, S-666, S-681, S-684;
    - keys, screen readers and right to left: S-693, S-701, S-710, S-711, S-715, S-724, S-725;
    - extensions and agents: S-665, S-698;
    - the updaters and the packages: S-667, S-675, S-676, S-677, S-678, S-679, S-706, S-712;
-   - the Mac: S-702, S-723; speed and the spell checker's lists: S-714, S-669.
+   - the Mac: S-702, S-723; the spell checker's lists: S-669.
 6. **Looks owed that need no choice,** in the Mac's virtual machine, on the PC and on the Linux VM: S-558,
    S-582, S-590, S-592, S-593, S-601, S-607, S-654, S-655, S-95, S-630, S-650, S-612, S-323, S-374, S-118.
 7. **Freeze, then the gate below, once** (`docs/AGENT-LOOP.md`, "A release round").
 
 **What waits for the owner's pick:** the questions behind S-662 with S-721, S-663, S-664, S-666, S-669,
-S-687, S-688, S-689, S-691, S-692, S-694, S-696, S-698, S-700, S-725 and S-726; and looks to choose from, once
+S-688, S-689, S-691, S-692, S-694, S-696, S-698, S-700, S-725 and S-726; and looks to choose from, once
 rendered or recorded, for S-739, S-685, S-652, S-653, S-659, S-645 and S-57. Work on the rest goes on
 meanwhile.
 
@@ -79,6 +78,7 @@ S-458 at 150%.
   word); the parts of S-61 that need no visual pick; S-331's harness on Windows.
 - **Tooling and docs.** S-727, S-167, S-168, S-169, S-176, S-177, S-216, S-234, S-580, and S-175, the
   series re-cut, last.
+- **Moved out of 0.8.0** (decision 56): S-696's saved passwords, S-682, S-687, S-714.
 - **Asked for, kept for later:** S-581 (issue 146), S-647 (152), S-660 (171), S-738 (130), S-320 (40).
 
 The PC's and its VMs' steps run there, the Mac's in its virtual machine or when it is free.
@@ -360,7 +360,6 @@ do with no person: S-172, S-247, S-258, S-279.
 | S-581 | Mouse gestures, and paste with a middle click (GitHub issue 146) | — | Asked for on 2026-11-26. Chromium has no gestures of its own; extensions add them in pages but not on chrome:// pages, the Web Store or the sidebar. Middle-click paste is Linux's selection buffer in Chromium; on the Mac and Windows it would clash with autoscroll and paste the clipboard into a page on a stray click. Several days for gestures; about a day for the paste. Decided on 2026-12-18 (`PLAN.md` decision 54): stays in the backlog. |
 | S-617 | Chromium's command-line switches set from Settings (GitHub issue 159) | — | Asked for on 2026-12-07, a suggestion. Decided on 2026-12-18 (`PLAN.md` decision 54): build it, after 0.7.11. Chromium's flags page (`chrome://flags`) already sets its features; a switch that exists only on the command line has nowhere to be set and kept today. Not started. |
 | S-642 | A window snapped by PowerToys FancyZones comes back shifted after a restart of the computer (GitHub issue 165) | `docs/features/windows.md` | The saved bounds are right, but restore refitted each window inside the work area, shifting one that filled a side by the invisible resize border. Fixed (patch 0259, windows G58); Edge does the same. Left: the reporter's word once it ships; no screen at 125% or 150% tried. |
-| S-620 | Text on Windows drawn without DirectWrite, as Chromium's old `--disable-direct-write` did (GitHub issue 161) | — | Asked for on 2026-12-08, a suggestion: the switch, as Cent Browser kept it, or a setting, for the font rendering the reporter prefers. Chromium 159 has no such switch: text on Windows goes through DirectWrite only, so this would be a font path of Stedding's own. Read on 2026-12-22: Skia still holds the old GDI path, but Chromium's page processes run with Windows' win32k calls locked out, which GDI text needs, so the switch would mean taking that protection out of the sandbox. Recommended: do not build it. Decided on 2026-12-18 (`PLAN.md` decision 54): build it, later if it is large. Not started. |
 | S-643 | Open tabs travel with sync, per Space (GitHub issue 166) | `docs/features/sidebar-file.md` | Built (sidebar-file Sf78 to Sf84, welcome W29, settings T73; `PLAN.md` decision 51): a fourth box, Open tabs, on by default. Not built: an address changed elsewhere reaching a tab already here (Sf80). Left: `SidebarPanelsTest.TheDownloadsPanelFollowsAndActsOnEachDownload`'s Copy File check, which read an empty clipboard in a locked session, run unlocked. |
 | S-644 | Windows' own materials, Mica or Acrylic, behind the sidebar (GitHub issue 164) | `docs/features/sidebar.md` | Asked 2026-12-11, a suggestion: a setting for Windows 11's Mica or Acrylic behind the sidebar. Decided on 2026-12-18 (`PLAN.md` decision 54): build it, after 0.7.11. The Mac's glass frame (S-96, a flag) is the same idea there. |
 | S-645 | The address in the row of tabs along the top, and in the sidebar with no row above the page (GitHub issue 163) | `docs/features/sidebar.md` Y46; `docs/features/toolbar.md` | Asked 2026-12-09, a suggestion with two mockups. With the sidebar, it is close to "Show the address in the sidebar" (Y46) as built. With the tabs along the top, the address would share one row with the tabs. Decided on 2026-12-18 (`PLAN.md` decision 54): both layouts, shown first in real captures. |

@@ -7,6 +7,63 @@ November 2026 are in
 [docs/history/project-log-2026-10-11.md](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-22 -- 0.7.11: the gates of the frozen tree, and the release
+
+The tree is `ecf5e621` (260 patches on Chromium 159.0.8154.113), the same on all three machines: the
+one of the entry above it, the fourth audit's fixes folded in. Every gate ran again on it, and the
+release waited for the last of them, ASan (`PLAN.md` decision 55).
+
+One test fails alone everywhere, `CommandBarActionsTest.EveryRowRuns`, and the fault is the test's:
+it never leaves an empty Space's own page. With only the test corrected it passed three times of
+three on the same build (S-728).
+
+On Windows, `win-release`: 2,240 unit tests pass; of the 2,585 browser tests one more failed among the
+others and passed alone, `MotionFramesTest.TheSlideNeverStopsWhereTheSpaceChanges`. The installer took
+an installed 0.7.10 to 0.7.11 and kept its pins. `win-checks` (DCHECKs, the dangling-pointer
+detector): 2,240 unit tests pass; two browser tests failed among the others and passed alone,
+`FindWordsTest.ArcsWordsFindTheRoutes` and
+`SidebarSyncTest.AChangeMadeWhileTheFolderWasAwayIsWrittenOnItsReturn`. `win-asan`: 2,240 unit tests
+pass, and AddressSanitizer found no fault in the memory of the 2,585 browser tests: its three reports are
+the machine's memory running out at one moment. Six tests failed among the others, four of them then.
+Alone, four passed; `CommandBarActionsTest.EveryRowRuns` failed, as in every sweep (S-728), and
+`BoostsTest.ATapsTouchesStopAtThePicker` failed once of twice, at its own premise (S-734). At the display's
+own 150% S-661's thirteen pass on `win-release` and `win-checks`; its split restored off screen and the
+two tests of S-646 passed three times of three on `win-asan`. On the installed 0.7.11, with real keys and pointer:
+TST-7 all 5, TST-6 all 14, TST-9 all 20 and the split part all 8, the last two after the harness had been
+given the build's version (`docs/features/acceptance.md`). The ARM64 installer is built from the same tree.
+
+On Linux (WSL2, `linux-release`): 2,192 unit tests pass, and 2,288 of the 2,289 browser tests. The x64
+and ARM64 packages are built and signed, the apt and dnf repositories and both Flatpaks made from
+them. On the GNOME VM (Ubuntu 24.04, X11) an installed 0.7.10 took 0.7.11 by
+apt from the signed repository's files and started named as GNOME, as XFCE and not named; the tarball
+stops with its message until its sandbox helper is set up, then starts; the AppImage says why it cannot
+start there; ten states were captured and looked at. An installed Flatpak of an
+earlier build of 0.7.11 took this one with `flatpak update` from the release's own repository (commit 57153e5c), and started.
+
+On the Mac: the image is signed with the Developer ID, notarized and stapled, and `verify-build` passes
+(full screen left out). 2,252 unit tests pass in `release` and in `mac-checks` (DCHECKs). The whole browser suite of `release`, 2,591 tests, ran on the
+frozen build in the Mac's virtual machine (macOS 27.0, `docs/PLATFORMS.md`) in 71 minutes; seven failed.
+`EmptySpacePageW2B04Test.EnterOnSupportOpensSponsors` and `PinsEveryWindowTest.ANewWindowWithManyPinsOpensSoon`
+passed alone. Three failed for what the guest lacked, a data file of upstream's fake account server and a
+screen as tall as the Mac's, and passed once it had both. Two are faults of the tests: `EveryRowRuns` (S-728)
+and `PageColourRowTest.AColourOfTheSameLevelsPaintsTheRowAlone` (S-733), which passed there with its correction. The 83 tests
+this round's fixes added or changed ran there on `mac-checks` too: all pass but that colour test, as frozen. A first run of
+them was thrown away: each window waited 30 seconds for the guest's graphics device, and a restart of the guest
+ended that. From a local signed feed, a copy of the released 0.7.10 took
+the image, quit, came back as 0.7.11 with its two tabs, its signature valid. On the real screen the page
+after an update takes clicks in a window restored into full screen, with the toolbar shown and hidden;
+0.7.10 passes the same script, so the proof of that fix stays the browser test (S-649).
+
+The Mac's acceptance and its browser suite ran for the first time in a macOS guest of its own
+(`docs/PLATFORMS.md`, "The Mac's own VM"), so the screen was needed for the update and the full-screen
+checks alone. TST-6, TST-7 and TST-9 on the signed app: every part exit 0, and all 87 captures read as each
+step means.
+
+Not checked on this build: the notch, a second display and smoothness on a real screen, which a guest
+does not have.
+
+Checksums are in the release notes.
+
 ## 2026-12-22 -- Audit 4: the series read a fourth time, and what it found fixed
 
 0.7.11's gates had passed on the tree of the entry below when a fourth audit of the whole series,

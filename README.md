@@ -12,7 +12,7 @@ account, no telemetry, BSD-3-Clause.
 [![Latest release](https://img.shields.io/github/v/release/ysalitrynskyi/stedding-browser?label=download&color=2F4858)](https://github.com/ysalitrynskyi/stedding-browser/releases)
 [![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-E8B04B)](LICENSE)
 ![Platforms: macOS, Windows and Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-1C2B33)
-![Chromium 158](https://img.shields.io/badge/Chromium-158%20stable-2F4858)
+![Chromium 159](https://img.shields.io/badge/Chromium-159%20stable-2F4858)
 
 [stedding.dev](https://stedding.dev) · [Download](#download) · [Shortcuts](docs/SHORTCUTS.md) ·
 [FAQ](docs/FAQ.md) · [Privacy](docs/PRIVACY.md) · [Build](#building-from-source)
@@ -25,9 +25,10 @@ account, no telemetry, BSD-3-Clause.
 **[Download for macOS](https://github.com/ysalitrynskyi/stedding-browser/releases/latest)** ·
 Apple silicon, macOS 13 or later, signed with the project's Developer ID and notarized by Apple<br>
 **[Download for Windows](https://github.com/ysalitrynskyi/stedding-browser/releases/latest)** ·
-Windows 10 and 11, x64, installs for you alone<br>
+Windows 10 and 11, x64 or ARM64, installs for you alone<br>
 **[Download for Linux](https://github.com/ysalitrynskyi/stedding-browser/releases/latest)** ·
-x86_64, a `.deb` and an `.rpm`, updated by the system's package updates<br>
+x86_64 or ARM64, a `.deb` or an `.rpm` updated by the system's package updates, or an AppImage, a
+Flatpak or a tarball<br>
 Homebrew: `brew install --cask ysalitrynskyi/stedding/stedding` · [Install guide](docs/INSTALL.md)
 
 ## What Arc never had
@@ -131,8 +132,7 @@ Chromium's own importer also lists Firefox when it finds it.
 
 | In Arc | Here |
 |---|---|
-| Boosts and Easels | Deferred ([ADR 0012](docs/decisions/0012-defer-boosts-and-easels.md)) |
-| The mini player in the sidebar | Planned (`S-95`). Until then a playing video can pop out into picture in picture, and the sidebar shows what is playing |
+| Easels, and the rest of [Boosts](docs/features/boosts.md) | Deferred ([ADR 0012](docs/decisions/0012-defer-boosts-and-easels.md)). **Zap an Element** and CSS of your own for a site are in |
 | The Library panel | Later (`S-61`) |
 | Shared Spaces and share links | No account or server, by design. Send a Space as a file |
 | AI (Arc Max) | Never, by choice ([ADR 0020](docs/decisions/0020-no-bundled-model.md)) |
@@ -218,7 +218,7 @@ in Chrome.
 
 | Part | In Stedding | |
 |---|---|---|
-| Engine | Chromium 158, stable channel | ✓ |
+| Engine | Chromium 159, stable channel | ✓ |
 | Chrome extensions | From the Chrome Web Store, as in Chrome | ✓ |
 | H.264 and AAC | The video and audio codecs plain Chromium leaves out | ✓ |
 | DevTools | Chromium's own | ✓ |
@@ -231,7 +231,7 @@ in Chrome.
 | Netflix, Disney+, Prime Video, Spotify | Need Widevine, which needs a licence from Google first (`S-270`) | Not yet |
 | Windows code signing | SmartScreen asks once (`S-56`) | Not yet |
 | Intel Macs | Apple silicon only | Not supported |
-| Linux | x86_64: `.deb` and `.rpm` from 0.7.5; a tarball, an AppImage and a Flatpak from 0.7.6 | ✓ |
+| Linux | x86_64 and ARM64: a `.deb`, an `.rpm`, a tarball, an AppImage and a Flatpak | ✓ |
 
 </details>
 

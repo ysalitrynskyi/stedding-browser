@@ -39,19 +39,59 @@ Cheapest and most revealing first. Use the product before any suite.
 A change to who owns or frees a tab, its contents or a view runs its suites on the checks
 build, and under ASan before a release (`PLAN.md`, "When an item is done", rule 4).
 
+## A release round
+
+A round costs hours of building, once per platform and build kind. What makes it cost days is
+starting it again. 0.7.11 froze four trees in two days; three Windows gates ran for about 17
+hours in all on code that then changed.
+
+1. **Read first.** Reviews, audits and their fixes come before the freeze, not beside the gate.
+2. **Freeze.** One commit is the release's code: fixes folded, `patches/` exported, CI green. Say
+   which commit it is in `BACKLOG.md`, "The next release".
+3. **Move each checkout to it with `tooling/move-series`** (or `tooling/pc-round`), which writes
+   only the files that differ. `tooling/apply-patches` writes them all and every build starts
+   over (trap 89); it refuses a built checkout unless told `--rebuild-all`.
+4. **Gate it once,** on every platform (`docs/PLATFORMS.md`, "Before a release").
+5. **After the freeze the code changes for three reasons only:** a gate failure that is a fault
+   in the product, a crash or lost data, a security fix. Anything else a reader finds goes to
+   the next release. A test's own fault is fixed without a new freeze: the product's files are
+   the same.
+6. **When a change to frozen code is asked for, say what it costs first:** which gates start
+   again and how long each took last time. Then do what was decided.
+7. **When the code does change, collect every waiting fix into that one new freeze.**
+
+## Saying where things stand
+
+- **A number is read, not remembered.** Before saying how far a job is or when it ends, read
+  its log now, and the same job's times in the last round's log. No measurement: say `TBD`.
+- **`[n/m]` in a build's log counts from the last restart,** and `m` falls as steps turn out
+  to need nothing. Two reads a minute apart give the rate; one read gives nothing.
+- **Give the end of the whole job,** not of the step on screen, and name what it waits for.
+- **A stalled number is a fault to look at,** not a slow day: look for the cause before the
+  next status line.
+- **An answer from the owner goes into its row the same day.** Sixteen rows answered on
+  2026-12-18 still stood in the backlog as open on 2026-12-22.
+
 ## Long jobs
 
+- **A job script from the last round is not a procedure.** Read each line against the traps
+  before it runs again: the gate scripts carried `apply-patches` from round to round for a week
+  after this repository said not to use it.
 - **One detached job, one status file, one finish line.** `tooling\win\build-until-done.ps1`
   runs `build.ps1` chunk after chunk, writes `out\<config>\supervisor.log` and ends it with
   `SUPERVISOR_EXIT=<code>` (codes in its header). Start it detached (trap 54) and wait for
   that line. Exit 4: the same steps were killed at the end of three chunks; time one by hand
   (trap 57). A suite or a sync has the same shape.
 - **Size the jobs from memory.** siso's default parallelism runs a full Windows build out of
-  memory (trap 54). `-Jobs 0`, the supervisor's default, sizes each 45-minute chunk from the
-  free memory after telling WSL to drop its page cache, so a Linux build can run beside it.
-  Each build's memory line lands in `supervisor.log`: correct the per-job figures from those
-  lines, not from a guess.
+  memory (trap 54). `-Jobs 0`, the supervisor's default, sizes each chunk from the memory free
+  at its start, after telling WSL to drop its page cache, and keeps that size for the chunk. A
+  build started beside another gets what the first one left (`docs/PLATFORMS.md`, "Two builds
+  on the PC"). Each build's memory line lands in `supervisor.log`: correct the per-job figures
+  from those lines, not from a guess.
 - **A status line before any wait over ten minutes,** with a number in it.
+- **Work that needs no machine goes on while a job runs,** but not in the files the job builds.
+  Nothing waits a night on a refusal: a guard that stops one helper or one job (disk, memory, a
+  lock) is cleared at once by its own runbook, or the work goes on without it.
 - **A finished job leaves nothing behind.** `tooling/leftovers --clean` on the Mac and
   `tooling\win\leftovers.ps1 -Clean` on the PC end with "nothing left over". On the Mac a
   browser leg starts only under 12,000 WindowServer windows; past about 17,900 the login
@@ -195,6 +235,10 @@ research  →  spec  →  failing test  →  implement  →  build  →  test  �
   have been clicked** (trap 58).
 
 ## Several agents at once
+
+**One session, one task:** a release, an audit or a feature, then a hand-over in writing and a
+new session. A session carrying a week of work reads all of it again at every step, and its
+memory of the numbers is what goes wrong first.
 
 | Role | Does | Does not |
 |---|---|---|

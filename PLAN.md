@@ -337,6 +337,8 @@ still open is a BACKLOG row naming its id.
       146, 40 (a bookmarks row, as Zen has) and 171 (a live preview of an essential's page on
       hover) in the backlog; 100 stays closed, its row kept. S-57 waits on captures.
     - Once 0.7.10 is out, issues 144, 165 and 166 get their one shipped note and are closed.
+55. Decided on 2026-12-22: 0.7.11 goes out only when every check of its frozen code has ended
+    clean on all three platforms, the ASan sweep included.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

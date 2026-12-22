@@ -5,10 +5,18 @@ specs, patches and notes cite them, and `tooling/check-repo` resolves every id c
 docs here or in the backlog. What each feature does now is its spec under
 [features/](../features/); the 2026-09-26 audit, whose ids the code cites, is
 [plan-2026-09-26.md](plan-2026-09-26.md). How an item was found, fixed and checked is in git
-history and, from 2026-10-15, in [PROJECT-LOG.md](../PROJECT-LOG.md) under its date.
+history and, from 2026-10-15, under its date in [PROJECT-LOG.md](../PROJECT-LOG.md) or, before
+2026-12-01, [project-log-2026-10-11.md](project-log-2026-10-11.md).
 
 | Id | Item | Closed by |
 |---|---|---|
+| S-616 | Keep a tab awake for a while (GitHub issue 158) | Released in 0.7.10: patch 0229 adds Keep Awake to a tab's menu (tabs R70, archive A18, commandbar K50). The hover card's note has a line of its own (pins H25). |
+| S-622 | The row beside the camera in Mac full screen stays on the window's colour | Closed 2026-12-14: patches 0160 and 0192 give the row beside the camera the page's colour, behind the housing too. Seen in real full screen on the Mac, light and dark. |
+| S-640 | Browser tests read the machine's memory pressure | Closed with the release: `stedding_browser_tests` holds the machine's memory pressure at none, the memory tests opting out (commit 95948fe, in the S-624 patch). `MemorySignalCalmTest.TheComputersPressurePutsNoTabToSleep` failed without the hold. |
+| S-656 | A folder is lost when its tab is chosen in another window | Fixed 2026-12-17 in patch 0254: a page that changes windows takes its row's place inside the folder, and the row it leaves takes the page's. Its tests pass in 0.7.11's gates on Windows and Linux. |
+| S-657 | Tabs change places at a relaunch with two windows | Fixed 2026-12-17 in patch 0254: at a relaunch each page held by the second window gives its place to a stand-in, with its folder and split. Seen right on the real Mac build; its tests pass in 0.7.11's gates on Windows and Linux. |
+| S-658 | Show Here does nothing from the keyboard | Fixed 2026-12-17 in patch 0254: Show Here takes the keyboard focus (on the Mac it is pressed with Space). Seen right on the real Mac build; its tests pass in 0.7.11's gates on Windows and Linux. |
+| S-648 | Boosts travel with sync, as a box of their own | Built 2026-12-15 in patch 0238: Boosts travel with sync in a box of their own (sidebar-file Sf58, Sf59, Sf74 to Sf77, boosts Bo9). Tried on a real build with two synced profiles. |
 | S-156 | Screenshot, what patch 0094 left | Closed 2026-12-13: patch 0094 cuts a page past the budget to it, saves and does not copy it (C3), shows the toast in a little window's capture (C12), and moves DevTools' screenshot crop and PNG encode off the UI thread (C9); the new tests were seen red and pass on the Mac, and `ScreenshotCaptureTest.ALongPageHoldsTheUIThreadNoTaskPast100Ms` failed at 0.41 s before the fix and passes 3 of 3 on win-release. |
 | S-614 | `chrome.tabs.remove` on a pin asleep at its home may never answer | Closed 2026-12-13: patches 0161 and 0176 (pins H31) make the call answer once the pin is home; `PinsEveryWindowB10Test.AnExtensionsRemoveOfAPinAnswersOnceItIsHome` failed three of its four steps without it and passes on Windows, Linux and the Mac. Whether H31 should ask "Leave site?" as ⌘W does is the owner's, listed in BACKLOG.md. |
 | S-615 | A tab dragged out of a Blank Window makes an ordinary window | Closed 2026-12-13: patch 0070 opens a window Blank when its initial Space (G6) is a Blank Window's, for a drag, Move Tab, `chrome.windows.create({tabId})` and `DetachToNewWindow`; `SpaceJarTest.ATabLeavingABlankWindowOpensABlankWindow` failed without it and passes on Windows, Linux and the Mac. |

@@ -101,10 +101,19 @@ The short form; `docs/AGENT-LOOP.md` has the detail.
 4. **Every finding gets a test, and its fix goes into the patch that owns the code**
    (`tooling/fold-fix`). Then use the product again: a fix is done when what you saw has
    stopped happening on the real build.
-5. **Read and search cheaply.** `git grep` in the checkout. Cap the output of any command
+5. **Freeze, then gate, once.** Reviews and their fixes come before a release's code is frozen.
+   After it, only a product fault the gate finds, a crash, lost data or a security fix changes
+   the code; the rest goes to the next release. Asked for more, say first which gates start
+   again and for how long. Move a built checkout with `tooling/move-series`, never
+   `tooling/apply-patches` (`docs/AGENT-LOOP.md`, "A release round").
+6. **Read and search cheaply.** `git grep` in the checkout. Cap the output of any command
    you have not run before. A script of more than three lines goes in a file. Captures are
    of the window (trap 133). Read text from UI Automation or DevTools when they can give it.
-6. **Say what was and was not verified,** result first, in plain sentences.
+7. **Say what was and was not verified,** result first, in plain sentences. How far a job is and
+   when it ends comes from its log, read now, and from the last run's times; otherwise `TBD`
+   (`docs/AGENT-LOOP.md`, "Saying where things stand").
+8. **Carry answers over the same day.** A decision goes into `PLAN.md` and into every row that
+   waited for it.
 
 ## Red lines
 
@@ -144,14 +153,14 @@ No counts here: they go stale, and `docs/PROJECT-LOG.md` is the record. Read the
 |---|---|
 | `docs/README.md` | The index of everything under `docs/`, by reader |
 | `docs/INSTALL.md`, `docs/SHORTCUTS.md`, `docs/FAQ.md` | Installing and verifying; every shortcut on every platform; questions and answers. Plain language, kept true when behaviour changes |
-| `docs/AGENT-LOOP.md` | The working procedure: ask once, order of evidence, long jobs, one pass finds everything, then research, spec, test, implement, patch |
-| `docs/PLATFORMS.md` | Which machine builds and tests what on the three platforms, when, in parallel, with few rebuilds |
+| `docs/AGENT-LOOP.md` | The working procedure: ask once, order of evidence, a release round, saying where things stand, long jobs, one pass finds everything, then research, spec, test, implement, patch |
+| `docs/PLATFORMS.md` | Which machine builds and tests what on the three platforms, how two builds share one, and how to rebuild little |
 | `docs/features/` | One spec per feature: numbered behaviours, each with its test. `acceptance.md`: the scripts run on a real build before a release, and the record of each run |
 | `PLAN.md` | The owner's standing decisions, and when an item counts as done |
-| `docs/history/` | `plan-2026-09-26.md`, the 2026-09-26 audit (TAB-1, SPC-4, ...), which the code cites by that path; `archive.md`, the closed backlog (S-179 to S-210 are the code review); what Arc switchers asked for in 2026-08 |
+| `docs/history/` | `plan-2026-09-26.md`, the 2026-09-26 audit (TAB-1, SPC-4, ...), which the code cites by that path; `archive.md`, the closed backlog (S-179 to S-210 are the code review); what Arc switchers asked for in 2026-08; the project log and the acceptance runs of October and November |
 | `BACKLOG.md` | The one list of open work, by id, in priority order. Other docs cite ids; closed items move to `docs/history/archive.md` |
 | `docs/HANDOFF.md` | Where things live, the fast path, dev parameters, the traps already paid for (with an index) |
-| `docs/PROJECT-LOG.md` | What was built since 2026-10-15, round by round, with the evidence. History, not instructions |
+| `docs/PROJECT-LOG.md` | What was built since 2026-12-01, round by round, with the evidence. History, not instructions |
 | `docs/VISION.md` | Why this exists, values, non-goals; the name, the brand and voice, the competitors |
 | `docs/PRODUCT.md` | The feature spec: sidebar, Spaces, split view, command bar, settings, import; the UI spec |
 | `docs/ARCHITECTURE.md` | Fork strategy, patch management, updater, signing |

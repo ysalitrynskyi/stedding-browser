@@ -31,7 +31,7 @@ Everything under `docs/`, grouped by reader.
 | [HANDOFF.md](HANDOFF.md) | The fast path, where things live, the dev parameters, the traps (with an index) |
 | [PLATFORMS.md](PLATFORMS.md) | Which machine builds and tests what for macOS, Windows and Linux, when, and how the three run in parallel with few rebuilds |
 | [AGENT-LOOP.md](AGENT-LOOP.md) | How a change is made: what to ask first, which evidence to trust, how to run a long job, the loop for one change |
-| [PROJECT-LOG.md](PROJECT-LOG.md) | What was built since 2026-10-15, round by round, with the evidence. History, not instructions |
+| [PROJECT-LOG.md](PROJECT-LOG.md) | What was built since 2026-12-01, round by round, with the evidence. October and November: [history/project-log-2026-10-11.md](history/project-log-2026-10-11.md) |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Fork strategy, patch management, branding, the updater, signing |
 | [dev/BUILD.md](dev/BUILD.md) | Building from source on macOS, Windows and Linux: layout, prerequisites, disk, the configurations, known failure modes |
 | [features/](features/) | One specification per feature: each behaviour, its test, and whether it is built, partial or planned |

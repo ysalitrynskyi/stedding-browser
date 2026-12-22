@@ -13,11 +13,29 @@ This is the plan for making all three in parallel with few rebuilds. The command
 | The Windows PC, WSL2 Ubuntu 24.04 | `linux-release`, the `.deb` and `.rpm` | the Linux suites under Xvfb, which never reach a screen | signs the Linux repositories (ADR 0039 key) |
 | The Windows PC, a Hyper-V VM: Ubuntu 24.04 GNOME | nothing | the real Linux desktop: launch, keys, the window's buttons, Wayland and X11, installing and upgrading the packages | none |
 
-The PC has 32 threads and 64 GB. WSL gets 48 GB and 32 GB of swap; the VM 8 GB to 16 GB.
-Windows and Linux builds run at once: `tooling/win/build.ps1` sizes its jobs from free memory
-after asking WSL to give back its page cache, and `tooling/build-chromium` on Linux sizes its
-jobs from the memory WSL has available. Side by side for 21 minutes on 2026-12-01, neither ran
-out of memory; the link steps, and an ASan build beside a Linux build, were not measured.
+The PC has 32 threads and 64 GB. WSL may take up to 48 GB and 32 GB of swap; the VM 8 GB to
+16 GB.
+
+## Two builds on the PC
+
+Windows and Linux can build at once, but neither knows of the other. `tooling/win/build.ps1`
+takes what is free when a chunk starts, 2 GB a job for `win-release`, and keeps that for the
+chunk; `tooling/build-chromium` in WSL counts the memory WSL has, not the PC's
+(`STEDDING_LINUX_JOBS` sets it). So the build that starts second gets the leftovers.
+
+Measured on 2026-12-22, with both going: the Linux build at 16 jobs held about 20 GB and an idle
+VM 6 GB, and the Windows build began with 14 GB, five jobs, and 1,271 steps in its first hour.
+Alone, minutes later, it ran 19 jobs.
+
+- Start the longer build first: Windows has four to make (`win-release`, `win-arm64-release`,
+  `win-checks`, `win-asan`), Linux two.
+- Beside a Windows build, give Linux about a third: `STEDDING_LINUX_JOBS=6`. Tests in WSL and
+  Windows' own suites run beside a build of the other.
+- Save the VM when no check uses it (`Save-VM stedding-linux`).
+- When one ends, the other's next chunk takes the room. A chunk that began with few jobs may be
+  stopped and started again: siso keeps what it has built.
+
+Sizing that shares by itself is `BACKLOG.md` S-727.
 
 ## One series, four checkouts
 
@@ -29,9 +47,10 @@ at the series' end (0210), as Windows' went into 0039, so no older patch is rewr
 What keeps rebuilds few:
 
 - **Move files, not trees.** Send another checkout only the files whose content changed
-  (`tooling/pc-round` from the Mac to Windows); an unchanged file keeps its time, and siso
-  rebuilds nothing for it (trap 44). Never `tooling/apply-patches` over a built tree
-  (trap 89).
+  (`tooling/pc-round` from the Mac to Windows; `tooling/move-series` for a pushed series); an
+  unchanged file keeps its time, and siso rebuilds nothing for it (trap 44). Never
+  `tooling/apply-patches` over a built tree (trap 89): on 2026-12-21 it turned a build of about
+  20 minutes into one to three hours, for each gate.
 - **Fold with plumbing.** `fold-fix` and `fold-all` rewrite commits without checking files
   out, so the tree's times stay.
 - **Widen, don't move.** A Linux fix adds `|| BUILDFLAG(IS_LINUX)` to a guard or adds
@@ -65,7 +84,9 @@ What keeps rebuilds few:
 | Real screen | acceptance on the Mac | acceptance on the PC | the VM: launch, the window's buttons, keys, a page, the welcome flow; Wayland and X11 |
 | Install | the DMG; the update from the previous release | the installer; the update from the previous release | the `.deb` from the signed repository, then the upgrade from the previous release |
 
-The three builds run at once: the Mac's on the Mac, Windows' and Linux's on the PC.
+The three platforms build at once: the Mac on the Mac, Windows and Linux on the PC, sharing it
+as above. The order of a round, and what may change once it has begun, is in
+`docs/AGENT-LOOP.md`, "A release round".
 
 ## Publishing
 

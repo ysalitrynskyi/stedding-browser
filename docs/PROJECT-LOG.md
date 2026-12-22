@@ -7,6 +7,28 @@ before that is the table in [docs/history/archive.md](history/archive.md). Entri
 are short summaries, and those from 2026-11-10 to 2026-11-24 are shortened; the full text of both is
 in the repository's history.
 
+## 2026-12-22 -- 0.7.11's gates on the folded tree
+
+The tree is `7e756e79` (260 patches on Chromium 159.0.8154.113), the same on all three machines.
+
+On Linux (WSL2, `linux-release`): 2,170 unit tests pass. Of the 2,219 browser tests three failed
+in the parallel leg and passed alone, then three of three again. Each needs the window in front or
+the pointer, which four windows on one display take from each other, so `tooling/dev` now runs
+them one at a time (peek P20, boosts Bo2, translate Tr8). The x64 and ARM64 packages are built.
+
+On Windows: every unit test passes in `win-release`, `win-checks` and `win-asan`, and so does every
+browser test in `win-release` and in `win-checks` at the display's own 200%. The installer took an
+installed 0.7.10 to 0.7.11. Both installers are built. The ASan browser sweep, S-661's tests at
+150% and acceptance follow.
+
+On the Mac: 2,230 unit tests pass in `release` and in `mac-checks`. Of the 2,520 browser tests 12
+failed in `release` and 22 in `mac-checks`, and all 34 passed alone. Every crash and most of the
+timeouts fell in four short moments in which every test running at once stopped: the crash each
+time is Chromium's own guard at shutdown (`CompleteShutdown took more than 30 seconds`), and the
+task it names, where it names one, is the media router's reading of the network. Two more,
+`AgentCallsAnswerTest`'s, met their own limit of 5 seconds in the run's first minute. The 34 are to
+be run again on an idle Mac.
+
 ## 2026-12-21 -- Audit 3's part-by-part read and four diagnosed faults, folded into their patches
 
 Audit 3's part-by-part read of the series, which the round below left open, finished the same day,

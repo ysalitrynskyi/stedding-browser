@@ -36,7 +36,7 @@ The whole unit suite had not been run after S-617 and S-238 went into their patc
 kept switches were in neither list of what sync carries (they stay on the computer), and three of Chromium's tests of
 its HTTPS-First mode expected Enhanced protection, which is never offered here. Both are corrected, in patches 0263
 and 0262. The checks build on Windows (`win-checks`) found a third, in a test of ours: a saved password reported as
-reused, with no account named.
+reused, with no account named. On Windows (`win-release`, `win-checks`) and Linux the tests of these three pass.
 
 ## 2026-12-23 -- 0.8.0: the Mac's owed looks, and two faults they found
 
@@ -50,7 +50,7 @@ far from the window's edge, and stayed there until the next layout after leaving
 30.5 DIP before and 24.5 in every state after. The welcome's window had square corners (S-745), its page covering the
 frame's round ones. Each has a test that fails with the fix taken out. On the Mac (`release`) the address row's tests
 (85) and the welcome's (49) pass. On Windows (`win-release`)
-the two new tests pass. Not run on Linux yet.
+and Linux the two new tests pass.
 
 ## 2026-12-23 -- 0.8.0: switches kept in Settings, and a seventh Google service
 
@@ -65,7 +65,7 @@ S-238 has a seventh service: "Get image descriptions from Google", for people wi
 in patch 0262). It is off until someone switches it on, and then sends pictures to a service that refuses them.
 
 On the Mac (`release`) the twelve new tests pass, and fail with the changes taken out. On Windows
-(`win-release`) they pass too. Not run on Linux yet.
+(`win-release`) and Linux they pass too.
 
 ## 2026-12-23 -- 0.8.0: no Google service without its key, and a region screenshot measured
 

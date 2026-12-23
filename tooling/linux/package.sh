@@ -129,6 +129,7 @@ main() {
   # shellcheck disable=SC2012
   rpm="$(ls -t "$out"/stedding-stable-"$version"-*."$rpm_arch".rpm 2>/dev/null | head -1 || true)"
   [ -n "$deb" ] && [ -n "$rpm" ] || die "no $deb_arch package for $version in $out"
+  check_entries "$deb"
   # This architecture's files, of any version, make way; the other architecture's stay.
   rm -f "$dist"/stedding-stable_*_"$deb_arch".deb "$dist"/stedding-stable-*."$rpm_arch".rpm \
     "$dist"/stedding-*-linux-"$tar_arch".tar.xz* "$dist"/stedding-*-"$image_arch".AppImage*
@@ -139,6 +140,27 @@ main() {
   log "packages for $product ($version, $deb_arch):"
   (cd "$dist" && stat -c '    %s  %n' stedding-stable_*_"$deb_arch".deb stedding-stable-*."$rpm_arch".rpm \
     stedding-*-linux-"$tar_arch".tar.xz stedding-*-"$image_arch".AppImage*) >&2
+}
+
+# The menu entries name Stedding's own link scheme, `stedding:`, and not Chromium's, which is a
+# Chromium's beside it (linux X2): the .deb's, which the .rpm and the AppImage share, and the
+# Flatpak's.
+check_entries() {
+  local deb="$1" entry name
+  local flatpak="$STEDDING_ROOT/tooling/linux/flatpak/dev.stedding.Stedding.desktop"
+  for name in "$deb" "$flatpak"; do
+    if [ "$name" = "$deb" ]; then
+      entry="$(dpkg-deb --fsys-tarfile "$deb" | tar -xOf - ./usr/share/applications/stedding.desktop)" ||
+        die "$deb has no /usr/share/applications/stedding.desktop"
+    else
+      entry="$(cat "$flatpak")"
+    fi
+    case "$entry" in
+      *x-scheme-handler/chromium*) die "$name's menu entry opens chromium: links" ;;
+      *x-scheme-handler/stedding\;*) ;;
+      *) die "$name's menu entry does not open stedding: links" ;;
+    esac
+  done
 }
 
 # SHA256SUMS, in the current folder, over this version's files of both architectures that

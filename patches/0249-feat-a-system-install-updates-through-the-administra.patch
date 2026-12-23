@@ -44,6 +44,10 @@ while it is closed.
 No scheduled task or service runs as SYSTEM, and nothing installs
 without a click and the prompt.
 
+A system install settles the update with its installer and offers to
+start a browser nobody started again; a version whose install failed is
+not downloaded again for a day, and a full disk is said.
+
 Why: updates Up30 (docs/features/updates.md; ADR 0023, "System
 installs"; BACKLOG S-169).
 Removable when: Stedding has an updater service of its own for system
@@ -69,25 +73,30 @@ the Windows round proves them red.
  .../lifetime/application_lifetime_desktop.h   |  17 +
  chrome/browser/ui/stedding/BUILD.gn           |   6 +-
  chrome/browser/ui/stedding/app_updater.h      |  40 +-
- chrome/browser/ui/stedding/app_updater_win.cc | 642 +++++++++++++++++-
- chrome/browser/ui/stedding/app_updater_win.h  |  63 ++
- .../ui/stedding/app_updater_win_unittest.cc   | 512 +++++++++++++-
+ chrome/browser/ui/stedding/app_updater_win.cc | 810 ++++++++++++++--
+ chrome/browser/ui/stedding/app_updater_win.h  |  78 ++
+ .../ui/stedding/app_updater_win_unittest.cc   | 874 +++++++++++++++++-
  chrome/browser/ui/stedding/thanks_pages.cc    |  16 +-
  chrome/browser/ui/stedding/thanks_pages.h     |   3 +
  chrome/install_static/install_constants.h     |  19 +
- chrome/installer/setup/BUILD.gn               |   3 +
+ chrome/installer/setup/BUILD.gn               |   4 +
  chrome/installer/setup/setup_main.cc          |  35 +
- .../installer/setup/stedding_system_update.cc | 261 +++++++
- .../installer/setup/stedding_system_update.h  | 100 +++
- .../setup/stedding_system_update_unittest.cc  | 198 ++++++
+ .../installer/setup/stedding_system_update.cc | 295 ++++++
+ .../installer/setup/stedding_system_update.h  | 106 +++
+ .../setup/stedding_system_update_unittest.cc  | 268 ++++++
+ chrome/installer/util/BUILD.gn                |   8 +
+ .../installer/util/stedding_update_handoff.cc |  88 ++
+ .../installer/util/stedding_update_handoff.h  |  58 ++
  chrome/test/stedding/BUILD.gn                 |   2 +
- chrome/test/stedding/updates_browsertest.cc   | 589 ++++++++++++++++
+ chrome/test/stedding/updates_browsertest.cc   | 589 ++++++++++++
  .../controls/native/native_view_host_mac.h    |  28 +-
  .../controls/native/native_view_host_mac.mm   |  55 +-
- 21 files changed, 2600 insertions(+), 50 deletions(-)
+ 24 files changed, 3382 insertions(+), 78 deletions(-)
  create mode 100644 chrome/installer/setup/stedding_system_update.cc
  create mode 100644 chrome/installer/setup/stedding_system_update.h
  create mode 100644 chrome/installer/setup/stedding_system_update_unittest.cc
+ create mode 100644 chrome/installer/util/stedding_update_handoff.cc
+ create mode 100644 chrome/installer/util/stedding_update_handoff.h
 
 diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
 index b73f268d6d963..a42bbe5ac4cc6 100644
@@ -250,10 +259,10 @@ index 7f7c94144139f..b08fcaf2d42bd 100644
  void CloseAllBrowsersAndQuit();
  
 diff --git a/chrome/browser/ui/stedding/BUILD.gn b/chrome/browser/ui/stedding/BUILD.gn
-index c6926e76fa453..cf523554cc60a 100644
+index 579347fce9103..5aaaa802067f5 100644
 --- a/chrome/browser/ui/stedding/BUILD.gn
 +++ b/chrome/browser/ui/stedding/BUILD.gn
-@@ -848,14 +848,15 @@ source_set("synced_extensions_bar") {
+@@ -852,14 +852,15 @@ source_set("synced_extensions_bar") {
      "//chrome/app:generated_resources",
      "//chrome/browser/infobars",
      "//chrome/browser/profiles:profile",
@@ -271,7 +280,7 @@ index c6926e76fa453..cf523554cc60a 100644
    ]
  }
  
-@@ -1625,6 +1626,7 @@ source_set("unit_tests") {
+@@ -1631,6 +1632,7 @@ source_set("unit_tests") {
      sources += [ "app_updater_win_unittest.cc" ]
      deps += [
        ":app_updater",
@@ -345,13 +354,17 @@ index ea7cd6279be1e..00e2db74614f2 100644
  
  }  // namespace stedding
 diff --git a/chrome/browser/ui/stedding/app_updater_win.cc b/chrome/browser/ui/stedding/app_updater_win.cc
-index e63ed15f9c279..dac78f7dd7a71 100644
+index 58beb974ab74e..dd1f0a1bd1455 100644
 --- a/chrome/browser/ui/stedding/app_updater_win.cc
 +++ b/chrome/browser/ui/stedding/app_updater_win.cc
-@@ -10,15 +10,27 @@
+@@ -9,18 +9,32 @@
+ // its length and its Ed25519 signature, and runs it hidden beside the running
  // browser. The installer puts the new version beside the old one and leaves
  // new_chrome.exe; the sidebar's pill then offers the restart, and Chromium's
- // restart (or any quit) swaps the new chrome.exe in.
+-// restart (or any quit) swaps the new chrome.exe in.
++// restart (or any quit) swaps the new chrome.exe in. While that restart is
++// awaited the checks go on, and a later version is installed over the one
++// waiting.
 +//
 +// updates Up30: a system install, under Program Files, needs an administrator.
 +// Its update is downloaded and checked in the same way, then offered; a click
@@ -359,6 +372,8 @@ index e63ed15f9c279..dac78f7dd7a71 100644
 +// quits as a restart does. The installer waits for it to quit, installs, and
 +// starts it again: a running chrome.exe of a system install is swapped by no
 +// one (upgrade_util::SwapNewChromeExeIfPresent asks Google Update).
+ 
+ #include "chrome/browser/ui/stedding/app_updater.h"
  
  #include <windows.h>
  
@@ -376,25 +391,32 @@ index e63ed15f9c279..dac78f7dd7a71 100644
  #include "base/command_line.h"
  #include "base/files/file.h"
  #include "base/files/file_enumerator.h"
-@@ -35,7 +47,9 @@
+@@ -39,19 +53,23 @@
  #include "base/strings/strcat.h"
  #include "base/strings/string_number_conversions.h"
  #include "base/strings/utf_string_conversions.h"
++#include "base/system/sys_info.h"
 +#include "base/task/bind_post_task.h"
  #include "base/task/thread_pool.h"
 +#include "base/threading/scoped_blocking_call.h"
  #include "base/time/time.h"
  #include "base/timer/timer.h"
  #include "base/values.h"
-@@ -47,6 +61,7 @@
+ #include "base/version.h"
+ #include "base/version_info/version_info.h"
+ #include "base/win/registry.h"
+-#include "chrome/browser/ui/stedding/app_updater.h"
+ #include "chrome/browser/ui/stedding/app_updater_win.h"
  #include "chrome/browser/ui/stedding/stedding_prefs.h"
  #include "chrome/browser/ui/stedding/stedding_version.h"
  #include "chrome/browser/ui/stedding/update_feed.h"
 +#include "chrome/install_static/install_constants.h"
  #include "chrome/install_static/install_util.h"
++#include "chrome/installer/util/stedding_update_handoff.h"
  #include "components/prefs/pref_change_registrar.h"
  #include "components/prefs/pref_service.h"
-@@ -100,6 +115,15 @@ constexpr base::FilePath::CharType kFailedInstallLog[] =
+ #include "content/public/common/content_switches.h"
+@@ -107,6 +125,15 @@ constexpr base::FilePath::CharType kFailedInstallLog[] =
  // the installer are still checked against the key the build carries.
  constexpr char kUpdateFeedSwitch[] = "stedding-update-feed";
  
@@ -410,7 +432,7 @@ index e63ed15f9c279..dac78f7dd7a71 100644
  // What the installer leaves beside a running chrome.exe for the restart to
  // swap in (installer::kChromeNewExe).
  constexpr wchar_t kNewChromeExe[] = L"new_chrome.exe";
-@@ -159,22 +183,74 @@ base::FilePath NewDownloadDir() {
+@@ -194,27 +221,94 @@ DownloadDir NewDownloadDir(
    return dir;
  }
  
@@ -450,24 +472,24 @@ index e63ed15f9c279..dac78f7dd7a71 100644
  // a quit during a download or by an earlier build. A younger one may belong to
 -// another copy's download under way.
 -void ClearStaleDownloads() {
+-  base::FilePath temp;
+-  if (!base::GetTempDir(&temp)) {
+-    return;
 +// another copy's download under way, unless (updates Up30) its release is the
 +// running one or an earlier one: a system install's update leaves its
 +// installer behind when the browser quits for it.
-+void ClearStaleDownloads(const base::Version& running) {
-   base::FilePath temp;
-   if (!base::GetTempDir(&temp)) {
-     return;
-   }
--  base::FileEnumerator folders(temp, /*recursive=*/false,
--                               base::FileEnumerator::DIRECTORIES,
--                               base::StrCat({kDownloadDirPrefix,
--                                             FILE_PATH_LITERAL("*")}));
++void ClearStaleDownloadsIn(const base::FilePath& temp,
++                           const base::Version& running) {
 +  base::Version running_numbers;
 +  if (!SteddingVersionOfWindowsVersion(running).empty()) {
 +    running_numbers =
 +        base::Version({running.components()[1], running.components()[2],
 +                       running.components()[3]});
-+  }
+   }
+-  base::FileEnumerator folders(temp, /*recursive=*/false,
+-                               base::FileEnumerator::DIRECTORIES,
+-                               base::StrCat({kDownloadDirPrefix,
+-                                             FILE_PATH_LITERAL("*")}));
 +  base::FileEnumerator folders(
 +      temp, /*recursive=*/false, base::FileEnumerator::DIRECTORIES,
 +      base::StrCat({kDownloadDirPrefix, FILE_PATH_LITERAL("*")}));
@@ -493,7 +515,30 @@ index e63ed15f9c279..dac78f7dd7a71 100644
        base::DeletePathRecursively(folder);
      }
    }
-@@ -206,6 +282,26 @@ struct InstallResult {
+ }
+ 
++// Off the UI thread, at launch: the folder downloads are made in, and the
++// account's own temporary folder where that is another one (updates Up30): an
++// administrator whose processes all run as one has the downloads in the
++// system's temporary folder, and they piled up there; the same account's
++// browser may have run without those rights before.
++void ClearStaleDownloads(
++    const base::RepeatingCallback<base::FilePath()>& parent,
++    const base::Version& running) {
++  const base::FilePath made_in = parent.Run();
++  if (!made_in.empty()) {
++    ClearStaleDownloadsIn(made_in, running);
++  }
++  base::FilePath temp;
++  if (base::GetTempDir(&temp) && temp != made_in) {
++    ClearStaleDownloadsIn(temp, running);
++  }
++}
++
+ base::FilePath ExeDir() {
+   base::FilePath exe;
+   base::PathService::Get(base::FILE_EXE, &exe);
+@@ -241,6 +335,26 @@ struct InstallResult {
    int exit_code = -1;
  };
  
@@ -520,7 +565,7 @@ index e63ed15f9c279..dac78f7dd7a71 100644
  // Off the UI thread: the download's length and signature, then the
  // installer, on one handle that denies writing to the file and deleting or
  // renaming it until the installer has run: what runs is what was checked.
-@@ -216,26 +312,119 @@ InstallResult VerifyAndInstall(
+@@ -251,26 +365,142 @@ InstallResult VerifyAndInstall(
      const std::string& public_key,
      const base::RepeatingCallback<int(const base::FilePath&)>& run_installer) {
    InstallResult result;
@@ -633,6 +678,29 @@ index e63ed15f9c279..dac78f7dd7a71 100644
 +  return process_id == ::GetCurrentProcessId() ? window : nullptr;
 +}
 +
++// This browser's hand-off with the installer an administrator runs (updates
++// Up30), from the first click to the end of the process: the installer may
++// look at it until then.
++std::unique_ptr<installer::SystemUpdateHandoff>& BrowserHandoff() {
++  static base::NoDestructor<std::unique_ptr<installer::SystemUpdateHandoff>>
++      handoff;
++  return *handoff;
++}
++
++void OfferBrowserStart(base::ProcessId browser_pid) {
++  std::unique_ptr<installer::SystemUpdateHandoff>& handoff = BrowserHandoff();
++  if (handoff) {
++    // An earlier click's, taken by either side since.
++    handoff->PutBack();
++    return;
++  }
++  handoff = installer::SystemUpdateHandoff::Create(browser_pid);
++}
++
++bool TakeBrowserStart() {
++  return !BrowserHandoff() || BrowserHandoff()->Take();
++}
++
  // The downloaded installer, through RunUpdateInstaller.
  int RunInstaller(const base::FilePath& installer) {
    return RunUpdateInstaller(base::CommandLine(installer));
@@ -647,7 +715,7 @@ index e63ed15f9c279..dac78f7dd7a71 100644
  class WinAppUpdater : public AppUpdater {
   public:
    WinAppUpdater(PrefService* local_state,
-@@ -251,14 +440,26 @@ class WinAppUpdater : public AppUpdater {
+@@ -286,16 +516,29 @@ class WinAppUpdater : public AppUpdater {
                     base::BindRepeating(&WinAppUpdater::OnAutomaticChanged,
                                         base::Unretained(this)));
      SetInstance(this);
@@ -657,7 +725,8 @@ index e63ed15f9c279..dac78f7dd7a71 100644
          {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
 -        base::BindOnce(&ClearStaleDownloads));
-+        base::BindOnce(&ClearStaleDownloads, env_.running));
++        base::BindOnce(&ClearStaleDownloads, env_.download_parent,
++                       env_.running));
 +    // updates Up30: the installer an administrator allowed installed nothing
 +    // and started this browser again. It says so, and the next check comes
 +    // within the hour.
@@ -670,14 +739,18 @@ index e63ed15f9c279..dac78f7dd7a71 100644
      // An update this run or an earlier one installed and no restart has
 -    // taken yet: the pill shows at once (updates Up17).
 -    if (base::PathExists(env_.exe_dir.Append(kNewChromeExe))) {
+-      const std::string waiting =
+-          SteddingVersionOfWindowsVersion(env_.installed_version.Run());
 +    // taken yet: the pill shows at once (updates Up17). Not on a system
 +    // install, where nothing swaps it in: the next update installs over it.
 +    if (!env_.system_install &&
 +        base::PathExists(env_.exe_dir.Append(kNewChromeExe))) {
-       const std::string waiting =
-           SteddingVersionOfWindowsVersion(env_.installed_version.Run());
++      waiting_ = env_.installed_version.Run();
++      const std::string waiting = SteddingVersionOfWindowsVersion(*waiting_);
        SetVersion(base::UTF8ToUTF16(waiting));
-@@ -278,7 +479,31 @@ class WinAppUpdater : public AppUpdater {
+       // updates Up24: the reason it was important, as the check that found
+       // it recorded.
+@@ -312,7 +555,31 @@ class WinAppUpdater : public AppUpdater {
      ScheduleCheck(/*at_launch=*/true);
    }
  
@@ -710,7 +783,7 @@ index e63ed15f9c279..dac78f7dd7a71 100644
  
    // AppUpdater:
    void CheckNow() override {
-@@ -304,6 +529,10 @@ class WinAppUpdater : public AppUpdater {
+@@ -346,6 +613,10 @@ class WinAppUpdater : public AppUpdater {
    }
  
    void InstallNow() override {
@@ -721,10 +794,11 @@ index e63ed15f9c279..dac78f7dd7a71 100644
      if (state() != State::kReady) {
        return;
      }
-@@ -353,6 +582,16 @@ class WinAppUpdater : public AppUpdater {
+@@ -406,7 +677,21 @@ class WinAppUpdater : public AppUpdater {
    }
  
    void OnAutomaticChanged() {
+-    if (state() == State::kReady || state() == State::kInstalling) {
 +    if (state() == State::kAvailable) {
 +      // updates Up30: the version offered keeps being checked for, as long
 +      // as the user lets it.
@@ -735,10 +809,15 @@ index e63ed15f9c279..dac78f7dd7a71 100644
 +      }
 +      return;
 +    }
-     if (state() == State::kReady || state() == State::kInstalling) {
++    // updates Up30: an administrator's installer runs with no check due, and
++    // whether one follows it is asked then (ScheduleNext). Not so a restart
++    // into the version waiting: the next check stayed due, and asked the feed
++    // once more when that restart was called off (Up20, BACKLOG S-705).
++    if (state() == State::kInstalling && !waiting_) {
        return;
      }
-@@ -411,7 +650,8 @@ class WinAppUpdater : public AppUpdater {
+     if (busy_) {
+@@ -466,7 +751,8 @@ class WinAppUpdater : public AppUpdater {
      data_decoder::DataDecoder::ParseXmlIsolated(
          std::string(*signed_body),
          data_decoder::mojom::XmlParser::WhitespaceBehavior::kIgnore,
@@ -748,18 +827,52 @@ index e63ed15f9c279..dac78f7dd7a71 100644
    }
  
    void OnParsed(data_decoder::DataDecoder::ValueOrError feed) {
-@@ -443,6 +683,7 @@ class WinAppUpdater : public AppUpdater {
-     const std::optional<UpdateItem> item = LaterWindowsItem(
-         *feed, env_.running, env_.allow_local_http, policy);
+@@ -504,6 +790,7 @@ class WinAppUpdater : public AppUpdater {
+     const std::optional<UpdateItem> item =
+         LaterWindowsItem(*feed, newest_here, env_.allow_local_http, policy);
      if (!item) {
 +      ForgetReady();
        Finish(State::kUpToDate);
        return;
      }
-@@ -466,6 +707,17 @@ class WinAppUpdater : public AppUpdater {
-                                 .Set("version", item_.version)
-                                 .Set("reason", item_.important));
+@@ -514,41 +801,99 @@ class WinAppUpdater : public AppUpdater {
+       Finish(State::kIdle);
+       return;
      }
++    // updates Up14 (BACKLOG S-705): this version did not install within the
++    // last day, and nobody asked for this check. It came down again at every
++    // check, about 170 MB each time, to fail as before. What the page says of
++    // it stays.
++    if (!user_asked_ && InstallFailedToday(item->version)) {
++      busy_ = false;
++      ScheduleNext();
++      return;
++    }
+     item_ = *item;
++    download_failures_ = 0;
++    if (waiting_) {
++      // updates Up17: the version waiting stays the one offered, as a restart
++      // takes it, until the later one is installed over it (OnInstalled).
++      // updates Up24: an important update that waits stays important when the
++      // later one is an ordinary one, which carries it too.
++      if (item_.important.empty()) {
++        item_.important = base::UTF16ToUTF8(important_reason());
++      }
++      StartDownload();
++      return;
++    }
+     SetVersion(base::UTF8ToUTF16(item_.version));
+     // updates Up24 (ADR 0031): an important update says why, now and at the
+     // launches before it is installed.
+     SetImportantReason(base::UTF8ToUTF16(item_.important));
+-    if (item_.important.empty()) {
+-      local_state_->ClearPref(prefs::kUpdatesImportant);
+-    } else {
+-      local_state_->SetDict(prefs::kUpdatesImportant,
+-                            base::DictValue()
+-                                .Set("version", item_.version)
+-                                .Set("reason", item_.important));
++    RecordImportant(item_.version, item_.important);
 +    // updates Up30: a download a declined prompt left is offered again,
 +    // not fetched again, while it is the release still listed.
 +    if (!ready_.empty()) {
@@ -770,11 +883,71 @@ index e63ed15f9c279..dac78f7dd7a71 100644
 +        return;
 +      }
 +      ForgetReady();
-+    }
-     download_failures_ = 0;
+     }
+-    download_failures_ = 0;
      SetProgress(0);
      SetState(State::kDownloading);
-@@ -570,6 +822,17 @@ class WinAppUpdater : public AppUpdater {
+     StartDownload();
+   }
+ 
++  // updates Up14: whether `version`'s install failed at a check less than a day
++  // ago. One later than now (the clock was set back) does not count.
++  bool InstallFailedToday(const std::string& version) const {
++    const base::DictValue& failed =
++        local_state_->GetDict(prefs::kUpdatesFailedInstall);
++    const std::string* const failed_version = failed.FindString("version");
++    const std::optional<base::Time> checked =
++        base::ValueToTime(failed.Find("checked"));
++    if (!failed_version || *failed_version != version || !checked) {
++      return false;
++    }
++    const base::TimeDelta since = base::Time::Now() - *checked;
++    return !since.is_negative() && since < kFailedInstallRetry;
++  }
++
++  // updates Up24: why the update found or waiting is important, for the
++  // launches before it is installed; nothing for an ordinary one.
++  void RecordImportant(const std::string& version, const std::string& reason) {
++    if (reason.empty()) {
++      local_state_->ClearPref(prefs::kUpdatesImportant);
++      return;
++    }
++    local_state_->SetDict(
++        prefs::kUpdatesImportant,
++        base::DictValue().Set("version", version).Set("reason", reason));
++  }
++
+   void StartDownload() {
+     base::ThreadPool::PostTaskAndReplyWithResult(
+         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+-        base::BindOnce(&NewDownloadDir),
++        base::BindOnce(&NewDownloadDir, env_.download_parent, env_.free_space,
++                       item_.length),
+         base::BindOnce(&WinAppUpdater::OnDownloadDir,
+                        weak_factory_.GetWeakPtr()));
+   }
+ 
+-  void OnDownloadDir(const base::FilePath& dir) {
+-    if (dir.empty()) {
++  void OnDownloadDir(const DownloadDir& dir) {
++    if (dir.disk_is_full) {
++      // updates Up25: no request, and none again within the hour: a download
++      // that fills the disk up to fail leaves no room for anything else.
++      Fail(u"There is not enough free disk space for the new version.");
++      return;
++    }
++    if (dir.path.empty()) {
+       Fail(u"Stedding could not make room for the new version.");
+       return;
+     }
+     // item_.version is the release's name, checked against its installer's
+     // version (LaterWindowsItem): digits, dots and "-beta.".
+-    download_ = dir.AppendASCII(
++    download_ = dir.path.AppendASCII(
+         base::StrCat({"Stedding-", item_.version, "-win-x64.exe"}));
+     // updates Up20: and while its folder was being made.
+     if (!user_asked_ && !Automatic()) {
+@@ -632,6 +977,31 @@ class WinAppUpdater : public AppUpdater {
        Finish(State::kIdle);
        return;
      }
@@ -789,11 +962,25 @@ index e63ed15f9c279..dac78f7dd7a71 100644
 +                         weak_factory_.GetWeakPtr(), path));
 +      return;
 +    }
++    if (waiting_) {
++      // updates Up17: a restart into the version waiting is under way, and it
++      // swaps that version in only while no installer runs. The later one
++      // comes after it.
++      if (state() == State::kInstalling) {
++        Forget(path, /*keep_log=*/false);
++        Finish(State::kIdle);
++        return;
++      }
++      // Before the installer runs: a quit does not wait for it, and the next
++      // launch then finds this version waiting.
++      RecordImportant(item_.version, item_.important);
++    }
++    installer_running_ = true;
      // CONTINUE_ON_SHUTDOWN: a quit during the install must not wait for it;
      // the installer finishes on its own, and the next start finds its work.
      // Until then the check stays busy, so no second installer starts over
-@@ -604,6 +867,158 @@ class WinAppUpdater : public AppUpdater {
-     SetState(State::kReady);
+@@ -698,6 +1068,168 @@ class WinAppUpdater : public AppUpdater {
+     ScheduleCheck();
    }
  
 +  void OnSystemDownloadChecked(const base::FilePath& path, bool verified) {
@@ -846,6 +1033,9 @@ index e63ed15f9c279..dac78f7dd7a71 100644
 +    }
 +    timer_.Stop();
 +    busy_ = true;
++    if (env_.offer_start) {
++      env_.offer_start.Run();
++    }
 +    // The answer is for the user who clicked.
 +    user_asked_ = true;
 +    SetState(State::kInstalling);
@@ -888,12 +1078,19 @@ index e63ed15f9c279..dac78f7dd7a71 100644
 +    if (!installer_exit_code_ || !env_.system_update.pending.Run()) {
 +      return;
 +    }
-+    if (const std::optional<int> exit_code = installer_exit_code_.Run()) {
-+      LOG(WARNING) << "Stedding update: the installer gave up before the "
-+                      "quit; restarting instead ("
-+                   << *exit_code << ").";
-+      env_.system_update.restart_instead.Run(*exit_code);
++    // Taken before the installer is looked at: one that gives up between the
++    // look and this browser's exit finds it taken, and waits for the exit.
++    const bool installer_gave_up = env_.take_start && !env_.take_start.Run();
++    const std::optional<int> exit_code = installer_exit_code_.Run();
++    if (!exit_code && !installer_gave_up) {
++      return;
 +    }
++    const int code =
++        exit_code.value_or(install_static::kSteddingUpdateBrowserDidNotQuit);
++    LOG(WARNING) << "Stedding update: the installer gave up before the "
++                    "quit; restarting instead ("
++                 << code << ").";
++    env_.system_update.restart_instead.Run(code);
 +  }
 +
 +  // The browser is still running: the prompt was declined, the installer did
@@ -951,7 +1148,7 @@ index e63ed15f9c279..dac78f7dd7a71 100644
    // The installer's folder, with its log; a failed install's log is first
    // kept in the temporary folder for a report. A quit waits for it: the pill asks
    // for the restart as soon as the install is done, and a best-effort task
-@@ -642,10 +1057,21 @@ class WinAppUpdater : public AppUpdater {
+@@ -743,10 +1275,21 @@ class WinAppUpdater : public AppUpdater {
        SetImportantReason(std::u16string());
        local_state_->ClearPref(prefs::kUpdatesImportant);
      }
@@ -973,7 +1170,7 @@ index e63ed15f9c279..dac78f7dd7a71 100644
      } else {
        SetState(State::kIdle);
      }
-@@ -683,30 +1109,55 @@ class WinAppUpdater : public AppUpdater {
+@@ -789,30 +1332,63 @@ class WinAppUpdater : public AppUpdater {
    std::unique_ptr<network::SimpleURLLoader> loader_;
    UpdateItem item_;
    base::FilePath download_;
@@ -986,6 +1183,14 @@ index e63ed15f9c279..dac78f7dd7a71 100644
 +  // which looks at it.
 +  base::RepeatingCallback<std::optional<int>()> installer_exit_code_;
 +  base::CallbackListSubscription terminating_subscription_;
++  // updates Up17: the update installed and waiting for the restart that swaps
++  // it in, by this run or an earlier one; an invalid version when the
++  // installer's record could not be read. Never on a system install.
++  std::optional<base::Version> waiting_;
++  // An installer is running (VerifyAndInstall), and a click on the pill that
++  // waits for it to end.
++  bool installer_running_ = false;
++  bool restart_once_installed_ = false;
    bool busy_ = false;
    bool user_asked_ = false;
    // The last check could not reach the feed (Finish retries within the hour).
@@ -1035,7 +1240,7 @@ index e63ed15f9c279..dac78f7dd7a71 100644
  }
  
  }  // namespace
-@@ -718,11 +1169,7 @@ bool IsInstalledCopy() {
+@@ -824,11 +1400,7 @@ bool IsInstalledCopy() {
  // called a running install failed, deleted its folder under it, and let the
  // next check start a second installer beside it.
  int RunUpdateInstaller(base::CommandLine command) {
@@ -1048,7 +1253,7 @@ index e63ed15f9c279..dac78f7dd7a71 100644
    base::LaunchOptions options;
    options.start_hidden = true;
    // A per-user install: never a system one, whatever the environment says.
-@@ -735,6 +1182,117 @@ int RunUpdateInstaller(base::CommandLine command) {
+@@ -841,6 +1413,117 @@ int RunUpdateInstaller(base::CommandLine command) {
    return exit_code;
  }
  
@@ -1166,7 +1371,7 @@ index e63ed15f9c279..dac78f7dd7a71 100644
  WinUpdaterEnvironment::WinUpdaterEnvironment() = default;
  WinUpdaterEnvironment::WinUpdaterEnvironment(WinUpdaterEnvironment&&) = default;
  WinUpdaterEnvironment& WinUpdaterEnvironment::operator=(
-@@ -754,7 +1312,8 @@ std::unique_ptr<AppUpdater> CreateWinAppUpdater(
+@@ -867,7 +1550,8 @@ std::unique_ptr<AppUpdater> CreateWinAppUpdater(
  void StartAppUpdater(
      PrefService* local_state,
      base::RepeatingClosure restart,
@@ -1176,7 +1381,7 @@ index e63ed15f9c279..dac78f7dd7a71 100644
    const base::CommandLine& command_line =
        *base::CommandLine::ForCurrentProcess();
    // One per process; none in tests, in a build made outside the tooling (no
-@@ -779,6 +1338,25 @@ void StartAppUpdater(
+@@ -892,6 +1576,28 @@ void StartAppUpdater(
    environment.installed_version = base::BindRepeating(&InstalledVersion);
    environment.run_installer = base::BindRepeating(&RunInstaller);
    environment.allow_local_http = command_line.HasSwitch(kUpdateFeedSwitch);
@@ -1184,6 +1389,9 @@ index e63ed15f9c279..dac78f7dd7a71 100644
 +  environment.browser_pid = base::GetCurrentProcId();
 +  environment.run_elevated = base::BindRepeating(&RunElevated);
 +  environment.system_update = std::move(system_update);
++  environment.offer_start =
++      base::BindRepeating(&OfferBrowserStart, environment.browser_pid);
++  environment.take_start = base::BindRepeating(&TakeBrowserStart);
 +  if (command_line.HasSwitch(install_static::kSteddingUpdateFailedSwitch)) {
 +    int exit_code = -1;
 +    if (!base::StringToInt(command_line.GetSwitchValueASCII(
@@ -1203,7 +1411,7 @@ index e63ed15f9c279..dac78f7dd7a71 100644
    CreateWinAppUpdater(local_state, std::move(restart),
                        std::move(url_loader_factory), std::move(environment))
 diff --git a/chrome/browser/ui/stedding/app_updater_win.h b/chrome/browser/ui/stedding/app_updater_win.h
-index d21c80ed4faf9..3ccc6865d5085 100644
+index d21c80ed4faf9..a564beb67b3c8 100644
 --- a/chrome/browser/ui/stedding/app_updater_win.h
 +++ b/chrome/browser/ui/stedding/app_updater_win.h
 @@ -5,14 +5,20 @@
@@ -1253,10 +1461,19 @@ index d21c80ed4faf9..3ccc6865d5085 100644
  // What the Windows updater takes from the machine, so a test can stand in for
  // it (updates Up14-Up17). StartAppUpdater fills it from the installed copy.
  struct WinUpdaterEnvironment {
-@@ -50,6 +75,24 @@ struct WinUpdaterEnvironment {
+@@ -50,6 +75,39 @@ struct WinUpdaterEnvironment {
    // Whether the feed may list an installer on plain http to this computer:
    // only a copy pointed at a test feed (--stedding-update-feed) allows it.
    bool allow_local_http = false;
++  // Off the UI thread: the folder the downloads' folders are made in, which
++  // a launch clears of old ones. Null: where Windows keeps this account's
++  // temporary files, the system's own for an administrator whose processes
++  // all run as one (base::GetSecureTempDirectory).
++  base::RepeatingCallback<base::FilePath()> download_parent;
++  // Off the UI thread: the free bytes on a folder's disk, when they can be
++  // told. Null: Windows' answer.
++  base::RepeatingCallback<std::optional<int64_t>(const base::FilePath&)>
++      free_space;
 +
 +  // updates Up30: a system install, under Program Files for every user of
 +  // the computer. Its update is offered once it is downloaded, and installed
@@ -1271,6 +1488,12 @@ index d21c80ed4faf9..3ccc6865d5085 100644
 +  base::RepeatingCallback<ElevatedLaunch(const base::CommandLine&)>
 +      run_elevated;
 +  SystemUpdateQuit system_update;
++  // Which of this browser and the installer it ran starts the browser again
++  // (installer::SystemUpdateHandoff): `offer_start` lays it out before an
++  // installer runs, and `take_start` takes it as the browser ends, true
++  // unless the installer took it first, giving up its wait. Null: none.
++  base::RepeatingClosure offer_start;
++  base::RepeatingCallback<bool()> take_start;
 +  // The exit code of an update's installer that installed nothing, when it
 +  // started this browser again (--stedding-update-failed): the updater says
 +  // so, and tries again within the hour.
@@ -1278,7 +1501,7 @@ index d21c80ed4faf9..3ccc6865d5085 100644
  };
  
  // Off the UI thread: runs `command`, an update installer, hidden, per user and
-@@ -59,6 +102,26 @@ struct WinUpdaterEnvironment {
+@@ -59,6 +117,26 @@ struct WinUpdaterEnvironment {
  // browser's run_installer runs the downloaded installer through it.
  int RunUpdateInstaller(base::CommandLine command);
  
@@ -1306,7 +1529,7 @@ index d21c80ed4faf9..3ccc6865d5085 100644
  // lives. For tests: the browser makes it through StartAppUpdater.
  std::unique_ptr<AppUpdater> CreateWinAppUpdater(
 diff --git a/chrome/browser/ui/stedding/app_updater_win_unittest.cc b/chrome/browser/ui/stedding/app_updater_win_unittest.cc
-index 5e68225017e09..0bd16fe575bb7 100644
+index 111dd572f5b8e..77ec48c327fc4 100644
 --- a/chrome/browser/ui/stedding/app_updater_win_unittest.cc
 +++ b/chrome/browser/ui/stedding/app_updater_win_unittest.cc
 @@ -4,6 +4,8 @@
@@ -1318,7 +1541,7 @@ index 5e68225017e09..0bd16fe575bb7 100644
  #include <algorithm>
  #include <memory>
  #include <optional>
-@@ -13,22 +15,28 @@
+@@ -15,16 +17,23 @@
  #include "base/base64.h"
  #include "base/base_switches.h"
  #include "base/byte_size.h"
@@ -1328,60 +1551,72 @@ index 5e68225017e09..0bd16fe575bb7 100644
  #include "base/files/scoped_temp_dir.h"
  #include "base/functional/bind.h"
  #include "base/functional/callback.h"
++#include "base/location.h"
  #include "base/strings/strcat.h"
 +#include "base/strings/strcat_win.h"
  #include "base/strings/string_number_conversions.h"
 +#include "base/strings/utf_string_conversions.h"
  #include "base/synchronization/lock.h"
 +#include "base/synchronization/waitable_event.h"
++#include "base/task/single_thread_task_runner.h"
  #include "base/test/bind.h"
  #include "base/test/multiprocess_test.h"
 +#include "base/test/run_until.h"
  #include "base/test/task_environment.h"
  #include "base/threading/platform_thread.h"
  #include "base/time/time.h"
- #include "base/timer/elapsed_timer.h"
+@@ -32,6 +41,7 @@
+ #include "base/values.h"
  #include "chrome/browser/ui/stedding/app_updater.h"
  #include "chrome/browser/ui/stedding/stedding_prefs.h"
 +#include "chrome/install_static/install_constants.h"
  #include "components/prefs/testing_pref_service.h"
  #include "mojo/public/cpp/system/data_pipe.h"
  #include "net/base/net_errors.h"
-@@ -67,15 +75,19 @@ struct Key {
+@@ -70,23 +80,34 @@ struct Key {
    uint8_t private_key[ED25519_PRIVATE_KEY_LEN];
  };
  
 -// A feed as tooling/appcast.py writes and signs it, offering one installer.
 +// A feed as tooling/appcast.py writes and signs it, offering one installer,
-+// marked paused (updates Up28) when asked.
++// marked paused (updates Up28), or important with a reason (Up23), when asked.
  std::string SignedFeed(const Key& key,
                         std::string_view file_version,
                         std::string_view installer_signature,
 -                       size_t installer_length) {
 +                       size_t installer_length,
-+                       bool paused = false) {
++                       bool paused = false,
++                       std::string_view release = "0.2.0-beta.19",
++                       std::string_view important = std::string_view()) {
    const std::string body = base::StrCat(
        {"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" "
         "xmlns:sparkle=\"http://www.andymatuschak.org/xml-namespaces/"
 -       "sparkle\">\n<channel><title>Stedding</title><item>"
 +       "sparkle\"",
-+       paused ? " xmlns:stedding=\"https://stedding.dev/xml/appcast\"" : "",
++       paused || !important.empty()
++           ? " xmlns:stedding=\"https://stedding.dev/xml/appcast\""
++           : "",
 +       ">\n<channel><title>Stedding</title><item>"
         "<title>Stedding 0.2.0 beta 19</title><sparkle:version>",
-        file_version,
-        "</sparkle:version><sparkle:shortVersionString>0.2.0-beta.19"
-@@ -83,7 +95,9 @@ std::string SignedFeed(const Key& key,
-        kInstallerUrl, "\" length=\"", base::NumberToString(installer_length),
+-       file_version,
+-       "</sparkle:version><sparkle:shortVersionString>0.2.0-beta.19"
+-       "</sparkle:shortVersionString><enclosure url=\"",
+-       kInstallerUrl, "\" length=\"", base::NumberToString(installer_length),
++       file_version, "</sparkle:version><sparkle:shortVersionString>", release,
++       "</sparkle:shortVersionString><enclosure url=\"", kInstallerUrl,
++       "\" length=\"", base::NumberToString(installer_length),
         "\" type=\"application/octet-stream\" sparkle:os=\"windows-x64\" "
         "sparkle:edSignature=\"",
 -       installer_signature, "\"/></item></channel></rss>\n"});
 +       installer_signature, "\"/>",
 +       paused ? "<stedding:paused></stedding:paused>" : "",
++       important.empty() ? "" : "<stedding:important>", important,
++       important.empty() ? "" : "</stedding:important>",
 +       "</item></channel></rss>\n"});
    return base::StrCat({body, "<!-- sparkle-signatures:\nedSignature: ",
                         key.Sign(body), "\nlength: ",
                         base::NumberToString(body.size()), "\n-->\n"});
-@@ -97,6 +111,17 @@ class WinAppUpdaterTest : public testing::Test, public AppUpdater::Observer {
+@@ -100,6 +121,17 @@ class WinAppUpdaterTest : public testing::Test, public AppUpdater::Observer {
    }
  
    void TearDown() override {
@@ -1399,7 +1634,7 @@ index 5e68225017e09..0bd16fe575bb7 100644
      if (updater_) {
        updater_->RemoveObserver(this);
      }
-@@ -104,7 +129,34 @@ class WinAppUpdaterTest : public testing::Test, public AppUpdater::Observer {
+@@ -107,7 +139,38 @@ class WinAppUpdaterTest : public testing::Test, public AppUpdater::Observer {
    }
  
    void Start(const std::string& running = "156.2.0.18") {
@@ -1426,6 +1661,10 @@ index 5e68225017e09..0bd16fe575bb7 100644
 +        base::BindLambdaForTesting([&](base::OnceClosure closure) {
 +          return terminating_.Add(std::move(closure));
 +        });
++    environment.offer_start =
++        base::BindLambdaForTesting([&]() { start_is_free_ = true; });
++    environment.take_start = base::BindLambdaForTesting(
++        [&]() { return std::exchange(start_is_free_, false); });
 +    environment.failed_update = failed_update;
 +    Start("156.2.0.18", std::move(environment));
 +  }
@@ -1434,7 +1673,7 @@ index 5e68225017e09..0bd16fe575bb7 100644
      environment.public_key = key_.Public();
      environment.feed_url = GURL(kFeedUrl);
      environment.running = base::Version(running);
-@@ -124,6 +176,44 @@ class WinAppUpdaterTest : public testing::Test, public AppUpdater::Observer {
+@@ -127,6 +190,44 @@ class WinAppUpdaterTest : public testing::Test, public AppUpdater::Observer {
      updater_->AddObserver(this);
    }
  
@@ -1478,9 +1717,9 @@ index 5e68225017e09..0bd16fe575bb7 100644
 +
    // Off the UI thread, as the real installer runs.
    int RunInstaller(const base::FilePath& path) {
-     base::AutoLock hold(lock_);
-@@ -181,6 +271,18 @@ class WinAppUpdaterTest : public testing::Test, public AppUpdater::Observer {
-   int installer_exit_code_ = 0;
+     if (while_installing_) {
+@@ -211,6 +312,20 @@ class WinAppUpdaterTest : public testing::Test, public AppUpdater::Observer {
+   base::RepeatingClosure while_installing_;
    bool installer_could_be_changed_ = false;
    std::vector<uint8_t> installer_bytes_;
 +  // updates Up30.
@@ -1490,6 +1729,8 @@ index 5e68225017e09..0bd16fe575bb7 100644
 +  bool quit_pending_ = false;
 +  base::OnceClosureList terminating_;
 +  std::vector<int> restarts_instead_;
++  // Whether the browser's start is still to be taken, by it or by setup.
++  bool start_is_free_ = false;
 +  uint32_t elevated_error_ = 0;
 +  std::vector<base::CommandLine> elevated_commands_;
 +  bool elevated_started_ = false;
@@ -1498,10 +1739,145 @@ index 5e68225017e09..0bd16fe575bb7 100644
  };
  
  // updates Up14, Up16, Up17: ten seconds after launch the updater reads the
-@@ -660,6 +762,408 @@ TEST_F(WinAppUpdaterTest, AFailedInstallKeepsItsLog) {
+@@ -688,14 +803,749 @@ TEST_F(WinAppUpdaterTest, AFailedInstallKeepsItsLog) {
    base::DeleteFile(kept);
  }
  
+-TEST_F(WinAppUpdaterTest, AWaitingUpdateIsOfferedAtLaunch) {
+-  ASSERT_TRUE(base::WriteFile(exe_dir_.GetPath().Append(L"new_chrome.exe"),
+-                              "MZ"));
++// updates Up14 (BACKLOG S-705): a version whose install failed is not
++// downloaded again at the next checks, which read the feed alone, and the page
++// goes on saying that it failed. The check a day after the one that found it
++// tries it again. It came down again at every check.
++TEST_F(WinAppUpdaterTest, AFailedInstallIsTriedAgainOnceADay) {
++  const std::string installer = "MZ the beta 19 installer";
++  Serve(SignedFeed(key_, "156.2.0.19", key_.Sign(installer), installer.size()),
++        installer);
++  installer_exit_code_ = 31;
++  Start();
++  task_environment_.FastForwardBy(base::Seconds(11));
++  task_environment_.RunUntilIdle();
++  ASSERT_EQ(1, installer_runs());
++  ASSERT_EQ(State::kFailed, updater_->state());
++  ASSERT_EQ(2u, loader_factory_.total_requests())
++      << "the feed and the installer";
++
++  for (size_t check = 1; check <= 3; ++check) {
++    task_environment_.FastForwardBy(kUpdateCheckInterval);
++    task_environment_.RunUntilIdle();
++    EXPECT_EQ(2u + check, loader_factory_.total_requests()) << "the feed alone";
++    EXPECT_EQ(1, installer_runs());
++    EXPECT_EQ(State::kFailed, updater_->state());
++    EXPECT_NE(std::u16string::npos, updater_->error().find(u"(31)"));
++  }
++
++  task_environment_.FastForwardBy(kUpdateCheckInterval);
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(2, installer_runs()) << "a day after the first try";
++}
++
++// updates Up14: nor at a launch since, until a day after the check that found
++// it.
++TEST_F(WinAppUpdaterTest, ALaunchAfterAFailedInstallWaitsTheDayToo) {
++  const std::string installer = "MZ the beta 19 installer";
++  Serve(SignedFeed(key_, "156.2.0.19", key_.Sign(installer), installer.size()),
++        installer);
++  installer_exit_code_ = 31;
++  Start();
++  task_environment_.FastForwardBy(base::Seconds(11));
++  task_environment_.RunUntilIdle();
++  ASSERT_EQ(1, installer_runs());
++
++  updater_.reset();
++  task_environment_.FastForwardBy(base::Hours(2));
+   Start();
++  task_environment_.FastForwardBy(base::Seconds(11));
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(3u, loader_factory_.total_requests()) << "the feed alone";
++  EXPECT_EQ(1, installer_runs());
++  for (int check = 0; check < 4; ++check) {
++    task_environment_.FastForwardBy(kUpdateCheckInterval);
++    task_environment_.RunUntilIdle();
++  }
++  EXPECT_EQ(2, installer_runs()) << "a day and two hours after the first try";
++}
++
++// updates Up14: the same of a later version that fails to install over the one
++// waiting for the restart, which stays offered.
++TEST_F(WinAppUpdaterTest, AFailedLaterInstallIsNotFetchedAtTheNextCheck) {
++  LeaveAnUpdateWaiting();
++  ServeBeta20();
++  installer_exit_code_ = 31;
++  Start();
++  task_environment_.FastForwardBy(base::Seconds(11));
++  task_environment_.RunUntilIdle();
++  ASSERT_EQ(1, installer_runs());
++  ASSERT_EQ(2u, loader_factory_.total_requests());
++  task_environment_.FastForwardBy(kUpdateCheckInterval);
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(3u, loader_factory_.total_requests()) << "the feed alone";
++  EXPECT_EQ(1, installer_runs());
+   EXPECT_EQ(State::kReady, updater_->state());
+   EXPECT_EQ(u"0.2.0-beta.19", updater_->version());
+-  task_environment_.FastForwardBy(base::Days(2));
++}
++
++// updates Up14: after a failed install, Check for Updates tries the same
++// version at once, and a later version is tried at the next check.
++TEST_F(WinAppUpdaterTest, AFailedInstallHoldsBackNoClickAndNoLaterVersion) {
++  const std::string installer = "MZ the beta 19 installer";
++  Serve(SignedFeed(key_, "156.2.0.19", key_.Sign(installer), installer.size()),
++        installer);
++  installer_exit_code_ = 31;
++  Start();
++  task_environment_.FastForwardBy(base::Seconds(11));
++  task_environment_.RunUntilIdle();
++  ASSERT_EQ(1, installer_runs());
++  updater_->CheckNow();
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(2, installer_runs()) << "the user asked";
++  EXPECT_EQ(State::kFailed, updater_->state());
++
++  ServeBeta20();
++  installer_exit_code_ = 0;
++  task_environment_.FastForwardBy(kUpdateCheckInterval + base::Seconds(1));
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(3, installer_runs()) << "a later version";
++  EXPECT_EQ(State::kReady, updater_->state());
++  EXPECT_EQ(u"0.2.0-beta.20", updater_->version());
++}
++
++// updates Up20 (BACKLOG S-705): automatic updates turned off while a restart is
++// under way: once the quit is called off, nothing is asked for. The check that
++// was due stayed due, and made one more request. Turned on during a restart,
++// the checks go on.
++TEST_F(WinAppUpdaterTest, TurningAutomaticOffDuringARestartEndsTheChecks) {
++  LeaveAnUpdateWaiting();
++  ServeNothingLater();
++  Start();
++  task_environment_.FastForwardBy(base::Seconds(11));
++  task_environment_.RunUntilIdle();
++  ASSERT_EQ(1u, loader_factory_.total_requests());
++  updater_->InstallNow();
++  ASSERT_EQ(State::kInstalling, updater_->state());
++  local_state_.SetBoolean(prefs::kUpdatesAutomatic, false);
++  task_environment_.FastForwardBy(base::Seconds(21));
++  EXPECT_EQ(State::kReady, updater_->state());
++  task_environment_.FastForwardBy(base::Days(1));
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(1u, loader_factory_.total_requests()) << "off: no check";
++
++  updater_->InstallNow();
++  ASSERT_EQ(State::kInstalling, updater_->state());
++  local_state_.SetBoolean(prefs::kUpdatesAutomatic, true);
++  task_environment_.FastForwardBy(base::Seconds(21));
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(2u, loader_factory_.total_requests())
++      << "on: the last check was a day ago";
++  EXPECT_EQ(State::kReady, updater_->state());
++}
++
 +// updates Up30: a system install downloads and checks the later release, then
 +// offers it and installs nothing until the user says. The click runs the
 +// installer as an administrator, held as it was checked, with the per-user
@@ -1642,6 +2018,30 @@ index 5e68225017e09..0bd16fe575bb7 100644
 +            restarts_instead_);
 +}
 +
++// updates Up30: setup gives up in the moment the browser ends, so its process
++// is still there when the browser looks. It took the browser's start with
++// that: the browser starts itself again, saying it has to close. It took the
++// installer for one that still waits, and nobody started the browser.
++TEST_F(WinAppUpdaterTest,
++       AnInstallerThatGaveUpFirstLeavesTheStartToTheBrowser) {
++  const std::string installer = "MZ the beta 19 installer";
++  Serve(SignedFeed(key_, "156.2.0.19", key_.Sign(installer), installer.size()),
++        installer);
++  StartSystemInstall();
++  updater_->CheckNow();
++  task_environment_.RunUntilIdle();
++  updater_->InstallNow();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return quits_ > 0 || updater_->state() == State::kFailed; }));
++  ASSERT_EQ(1, quits_);
++  EXPECT_TRUE(start_is_free_) << "laid out before the installer ran";
++  quit_pending_ = true;
++  start_is_free_ = false;
++  terminating_.Notify();
++  EXPECT_EQ(std::vector<int>{install_static::kSteddingUpdateBrowserDidNotQuit},
++            restarts_instead_);
++}
++
 +// updates Up30: a launch clears a download of the running release or an
 +// earlier one at once (a system install's update leaves its installer behind
 +// when the browser quits for it), and keeps a later one, and a folder of
@@ -1668,6 +2068,60 @@ index 5e68225017e09..0bd16fe575bb7 100644
 +  EXPECT_TRUE(base::PathExists(other));
 +  base::DeletePathRecursively(later);
 +  base::DeletePathRecursively(other);
++}
++
++// updates Up17, Up30: an administrator whose processes all run as one has the
++// downloads made in the system's temporary folder, not in their own. A launch
++// clears that one too; it looked in their own alone, and the installers piled
++// up.
++TEST_F(WinAppUpdaterTest, ALaunchClearsTheFolderDownloadsAreMadeIn) {
++  base::ScopedTempDir system_temp;
++  ASSERT_TRUE(system_temp.CreateUniqueTempDir());
++  base::FilePath in_system_temp, in_own_temp;
++  ASSERT_TRUE(base::CreateTemporaryDirInDir(
++      system_temp.GetPath(), FILE_PATH_LITERAL("stedding_update"),
++      &in_system_temp));
++  ASSERT_TRUE(base::CreateNewTempDirectory(FILE_PATH_LITERAL("stedding_update"),
++                                           &in_own_temp));
++  for (const base::FilePath& folder : {in_system_temp, in_own_temp}) {
++    ASSERT_TRUE(base::WriteFile(
++        folder.AppendASCII("Stedding-0.2.0-beta.18-win-x64.exe"), "MZ"));
++  }
++  WinUpdaterEnvironment environment;
++  environment.download_parent =
++      base::BindRepeating([](const base::FilePath& folder) { return folder; },
++                          system_temp.GetPath());
++  Start("156.2.0.18", std::move(environment));
++  task_environment_.RunUntilIdle();
++  EXPECT_FALSE(base::PathExists(in_system_temp));
++  EXPECT_FALSE(base::PathExists(in_own_temp));
++}
++
++// updates Up25: with too little room on the disk for the installer and the
++// archive it writes out, nothing is downloaded: the page says why, and the
++// next check is the ordinary one, not one within the hour. The download ran
++// until the disk was full, three times an hour.
++TEST_F(WinAppUpdaterTest, AFullDiskIsSaidAndNothingIsDownloaded) {
++  const std::string installer = "MZ the beta 19 installer";
++  Serve(SignedFeed(key_, "156.2.0.19", key_.Sign(installer), installer.size()),
++        installer);
++  WinUpdaterEnvironment environment;
++  environment.free_space = base::BindRepeating(
++      [](int64_t bytes, const base::FilePath&) {
++        return std::optional<int64_t>(bytes);
++      },
++      static_cast<int64_t>(2 * installer.size() - 1));
++  Start("156.2.0.18", std::move(environment));
++  task_environment_.FastForwardBy(base::Seconds(11));
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(1u, loader_factory_.total_requests()) << "the feed alone";
++  EXPECT_EQ(State::kFailed, updater_->state());
++  EXPECT_NE(std::u16string::npos, updater_->error().find(u"disk space"));
++  task_environment_.FastForwardBy(base::Hours(5));
++  EXPECT_EQ(1u, loader_factory_.total_requests()) << "not within the hour";
++  task_environment_.FastForwardBy(base::Hours(1));
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(2u, loader_factory_.total_requests());
 +}
 +
 +// updates Up16, Up30: a system install's download that is not the release's
@@ -1697,7 +2151,7 @@ index 5e68225017e09..0bd16fe575bb7 100644
 +  EXPECT_EQ(std::u16string::npos, updater_->error().find(u"another user"))
 +      << "who holds the browser is not said";
 +  task_environment_.FastForwardBy(base::Minutes(59));
-+  EXPECT_EQ(0u, loader_factory_.total_requests());
+   EXPECT_EQ(0u, loader_factory_.total_requests());
 +  // A check of the offer is now always scheduled, so base::test::RunUntil,
 +  // which under a mocked clock asks only once no delayed task is left, would
 +  // never ask.
@@ -1904,11 +2358,143 @@ index 5e68225017e09..0bd16fe575bb7 100644
 +      command.HasSwitch(install_static::kSteddingUpdateRelaunchSwitch));
 +}
 +
- TEST_F(WinAppUpdaterTest, AWaitingUpdateIsOfferedAtLaunch) {
-   ASSERT_TRUE(base::WriteFile(exe_dir_.GetPath().Append(L"new_chrome.exe"),
-                               "MZ"));
++// updates Up17: an update installed and not yet restarted into offers the
++// restart at launch, named for the installed version. updates Up14: the checks
++// go on, and the version already waiting is not fetched again.
++TEST_F(WinAppUpdaterTest, AWaitingUpdateIsOfferedAtLaunch) {
++  LeaveAnUpdateWaiting();
++  ServeNothingLater();
++  Start();
++  EXPECT_EQ(State::kReady, updater_->state());
++  EXPECT_EQ(u"0.2.0-beta.19", updater_->version());
++  task_environment_.FastForwardBy(base::Seconds(11));
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(1u, loader_factory_.total_requests()) << "the feed alone";
++  task_environment_.FastForwardBy(kUpdateCheckInterval);
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(2u, loader_factory_.total_requests());
++  EXPECT_EQ(0, installer_runs());
++  EXPECT_EQ(State::kReady, updater_->state());
++  EXPECT_EQ(u"0.2.0-beta.19", updater_->version());
++}
++
++// updates Up14, Up17, Up24: a later release comes out while an update waits
++// for the restart. It is installed over the one waiting, which stays offered
++// until then, and the pill has its name and why it is important. No check was
++// made until the restart, which went to the earlier version.
++TEST_F(WinAppUpdaterTest, ALaterReleaseIsInstalledOverTheOneWaiting) {
++  LeaveAnUpdateWaiting();
++  ServeBeta20(/*important=*/"It fixes a hole in security.");
++  Start();
++  ASSERT_EQ(State::kReady, updater_->state());
++  EXPECT_EQ(u"", updater_->important_reason());
++  states_.clear();
++  task_environment_.FastForwardBy(base::Seconds(11));
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(1, installer_runs());
++  EXPECT_EQ(u"0.2.0-beta.20", updater_->version());
++  EXPECT_EQ(u"It fixes a hole in security.", updater_->important_reason());
++  EXPECT_TRUE(std::ranges::all_of(states_, [](State state) {
++    return state == State::kReady;
++  })) << "the restart was not offered all along";
++  const base::DictValue& important =
++      local_state_.GetDict(prefs::kUpdatesImportant);
++  const std::string* const version = important.FindString("version");
++  ASSERT_TRUE(version) << "the next launch says it too";
++  EXPECT_EQ("0.2.0-beta.20", *version);
++}
++
++// updates Up14: the same in a browser that installed the first of the two
++// itself and was left open.
++TEST_F(WinAppUpdaterTest, ABrowserLeftOpenHearsOfALaterRelease) {
++  const std::string installer = "MZ the beta 19 installer";
++  Serve(SignedFeed(key_, "156.2.0.19", key_.Sign(installer), installer.size()),
++        installer);
++  Start();
++  task_environment_.FastForwardBy(base::Seconds(11));
++  task_environment_.RunUntilIdle();
++  ASSERT_EQ(State::kReady, updater_->state());
++  ASSERT_EQ(1, installer_runs());
++  ServeBeta20();
++  task_environment_.FastForwardBy(kUpdateCheckInterval);
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(2, installer_runs());
++  EXPECT_EQ(State::kReady, updater_->state());
++  EXPECT_EQ(u"0.2.0-beta.20", updater_->version());
++}
++
++// updates Up14, Up20: a check that fails leaves the restart offered, an
++// installer that fails too; Check for Updates looks while an update waits,
++// and with automatic updates off nothing else does.
++TEST_F(WinAppUpdaterTest, AWaitingUpdateStaysOfferedWhateverACheckFinds) {
++  LeaveAnUpdateWaiting();
++  loader_factory_.AddResponse(kFeedUrl, "", net::HTTP_NOT_FOUND);
++  Start();
++  task_environment_.FastForwardBy(base::Seconds(11));
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(1u, loader_factory_.total_requests());
++  EXPECT_EQ(State::kReady, updater_->state());
++  local_state_.SetBoolean(prefs::kUpdatesAutomatic, false);
++  task_environment_.FastForwardBy(base::Days(1));
++  EXPECT_EQ(1u, loader_factory_.total_requests()) << "off: no check";
++
++  ServeBeta20();
++  installer_exit_code_ = 31;
++  updater_->CheckNow();
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(1, installer_runs()) << "the user asked";
++  EXPECT_EQ(State::kReady, updater_->state());
++  EXPECT_EQ(u"0.2.0-beta.19", updater_->version()) << "the one that waits";
++}
++
++// updates Up17: a click on the pill while a later version's installer runs
++// waits for it, as no chrome.exe can be swapped in until it has ended, and
++// the restart then takes the later one.
++TEST_F(WinAppUpdaterTest, AClickDuringALaterInstallRestartsOnceItEnds) {
++  LeaveAnUpdateWaiting();
++  ServeBeta20();
++  while_installing_ = base::BindLambdaForTesting([&]() {
++    updater_->InstallNow();
++    EXPECT_EQ(State::kInstalling, updater_->state());
++    EXPECT_EQ(0, restarts_) << "the installer still runs";
++  });
++  Start();
++  updater_->CheckNow();
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(1, installer_runs());
++  EXPECT_EQ(1, restarts_);
++  EXPECT_EQ(State::kInstalling, updater_->state());
++  EXPECT_EQ(u"0.2.0-beta.20", updater_->version());
++}
++
++// updates Up17: a click on the pill while a later version downloads restarts
++// at once, and the download that ends meanwhile starts no installer over the
++// swap. A quit the user cancelled brings the pill back.
++TEST_F(WinAppUpdaterTest, ALaterDownloadIsNotInstalledDuringARestart) {
++  LeaveAnUpdateWaiting();
++  const std::string installer = "MZ the beta 20 installer";
++  loader_factory_.AddResponse(
++      kFeedUrl,
++      SignedFeed(key_, "156.2.0.20", key_.Sign(installer), installer.size(),
++                 /*paused=*/false, "0.2.0-beta.20"));
++  Start();
++  updater_->CheckNow();
++  task_environment_.RunUntilIdle();
++  ASSERT_EQ(1, loader_factory_.NumPending()) << "the installer is asked for";
++  updater_->InstallNow();
++  EXPECT_EQ(1, restarts_);
++  loader_factory_.AddResponse(kInstallerUrl, installer);
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(0, loader_factory_.NumPending());
++  EXPECT_EQ(0, installer_runs());
++  task_environment_.FastForwardBy(base::Seconds(21));
++  EXPECT_EQ(State::kReady, updater_->state());
++  EXPECT_EQ(u"0.2.0-beta.19", updater_->version());
+ }
+ 
+ // A stand-in update installer for RunUpdateInstaller: it runs for a while,
 diff --git a/chrome/browser/ui/stedding/thanks_pages.cc b/chrome/browser/ui/stedding/thanks_pages.cc
-index 24c0c4653840f..3b3ab9dddaf5c 100644
+index cb7e7d7916f29..15cd18a6351a2 100644
 --- a/chrome/browser/ui/stedding/thanks_pages.cc
 +++ b/chrome/browser/ui/stedding/thanks_pages.cc
 @@ -10,6 +10,7 @@
@@ -1919,7 +2505,7 @@ index 24c0c4653840f..3b3ab9dddaf5c 100644
  #include "base/strings/strcat.h"
  #include "base/task/single_thread_task_runner.h"
  #include "chrome/browser/browser_process.h"
-@@ -31,6 +32,12 @@ namespace {
+@@ -32,6 +33,12 @@ namespace {
  bool g_decided_after_update = false;
  bool g_ignore_no_first_run = false;
  
@@ -1932,7 +2518,7 @@ index 24c0c4653840f..3b3ab9dddaf5c 100644
  bool FirstRunSuppressed() {
    return !g_ignore_no_first_run &&
           base::CommandLine::ForCurrentProcess()->HasSwitch(
-@@ -57,7 +64,10 @@ void OpenThanksTabSoon(BrowserWindowInterface& browser, GURL url) {
+@@ -58,7 +65,10 @@ void OpenThanksTabSoon(BrowserWindowInterface& browser, GURL url) {
  }  // namespace
  
  GURL ThanksAfterUpdateUrl(std::string_view version) {
@@ -1944,7 +2530,7 @@ index 24c0c4653840f..3b3ab9dddaf5c 100644
  }
  
  bool ShouldOpenThanksAfterUpdate(PrefService& local_state,
-@@ -131,4 +141,8 @@ void IgnoreNoFirstRunForTesting(bool ignore) {
+@@ -148,4 +158,8 @@ void IgnoreNoFirstRunForTesting(bool ignore) {
    g_ignore_no_first_run = ignore;
  }
  
@@ -1954,10 +2540,10 @@ index 24c0c4653840f..3b3ab9dddaf5c 100644
 +
  }  // namespace stedding
 diff --git a/chrome/browser/ui/stedding/thanks_pages.h b/chrome/browser/ui/stedding/thanks_pages.h
-index 67a3a3aa3a215..09879ba5e2788 100644
+index 8ea7db8fe872f..27901f995d677 100644
 --- a/chrome/browser/ui/stedding/thanks_pages.h
 +++ b/chrome/browser/ui/stedding/thanks_pages.h
-@@ -54,6 +54,9 @@ void MaybeOpenThanksAfterInstall(BrowserWindowInterface& browser,
+@@ -62,6 +62,9 @@ void MaybeOpenThanksAfterInstall(BrowserWindowInterface& browser,
  // Tests: decide again on the next window, and read --no-first-run as absent.
  void ResetThanksAfterUpdateForTesting();
  void IgnoreNoFirstRunForTesting(bool ignore);
@@ -1998,7 +2584,7 @@ index 5791763ae4833..b0aebf03501a6 100644
  
  #endif  // CHROME_INSTALL_STATIC_INSTALL_CONSTANTS_H_
 diff --git a/chrome/installer/setup/BUILD.gn b/chrome/installer/setup/BUILD.gn
-index e7e695f652355..69c347989767c 100644
+index e7e695f652355..c8c9f443bae88 100644
 --- a/chrome/installer/setup/BUILD.gn
 +++ b/chrome/installer/setup/BUILD.gn
 @@ -96,6 +96,8 @@ if (is_win) {
@@ -2010,7 +2596,15 @@ index e7e695f652355..69c347989767c 100644
        "unpack_archive.cc",
        "unpack_archive.h",
        "update_active_setup_version_work_item.cc",
-@@ -175,6 +177,7 @@ if (is_win) {
+@@ -108,6 +110,7 @@ if (is_win) {
+ 
+     public_deps = [
+       "//base",
++      "//chrome/installer/util:stedding_update_handoff",
+       "//chrome/installer/util:with_rc_strings",
+     ]
+ 
+@@ -175,6 +178,7 @@ if (is_win) {
        "setup_singleton_unittest.cc",
        "setup_util_unittest.cc",
        "setup_util_unittest.h",
@@ -2098,10 +2692,10 @@ index 9249a5b526ca9..dbc74674315d6 100644
    return return_code;
 diff --git a/chrome/installer/setup/stedding_system_update.cc b/chrome/installer/setup/stedding_system_update.cc
 new file mode 100644
-index 0000000000000..ad3eb5d2ab48e
+index 0000000000000..674d9ec9aa84d
 --- /dev/null
 +++ b/chrome/installer/setup/stedding_system_update.cc
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,295 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2113,6 +2707,7 @@ index 0000000000000..ad3eb5d2ab48e
 +#include <userenv.h>
 +
 +#include <iterator>
++#include <memory>
 +#include <optional>
 +#include <string>
 +#include <utility>
@@ -2135,6 +2730,7 @@ index 0000000000000..ad3eb5d2ab48e
 +#include "base/win/startup_information.h"
 +#include "chrome/install_static/install_constants.h"
 +#include "chrome/installer/util/conditional_work_item.h"
++#include "chrome/installer/util/stedding_update_handoff.h"
 +#include "chrome/installer/util/util_constants.h"
 +
 +namespace installer {
@@ -2249,8 +2845,33 @@ index 0000000000000..ad3eb5d2ab48e
 +SystemUpdateSteps& SystemUpdateSteps::operator=(SystemUpdateSteps&&) = default;
 +SystemUpdateSteps::~SystemUpdateSteps() = default;
 +
++namespace {
++
++// Whether the browser has quit, or is about to and then has, so that setup
++// installs and starts it again.
++bool BrowserQuits(const SystemUpdateSteps& steps) {
++  if (steps.wait_for_browser.Run(kSystemUpdateQuitWait)) {
++    return true;
++  }
++  if (!steps.take_start) {
++    return false;
++  }
++  if (!steps.take_start.Run()) {
++    // The browser is past the point where its quit can be cancelled, and it
++    // leaves its start to setup: a page's leave prompt held it until now.
++    VLOG(1) << "The browser is quitting after all.";
++    return steps.wait_for_browser.Run(kSystemUpdateQuitWait);
++  }
++  // From here on a browser that quits for the update starts itself again.
++  // One that has gone in this moment without taking its start (it was ended,
++  // or the user quit it after calling the update's quit off) does not.
++  return steps.wait_for_browser.Run(base::TimeDelta());
++}
++
++}  // namespace
++
 +int RunSystemUpdate(SystemUpdateSteps steps) {
-+  if (!steps.wait_for_browser.Run(kSystemUpdateQuitWait)) {
++  if (!BrowserQuits(steps)) {
 +    // The quit was cancelled: the browser runs on, and says the update
 +    // failed when this exits.
 +    LOG(ERROR) << "The browser did not quit; nothing was installed.";
@@ -2295,6 +2916,13 @@ index 0000000000000..ad3eb5d2ab48e
 +  SystemUpdateSteps steps;
 +  steps.wait_for_browser = base::BindRepeating(
 +      &WaitForBrowser, static_cast<base::ProcessId>(pid), chrome_exe);
++  // Opened now and held to the end: the browser may exit once it has taken
++  // it, and the token must still say so.
++  if (std::unique_ptr<SystemUpdateHandoff> handoff =
++          SystemUpdateHandoff::Open(static_cast<base::ProcessId>(pid))) {
++    steps.take_start = base::BindRepeating(&SystemUpdateHandoff::Take,
++                                           base::Owned(std::move(handoff)));
++  }
 +  steps.chrome_exe_in_use = base::BindRepeating(
 +      [](const base::FilePath& chrome_exe) {
 +        return ConditionFileInUse(chrome_exe).ShouldRun();
@@ -2365,10 +2993,10 @@ index 0000000000000..ad3eb5d2ab48e
 +}  // namespace installer
 diff --git a/chrome/installer/setup/stedding_system_update.h b/chrome/installer/setup/stedding_system_update.h
 new file mode 100644
-index 0000000000000..1e0f6790eb1b3
+index 0000000000000..3644f887be833
 --- /dev/null
 +++ b/chrome/installer/setup/stedding_system_update.h
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,106 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2397,7 +3025,9 @@ index 0000000000000..1e0f6790eb1b3
 +// for a system install (upgrade_util::SwapNewChromeExeIfPresent asks Google
 +// Update). It then installs, and starts the browser again for the user at the
 +// desktop. Once the browser has quit, setup starts it again whatever happens;
-+// a browser that never quit is left running, and says the update failed.
++// a browser that never quit is left running, and says the update failed. One
++// whose quit ends after setup gave up starts itself again; which of the two
++// does it is settled by SystemUpdateHandoff.
 +
 +// Setup's exit codes when such an update installed nothing, above every
 +// InstallStatus. The browser did not quit within kSystemUpdateQuitWait.
@@ -2425,6 +3055,10 @@ index 0000000000000..1e0f6790eb1b3
 +  // Waits up to the time given for the browser to exit: true once it has,
 +  // or when there is no such browser.
 +  base::RepeatingCallback<bool(base::TimeDelta)> wait_for_browser;
++  // Takes the start of the browser as setup gives up waiting
++  // (SystemUpdateHandoff::Take): false when the browser took it first, whose
++  // quit can then no longer be cancelled. Null when the browser laid none out.
++  base::RepeatingCallback<bool()> take_start;
 +  // Whether the install directory's chrome.exe is in use.
 +  base::RepeatingCallback<bool()> chrome_exe_in_use;
 +  // Lets the time given pass.
@@ -2471,22 +3105,24 @@ index 0000000000000..1e0f6790eb1b3
 +#endif  // CHROME_INSTALLER_SETUP_STEDDING_SYSTEM_UPDATE_H_
 diff --git a/chrome/installer/setup/stedding_system_update_unittest.cc b/chrome/installer/setup/stedding_system_update_unittest.cc
 new file mode 100644
-index 0000000000000..78b1bd0ad6c78
+index 0000000000000..2ab1b6676eba7
 --- /dev/null
 +++ b/chrome/installer/setup/stedding_system_update_unittest.cc
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,268 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "chrome/installer/setup/stedding_system_update.h"
 +
++#include <windows.h>
++
 +#include <algorithm>
++#include <memory>
 +#include <optional>
 +#include <string>
++#include <utility>
 +#include <vector>
-+
-+#include <windows.h>
 +
 +#include "base/base64.h"
 +#include "base/command_line.h"
@@ -2494,11 +3130,13 @@ index 0000000000000..78b1bd0ad6c78
 +#include "base/files/file_util.h"
 +#include "base/files/scoped_temp_dir.h"
 +#include "base/functional/bind.h"
-+#include "base/test/bind.h"
 +#include "base/functional/callback_helpers.h"
-+#include "base/win/access_token.h"
++#include "base/process/process_handle.h"
++#include "base/test/bind.h"
 +#include "base/time/time.h"
++#include "base/win/access_token.h"
 +#include "chrome/install_static/install_constants.h"
++#include "chrome/installer/util/stedding_update_handoff.h"
 +#include "testing/gtest/include/gtest/gtest.h"
 +
 +namespace installer {
@@ -2564,6 +3202,72 @@ index 0000000000000..78b1bd0ad6c78
 +  EXPECT_EQ(kSystemUpdateQuitWait, elapsed_);
 +  EXPECT_FALSE(installed_at_);
 +  EXPECT_TRUE(relaunches_.empty());
++}
++
++// A page's leave prompt holds the browser's quit almost to the end of setup's
++// wait: the browser has taken its start, and with that left it to setup, and
++// exits a few seconds after the wait is over. Setup waits for it, installs and
++// starts it. It gave up at two minutes, and nobody did.
++TEST_F(SteddingSystemUpdateTest, ABrowserThatTookItsStartIsWaitedFor) {
++  SystemUpdateSteps steps =
++      Steps(/*quits_after=*/kSystemUpdateQuitWait + base::Seconds(5),
++            /*in_use_for=*/base::TimeDelta());
++  steps.take_start = base::BindRepeating([]() { return false; });
++  EXPECT_EQ(0, RunSystemUpdate(std::move(steps)));
++  ASSERT_TRUE(installed_at_);
++  EXPECT_GE(*installed_at_, kSystemUpdateQuitWait + base::Seconds(5));
++  ASSERT_EQ(1u, relaunches_.size());
++  EXPECT_EQ(std::nullopt, relaunches_[0]);
++}
++
++// Setup takes the start as it gives up: a browser still running is left as it
++// is, and starts itself again if its quit ends later. One that went in that
++// very moment, having taken nothing, is started by setup.
++TEST_F(SteddingSystemUpdateTest, SetupThatTookTheStartLooksOnceMore) {
++  SystemUpdateSteps stays = Steps(/*quits_after=*/std::nullopt,
++                                  /*in_use_for=*/base::TimeDelta());
++  stays.take_start = base::BindRepeating([]() { return true; });
++  EXPECT_EQ(kSystemUpdateBrowserDidNotQuit, RunSystemUpdate(std::move(stays)));
++  EXPECT_EQ(kSystemUpdateQuitWait, elapsed_) << "no second wait";
++  EXPECT_FALSE(installed_at_);
++  EXPECT_TRUE(relaunches_.empty());
++
++  elapsed_ = base::TimeDelta();
++  SystemUpdateSteps goes =
++      Steps(/*quits_after=*/kSystemUpdateQuitWait + base::Milliseconds(1),
++            /*in_use_for=*/base::TimeDelta());
++  goes.take_start = base::BindLambdaForTesting([this]() {
++    elapsed_ += base::Milliseconds(2);
++    return true;
++  });
++  EXPECT_EQ(0, RunSystemUpdate(std::move(goes)));
++  EXPECT_TRUE(installed_at_);
++  ASSERT_EQ(1u, relaunches_.size());
++  EXPECT_EQ(std::nullopt, relaunches_[0]);
++}
++
++// The token itself: setup's side finds the browser's by its process id, the
++// first of the two to ask has it, and it says so for as long as setup holds
++// it, also once the browser has gone. The browser puts it back for the next
++// installer.
++TEST(SteddingSystemUpdateHandoffTest, TheFirstToAskHasIt) {
++  const base::ProcessId pid = base::GetCurrentProcId();
++  EXPECT_FALSE(SystemUpdateHandoff::Open(pid)) << "none laid out yet";
++  std::unique_ptr<SystemUpdateHandoff> browser =
++      SystemUpdateHandoff::Create(pid);
++  ASSERT_TRUE(browser);
++  std::unique_ptr<SystemUpdateHandoff> setup = SystemUpdateHandoff::Open(pid);
++  ASSERT_TRUE(setup);
++
++  EXPECT_TRUE(setup->Take());
++  EXPECT_FALSE(browser->Take()) << "setup gave up first";
++
++  browser->PutBack();
++  browser->PutBack();
++  EXPECT_TRUE(browser->Take());
++  EXPECT_FALSE(setup->Take()) << "put back twice, it is there once";
++  browser.reset();
++  EXPECT_FALSE(setup->Take()) << "the browser took it, and has gone";
 +}
 +
 +// chrome.exe still in use half a minute after the browser quit (another
@@ -2673,8 +3377,185 @@ index 0000000000000..78b1bd0ad6c78
 +
 +}  // namespace
 +}  // namespace installer
+diff --git a/chrome/installer/util/BUILD.gn b/chrome/installer/util/BUILD.gn
+index d0dc85a334267..68454acd9ea84 100644
+--- a/chrome/installer/util/BUILD.gn
++++ b/chrome/installer/util/BUILD.gn
+@@ -276,6 +276,14 @@ if (is_win) {
+     ]
+   }
+ 
++  # docs/features/updates.md Up30: what a system install's browser and its
++  # update's setup.exe settle between them; linked into both.
++  source_set("stedding_update_handoff") {
++    public = [ "stedding_update_handoff.h" ]
++    sources = [ "stedding_update_handoff.cc" ]
++    public_deps = [ "//base" ]
++  }
++
+   source_set("did_run_support") {
+     public = [ "update_did_run_state.h" ]
+ 
+diff --git a/chrome/installer/util/stedding_update_handoff.cc b/chrome/installer/util/stedding_update_handoff.cc
+new file mode 100644
+index 0000000000000..9ae2c7aa0c059
+--- /dev/null
++++ b/chrome/installer/util/stedding_update_handoff.cc
+@@ -0,0 +1,88 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/installer/util/stedding_update_handoff.h"
++
++#include <windows.h>
++
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "base/logging.h"
++#include "base/memory/ptr_util.h"
++#include "base/strings/strcat_win.h"
++#include "base/strings/string_number_conversions_win.h"
++#include "base/win/security_descriptor.h"
++
++namespace installer {
++
++namespace {
++
++// In the session's own namespace: the administrator's prompt runs setup in
++// the session of the browser that asked.
++std::wstring NameFor(base::ProcessId browser_pid) {
++  return base::StrCat(
++      {L"Local\\SteddingSystemUpdate-", base::NumberToWString(browser_pid)});
++}
++
++// All of it for the browser's user and for the system; for an administrator,
++// who may be another account, what taking the token needs (SYNCHRONIZE).
++constexpr wchar_t kAccess[] = L"D:(A;;GA;;;OW)(A;;GA;;;SY)(A;;0x00100000;;;BA)";
++
++}  // namespace
++
++// static
++std::unique_ptr<SystemUpdateHandoff> SystemUpdateHandoff::Create(
++    base::ProcessId browser_pid) {
++  std::optional<base::win::SecurityDescriptor> access =
++      base::win::SecurityDescriptor::FromSddl(kAccess);
++  if (!access) {
++    return nullptr;
++  }
++  SECURITY_DESCRIPTOR descriptor = access->ToAbsolute();
++  SECURITY_ATTRIBUTES attributes = {};
++  attributes.nLength = sizeof(attributes);
++  attributes.lpSecurityDescriptor = &descriptor;
++  base::win::ScopedHandle semaphore(
++      ::CreateSemaphoreW(&attributes, /*lInitialCount=*/1, /*lMaximumCount=*/1,
++                         NameFor(browser_pid).c_str()));
++  if (!semaphore.is_valid()) {
++    PLOG(ERROR) << "CreateSemaphore";
++    return nullptr;
++  }
++  auto handoff =
++      base::WrapUnique(new SystemUpdateHandoff(std::move(semaphore)));
++  // One an installer still holds from an earlier process of this number is
++  // found again, not made, and may have been taken.
++  handoff->PutBack();
++  return handoff;
++}
++
++// static
++std::unique_ptr<SystemUpdateHandoff> SystemUpdateHandoff::Open(
++    base::ProcessId browser_pid) {
++  base::win::ScopedHandle semaphore(::OpenSemaphoreW(
++      SYNCHRONIZE, /*bInheritHandle=*/FALSE, NameFor(browser_pid).c_str()));
++  if (!semaphore.is_valid()) {
++    return nullptr;
++  }
++  return base::WrapUnique(new SystemUpdateHandoff(std::move(semaphore)));
++}
++
++SystemUpdateHandoff::SystemUpdateHandoff(base::win::ScopedHandle semaphore)
++    : semaphore_(std::move(semaphore)) {}
++
++SystemUpdateHandoff::~SystemUpdateHandoff() = default;
++
++bool SystemUpdateHandoff::Take() {
++  return ::WaitForSingleObject(semaphore_.get(), 0) == WAIT_OBJECT_0;
++}
++
++void SystemUpdateHandoff::PutBack() {
++  // Fails when it is there already, which is as well.
++  ::ReleaseSemaphore(semaphore_.get(), 1, nullptr);
++}
++
++}  // namespace installer
+diff --git a/chrome/installer/util/stedding_update_handoff.h b/chrome/installer/util/stedding_update_handoff.h
+new file mode 100644
+index 0000000000000..afb2981a6ff3b
+--- /dev/null
++++ b/chrome/installer/util/stedding_update_handoff.h
+@@ -0,0 +1,58 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_INSTALLER_UTIL_STEDDING_UPDATE_HANDOFF_H_
++#define CHROME_INSTALLER_UTIL_STEDDING_UPDATE_HANDOFF_H_
++
++#include <memory>
++
++#include "base/process/process_handle.h"
++#include "base/win/scoped_handle.h"
++
++namespace installer {
++
++// docs/features/updates.md Up30: who starts a system install's browser again
++// after it quit for its update. Setup does, when it saw the browser quit; the
++// browser does, by turning its quit into a restart, when setup has given up
++// waiting for it. Each used to decide by looking at the other, and a setup
++// that gave up between the browser's look and the browser's exit left nobody
++// to do it. One token, taken once, settles it: the browser takes it when its
++// quit can no longer be cancelled, setup when it gives up. Whoever comes
++// second knows what the other will do.
++//
++// The token is a named semaphore of the browser's process, in the session's
++// namespace. It outlives a side that took it and exited, for as long as the
++// other holds it, and it has no owner, as a mutex has.
++class SystemUpdateHandoff {
++ public:
++  // The browser's: laid out before its installer runs, and kept until the
++  // browser's process ends. Null when Windows refuses it; both sides then go
++  // on without one.
++  static std::unique_ptr<SystemUpdateHandoff> Create(
++      base::ProcessId browser_pid);
++  // Setup's, which runs as an administrator, another account perhaps: the
++  // token the browser `browser_pid` laid out. Null when there is none: the
++  // browser has gone, or is one from before this.
++  static std::unique_ptr<SystemUpdateHandoff> Open(base::ProcessId browser_pid);
++
++  SystemUpdateHandoff(const SystemUpdateHandoff&) = delete;
++  SystemUpdateHandoff& operator=(const SystemUpdateHandoff&) = delete;
++  ~SystemUpdateHandoff();
++
++  // Takes the token, without waiting: true for the first to ask, false for
++  // everyone after.
++  bool Take();
++  // The browser's alone: the token is there to take again, for the installer
++  // about to run.
++  void PutBack();
++
++ private:
++  explicit SystemUpdateHandoff(base::win::ScopedHandle semaphore);
++
++  const base::win::ScopedHandle semaphore_;
++};
++
++}  // namespace installer
++
++#endif  // CHROME_INSTALLER_UTIL_STEDDING_UPDATE_HANDOFF_H_
 diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
-index 588e4ee39f661..a32da51d859f2 100644
+index 39bca44b12efd..84081e5637d8f 100644
 --- a/chrome/test/stedding/BUILD.gn
 +++ b/chrome/test/stedding/BUILD.gn
 @@ -247,6 +247,8 @@ test("stedding_browser_tests") {

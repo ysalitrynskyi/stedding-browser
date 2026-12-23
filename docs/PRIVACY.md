@@ -252,14 +252,24 @@ tab closes or the browser quits, so none comes back after a restart. A sleeping 
 picture it already had; a tab not shown in this run has none. Private windows work the
 same way. Settings › Appearance › **Show tab preview images** turns the pictures off.
 
+## Report a Problem
+
+Choosing **Report a Problem** (the app menu, and the Mac's and a Linux desktop's Help menu)
+opens GitHub's new-issue form in a tab, with Stedding's and Chromium's versions, the
+system's name and version and the processor in the address, so GitHub receives them before
+you submit anything. The issue itself is sent only when you submit it, and needs a GitHub
+account. Every "Send feedback" goes there too, not to Google, except where a policy turns
+feedback off (`features/menus.md` M20, M21).
+
 ## PDFs opened in the system viewer
 
 **Open in the system viewer**, in the PDF viewer's More actions menu
 (`features/toolbar.md` T65–T70), makes no network request. A local `.pdf` file opens as
 itself. Any other PDF is copied from the bytes the viewer already holds into a new folder
 of its own in the system's temporary folder, marked as from the web as a download is. The
-copy stays for the other app, which may save into it, until the system clears its
-temporary folder; Chromium's "Open with system viewer" for a download leaves its file in
+copy is deleted when the browser quits, unless another app has saved into it or put a file
+beside it; then, or after a crash, it stays until the system clears its temporary folder.
+Chromium's "Open with system viewer" for a download leaves its file in
 Downloads. A private or Guest window never writes a copy: there the item opens only a
 local `.pdf` file.
 
@@ -326,7 +336,8 @@ writes a file into a folder the user picks and reads the other computers' files 
 the user's own sync tool or shared drive carries them. Stedding makes no network request
 for it. The file holds Spaces (name, icon, colours, order, whether the Space has its own
 session, and a named session's name and random id), pins (home address and the user's own
-name), pinned folders, essentials, a random install id (16 hex characters) and the
+name; a pin with no name of its own is stored with its page's title, whether or not Open
+tabs is on), pinned folders, essentials, a random install id (16 hex characters) and the
 computer's name ("Mac" or "Windows PC" plus four characters of that id, or a name the user
 typed). It never holds history, cookies, passwords, jars or the host name (Sf36). With
 their boxes on, it also holds the settings and the extension list below, Boosts, and each

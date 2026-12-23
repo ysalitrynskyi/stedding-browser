@@ -62,6 +62,7 @@ Over the sidebar or its icons, scroll sideways. With a wheel, right is the next 
 | Most recent tab of the Space. Hold ⌃ / Ctrl to see the five most recent. With Settings → Stedding → Tabs → "⌃⇥ cycles the most recently used tabs" off (on at first; on Windows and Linux the row is "Ctrl+Tab cycles the most recently used tabs"), this key and the next row's go down and up the sidebar in order, as in Chromium | ⌃⇥ | Ctrl+Tab |
 | Most recent tabs, the other way round | ⌃⇧⇥ | Ctrl+Shift+Tab |
 | Move the row down / up. A folder beside it is one row | ⌥⇧⌘↓ / ⌥⇧⌘↑ | Ctrl+Alt+Shift+↓ / ↑, or Ctrl+Shift+PgDn / Ctrl+Shift+PgUp |
+| With the keyboard on a folder's header: move the folder past the row above or below it, with Shift past them all | ⌘↑ / ⌘↓ | Ctrl+↑ / Ctrl+↓ |
 | Collapse the Space's folders, or expand them all when none is open | ⇧⌘E | Ctrl+Shift+E |
 | Split the current tab with a new one. ⌥⌘N does it too, unless Arc is running. On a split of fewer than four panes, a new pane after the one on screen | ⌃⌘N | Alt+Shift+N |
 | Split with the page on screen: drag a tab onto the page's left or right half, and let go when that half lights. Over a split of fewer than four panes, the half of a pane lights, and the tab goes before or after that pane | drag | drag |
@@ -127,9 +128,10 @@ The tab-group chords are not bound, and their rows are absent from the short tab
 
 ## Notes
 
-- **A site or an installed app that uses one of Stedding's keys** gets the first press, as Chromium gives it in a tab and in an app's window. If the page keeps that press, press the same keys again within a second and Stedding runs its command; the page never sees the second press. The first time a site or an app keeps one, a message says **Press again for Stedding**. This holds only for the keys Stedding binds itself (the sidebar's ⌘S and Ctrl+S, Copy Link, and every command Stedding adds); Chromium's own keys, Find among them, stay the page's.
+- **A site or an installed app that uses one of Stedding's keys** gets the first press, as Chromium gives it in a tab and in an app's window. If the page keeps that press, press the same keys again within a second and Stedding runs its command; the page never sees the second press. The first time a site or an app keeps one, a message says **Press again for Stedding**. This holds only for the keys Stedding binds itself (the sidebar's ⌘S and Ctrl+S, Copy Link, and every command Stedding adds); Chromium's own keys, Find among them, stay the page's. A page in full screen of its own, or one that has locked the keyboard, gets both presses.
 - **macOS:** Once a second desktop exists, ⌃1–⌃9 are Mission Control's Switch to Desktop, and macOS takes them first. Turn them off under System Settings → Keyboard → Keyboard Shortcuts → Mission Control, or choose other number keys under Jump to Space. The Spaces menu in the menu bar keeps the commands reachable.
 - **macOS:** Muting a tab is ⌃M. ⌘M still minimizes the window.
+- **macOS:** With the keyboard on a folder's header or a Space's chip, ⌃Return opens its menu.
 - **macOS:** ⌘Q quits once it is held, as in Chrome. Turning off Settings → Stedding → Pages and menus → **Hold ⌘Q to quit** makes it quit at once. The Stedding menu's **Warn Before Quitting (⌘Q)** is the same switch.
 - **macOS:** A clipboard manager that owns ⇧⌘C system-wide takes it before the browser does. The File menu row still copies the link.
 - **macOS:** While Arc is running it takes ⌥⌘N from every app for its Little Arc window, so that chord opens Arc. ⌃⌘N, the menu's chord, still splits, and so does **Add Tab to New Split View** on the current tab's right-click menu.

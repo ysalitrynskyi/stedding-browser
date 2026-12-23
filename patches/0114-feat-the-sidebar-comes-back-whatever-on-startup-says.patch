@@ -27,17 +27,17 @@ Chromium restores pinned tabs with their place and folders on its own.
  chrome/browser/sessions/session_restore.h     |   6 +
  chrome/browser/sessions/session_service.cc    |  10 +-
  chrome/browser/ui/archive/archive_mark.h      |   6 +
- chrome/browser/ui/archive/archived_tabs.cc    |  82 +++++++++-
- .../ui/archive/archived_tabs_unittest.cc      |  38 ++++-
+ chrome/browser/ui/archive/archived_tabs.cc    |  93 ++++++++++-
+ .../ui/archive/archived_tabs_unittest.cc      |  83 +++++++++-
  .../default_browser_prompt.cc                 |  18 ++-
  .../startup/startup_browser_creator_impl.cc   |  24 ++-
  .../ui/startup/startup_tab_provider.cc        |   6 +-
  .../test/stedding/dock_reopen_browsertest.mm  |  26 ++-
  chrome/test/stedding/restore_browsertest.cc   | 151 +++++++++++++++++-
- 14 files changed, 462 insertions(+), 65 deletions(-)
+ 14 files changed, 514 insertions(+), 69 deletions(-)
 
 diff --git a/chrome/browser/app_controller_mac.mm b/chrome/browser/app_controller_mac.mm
-index d6fd9e198cc32..356aa72539d3c 100644
+index d911e9882e044..b06a141a3e0ce 100644
 --- a/chrome/browser/app_controller_mac.mm
 +++ b/chrome/browser/app_controller_mac.mm
 @@ -471,11 +471,22 @@ StartupTabs TakeLittleWindowsAndMark(Profile* profile, StartupTabs tabs) {
@@ -372,7 +372,7 @@ index d8c445896eaf4..1bc186e0f3cec 100644
    std::string batch;
    std::string name;
 diff --git a/chrome/browser/ui/archive/archived_tabs.cc b/chrome/browser/ui/archive/archived_tabs.cc
-index 0543e1cef9121..3aa7b36e8d07d 100644
+index f6d25f156ccfb..4389d1aef958d 100644
 --- a/chrome/browser/ui/archive/archived_tabs.cc
 +++ b/chrome/browser/ui/archive/archived_tabs.cc
 @@ -40,6 +40,7 @@
@@ -383,7 +383,7 @@ index 0543e1cef9121..3aa7b36e8d07d 100644
  #include "components/prefs/pref_service.h"
  #include "components/sessions/content/session_tab_helper.h"
  #include "components/sessions/core/live_tab.h"
-@@ -48,10 +49,12 @@
+@@ -48,11 +49,13 @@
  #include "components/sessions/core/tab_restore_service_observer.h"
  #include "components/sessions/core/tab_restore_types.h"
  #include "components/tabs/public/folder_tab_collection.h"
@@ -391,16 +391,27 @@ index 0543e1cef9121..3aa7b36e8d07d 100644
  #include "components/tabs/public/tab_collection.h"
  #include "components/tabs/public/tab_collection_types.h"
  #include "components/tabs/public/tab_interface.h"
+ #include "components/url_formatter/url_formatter.h"
  #include "content/public/browser/web_contents.h"
 +#include "content/public/common/url_constants.h"
  #include "ui/base/window_open_disposition.h"
  
  namespace stedding {
-@@ -401,6 +404,57 @@ tabs::TabInterface* FindRestoredTab(
+@@ -402,6 +405,64 @@ tabs::TabInterface* FindRestoredTab(
    return nullptr;
  }
  
 +namespace {
++
++// A restart is under way, which restores the whole session whatever the
++// setting. An update's sets the first of the two alone (IsQuittingToUpdate).
++bool RestartIsPending() {
++  const PrefService* const local_state =
++      g_browser_process ? g_browser_process->local_state() : nullptr;
++  return local_state &&
++         (local_state->GetBoolean(::prefs::kWasRestarted) ||
++          local_state->GetBoolean(::prefs::kRestartLastSessionOnShutdown));
++}
 +
 +// windows G10 (BACKLOG S-323): with the New Tab page or specific pages, the
 +// next launch brings back a window's sidebar alone, unless a restart is
@@ -410,10 +421,7 @@ index 0543e1cef9121..3aa7b36e8d07d 100644
 +      !SessionStartupPref::GetStartupPref(profile).ShouldRestoreTheSidebarOnly()) {
 +    return false;
 +  }
-+  const PrefService* const local_state =
-+      g_browser_process ? g_browser_process->local_state() : nullptr;
-+  return !(local_state &&
-+           local_state->GetBoolean(::prefs::kRestartLastSessionOnShutdown));
++  return !RestartIsPending();
 +}
 +
 +// What such a launch keeps: an essential, a Space's pin, a tab in a folder,
@@ -454,7 +462,7 @@ index 0543e1cef9121..3aa7b36e8d07d 100644
  void PopulateArchiveExtraData(tabs::TabInterface* tab,
                                std::map<std::string, std::string>* extra_data) {
    if (!tab || !extra_data) {
-@@ -408,8 +462,13 @@ void PopulateArchiveExtraData(tabs::TabInterface* tab,
+@@ -409,8 +470,13 @@ void PopulateArchiveExtraData(tabs::TabInterface* tab,
    }
    content::WebContents* const contents = tab->GetContents();
    // A13: a tab of a window the next launch opens again, whatever Space or
@@ -470,21 +478,25 @@ index 0543e1cef9121..3aa7b36e8d07d 100644
      case NextLaunch::kLeavesItClosed:
        break;
      case NextLaunch::kReopensIt:
-@@ -480,7 +539,12 @@ NextLaunch NextLaunchReopens(BrowserWindowInterface* closing) {
+@@ -479,11 +545,12 @@ NextLaunch NextLaunchReopens(BrowserWindowInterface* closing) {
+   // profile's setting, or a restart (an update, chrome://restart), which
+   // restores the session whatever the setting. Otherwise the window's tabs
    // are closed, and the archive lists them.
-   const PrefService* const local_state =
-       g_browser_process ? g_browser_process->local_state() : nullptr;
+-  const PrefService* const local_state =
+-      g_browser_process ? g_browser_process->local_state() : nullptr;
 -  if (!SessionStartupPref::GetStartupPref(profile).ShouldRestoreLastSession() &&
+-      !(local_state &&
+-        local_state->GetBoolean(::prefs::kRestartLastSessionOnShutdown))) {
 +  // With the New Tab page or specific pages the next launch reopens the
 +  // window's sidebar (windows G10), and PopulateArchiveExtraData marks those
 +  // tabs alone.
 +  const SessionStartupPref startup = SessionStartupPref::GetStartupPref(profile);
 +  if (!startup.ShouldRestoreLastSession() &&
-+      !startup.ShouldRestoreTheSidebarOnly() &&
-       !(local_state &&
-         local_state->GetBoolean(::prefs::kRestartLastSessionOnShutdown))) {
++      !startup.ShouldRestoreTheSidebarOnly() && !RestartIsPending()) {
      return NextLaunch::kLeavesItClosed;
-@@ -646,7 +710,8 @@ std::vector<ArchivedTab> ListArchivedTabs(
+   }
+   // A quit, an exit or a restart stops the session services before it closes
+@@ -647,7 +714,8 @@ std::vector<ArchivedTab> ListArchivedTabs(
      // listed beside itself, the command bar's "Archived" row for a tab on
      // screen. A last window still waiting has no window of its profile to
      // be listed in, and the next one to open settles it first.
@@ -494,7 +506,7 @@ index 0543e1cef9121..3aa7b36e8d07d 100644
        return;
      }
      if (!when.is_null() && now - when > keep) {
-@@ -654,6 +719,15 @@ std::vector<ArchivedTab> ListArchivedTabs(
+@@ -655,6 +723,15 @@ std::vector<ArchivedTab> ListArchivedTabs(
      }
      const sessions::SerializedNavigationEntry& current =
          tab.navigations[tab.normalized_navigation_index()];
@@ -511,13 +523,35 @@ index 0543e1cef9121..3aa7b36e8d07d 100644
      row.id = tab.id;
      row.title = current.title();
 diff --git a/chrome/browser/ui/archive/archived_tabs_unittest.cc b/chrome/browser/ui/archive/archived_tabs_unittest.cc
-index bd63963a3c6a3..693c9d970208e 100644
+index d3d21cb56d77c..30adf1d00cab5 100644
 --- a/chrome/browser/ui/archive/archived_tabs_unittest.cc
 +++ b/chrome/browser/ui/archive/archived_tabs_unittest.cc
-@@ -126,6 +126,27 @@ TEST(ArchivePageTest, RetentionFiltersOldEntries) {
+@@ -127,6 +127,49 @@ TEST(ArchivePageTest, RetentionFiltersOldEntries) {
    EXPECT_EQ("Work", *space_name);
  }
  
++// A9: a row names its site as the address field does: in its own letters, and
++// a lookalike of another site's name by its address's form.
++TEST(ArchivePageTest, ARowNamesItsSiteInItsOwnLetters) {
++  const auto host_of = [](const char* url) {
++    sessions::TabRestoreService::Entries entries;
++    entries.push_back(ClosedTab(1, url, u"A", base::Time::Now(), nullptr));
++    const std::vector<ArchivedTab> shown =
++        ListArchivedTabs(entries, base::Time::Now(), base::Days(30));
++    if (shown.size() != 1u) {
++      return std::u16string(u"no row");
++    }
++    const base::DictValue value = ArchivedTabToValue(shown[0]);
++    const std::string* const host = value.FindString("host");
++    return host ? base::UTF8ToUTF16(*host) : std::u16string(u"no host");
++  };
++  EXPECT_EQ(u"b\u00FCcher.de", host_of("https://xn--bcher-kva.de/list"));
++  EXPECT_EQ(u"b\u00FCcher.de:8443",
++            host_of("https://xn--bcher-kva.de:8443/list"));
++  EXPECT_EQ(u"xn--80ak6aa92e.com", host_of("https://xn--80ak6aa92e.com/"));
++  EXPECT_EQ(u"a.example", host_of("https://a.example/"));
++}
++
 +// A16 (windows G10, BACKLOG S-323): a New Tab page is no row, closed alone
 +// or in a window; there is nothing on it to bring back. With the New Tab page
 +// at startup each launch adds one to the Space on screen, and each quit's
@@ -542,7 +576,7 @@ index bd63963a3c6a3..693c9d970208e 100644
  // A9: the row names the tab's folders by their titles, outermost first, not
  // the session's encoding.
  TEST(ArchivePageTest, RowNamesTheFolders) {
-@@ -816,17 +837,24 @@ TEST_F(ArchivePageWindowTest,
+@@ -817,17 +860,24 @@ TEST_F(ArchivePageWindowTest,
    }
  }
  
@@ -572,6 +606,35 @@ index bd63963a3c6a3..693c9d970208e 100644
    PrefService* const local_state = g_browser_process->local_state();
    ASSERT_TRUE(local_state);
    local_state->SetBoolean(::prefs::kRestartLastSessionOnShutdown, true);
+@@ -837,5 +887,28 @@ TEST_F(ArchivePageWindowTest, OnlyALaunchThatRestoresReopensAWindow) {
+   EXPECT_EQ(NextLaunch::kLeavesItClosed, NextLaunchReopens(nullptr));
+ }
+ 
++// A13: with the New Tab page at startup a launch leaves a window's loose tabs
++// closed, and they are rows of the archive. After an update's restart they are
++// on screen again, and were rows too: it sets kWasRestarted alone.
++TEST_F(ArchivePageWindowTest, AnUpdatesRestartLeavesNoLooseTabARow) {
++  SessionStartupPref::SetStartupPref(
++      profile(), SessionStartupPref(SessionStartupPref::DEFAULT));
++  AddTab(browser(), GURL("https://loose.test/"));
++  tabs::TabInterface* const loose = tabs().GetActiveTab();
++  const auto left_closed = [&]() {
++    const base::AutoReset<NextLaunch> closing =
++        RecordingAWindowThatReopens(NextLaunch::kReopensIt);
++    std::map<std::string, std::string> extra_data;
++    PopulateArchiveExtraData(loose, &extra_data);
++    return extra_data.contains(kArchiveLeftClosedKey);
++  };
++  EXPECT_TRUE(left_closed());
++  PrefService* const local_state = g_browser_process->local_state();
++  ASSERT_TRUE(local_state);
++  local_state->SetBoolean(::prefs::kWasRestarted, true);
++  EXPECT_FALSE(left_closed());
++  local_state->SetBoolean(::prefs::kWasRestarted, false);
++}
++
+ }  // namespace
+ }  // namespace stedding
 diff --git a/chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt.cc b/chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt.cc
 index c8fe219e14274..4a8cecfdf75f5 100644
 --- a/chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt.cc

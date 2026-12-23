@@ -7,6 +7,38 @@ November 2026 are in
 [docs/history/project-log-2026-10-11.md](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-23 -- 0.8.0, the first batch: the faults people meet first, and what was decided on 2026-12-18
+
+Not released. The first batch of the plan in `BACKLOG.md` ("The next release"): 36 rows closed and 27 cut to
+what is left (`docs/history/archive.md`), in 118 of the 260 patches and a new one, Report a Problem (0261,
+S-737). The pin has not moved.
+
+Found by the full suite on the way: S-742, a page dragged into another window's list went back to the Space it
+came from, in 0.7.11 too. Two explanations made by reading were each half of it; a trace of one run showed the
+rest. Every part of the fix, switched off alone, turns a test of it red.
+
+Of the 202 new tests, 190 failed on the code before the change or with their fix switched off; the commit says
+of each of the other 12 why it was not seen to. Nine of the new tests matched no filter in `tooling/dev`, so the
+suites below ran none of them. They were run by hand on each platform that builds them, pass, and are in the
+filters now.
+
+On Windows (`win-release`): 2,288 unit tests pass. Of the 2,732 browser tests four failed, alone too: three
+looked for something this batch had moved and are corrected, the fourth is S-742. On Linux (WSL2,
+`linux-release`): 2,229 unit tests pass; of 2,440 browser tests eight failed, three of them S-742. The other five pass
+alone, four of them for the keyboard focus another test's window took: they run alone now (`tooling/dev`).
+With S-742 fixed, the tests about it and those beside it pass on both. On the Mac (`release`): the unit
+tests pass (2,289 in that binary); of the 2,747 browser tests four failed, three of them on a stalled machine
+(they pass alone, twice), the fourth looked for the outgoing Space's row where it was drawn before S-729.
+On Windows with DCHECKs and the dangling-pointer detector (`win-checks`): the unit tests pass, and one browser
+test of 2,736 ended the browser: S-743, a check of Chromium's that a key given to the toolbar runs into on a Mac
+with full keyboard access, and that is a crash from Chromium 163. The check is out. No dangling pointer.
+In the AddressSanitizer build (`win-asan`) the unit tests pass; its browser tests were still running when this
+was written.
+
+The address row was looked at in splits of two, three and four on Windows and on the Mac, light and dark.
+Left: S-739's motion, which waits for a choice between recordings; S-737's form on the site; the choices on
+which S-685 and others wait.
+
 ## 2026-12-22 -- 0.7.11: the gates of the frozen tree, and the release
 
 The tree is `ecf5e621` (260 patches on Chromium 159.0.8154.113), the same on all three machines: the

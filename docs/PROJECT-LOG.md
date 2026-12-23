@@ -7,6 +7,15 @@ November 2026 are in
 [docs/history/project-log-2026-10-11.md](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-23 -- 0.7.12: a release's upload can be run again
+
+S-706. `tooling/publish-release` refused a release that already held one of this machine's files, so an upload that
+stopped half way was finished by hand. It now compares each file that is up with this one by SHA-256, adds the rest,
+and refuses only another build of the same file. `tooling/check-repo` has a new check, "dnf": the dnf index on `main`
+is live the moment it is pushed, so an index `main` does not have yet passes only when GitHub's release holds each
+package it names, in that build. Both have a test that fails on the scripts as they were. Neither has been used in a
+real release yet.
+
 ## 2026-12-22 -- 0.7.11: the gates of the frozen tree, and the release
 
 The tree is `ecf5e621` (260 patches on Chromium 159.0.8154.113), the same on all three machines: the

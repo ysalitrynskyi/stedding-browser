@@ -457,7 +457,7 @@ Linux ships beside the Mac and Windows (ADR 0039; `docs/PLATFORMS.md`). It is bu
    - Copy the WSL clone's `dist/linux` to the Mac (through `C:` and `scp`) and run `tooling/linux/publish.sh <dir>` there (`--check` first). It checks the tarballs' and AppImages' `.asc`, that an ARM64 set, when there is one, is whole and in the apt repository and `SHA256SUMS`, and the apt repository as apt will (Release's hashes, both signatures by the key in `updates/linux/stedding.asc`) before uploading anything. It uploads both architectures' files and both `.deb`s, then the index and the signed Release files, and only then removes the old ones, so an installed copy never finds the repository half gone. Rerun a run stopped part way.
    - With the WSL clone's `~/stedding-flatpak` copied over the same way (both architectures built into it), run `tooling/linux/flatpak.sh publish <dir>` with `STEDDING_FLATPAK_REMOTE` set to the R2 bucket's rclone destination.
    - The PC's Git Bash cannot do this: its gpg fails the InRelease check, and the WSL path is no directory there.
-   - Then commit `updates/rpm` and `updates/linux` from the WSL clone to `main`.
+   - Then commit `updates/rpm` and `updates/linux` from the WSL clone to `main`. `tooling/check-repo` refuses the index until the release holds the packages it names.
 
 On WSLg the custom frame is off (Chromium does not know its window manager) and the window has no buttons; on GNOME they sit on the address row (linux X6). What Linux still lacks is `BACKLOG.md` S-216.
 

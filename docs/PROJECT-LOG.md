@@ -7,6 +7,19 @@ November 2026 are in
 [docs/history/project-log-2026-10-11.md](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-23 -- 0.8.0: Web Push in a Space with its own session
+
+Not released. S-699 is fixed (patch 0265, sessions S56). A site in a Space with its own session was subscribed to
+push messages and got none: the message went to the profile's own storage, where that Space's service worker is not,
+and the subscription was ended. The push service knows a subscription by its site and its worker's number, so that
+number names the session now, and nothing the profile's own subscriptions have stored changes. That is 10 files of
+Chromium's in place of the 12 to 15 that a session beside the number would have taken.
+
+On the Mac (`release`) the five new tests pass; four of them fail with the part they cover taken out, the fifth is a
+case that did not exist before. Chromium's own unit tests of push messages pass, and so does the whole unit suite.
+Push messages are sent by Chromium's test driver there: no message from a real push server has been tried yet. Not run
+on Windows or Linux yet.
+
 ## 2026-12-23 -- 0.8.0: tab group styles, and what the last two entries missed
 
 Not released. S-659 (GitHub issue 170) is built (patch 0264): "Tab group style" in the Sidebar card, with Line, the

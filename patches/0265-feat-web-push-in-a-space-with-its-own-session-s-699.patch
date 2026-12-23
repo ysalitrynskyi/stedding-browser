@@ -1,0 +1,1136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Wed, 23 Dec 2026 04:48:51 -0500
+Subject: feat: Web Push in a Space with its own session (S-699)
+
+A push subscription is known by its site and the number of its service
+worker's registration, and a message was given to the profile's own
+storage partition. A Space with its own session keeps its workers in a
+partition of its own, which numbers them from the start again: the worker
+was not found and the first message ended the subscription, and two
+sessions of one site were taken for each other.
+
+The number the push service is given names the partition now, in its upper
+half: a hash of the session's name, or 0 for the profile's own partition,
+whose stored subscriptions keep their numbers. Everything the service
+keys by that number is kept apart by it: its preferences, the queue of
+messages, the entries of ended subscriptions. Content turns it back into
+a partition and the partition's own number where it reaches for a worker,
+and so does the count of notifications a message is answered for with.
+
+A partition's wiped database of workers ends the subscriptions of that
+partition alone, and a message for a session that is gone ends its
+subscription. DevTools' Push button names the session looked at.
+
+Why: docs/features/sessions.md S56, BACKLOG S-699
+Removable when: Chromium's push messaging tells storage partitions apart
+---
+ .../push_messaging_notification_manager.cc    |  43 ++-
+ .../push_messaging_service_impl.cc            |  69 +++-
+ .../push_messaging_service_impl.h             |   9 +-
+ chrome/test/stedding/BUILD.gn                 |   8 +
+ .../test/stedding/push_session_browsertest.cc | 309 ++++++++++++++++++
+ .../protocol/service_worker_handler.cc        |   6 +-
+ .../push_messaging/push_messaging_context.cc  |  19 +-
+ .../push_messaging/push_messaging_manager.cc  |  23 +-
+ .../push_messaging/push_messaging_manager.h   |   4 +
+ .../push_messaging/push_messaging_router.cc   |  20 +-
+ .../public/browser/push_messaging_service.cc  | 164 ++++++++--
+ .../public/browser/push_messaging_service.h   |  38 +++
+ 12 files changed, 637 insertions(+), 75 deletions(-)
+ create mode 100644 chrome/test/stedding/push_session_browsertest.cc
+
+diff --git a/chrome/browser/push_messaging/push_messaging_notification_manager.cc b/chrome/browser/push_messaging/push_messaging_notification_manager.cc
+index 6264065a7ae73..e23c24e8d3425 100644
+--- a/chrome/browser/push_messaging/push_messaging_notification_manager.cc
++++ b/chrome/browser/push_messaging/push_messaging_notification_manager.cc
+@@ -69,11 +69,6 @@ using content::WebContents;
+ 
+ namespace {
+ 
+-content::StoragePartition* GetStoragePartition(Profile* profile,
+-                                               const GURL& origin) {
+-  return profile->GetStoragePartitionForUrl(origin);
+-}
+-
+ NotificationDatabaseData CreateDatabaseData(
+     const GURL& origin,
+     int64_t service_worker_registration_id) {
+@@ -124,11 +119,22 @@ void PushMessagingNotificationManager::EnforceUserVisibleOnlyRequirements(
+   }
+ 
+   // TODO(johnme): Relax this heuristic slightly.
++  // Stedding (sessions S56): the number names the worker's session too, and
++  // the notifications are counted there. With the session gone there is no
++  // worker to answer for.
++  const PushMessagingService::Registration found =
++      PushMessagingService::FindRegistration(profile_, origin,
++                                             service_worker_registration_id);
++  if (!found.partition) {
++    std::move(message_handled_callback)
++        .Run(/* did_show_generic_notification= */ false);
++    return;
++  }
+   scoped_refptr<PlatformNotificationContext> notification_context =
+-      GetStoragePartition(profile_, origin)->GetPlatformNotificationContext();
++      found.partition->GetPlatformNotificationContext();
+ 
+   notification_context->CountVisibleNotificationsForServiceWorkerRegistration(
+-      origin, service_worker_registration_id,
++      origin, found.id,
+       base::BindOnce(
+           &PushMessagingNotificationManager::DidCountVisibleNotifications,
+           weak_factory_.GetWeakPtr(), origin, service_worker_registration_id,
+@@ -177,9 +183,12 @@ void PushMessagingNotificationManager::DidCountVisibleNotifications(
+ 
+   // If more than one notification is showing for this Service Worker, close
+   // the default notification if it happens to be part of this group.
+-  if (notification_count >= 2) {
++  const PushMessagingService::Registration found =
++      PushMessagingService::FindRegistration(profile_, origin,
++                                             service_worker_registration_id);
++  if (notification_count >= 2 && found.partition) {
+     scoped_refptr<PlatformNotificationContext> notification_context =
+-        GetStoragePartition(profile_, origin)->GetPlatformNotificationContext();
++        found.partition->GetPlatformNotificationContext();
+     notification_context->DeleteAllNotificationDataWithTag(
+         kPushMessagingForcedNotificationTag, /*is_shown_by_browser=*/true,
+         origin, base::DoNothing());
+@@ -253,17 +262,23 @@ void PushMessagingNotificationManager::ProcessSilentPush(
+   // The site failed to show a notification when one was needed, and they don't
+   // have enough budget to cover the cost of suppressing, so we will show a
+   // generic notification.
+-  NotificationDatabaseData database_data =
+-      CreateDatabaseData(origin, service_worker_registration_id);
++  const PushMessagingService::Registration found =
++      PushMessagingService::FindRegistration(profile_, origin,
++                                             service_worker_registration_id);
++  if (!found.partition) {
++    std::move(message_handled_callback)
++        .Run(/* did_show_generic_notification= */ false);
++    return;
++  }
++  NotificationDatabaseData database_data = CreateDatabaseData(origin, found.id);
+   scoped_refptr<PlatformNotificationContext> notification_context =
+-      GetStoragePartition(profile_, origin)->GetPlatformNotificationContext();
++      found.partition->GetPlatformNotificationContext();
+   int64_t next_persistent_notification_id =
+       PlatformNotificationServiceFactory::GetForProfile(profile_)
+           ->ReadNextPersistentNotificationId();
+ 
+   notification_context->WriteNotificationData(
+-      next_persistent_notification_id, service_worker_registration_id, origin,
+-      database_data,
++      next_persistent_notification_id, found.id, origin, database_data,
+       base::BindOnce(
+           &PushMessagingNotificationManager::DidWriteNotificationData,
+           weak_factory_.GetWeakPtr(), std::move(message_handled_callback)));
+diff --git a/chrome/browser/push_messaging/push_messaging_service_impl.cc b/chrome/browser/push_messaging/push_messaging_service_impl.cc
+index 93366d9760d94..9dc4180d4ea0c 100644
+--- a/chrome/browser/push_messaging/push_messaging_service_impl.cc
++++ b/chrome/browser/push_messaging/push_messaging_service_impl.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/push_messaging/push_messaging_service_impl.h"
+ 
++#include <algorithm>
+ #include <map>
+ #include <sstream>
+ #include <vector>
+@@ -14,6 +15,7 @@
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/hash/hash.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+@@ -39,6 +41,7 @@
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/common/chrome_switches.h"
+ #include "chrome/common/pref_names.h"
++#include "chrome/common/stedding/space_partitions.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/gcm_driver/gcm_driver.h"
+ #include "components/gcm_driver/gcm_profile_service.h"
+@@ -64,6 +67,7 @@
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/service_worker_context.h"
+ #include "content/public/browser/storage_partition.h"
++#include "content/public/browser/storage_partition_config.h"
+ #include "content/public/common/content_features.h"
+ #include "content/public/common/content_switches.h"
+ #include "extensions/common/constants.h"
+@@ -171,7 +175,7 @@ void LogMessageReceivedEventToDevTools(
+ 
+   url::Origin origin = url::Origin::Create(app_identifier.origin());
+   devtools_context->LogBackgroundServiceEvent(
+-      app_identifier.service_worker_registration_id(),
++      static_cast<uint32_t>(app_identifier.service_worker_registration_id()),
+       blink::StorageKey::CreateFirstParty(origin),
+       content::DevToolsBackgroundService::kPushMessaging,
+       "Push message received" /* event_name */, message_id, event_metadata);
+@@ -386,8 +390,7 @@ void PushMessagingServiceImpl::OnMessage(const std::string& app_id,
+   }
+ 
+   LogMessageReceivedEventToDevTools(
+-      GetDevToolsContext(app_identifier.origin()), app_identifier,
+-      message.message_id,
++      GetDevToolsContext(app_identifier), app_identifier, message.message_id,
+       /* was_encrypted= */ message.decrypted, std::string() /* error_message */,
+       message.decrypted ? message.raw_data : std::string());
+ 
+@@ -628,11 +631,12 @@ void PushMessagingServiceImpl::DeliverMessageCallback(
+     }
+ 
+     url::Origin origin = url::Origin::Create(app_identifier.origin());
+-    if (auto* devtools_context = GetDevToolsContext(app_identifier.origin())) {
++    if (auto* devtools_context = GetDevToolsContext(app_identifier)) {
+       std::stringstream ss;
+       ss << *unsubscribe_reason;
+       devtools_context->LogBackgroundServiceEvent(
+-          app_identifier.service_worker_registration_id(),
++          static_cast<uint32_t>(
++              app_identifier.service_worker_registration_id()),
+           blink::StorageKey::CreateFirstParty(origin),
+           content::DevToolsBackgroundService::kPushMessaging,
+           "Unsubscribed due to error" /* event_name */, message.message_id,
+@@ -717,9 +721,9 @@ void PushMessagingServiceImpl::DidHandleMessage(
+     return;
+ 
+   url::Origin origin = url::Origin::Create(app_identifier.origin());
+-  if (auto* devtools_context = GetDevToolsContext(app_identifier.origin())) {
++  if (auto* devtools_context = GetDevToolsContext(app_identifier)) {
+     devtools_context->LogBackgroundServiceEvent(
+-        app_identifier.service_worker_registration_id(),
++        static_cast<uint32_t>(app_identifier.service_worker_registration_id()),
+         blink::StorageKey::CreateFirstParty(origin),
+         content::DevToolsBackgroundService::kPushMessaging,
+         "Generic notification shown" /* event_name */, push_message_id,
+@@ -756,7 +760,7 @@ void PushMessagingServiceImpl::OnMessageDecryptionFailed(
+     return;
+ 
+   LogMessageReceivedEventToDevTools(
+-      GetDevToolsContext(app_identifier.origin()), app_identifier, message_id,
++      GetDevToolsContext(app_identifier), app_identifier, message_id,
+       /* was_encrypted= */ true, error_message, "" /* payload */);
+ }
+ 
+@@ -1453,10 +1457,49 @@ void PushMessagingServiceImpl::SetServiceWorkerUnregisteredCallbackForTesting(
+ // DidDeleteServiceWorkerDatabase methods --------------------------------------
+ 
+ void PushMessagingServiceImpl::DidDeleteServiceWorkerDatabase() {
+-  PushMessagingUnsubscribedEntry::DeleteAllFromPrefs(profile_);
++  DidDeleteServiceWorkerDatabaseOfScope(0);
++}
++
++uint32_t PushMessagingServiceImpl::GetScope(
++    const content::StoragePartitionConfig& config) const {
++  if (config.partition_domain() != stedding::kSpacePartitionDomain ||
++      config.partition_name().empty()) {
++    return 0;
++  }
++  return std::max(1u, base::PersistentHash(config.partition_name()) >> 1);
++}
++
++std::optional<content::StoragePartitionConfig>
++PushMessagingServiceImpl::FindPartition(uint32_t scope) const {
++  for (const std::string& name :
++       stedding::SpacePartitionNames(*profile_->GetPrefs())) {
++    const auto config = content::StoragePartitionConfig::Create(
++        profile_, stedding::kSpacePartitionDomain, name, /*in_memory=*/false);
++    if (GetScope(config) == scope) {
++      return config;
++    }
++  }
++  return std::nullopt;
++}
++
++void PushMessagingServiceImpl::DidDeleteServiceWorkerDatabaseOfScope(
++    uint32_t scope) {
++  // Another session's workers, and what they subscribed to, are still there.
++  for (const PushMessagingUnsubscribedEntry& entry :
++       PushMessagingUnsubscribedEntry::GetAll(profile_)) {
++    if (GetScopeOfId(entry.service_worker_registration_id()) == scope) {
++      entry.DeleteFromPrefs(profile_);
++    }
++  }
+ 
+   std::vector<push_messaging::AppIdentifier> app_identifiers =
+       PushMessagingAppIdentifier::GetAll(profile_);
++  std::erase_if(
++      app_identifiers,
++      [scope](const push_messaging::AppIdentifier& identifier) {
++        return GetScopeOfId(identifier.service_worker_registration_id()) !=
++               scope;
++      });
+ 
+   base::RepeatingClosure completed_closure = base::BarrierClosure(
+       app_identifiers.size(),
+@@ -1941,8 +1984,12 @@ instance_id::InstanceIDDriver* PushMessagingServiceImpl::GetInstanceIDDriver()
+ }
+ 
+ content::DevToolsBackgroundServicesContext*
+-PushMessagingServiceImpl::GetDevToolsContext(const GURL& origin) const {
+-  auto* storage_partition = profile_->GetStoragePartitionForUrl(origin);
++PushMessagingServiceImpl::GetDevToolsContext(
++    const push_messaging::AppIdentifier& app_identifier) const {
++  auto* storage_partition =
++      FindRegistration(profile_, app_identifier.origin(),
++                       app_identifier.service_worker_registration_id())
++          .partition.get();
+   if (!storage_partition)
+     return nullptr;
+ 
+diff --git a/chrome/browser/push_messaging/push_messaging_service_impl.h b/chrome/browser/push_messaging/push_messaging_service_impl.h
+index 8523885c59688..075c001dc4371 100644
+--- a/chrome/browser/push_messaging/push_messaging_service_impl.h
++++ b/chrome/browser/push_messaging/push_messaging_service_impl.h
+@@ -167,6 +167,13 @@ class PushMessagingServiceImpl : public content::PushMessagingService,
+       const GURL& origin,
+       int64_t service_worker_registration_id) override;
+   void DidDeleteServiceWorkerDatabase() override;
++  // Stedding (sessions S56): the scope of a Space's own session is made from
++  // its jar's name, the one it has on every start.
++  uint32_t GetScope(
++      const content::StoragePartitionConfig& config) const override;
++  std::optional<content::StoragePartitionConfig> FindPartition(
++      uint32_t scope) const override;
++  void DidDeleteServiceWorkerDatabaseOfScope(uint32_t scope) override;
+ 
+   // content_settings::Observer implementation.
+   void OnContentSettingChanged(
+@@ -460,7 +467,7 @@ class PushMessagingServiceImpl : public content::PushMessagingService,
+   instance_id::InstanceIDDriver* GetInstanceIDDriver() const;
+ 
+   content::DevToolsBackgroundServicesContext* GetDevToolsContext(
+-      const GURL& origin) const;
++      const push_messaging::AppIdentifier& app_identifier) const;
+ 
+   // Testing methods -----------------------------------------------------------
+ 
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 04fd933ac7fac..e942aa00c58e9 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -155,6 +155,7 @@ test("stedding_browser_tests") {
+     # toolbar T71 (BACKLOG S-619): a page's colour leaves the profile's
+     # stored colours alone.
+     "profile_colours_browsertest.cc",
++    "push_session_browsertest.cc",
+     "quiet_start_browsertest.cc",
+     "restore_browsertest.cc",
+     "restored_page_state_browsertest.cc",
+@@ -261,6 +262,13 @@ test("stedding_browser_tests") {
+     # new-tab N9: the profile's saved tab groups.
+     "//chrome/browser/tab_group_sync:factories",
+     "//components/saved_tab_groups/public",
++    # sessions S56: Web Push over Chromium's fake driver.
++    "//chrome/browser/gcm",
++    "//chrome/browser/push_messaging",
++    "//chrome/browser/push_messaging:impl",
++    "//components/gcm_driver:test_support",
++    "//components/gcm_driver/common",
++    "//components/push_messaging",
+     # S-402: the serial chooser's context, given a fake port manager.
+     "//chrome/browser/serial",
+     # BACKLOG S-236, S-237: the launched defaults, and the certificate checks
+diff --git a/chrome/test/stedding/push_session_browsertest.cc b/chrome/test/stedding/push_session_browsertest.cc
+new file mode 100644
+index 0000000000000..422e5f65134f0
+--- /dev/null
++++ b/chrome/test/stedding/push_session_browsertest.cc
+@@ -0,0 +1,309 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Web Push in a Space with its own session (docs/features/sessions.md S56,
++// BACKLOG S-699). The site is subscribed in Home, on the profile's session, and
++// in Work, on its own, where its service worker has the same number. A message
++// for Work had been given to the profile's storage, where Work's worker is not,
++// and the subscription was dropped.
++
++#include <stdint.h>
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/memory/raw_ptr.h"
++#include "base/run_loop.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/test/run_until.h"
++#include "base/test/test_future.h"
++#include "base/time/time.h"
++#include "base/values.h"
++#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
++#include "chrome/browser/gcm/gcm_profile_service_factory.h"
++#include "chrome/browser/notifications/notification_display_service_tester.h"
++#include "chrome/browser/notifications/notification_handler.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/push_messaging/push_messaging_app_identifier.h"
++#include "chrome/browser/push_messaging/push_messaging_service_factory.h"
++#include "chrome/browser/push_messaging/push_messaging_service_impl.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/spaces/space.h"
++#include "chrome/browser/ui/spaces/space_id.h"
++#include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/content_settings/core/browser/host_content_settings_map.h"
++#include "components/content_settings/core/common/content_settings.h"
++#include "components/content_settings/core/common/content_settings_types.h"
++#include "components/gcm_driver/common/gcm_message.h"
++#include "components/gcm_driver/fake_gcm_profile_service.h"
++#include "components/push_messaging/app_identifier.h"
++#include "components/site_engagement/content/site_engagement_service.h"
++#include "content/public/browser/push_messaging_service.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "content/public/test/test_devtools_protocol_client.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "third_party/blink/public/mojom/push_messaging/push_messaging.mojom.h"
++#include "third_party/blink/public/mojom/push_messaging/push_messaging_status.mojom.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/window_open_disposition.h"
++#include "ui/message_center/public/cpp/notification.h"
++#include "url/gurl.h"
++
++namespace {
++
++using push_messaging::AppIdentifier;
++using spaces::SpaceId;
++
++class PushSessionTest : public InProcessBrowserTest {
++ protected:
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    ASSERT_TRUE(embedded_test_server()->Start());
++    display_ = std::make_unique<NotificationDisplayServiceTester>(profile());
++    HostContentSettingsMapFactory::GetForProfile(profile())
++        ->SetContentSettingDefaultScope(Url(), Url(),
++                                        ContentSettingsType::NOTIFICATIONS,
++                                        CONTENT_SETTING_ALLOW);
++    spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++    ASSERT_NO_FATAL_FAILURE(Subscribe(&home_page_));
++    const SpaceId work = model->AddSpace("Work", SK_ColorBLUE)->id();
++    model->SetSpaceIsolated(work, true);
++    ASSERT_TRUE(model->SetActiveSpace(work));
++    ASSERT_NO_FATAL_FAILURE(Subscribe(&work_page_));
++    ASSERT_TRUE(spaces::IsSpaceStoragePartition(
++        spaces::StoragePartitionConfigForWebContents(work_page_)));
++  }
++
++  void TearDownOnMainThread() override {
++    home_page_ = nullptr;
++    work_page_ = nullptr;
++    display_.reset();
++    InProcessBrowserTest::TearDownOnMainThread();
++  }
++
++  Profile* profile() { return browser()->GetProfile(); }
++  PushMessagingServiceImpl* service() {
++    return PushMessagingServiceFactory::GetForProfile(profile());
++  }
++
++  // localhost: a secure context, where a page may have a service worker.
++  GURL Url() {
++    return embedded_test_server()->GetURL(
++        "localhost", "/push_messaging/test_no_manifest.html");
++  }
++
++  // The app id of Home's subscription, or of Work's; empty without one.
++  std::string IdOf(bool work) {
++    std::string found;
++    for (const AppIdentifier& each :
++         PushMessagingAppIdentifier::GetAll(profile())) {
++      const bool of_a_space = content::PushMessagingService::GetScopeOfId(
++                                  each.service_worker_registration_id()) != 0;
++      if (of_a_space == work) {
++        EXPECT_EQ("", found) << "one subscription each";
++        found = each.app_id();
++      }
++    }
++    return found;
++  }
++
++  // Sends `data` as the push server would, and waits until it is dealt with.
++  void Send(const std::string& app_id, const std::string& data) {
++    gcm::IncomingMessage message;
++    message.sender_id = "1234567890";
++    message.raw_data = data;
++    message.decrypted = true;
++    base::RunLoop run_loop;
++    service()->SetMessageCallbackForTesting(run_loop.QuitClosure());
++    service()->OnMessage(app_id, message);
++    run_loop.Run();
++  }
++
++  // What the worker tells `page`, now or soon.
++  std::string HeardSoon(content::WebContents* page) {
++    std::string heard;
++    EXPECT_TRUE(base::test::RunUntil([&]() {
++      heard = Heard(page);
++      return heard != "nothing";
++    }));
++    return heard;
++  }
++
++  // What the worker told `page` since the last time, or "nothing".
++  std::string Heard(content::WebContents* page) {
++    return content::EvalJs(page, R"((() => {
++      const heard = resultQueue.popImmediately();
++      return heard === null ? 'nothing' : heard;
++    })())")
++        .ExtractString();
++  }
++
++  std::vector<message_center::Notification> Shown() {
++    return display_->GetDisplayedNotificationsForType(
++        NotificationHandler::Type::WEB_PERSISTENT);
++  }
++
++  raw_ptr<content::WebContents> home_page_ = nullptr;
++  raw_ptr<content::WebContents> work_page_ = nullptr;
++
++ private:
++  // Opens the site in a new tab of the active Space and subscribes it.
++  void Subscribe(raw_ptr<content::WebContents>* page) {
++    ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++        browser(), Url(), WindowOpenDisposition::kNewForegroundTab,
++        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++    *page = browser()->GetTabStripModel()->GetActiveWebContents();
++    ASSERT_EQ("ok - service worker registered",
++              content::EvalJs(page->get(), "registerServiceWorker()"));
++    const std::string endpoint =
++        content::EvalJs(page->get(), "documentSubscribePush()").ExtractString();
++    ASSERT_TRUE(GURL(endpoint).SchemeIs("https")) << endpoint;
++    // The page hears from its worker once the worker has it as a client.
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Url()));
++    ASSERT_EQ("true - is controlled",
++              content::EvalJs(page->get(), "isControlled()"));
++  }
++
++  gcm::GCMProfileServiceFactory::ScopedTestingFactoryInstaller gcm_{
++      base::BindRepeating(&gcm::FakeGCMProfileService::Build)};
++  std::unique_ptr<NotificationDisplayServiceTester> display_;
++};
++
++IN_PROC_BROWSER_TEST_F(PushSessionTest, AMessageReachesTheWorkerOfItsSession) {
++  const std::string home = IdOf(/*work=*/false);
++  const std::string work = IdOf(/*work=*/true);
++  ASSERT_NE("", home);
++  ASSERT_NE("", work) << "Work's subscription is taken for Home's";
++
++  // Out of sight, and never visited enough to push in silence: a message the
++  // site shows nothing for is answered with the browser's own notification.
++  site_engagement::SiteEngagementService::Get(profile())->ResetBaseScoreForURL(
++      Url(), 0);
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), embedded_test_server()->GetURL("/title1.html"),
++      WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  Send(work, "shownotification");
++  EXPECT_EQ("shownotification", HeardSoon(work_page_));
++  EXPECT_EQ("nothing", Heard(home_page_));
++  EXPECT_EQ(work, IdOf(/*work=*/true)) << "the subscription is dropped";
++  // The worker's own notification, and none of the browser's beside it.
++  ASSERT_EQ(1u, Shown().size());
++  EXPECT_EQ(u"Push test title", Shown()[0].title());
++
++  Send(home, "for home");
++  EXPECT_EQ("for home", HeardSoon(home_page_));
++  EXPECT_EQ("nothing", Heard(work_page_));
++  // Home's worker showed nothing, so the browser says it for the site.
++  EXPECT_EQ(2u, Shown().size());
++
++  // Each page knows its own subscription, and ends that one alone.
++  EXPECT_EQ("true - subscribed",
++            content::EvalJs(work_page_.get(), "hasSubscription()"));
++  EXPECT_EQ("unsubscribe result: true",
++            content::EvalJs(work_page_.get(), "unsubscribePush()"));
++  EXPECT_EQ("", IdOf(/*work=*/true));
++  EXPECT_EQ(home, IdOf(/*work=*/false));
++  EXPECT_EQ("true - subscribed",
++            content::EvalJs(home_page_.get(), "hasSubscription()"));
++}
++
++IN_PROC_BROWSER_TEST_F(PushSessionTest, ClearingASessionEndsItsOwnAlone) {
++  const std::string home = IdOf(/*work=*/false);
++  ASSERT_NE("", IdOf(/*work=*/true));
++
++  // Clear Session Data, and a deleted Space, end here.
++  base::test::TestFuture<bool> cleared;
++  ASSERT_TRUE(spaces::WipeIsolatedSpacePartition(
++      profile(),
++      spaces::StoragePartitionConfigForWebContents(work_page_).partition_name(),
++      cleared.GetCallback()));
++  ASSERT_TRUE(cleared.Wait());
++  EXPECT_TRUE(
++      base::test::RunUntil([&]() { return IdOf(/*work=*/true).empty(); }));
++  EXPECT_EQ(home, IdOf(/*work=*/false));
++}
++
++IN_PROC_BROWSER_TEST_F(PushSessionTest, TheProfilesLostWorkersEndItsOwnAlone) {
++  const std::string work = IdOf(/*work=*/true);
++  ASSERT_NE("", IdOf(/*work=*/false));
++
++  // What a database of service workers that had to be thrown away calls.
++  service()->DidDeleteServiceWorkerDatabaseOfScope(0);
++  EXPECT_TRUE(
++      base::test::RunUntil([&]() { return IdOf(/*work=*/false).empty(); }));
++  EXPECT_EQ(work, IdOf(/*work=*/true));
++}
++
++IN_PROC_BROWSER_TEST_F(PushSessionTest, AMessageForASessionThatIsGoneEndsIt) {
++  const std::string home = IdOf(/*work=*/false);
++  const std::string work = IdOf(/*work=*/true);
++  // A subscription of a session the profile has no more, as one deleted while
++  // the browser was closed leaves behind.
++  constexpr int64_t kGone = int64_t{0x1234} << 32;
++  ASSERT_FALSE(service()->FindPartition(0x1234));
++  auto options = blink::mojom::PushSubscriptionOptions::New();
++  options->user_visible_only = true;
++  const std::string key = "1234567890";
++  options->application_server_key =
++      std::vector<uint8_t>(key.begin(), key.end());
++  base::RunLoop subscribed;
++  service()->SubscribeFromWorker(
++      Url().DeprecatedGetOriginAsURL(), kGone, /*render_process_id=*/-1,
++      std::move(options),
++      base::IgnoreArgs<const std::string&, const GURL&,
++                       const std::optional<base::Time>&,
++                       const std::vector<uint8_t>&, const std::vector<uint8_t>&,
++                       blink::mojom::PushRegistrationStatus>(
++          subscribed.QuitClosure()));
++  subscribed.Run();
++  const auto find = [&]() {
++    return PushMessagingAppIdentifier::FindByServiceWorker(
++        profile(), Url().DeprecatedGetOriginAsURL(), kGone);
++  };
++  ASSERT_FALSE(find().is_null());
++
++  Send(find().app_id(), "shownotification");
++  EXPECT_TRUE(find().is_null());
++  EXPECT_TRUE(Shown().empty());
++  EXPECT_NE("", home);
++  EXPECT_NE("", work);
++  EXPECT_FALSE(
++      PushMessagingAppIdentifier::FindByAppId(profile(), home).is_null());
++  EXPECT_FALSE(
++      PushMessagingAppIdentifier::FindByAppId(profile(), work).is_null());
++}
++
++IN_PROC_BROWSER_TEST_F(PushSessionTest, DevToolsPushesToTheSessionLookedAt) {
++  content::TestDevToolsProtocolClient devtools;
++  devtools.AttachToWebContents(work_page_);
++  devtools.SendCommandSync("ServiceWorker.enable");
++  const GURL origin = Url().DeprecatedGetOriginAsURL();
++  // Both sessions' workers have this number.
++  devtools.SendCommandSync(
++      "ServiceWorker.deliverPushMessage",
++      base::DictValue()
++          .Set("origin", origin.spec())
++          .Set("registrationId",
++               base::NumberToString(PushMessagingAppIdentifier::FindByAppId(
++                                        profile(), IdOf(/*work=*/false))
++                                        .service_worker_registration_id()))
++          .Set("data", "from devtools"));
++  EXPECT_EQ("from devtools", HeardSoon(work_page_));
++  EXPECT_EQ("nothing", Heard(home_page_));
++  devtools.DetachProtocolClient();
++}
++
++}  // namespace
+diff --git a/content/browser/devtools/protocol/service_worker_handler.cc b/content/browser/devtools/protocol/service_worker_handler.cc
+index 7ae634fc08259..bda569c6b7263 100644
+--- a/content/browser/devtools/protocol/service_worker_handler.cc
++++ b/content/browser/devtools/protocol/service_worker_handler.cc
+@@ -29,6 +29,7 @@
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/push_messaging_service.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/service_worker_context.h"
+ #include "content/public/browser/storage_partition.h"
+@@ -413,8 +414,11 @@ Response ServiceWorkerHandler::DeliverPushMessage(
+   std::optional<std::string> payload;
+   if (data.size() > 0)
+     payload = data;
++  // Stedding (sessions S56): to the worker of the session looked at.
+   browser_context_->DeliverPushMessage(
+-      GURL(origin), id,
++      GURL(origin),
++      PushMessagingService::GetIdForService(browser_context_,
++                                            storage_partition_, id),
+       /* message_id= */ std::string(), std::move(payload),
+       /* record_network_requests=  */ false, base::DoNothing());
+ 
+diff --git a/content/browser/push_messaging/push_messaging_context.cc b/content/browser/push_messaging/push_messaging_context.cc
+index 3b3d45aff300a..70526b951cda9 100644
+--- a/content/browser/push_messaging/push_messaging_context.cc
++++ b/content/browser/push_messaging/push_messaging_context.cc
+@@ -5,6 +5,7 @@
+ #include "content/browser/push_messaging/push_messaging_context.h"
+ 
+ #include "content/browser/service_worker/service_worker_context_wrapper.h"
++#include "content/browser/storage_partition_impl.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/push_messaging_service.h"
+@@ -32,9 +33,15 @@ void PushMessagingContext::OnRegistrationDeleted(int64_t registration_id,
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+   PushMessagingService* push_service =
+       browser_context_->GetPushMessagingService();
+-  if (push_service) {
++  // Stedding (sessions S56): this context is of one partition, and the push
++  // service is the profile's.
++  const StoragePartition* const partition =
++      service_worker_context_->storage_partition();
++  if (push_service && partition) {
+     push_service->DidDeleteServiceWorkerRegistration(
+-        pattern.DeprecatedGetOriginAsURL(), registration_id);
++        pattern.DeprecatedGetOriginAsURL(),
++        PushMessagingService::GetIdForService(browser_context_, partition,
++                                              registration_id));
+   }
+ }
+ 
+@@ -42,8 +49,12 @@ void PushMessagingContext::OnStorageWiped() {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+   PushMessagingService* push_service =
+       browser_context_->GetPushMessagingService();
+-  if (push_service)
+-    push_service->DidDeleteServiceWorkerDatabase();
++  const StoragePartition* const partition =
++      service_worker_context_->storage_partition();
++  if (push_service && partition) {
++    push_service->DidDeleteServiceWorkerDatabaseOfScope(
++        push_service->GetScope(partition->GetConfig()));
++  }
+ }
+ 
+ }  // namespace content
+diff --git a/content/browser/push_messaging/push_messaging_manager.cc b/content/browser/push_messaging/push_messaging_manager.cc
+index 342ba19bf7f79..d5b0bba28f097 100644
+--- a/content/browser/push_messaging/push_messaging_manager.cc
++++ b/content/browser/push_messaging/push_messaging_manager.cc
+@@ -373,7 +373,8 @@ void PushMessagingManager::Register(PushMessagingManager::RegisterData data) {
+     return;
+   }
+ 
+-  int64_t registration_id = data.service_worker_registration_id;
++  int64_t registration_id =
++      GetIdForService(data.service_worker_registration_id);
+   url::Origin requesting_origin = data.requesting_storage_key.origin();
+   bool user_gesture = data.user_gesture;
+ 
+@@ -585,7 +586,8 @@ void PushMessagingManager::UnsubscribeHavingGottenSenderId(
+ 
+   push_service->Unsubscribe(
+       blink::mojom::PushUnregistrationReason::JAVASCRIPT_API,
+-      requesting_origin.GetURL(), service_worker_registration_id, sender_id,
++      requesting_origin.GetURL(),
++      GetIdForService(service_worker_registration_id), sender_id,
+       base::BindOnce(&PushMessagingManager::DidUnregister, AsWeakPtr(),
+                      std::move(callback)));
+ }
+@@ -806,7 +808,8 @@ void PushMessagingManager::GetSubscriptionDidGetInfo(
+     push_service->Unsubscribe(
+         blink::mojom::PushUnregistrationReason::
+             GET_SUBSCRIPTION_STORAGE_CORRUPT,
+-        origin.GetURL(), service_worker_registration_id, application_server_key,
++        origin.GetURL(), GetIdForService(service_worker_registration_id),
++        application_server_key,
+         base::BindOnce(&PushMessagingManager::GetSubscriptionDidUnsubscribe,
+                        AsWeakPtr(), std::move(callback), status));
+ 
+@@ -841,9 +844,17 @@ void PushMessagingManager::GetSubscriptionInfo(
+     return;
+   }
+ 
+-  push_service->GetSubscriptionInfo(origin.GetURL(),
+-                                    service_worker_registration_id, sender_id,
+-                                    push_subscription_id, std::move(callback));
++  push_service->GetSubscriptionInfo(
++      origin.GetURL(), GetIdForService(service_worker_registration_id),
++      sender_id, push_subscription_id, std::move(callback));
++}
++
++int64_t PushMessagingManager::GetIdForService(
++    int64_t service_worker_registration_id) {
++  return PushMessagingService::GetIdForService(
++      render_process_host_->GetBrowserContext(),
++      render_process_host_->GetStoragePartition(),
++      service_worker_registration_id);
+ }
+ 
+ PushMessagingService* PushMessagingManager::GetService() {
+diff --git a/content/browser/push_messaging/push_messaging_manager.h b/content/browser/push_messaging/push_messaging_manager.h
+index 34ee0a61ea039..a27c2ec4a0e35 100644
+--- a/content/browser/push_messaging/push_messaging_manager.h
++++ b/content/browser/push_messaging/push_messaging_manager.h
+@@ -178,6 +178,10 @@ class CONTENT_EXPORT PushMessagingManager : public blink::mojom::PushMessaging {
+ 
+   PushMessagingService* GetService();
+ 
++  // Stedding (sessions S56): the number the push service knows a registration
++  // of this process's partition by.
++  int64_t GetIdForService(int64_t service_worker_registration_id);
++
+   const raw_ref<RenderProcessHost> render_process_host_;
+ 
+   // Will be ChildProcessHost::kInvalidUniqueID in requests from Service Worker.
+diff --git a/content/browser/push_messaging/push_messaging_router.cc b/content/browser/push_messaging/push_messaging_router.cc
+index 6471c9f4b38ec..f2dc7c0c098fa 100644
+--- a/content/browser/push_messaging/push_messaging_router.cc
++++ b/content/browser/push_messaging/push_messaging_router.cc
+@@ -13,10 +13,11 @@
+ #include "content/browser/service_worker/service_worker_context_wrapper.h"
+ #include "content/browser/service_worker/service_worker_registration.h"
+ #include "content/browser/storage_partition_impl.h"
++#include "content/common/features.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+-#include "content/common/features.h"
++#include "content/public/browser/push_messaging_service.h"
+ #include "content/public/common/content_features.h"
+ #include "third_party/blink/public/common/service_worker/service_worker_status_code.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+@@ -111,14 +112,21 @@ void StartServiceWorkerForDispatch(ServiceWorkerMetrics::EventType event_type,
+                                    int64_t service_worker_registration_id,
+                                    ServiceWorkerStartCallback callback) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+-  StoragePartition* partition =
+-      browser_context->GetStoragePartitionForUrl(origin);
++  // Stedding (sessions S56): the number names the worker's session too.
++  const PushMessagingService::Registration found =
++      PushMessagingService::FindRegistration(browser_context, origin,
++                                             service_worker_registration_id);
++  if (!found.partition) {
++    std::move(callback).Run(nullptr /* service_worker_version */,
++                            nullptr /* service_worker_context */,
++                            blink::ServiceWorkerStatusCode::kErrorNotFound);
++    return;
++  }
+   scoped_refptr<ServiceWorkerContextWrapper> service_worker_context =
+       static_cast<ServiceWorkerContextWrapper*>(
+-          partition->GetServiceWorkerContext());
++          found.partition->GetServiceWorkerContext());
+   FindServiceWorkerRegistration(event_type, std::move(service_worker_context),
+-                                url::Origin::Create(origin),
+-                                service_worker_registration_id,
++                                url::Origin::Create(origin), found.id,
+                                 std::move(callback));
+ }
+ 
+diff --git a/content/public/browser/push_messaging_service.cc b/content/public/browser/push_messaging_service.cc
+index 38946b7348b39..bbcce26331823 100644
+--- a/content/public/browser/push_messaging_service.cc
++++ b/content/public/browser/push_messaging_service.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/memory/scoped_refptr.h"
+ #include "content/browser/push_messaging/push_messaging_manager.h"
+ #include "content/browser/service_worker/service_worker_context_wrapper.h"
+ #include "content/public/browser/browser_context.h"
+@@ -32,12 +33,22 @@ void CallClosure(base::OnceClosure callback,
+   std::move(callback).Run();
+ }
+ 
++// Stedding (sessions S56): the context `service_worker_registration_id`, a push
++// service's number, is of, and that number made the one it has there. Null once
++// its partition is gone.
+ scoped_refptr<ServiceWorkerContextWrapper> GetServiceWorkerContext(
+-    BrowserContext* browser_context, const GURL& origin) {
+-  StoragePartition* partition =
+-      browser_context->GetStoragePartitionForUrl(origin);
++    BrowserContext* browser_context,
++    const GURL& origin,
++    int64_t& service_worker_registration_id) {
++  const PushMessagingService::Registration found =
++      PushMessagingService::FindRegistration(browser_context, origin,
++                                             service_worker_registration_id);
++  if (!found.partition) {
++    return nullptr;
++  }
++  service_worker_registration_id = found.id;
+   return base::WrapRefCounted(static_cast<ServiceWorkerContextWrapper*>(
+-      partition->GetServiceWorkerContext()));
++      found.partition->GetServiceWorkerContext()));
+ }
+ 
+ void GetSWDataCallback(PushMessagingService::SWDataCallback callback,
+@@ -64,8 +75,65 @@ void GetSenderIdCallback(PushMessagingService::SenderIdCallback callback,
+   std::move(callback).Run(sender_id);
+ }
+ 
++// The lower half of a number for the push service.
++constexpr int64_t kIdMask = 0xFFFFFFFF;
++
+ }  // anonymous namespace
+ 
++// static
++int64_t PushMessagingService::GetIdForService(BrowserContext* browser_context,
++                                              const StoragePartition* partition,
++                                              int64_t registration_id) {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  const PushMessagingService* const service =
++      browser_context->GetPushMessagingService();
++  // A number a partition gave out is far below the upper half; -1 is none.
++  if (!service || !partition || registration_id < 0 ||
++      registration_id > kIdMask) {
++    return registration_id;
++  }
++  return (int64_t{service->GetScope(partition->GetConfig())} << 32) |
++         registration_id;
++}
++
++// static
++uint32_t PushMessagingService::GetScopeOfId(int64_t id_for_service) {
++  return id_for_service < 0 ? 0 : static_cast<uint32_t>(id_for_service >> 32);
++}
++
++// static
++PushMessagingService::Registration PushMessagingService::FindRegistration(
++    BrowserContext* browser_context,
++    const GURL& origin,
++    int64_t id_for_service) {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  const uint32_t scope = GetScopeOfId(id_for_service);
++  if (!scope) {
++    return {browser_context->GetStoragePartitionForUrl(origin), id_for_service};
++  }
++  const PushMessagingService* const service =
++      browser_context->GetPushMessagingService();
++  const std::optional<StoragePartitionConfig> config =
++      service ? service->FindPartition(scope) : std::nullopt;
++  return {config ? browser_context->GetStoragePartition(*config) : nullptr,
++          id_for_service & kIdMask};
++}
++
++uint32_t PushMessagingService::GetScope(
++    const StoragePartitionConfig& config) const {
++  return 0;
++}
++
++std::optional<StoragePartitionConfig> PushMessagingService::FindPartition(
++    uint32_t scope) const {
++  return std::nullopt;
++}
++
++void PushMessagingService::DidDeleteServiceWorkerDatabaseOfScope(
++    uint32_t scope) {
++  DidDeleteServiceWorkerDatabase();
++}
++
+ // static
+ void PushMessagingService::GetSenderId(BrowserContext* browser_context,
+                                        const GURL& origin,
+@@ -77,11 +145,18 @@ void PushMessagingService::GetSenderId(BrowserContext* browser_context,
+       base::BindOnce(&CallStringCallback, std::move(service_callback));
+ 
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+-  GetServiceWorkerContext(browser_context, origin)
+-      ->GetRegistrationUserData(
+-          service_worker_registration_id,
+-          std::vector<std::string>{kPushSenderIdServiceWorkerKey},
+-          std::move(wrapper_callback));
++  const scoped_refptr<ServiceWorkerContextWrapper> context =
++      GetServiceWorkerContext(browser_context, origin,
++                              service_worker_registration_id);
++  if (!context) {
++    std::move(wrapper_callback)
++        .Run({}, blink::ServiceWorkerStatusCode::kErrorNotFound);
++    return;
++  }
++  context->GetRegistrationUserData(
++      service_worker_registration_id,
++      std::vector<std::string>{kPushSenderIdServiceWorkerKey},
++      std::move(wrapper_callback));
+ }
+ 
+ // static
+@@ -95,12 +170,19 @@ void PushMessagingService::GetSWData(BrowserContext* browser_context,
+   ServiceWorkerContextWrapper::GetUserDataCallback wrapper_callback =
+       base::BindOnce(&CallStringCallback, std::move(service_callback));
+ 
+-  GetServiceWorkerContext(browser_context, origin)
+-      ->GetRegistrationUserData(
+-          service_worker_registration_id,
+-          std::vector<std::string>{kPushSenderIdServiceWorkerKey,
+-                                   kPushRegistrationIdServiceWorkerKey},
+-          std::move(wrapper_callback));
++  const scoped_refptr<ServiceWorkerContextWrapper> context =
++      GetServiceWorkerContext(browser_context, origin,
++                              service_worker_registration_id);
++  if (!context) {
++    std::move(wrapper_callback)
++        .Run({}, blink::ServiceWorkerStatusCode::kErrorNotFound);
++    return;
++  }
++  context->GetRegistrationUserData(
++      service_worker_registration_id,
++      std::vector<std::string>{kPushSenderIdServiceWorkerKey,
++                               kPushRegistrationIdServiceWorkerKey},
++      std::move(wrapper_callback));
+ }
+ 
+ // static
+@@ -110,10 +192,16 @@ void PushMessagingService::ClearPushSubscriptionId(
+     int64_t service_worker_registration_id,
+     base::OnceClosure callback) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+-  GetServiceWorkerContext(browser_context, origin)
+-      ->ClearRegistrationUserData(
+-          service_worker_registration_id, {kPushRegistrationIdServiceWorkerKey},
+-          base::BindOnce(&CallClosure, std::move(callback)));
++  const scoped_refptr<ServiceWorkerContextWrapper> context =
++      GetServiceWorkerContext(browser_context, origin,
++                              service_worker_registration_id);
++  if (!context) {
++    std::move(callback).Run();
++    return;
++  }
++  context->ClearRegistrationUserData(
++      service_worker_registration_id, {kPushRegistrationIdServiceWorkerKey},
++      base::BindOnce(&CallClosure, std::move(callback)));
+ }
+ 
+ // static
+@@ -124,12 +212,18 @@ void PushMessagingService::UpdatePushSubscriptionId(
+     const std::string& subscription_id,
+     base::OnceClosure callback) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+-  GetServiceWorkerContext(browser_context, origin)
+-      ->StoreRegistrationUserData(
+-          service_worker_registration_id,
+-          blink::StorageKey::CreateFirstParty(url::Origin::Create(origin)),
+-          {{kPushRegistrationIdServiceWorkerKey, subscription_id}},
+-          base::BindOnce(&CallClosure, std::move(callback)));
++  const scoped_refptr<ServiceWorkerContextWrapper> context =
++      GetServiceWorkerContext(browser_context, origin,
++                              service_worker_registration_id);
++  if (!context) {
++    std::move(callback).Run();
++    return;
++  }
++  context->StoreRegistrationUserData(
++      service_worker_registration_id,
++      blink::StorageKey::CreateFirstParty(url::Origin::Create(origin)),
++      {{kPushRegistrationIdServiceWorkerKey, subscription_id}},
++      base::BindOnce(&CallClosure, std::move(callback)));
+ }
+ 
+ // static
+@@ -141,13 +235,19 @@ void PushMessagingService::StorePushSubscriptionForTesting(
+     const std::string& sender_id,
+     base::OnceClosure callback) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+-  GetServiceWorkerContext(browser_context, origin)
+-      ->StoreRegistrationUserData(
+-          service_worker_registration_id,
+-          blink::StorageKey::CreateFirstParty(url::Origin::Create(origin)),
+-          {{kPushRegistrationIdServiceWorkerKey, subscription_id},
+-           {kPushSenderIdServiceWorkerKey, sender_id}},
+-          base::BindOnce(&CallClosure, std::move(callback)));
++  const scoped_refptr<ServiceWorkerContextWrapper> context =
++      GetServiceWorkerContext(browser_context, origin,
++                              service_worker_registration_id);
++  if (!context) {
++    std::move(callback).Run();
++    return;
++  }
++  context->StoreRegistrationUserData(
++      service_worker_registration_id,
++      blink::StorageKey::CreateFirstParty(url::Origin::Create(origin)),
++      {{kPushRegistrationIdServiceWorkerKey, subscription_id},
++       {kPushSenderIdServiceWorkerKey, sender_id}},
++      base::BindOnce(&CallClosure, std::move(callback)));
+ }
+ 
+ }  // namespace content
+diff --git a/content/public/browser/push_messaging_service.h b/content/public/browser/push_messaging_service.h
+index 844a0e4aa6f59..a03178e0dc5e6 100644
+--- a/content/public/browser/push_messaging_service.h
++++ b/content/public/browser/push_messaging_service.h
+@@ -12,8 +12,10 @@
+ #include <vector>
+ 
+ #include "base/functional/callback_forward.h"
++#include "base/memory/raw_ptr.h"
+ #include "base/time/time.h"
+ #include "content/common/content_export.h"
++#include "content/public/browser/storage_partition_config.h"
+ #include "third_party/blink/public/mojom/push_messaging/push_messaging.mojom.h"
+ #include "url/gurl.h"
+ 
+@@ -29,6 +31,7 @@ enum class PushUnregistrationStatus;
+ namespace content {
+ 
+ class BrowserContext;
++class StoragePartition;
+ 
+ // A push service-agnostic interface that the Push API uses for talking to
+ // push messaging services like GCM. Must only be used on the UI thread.
+@@ -62,6 +65,37 @@ class CONTENT_EXPORT PushMessagingService {
+ 
+   virtual ~PushMessagingService() {}
+ 
++  // Stedding (docs/features/sessions.md S56, BACKLOG S-699): a Space with its
++  // own session keeps its service workers in a storage partition of its own,
++  // where their registrations are numbered from the start again. A push
++  // service knows a subscription by its origin and that number alone, so for
++  // such a partition the number it is given names the partition too: its
++  // upper half is the partition's scope. The profile's own partition has scope
++  // 0, and its numbers are as they were.
++
++  // The number `registration_id` of `partition` has for the push service.
++  static int64_t GetIdForService(BrowserContext* browser_context,
++                                 const StoragePartition* partition,
++                                 int64_t registration_id);
++  // The scope in such a number.
++  static uint32_t GetScopeOfId(int64_t id_for_service);
++
++  // The way back: the partition, null once the profile has it no more, and the
++  // registration's number there.
++  struct CONTENT_EXPORT Registration {
++    raw_ptr<StoragePartition> partition;
++    int64_t id;
++  };
++  static Registration FindRegistration(BrowserContext* browser_context,
++                                       const GURL& origin,
++                                       int64_t id_for_service);
++
++  // Tells the partitions apart by a number below 2^31, the same one in every
++  // run: 0 for the profile's own, and for any that needs no telling apart.
++  virtual uint32_t GetScope(const StoragePartitionConfig& config) const;
++  virtual std::optional<StoragePartitionConfig> FindPartition(
++      uint32_t scope) const;
++
+   // Subscribes the given |options->sender_info| with the push messaging service
+   // in a document context. The frame is known and a permission UI may be
+   // displayed to the user. It's safe to call this method multiple times for
+@@ -124,6 +158,10 @@ class CONTENT_EXPORT PushMessagingService {
+   // database has been deleted.
+   virtual void DidDeleteServiceWorkerDatabase() = 0;
+ 
++  // Stedding (sessions S56): the same for the database of the partition with
++  // `scope` alone.
++  virtual void DidDeleteServiceWorkerDatabaseOfScope(uint32_t scope);
++
+  protected:
+   static void GetSenderId(BrowserContext* browser_context,
+                           const GURL& origin,

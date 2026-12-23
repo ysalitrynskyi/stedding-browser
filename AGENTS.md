@@ -1,13 +1,19 @@
 # AGENTS.md — start here
 
+## Before your first reply
+
+Do this before you answer the first message, whatever it says, a greeting included: list
+`*.local.md` in this folder (`ls *.local.md`; git ignores them, so a search may not show them).
+
+- `HANDOVER.local.md` is there: it is your task. Read it now, do its steps, and say in your first
+  reply what you have taken over.
+- `AGENTS.local.md` is there: read it too; it holds what is particular to this machine.
+- Neither, as in a fresh clone: go on below.
+
 The brief for anyone opening this repository cold, a contributor or the tools they work
 with: what the project is, the rules, how to work, and where to look (the map at the end).
 Everything needed is in this repo; nothing depends on a particular editor, tool, session or
 machine.
-
-**First, look for two files beside this one,** both git-ignored and absent from a fresh clone.
-`HANDOVER.local.md`, if it is there, is the task the last person left: read it before anything
-else and do what it says. `AGENTS.local.md` holds what is particular to this machine.
 
 ## What this project is
 

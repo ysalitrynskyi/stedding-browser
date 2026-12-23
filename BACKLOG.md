@@ -41,8 +41,8 @@ An item leaves it only with the owner's word.
      S-670, S-680, S-672, S-671, S-713.
 3. **Decided on 2026-12-18 and not built** (decision 54): S-641, S-241,
    S-100, S-494, S-497, S-125, S-101's line in Import, and S-318's spec row and test.
-4. **Asked for on GitHub** (decision 54), each visual one after renders from a real build: S-659 (issue
-   170), S-652 (167), S-653 (168), S-645 (163: the layout with the sidebar is built as Y46, the one with
+4. **Asked for on GitHub** (decision 54), each visual one after renders from a real build: S-652 (issue
+   167), S-653 (168), S-645 (163: the layout with the sidebar is built as Y46, the one with
    the tabs along the top is not), S-644 (164).
 5. **The other faults of audits 2 to 4, by area,** so that each area's patches are opened once:
    - sync and live folders: S-664, S-673, S-674, S-688, S-708;
@@ -59,7 +59,8 @@ An item leaves it only with the owner's word.
 
 **What waits for the owner's pick:** the questions behind S-662 with S-721, S-663, S-664, S-666, S-669,
 S-688, S-689, S-691, S-692, S-694, S-696, S-698, S-700, S-725 and S-726; and looks to choose from, once
-rendered or recorded, for S-739, S-685, S-652, S-653, S-659, S-645 and S-57. Work on the rest goes on
+rendered or recorded, for S-739, S-685, S-652, S-653, S-645 and S-57; the filled block of S-659, which is built, may still
+change. Work on the rest goes on
 meanwhile.
 
 **What only the owner can give:** a new Developer ID certificate before 2027-02-01 (S-444), without which
@@ -327,7 +328,6 @@ do with no person: S-172, S-247, S-258, S-279.
 | S-738 | Chromium's own settings in sync (GitHub issue 130, its second half) | `docs/features/sidebar-file.md` Sf59 | Stedding's own settings, the routes and the shortcuts travel in sync and in the export file (S-479, S-594); Chromium's own do not. Decided on 2026-12-03 (`PLAN.md` decision 36): later. To settle first: which settings are safe to carry to another computer, and which belong to one. Not started. |
 | S-652 | A ring around the active essential, and folders with a colour (GitHub issue 167) | `docs/features/pins.md`; `docs/features/folders.md` | Asked in December 2026, a suggestion with a picture: the essential whose page is on screen gets a ring or glow, and a folder a colour of its own. Two separate pieces. Decided 2026-12-18 (`PLAN.md` decision 54): for 0.7.11, after renders to pick from. |
 | S-653 | A thin strip along the top while the sidebar is hidden (GitHub issue 168) | `docs/features/toolbar.md` T3, T13, T22, T31 | Asked in December 2026, a suggestion from Windows, with Arc's as the model: a third choice for the address row, beside shown and hidden, about 28 DIP tall, in the Space's colour rather than the page's, the buttons at the left, the site's name alone in the middle, the caption buttons at the right. On Windows and Linux the row stays today where the caption buttons sit over it (T22). Decided 2026-12-18 (`PLAN.md` decision 54): for 0.7.11, after renders to pick from. |
-| S-659 | Tab group styles, and hiding the Space's header (GitHub issue 170) | `docs/features/sidebar.md`; `docs/features/tabs.md` | Asked 2026-12-16: a "Tab group style" setting under Settings › Stedding › Sidebar: the current line (default), a tinted header, or one tinted block behind the header and all its tabs (the main ask, as Dia draws it); and a switch that hides the Space's name row with its Clear button, Clear staying in the command bar. Decided 2026-12-18 (`PLAN.md` decision 54): both for 0.7.11, the filled style after renders to pick from. |
 | S-660 | Essentials that show something on hover, such as upcoming events or unread mail (GitHub issue 171) | `docs/features/pins.md` | Asked 2026-12-17, with Arc's integrations as the model. A preview of the essential's own page would work for every site and read no account data; per-service integrations would not. Decided 2026-12-18 (`PLAN.md` decision 54): later, as a live preview of the page. |
 | S-654 | The bar under the page covers the other pane's label in a split | `docs/features/toolbar.md` T54; `docs/features/page.md` U8 | The bar rose over the inactive pane's site and close button. Fixed (patch 0119): a pane's mini toolbar grows while the bar shows (`AddressBandTest.ASplitsLabelsStandClearOfTheBar`). Seen on the Mac on 2026-12-23, side by side (light and dark) and stacked. Owed: the same look on Windows and Linux. |
 | S-655 | A closed window is not in Recently Closed while every window shows the same tabs | `docs/features/windows.md` G34, G59 | Built: one entry per closed window, restoring its place, size, Space, tab and pages (`PLAN.md` decision 52), tested on Windows and fixed for the Mac bringing it forward (`SharedTabsTest.AWindowReopenedOnItsSpacesPageIsInFront`). Seen on the Mac on 2026-12-23 with two plain tabs: one entry in the app menu's History and in the Mac's History menu, and ⇧⌘T brings the window back. Owed: a Linux build and run, the whole `wn_closed_window` of `docs/features/acceptance.md` on each platform (another Space, a folder, a split, a relaunch), and the Windows Jump List, which no test covers. |

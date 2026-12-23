@@ -7,6 +7,24 @@ November 2026 are in
 [docs/history/project-log-2026-10-11.md](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-23 -- 0.8.0: tab group styles, and what the last two entries missed
+
+Not released. S-659 (GitHub issue 170) is built (patch 0264): "Tab group style" in the Sidebar card, with Line, the
+default, Tinted header and Filled block, and "Show the Space's name and Clear" (sidebar Y64 and Y65). They were
+looked at on the Mac, light and dark, with the sidebar open and as a rail. The looks changed two things: in the rail
+the block stuck out to the left of the icons, and the tints were stronger than a title's contrast in the dark allows.
+Measured on the first captures, a title on them had 7.3:1 in a light window and 4.8:1 in a dark one; both are
+paler now.
+
+A test of the filled block found an older fault (S-746): a group named and folded in one step, as an extension does
+it, kept its rows for the keyboard and a screen reader.
+
+The whole unit suite had not been run after S-617 and S-238 went into their patches, and it found two things: the
+kept switches were in neither list of what sync carries (they stay on the computer), and three of Chromium's tests of
+its HTTPS-First mode expected Enhanced protection, which is never offered here. Both are corrected, in patches 0263
+and 0262. The checks build on Windows (`win-checks`) found a third, in a test of ours: a saved password reported as
+reused, with no account named.
+
 ## 2026-12-23 -- 0.8.0: the Mac's owed looks, and two faults they found
 
 Not released. The looks at a real build that open items waited for were done on the Mac, light and dark. Closed by
@@ -18,7 +36,8 @@ Two faults were found and fixed. In full screen and in a maximized window the ad
 far from the window's edge, and stayed there until the next layout after leaving (S-744): measured on the real window,
 30.5 DIP before and 24.5 in every state after. The welcome's window had square corners (S-745), its page covering the
 frame's round ones. Each has a test that fails with the fix taken out. On the Mac (`release`) the address row's tests
-(85) and the welcome's (49) pass. Not run on Windows or Linux yet.
+(85) and the welcome's (49) pass. On Windows (`win-release`)
+the two new tests pass. Not run on Linux yet.
 
 ## 2026-12-23 -- 0.8.0: switches kept in Settings, and a seventh Google service
 
@@ -32,8 +51,8 @@ red of a problem's line was too dark in the dark theme, in the Boosts and Live F
 S-238 has a seventh service: "Get image descriptions from Google", for people with a screen reader (privacy Q28,
 in patch 0262). It is off until someone switches it on, and then sends pictures to a service that refuses them.
 
-On the Mac (`release`) the twelve new tests pass, and fail with the changes taken out. Not run on Windows or
-Linux yet.
+On the Mac (`release`) the twelve new tests pass, and fail with the changes taken out. On Windows
+(`win-release`) they pass too. Not run on Linux yet.
 
 ## 2026-12-23 -- 0.8.0: no Google service without its key, and a region screenshot measured
 
@@ -77,8 +96,9 @@ tests pass (2,289 in that binary); of the 2,747 browser tests four failed, three
 On Windows with DCHECKs and the dangling-pointer detector (`win-checks`): the unit tests pass, and one browser
 test of 2,736 ended the browser: S-743, a check of Chromium's that a key given to the toolbar runs into on a Mac
 with full keyboard access, and that is a crash from Chromium 163. The check is out. No dangling pointer.
-In the AddressSanitizer build (`win-asan`) the unit tests pass; its browser tests were still running when this
-was written.
+In the AddressSanitizer build (`win-asan`) the unit tests pass, and there is no report in the browser tests
+either; one of them, `SplitPanesWindowTest.AHandleSaysTheSharesItMoves`, failed among the others and passed
+alone, twice.
 
 The address row was looked at in splits of two, three and four on Windows and on the Mac, light and dark.
 Left: S-739's motion, which waits for a choice between recordings; S-737's form on the site; the choices on

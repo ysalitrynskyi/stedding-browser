@@ -10,6 +10,7 @@ history and, from 2026-10-15, under its date in [PROJECT-LOG.md](../PROJECT-LOG.
 
 | Id | Item | Closed by |
 |---|---|---|
+| S-706 | A release cut by two machines: an upload that stopped half way cannot be run again, and nothing keeps the dnf index off main before its packages are up | Fixed for 0.8.0: `tooling/publish-release` run again adds only the files that are not up yet, and refuses another build of one that is; `tooling/check-repo` ("dnf") asks GitHub for the packages of an index `main` does not have yet. `tooling/tests/s706-*`. |
 | S-699 | Notifications a site sends through Web Push never reach a site in a Space with its own session, and the first message ends its subscription | Fixed for 0.8.0 (patch 0265; sessions S56): the number the push service knows a worker by names the session too. `PushSessionTest.*`. |
 | S-746 | A tab group that an extension names and folds in one step keeps its rows for the keyboard and a screen reader | Fixed for 0.8.0 (sidebar Y66). Chromium lays the renamed header out before it lets the fold animate, and hides the rows when that animation ends, so it never did. `GroupStyleTest.AFoldThatNamesTheGroupHidesItsRows`. |
 | S-659 | Tab group styles, and hiding the Space's header (GitHub issue 170) | Built for 0.8.0 (patch 0264; sidebar Y64 and Y65, settings T94 and T95): Line, the default, Tinted header, Filled block; and "Show the Space's name and Clear". The filled block may still change with the owner's pick between two renders. |

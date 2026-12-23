@@ -15,6 +15,7 @@ into something a machine can fail on:
   order    no patch uses a file or a name that only a later patch adds
            (tooling/series-order), but the known ones it lists
   version  the Chromium pin is well formed and referenced from exactly one place
+  dnf      a dnf index not yet on main names packages GitHub's releases already have
   traps    HANDOFF's traps are numbered contiguously and every citation resolves
   tests    every test a 'built' or 'partial' behaviour row names exists in the patch
            series or is a Chromium test named here, and every test a spec row or
@@ -37,12 +38,15 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import gzip
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -350,6 +354,57 @@ BASH4_ONLY = [
 # once, or one line, cannot.
 GREP_Q = re.compile(r"\|\s*(?:LC_ALL=\S+\s+)?grep\s+(?:-\S+\s+)*-[a-zA-Z]*q")
 WRITES_ONCE = re.compile(r"(?:^|[|;&(!{]|\b(?:if|elif|while|until|then|do|else))\s*(?:printf|echo|(?:head|tail) -(?:n ?)?1)\b[^|]*(?:\|\s*tr -d [^|]*)?$")
+
+
+# ----------------------------------------------------------------------------- dnf
+
+DNF_BASE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/releases/download/([\w.-]+)/")
+
+
+def dnf_packages(primary: bytes) -> list[tuple[str, str, str]]:
+    """Each package of a dnf index: its folder's address, its file, its SHA-256."""
+    common = "{http://linux.duke.edu/metadata/common}"
+    found = []
+    for package in ElementTree.fromstring(gzip.decompress(primary)).iter(f"{common}package"):
+        location = package.find(f"{common}location")
+        found.append((location.get("{http://www.w3.org/XML/1998/namespace}base", ""),
+                      location.get("href", ""), package.findtext(f"{common}checksum", "")))
+    return found
+
+
+def check_dnf() -> None:
+    """updates/rpm is the dnf repository itself: installed copies read it from main, so a
+    push puts it live. One whose packages are not in the release yet fails every update
+    until they are (BACKLOG S-706). GitHub is asked only for an index main does not have."""
+    changed = subprocess.run(
+        ["git", "-C", str(ROOT), "diff", "--quiet", "origin/main", "--", "updates/rpm"],
+        capture_output=True)
+    if changed.returncode != 1:  # the same, or no origin/main to compare with
+        return
+    releases: dict[tuple[str, str], dict[str, str] | None] = {}
+    for index in sorted((ROOT / "updates/rpm").glob("*/repodata/*-primary.xml.gz")):
+        where = index.parent.parent.relative_to(ROOT).as_posix()
+        for base, name, digest in dnf_packages(index.read_bytes()):
+            address = DNF_BASE.fullmatch(base)
+            if not address:
+                fail(where, f"{name} is not under a GitHub release: {base or 'no address'}")
+                continue
+            release = (address[1], address[2])
+            if release not in releases:
+                asked = subprocess.run(
+                    ["gh", "api", f"repos/{release[0]}/releases/tags/{release[1]}"],
+                    capture_output=True, text=True) if shutil.which("gh") else None
+                releases[release] = {
+                    asset["name"]: asset.get("digest") or ""
+                    for asset in json.loads(asked.stdout)["assets"]
+                } if asked and asked.returncode == 0 else None
+            assets = releases[release]
+            if assets is None:
+                fail(where, f"GitHub could not be asked what {release[1]} holds: do not push this index")
+            elif name not in assets:
+                fail(where, f"{release[1]} has no {name} yet: tooling/linux/publish.sh first, then this index")
+            elif assets[name] != f"sha256:{digest}":
+                fail(where, f"{release[1]}'s {name} is another build than this index's")
 
 
 def pipes_into_grep_q(text: str) -> list[int]:
@@ -1118,6 +1173,7 @@ CHECKS = {
     "patches": check_patches,
     "order": check_order,
     "version": check_version,
+    "dnf": check_dnf,
     "traps": check_traps,
     "eol": check_eol,
     "truth": check_truth,

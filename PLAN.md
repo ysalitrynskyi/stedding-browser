@@ -326,7 +326,9 @@ still open is a BACKLOG row naming its id.
     - The copy of a PDF opened in the system viewer is deleted at quit (S-125). A fresh
       profile's first launch writes no backup (S-497). A Space duplicated by an old sync is
       offered for merging once, only where one exists (S-494). A notification of a Space whose
-      own session was turned off opens in the Space on screen (S-318, as built).
+      own session was turned off opens in the Space on screen (S-318, as built). Corrected on
+      2026-12-22: since S-338 it opens in its own Space while that Space still names the
+      session, and in the Space on screen once no Space does.
     - The Google services that cannot work here are removed or turned off, each checked with a
       network log first, with ADRs (S-238). A new extension is not pinned to the toolbar
       (S-241). Dark pages gets its app-menu row and a mode that follows the window (S-100).

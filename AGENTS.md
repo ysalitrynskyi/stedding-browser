@@ -5,6 +5,10 @@ with: what the project is, the rules, how to work, and where to look (the map at
 Everything needed is in this repo; nothing depends on a particular editor, tool, session or
 machine.
 
+**First, look for two files beside this one,** both git-ignored and absent from a fresh clone.
+`HANDOVER.local.md`, if it is there, is the task the last person left: read it before anything
+else and do what it says. `AGENTS.local.md` holds what is particular to this machine.
+
 ## What this project is
 
 **Stedding Browser** is an open-source, Chromium-based desktop browser with the interface
@@ -157,10 +161,10 @@ No counts here: they go stale, and `docs/PROJECT-LOG.md` is the record. Read the
 | `docs/PLATFORMS.md` | Which machine builds and tests what on the three platforms, how two builds share one, and how to rebuild little |
 | `docs/features/` | One spec per feature: numbered behaviours, each with its test. `acceptance.md`: the scripts run on a real build before a release, and the record of each run |
 | `PLAN.md` | The owner's standing decisions, and when an item counts as done |
-| `docs/history/` | `plan-2026-09-26.md`, the 2026-09-26 audit (TAB-1, SPC-4, ...), which the code cites by that path; `archive.md`, the closed backlog (S-179 to S-210 are the code review); what Arc switchers asked for in 2026-08; the project log and the acceptance runs of October and November |
+| `docs/history/` | `plan-2026-09-26.md`, the 2026-09-26 audit (TAB-1, SPC-4, ...), which the code cites by that path; `archive.md`, the closed backlog (S-179 to S-210 are the code review); what Arc switchers asked for in 2026-08; the older project logs and acceptance runs |
 | `BACKLOG.md` | The one list of open work, by id, in priority order. Other docs cite ids; closed items move to `docs/history/archive.md` |
 | `docs/HANDOFF.md` | Where things live, the fast path, dev parameters, the traps already paid for (with an index) |
-| `docs/PROJECT-LOG.md` | What was built since 2026-12-01, round by round, with the evidence. History, not instructions |
+| `docs/PROJECT-LOG.md` | What was built since 2026-12-15, round by round, with the evidence. History, not instructions |
 | `docs/VISION.md` | Why this exists, values, non-goals; the name, the brand and voice, the competitors |
 | `docs/PRODUCT.md` | The feature spec: sidebar, Spaces, split view, command bar, settings, import; the UI spec |
 | `docs/ARCHITECTURE.md` | Fork strategy, patch management, updater, signing |

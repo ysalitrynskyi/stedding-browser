@@ -439,6 +439,13 @@ Stedding when Arc is not running. ⌃⌘N splits either way, and so does the tab
 **How do I get Chromium’s full tab menu back?**
 Settings → Stedding → Pages and menus → turn off **Short context menus**.
 
+**Can I keep a Chromium command-line switch on?**
+Settings → Stedding → **Command-line switches**: one to a line, as you would type them in a
+terminal (`--disable-smooth-scrolling`). They apply from the next start, and the card offers
+the relaunch. A switch that turns off a protection, such as `--no-sandbox`, is not kept, and
+neither is one that lets another program drive the browser. If the switches stop Stedding from
+starting, it leaves them out after two tries.
+
 ## Privacy
 
 **Does it send anything to Google, or to you?**
@@ -447,9 +454,9 @@ Chromium itself still contacts Google for component updates, Safe Browsing lists
 network time. The Safe Browsing list requests carry no API key and are refused, so Safe
 Browsing’s warning pages are not active yet (`S-75`). On Linux, and for some languages on
 Windows, it also downloads spell check’s dictionaries from Google (`S-669`). Google’s
-checks of downloads and sign-ins, voice input, enhanced spell check and location service
-need a key Stedding does not carry, so nothing is sent to them. The Web Store is contacted only when you install or
-update an extension. As for the project: the update check on the Mac and Windows reads
+checks of downloads and sign-ins, voice input, enhanced spell check, image descriptions and
+location service need a key Stedding does not carry, so nothing is sent to them. The Web Store
+is contacted only when you install or update an extension. As for the project: the update check on the Mac and Windows reads
 its releases on GitHub, and stedding.dev’s thank-you page opens once when the welcome
 flow ends and once after each update, as a plain page request. Settings → Stedding →
 Updates → **Show a thank-you page after an update** turns the second off.

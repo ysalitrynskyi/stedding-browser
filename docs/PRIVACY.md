@@ -160,7 +160,7 @@ The stance, once it is settled:
 Some of Chromium's services are Google's and refuse a build without Google's API key.
 Stedding's builds carry none, so they ask these for nothing and do not offer them
 ([ADR 0047](decisions/0047-no-google-service-without-a-key.md), `features/privacy.md` Q22
-to Q27):
+to Q28):
 
 - **the check of a downloaded file:** its address and hash are not sent;
 - **the check of a sign-in against leaked passwords:** no name or password is sent, in any form;
@@ -169,6 +169,7 @@ to Q27):
 - **a page's voice input** (the Web Speech API): the page is told that there is no such
   service, and the microphone is not opened;
 - **the enhanced spell check:** nothing typed is sent;
+- **descriptions of pictures for a screen reader:** no picture is sent;
 - **a page's location where the system gives none** (always on Linux; on the Mac with Wi-Fi
   off): the Wi-Fi networks around are not sent, and the page is told that no position is
   known. On the Mac and Windows a location you allow comes from the system's own service.

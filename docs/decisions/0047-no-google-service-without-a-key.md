@@ -11,12 +11,12 @@ Several services Chromium offers are Google's and answer only a build that carri
 - a sign-in, whether or not the password is saved: `POST https://passwordsleakcheck-pa.googleapis.com/v1/leaks:lookupSingle`;
 - a page's voice input: the microphone opened, and its sound sent to `https://www.google.com/speech-api/full-duplex/v1/up`, before the page was told of a network error.
 
-By reading the code, three more go the same way: the enhanced spell check, which sends what is typed; the check made when a password saved for one site is typed on another, which sends that page's address and the way to it (`sb-ssl.google.com/safebrowsing/clientreport/login`); and a page's location where the system gives none, which sends the Wi-Fi networks around (always on Linux; on the Mac with Wi-Fi off). Enhanced protection sends the addresses of pages, and some of their content, as they are opened.
+By reading the code, four more go the same way: the enhanced spell check, which sends what is typed; the check made when a password saved for one site is typed on another, which sends that page's address and the way to it (`sb-ssl.google.com/safebrowsing/clientreport/login`); the descriptions of pictures a person with a screen reader can switch on, which send the pictures; and a page's location where the system gives none, which sends the Wi-Fi networks around (always on Linux; on the Mac with Wi-Fi off). Enhanced protection sends the addresses of pages, and some of their content, as they are opened.
 
 ## Decision
 
-1. **A service of Google's that refuses a build without its key is asked for nothing by such a build.** The check is Chromium's `google_apis::HasAPIKeyConfigured()`, as on-device translation already uses it ([ADR 0038](0038-on-device-translation.md)). It covers the check of a download, the two checks of passwords, voice input, the enhanced spell check and the location service.
-2. **What is not asked is not offered:** Settings has no switch for the check of sign-ins, and the right-click menu no "Use enhanced spell check". A page that asks for voice input or a location gets the web's own error for a service that is not there, at once, and voice input asks for no microphone.
+1. **A service of Google's that refuses a build without its key is asked for nothing by such a build.** The check is Chromium's `google_apis::HasAPIKeyConfigured()`, as on-device translation already uses it ([ADR 0038](0038-on-device-translation.md)). It covers the check of a download, the two checks of passwords, voice input, the enhanced spell check, the descriptions of pictures and the location service.
+2. **What is not asked is not offered:** Settings has no switch for the check of sign-ins, and the right-click menu no "Use enhanced spell check"; neither has "Get image descriptions from Google". A page that asks for voice input or a location gets the web's own error for a service that is not there, at once, and voice input asks for no microphone.
 3. **Enhanced protection is removed,** with a key or without: it is not in Settings nor offered on a warning page, and a profile or a policy that chose it has standard protection. `docs/PRIVACY.md` never had it on by default.
 4. **A person's own key brings Chromium's behaviour back,** through the `GOOGLE_API_KEY` environment variable Chromium reads, for all but Enhanced protection.
 
@@ -26,5 +26,5 @@ Standard Safe Browsing's list requests stay as they are until BACKLOG S-75 settl
 
 - Nothing that worked stops working: each request was refused before.
 - Two of the changes are in `content/` and `services/device`, a condition each (`speech_recognition_manager_impl.cc`, `location_provider_manager.cc`).
-- Chromium's own unit tests of Enhanced protection, and those of the location service that give an empty key, do not hold in this series. No suite of Stedding's runs them.
+- Chromium's own tests of Enhanced protection and of the descriptions of pictures, and those of the location service that give an empty key, do not hold in this series. No suite of Stedding's runs them.
 - On Linux a page's location request fails at once. A source of location of the system's own, GeoClue, would be a feature of its own.

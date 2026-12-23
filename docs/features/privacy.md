@@ -1,6 +1,6 @@
 # Feature: Tracker-free defaults, one Privacy block
 
-Status: **Q0–Q27 built (Q21 and Q27 not yet run).**
+Status: **Q0–Q28 built (Q21 and Q27 not yet run).**
 Owner docs: `docs/PRIVACY.md`, `docs/decisions/0017-privacy-defaults.md`. Patches: 0030; Q10's refresh features, 0042; Q11–Q13, 0062; Q14, 0065; Q15, 0089; Q16 and Q18, 0104; Q20, 0195; Q21, 0030; Q22–Q27, 0262 ([ADR 0047](../decisions/0047-no-google-service-without-a-key.md)).
 
 `docs/PRIVACY.md` promises defaults Chromium does not ship with. Each promise is a preference default, and the controls sit in one Privacy block of chrome://settings/stedding. A row that Chromium already has binds Chromium's preference, so the eye icon, per-site cookie allowances and the permission prompts keep working. Global Privacy Control is Stedding's own preference.
@@ -37,6 +37,7 @@ Owner docs: `docs/PRIVACY.md`, `docs/decisions/0017-privacy-defaults.md`. Patche
 | Q25 | Enhanced protection is not offered, in Settings or on a warning page, and a profile or policy that chose it has standard protection. It sends the addresses of pages, and some of their content, as they are opened. A key does not bring it back. | browser: `GoogleServicesTest.EnhancedProtectionIsNotOffered`, `SettingsSecurityTest.ThePageOffersNoGoogleService` | built |
 | Q26 | The enhanced spell check, which sends Google what is typed, is not used, whatever the profile's preference says, and the right-click menu has no row for it. The spell check on the computer stays. With a key both are back. | browser: `GoogleServicesTest.SpellingAsksGoogleNothing`, `GoogleServicesWithKeyTest.AKeyBringsTheServicesBack` | built |
 | Q27 | The Wi-Fi networks around are not sent to Google's location service. Where a location could only come from there (always on Linux; on the Mac with Wi-Fi off), the page is told at once that no position is known. On the Mac and Windows a location the user allows comes from the system. | browser, not on the Mac, not yet run: `GoogleLocationTest.ALocationIsNotAskedOfGoogle` | built |
+| Q28 | "Get image descriptions from Google", which sends a page's pictures to be described for a screen reader, is not offered: the right-click menu and Settings › Accessibility have no row for it, and a page is asked for no descriptions, whatever the profile's preference says. With a key all three are back. | browser: `GoogleServicesTest.NoPictureIsSentToBeDescribed`, `GoogleServicesWithKeyTest.AKeyBringsTheServicesBack` | built |
 
 ## Notes
 

@@ -7,6 +7,21 @@ November 2026 are in
 [docs/history/project-log-2026-10-11.md](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-23 -- 0.8.0: switches kept in Settings, and a seventh Google service
+
+Not released. S-617 (GitHub issue 159) is built (patch 0263, `docs/features/command-line.md`): the Command-line
+switches card of Settings › Stedding keeps Chromium's switches for every start. A list kept by Chromium says which
+switches turn off a protection; those are not kept, and a test holds the two lists together at the next pin. The
+card was looked at on the Mac, light and dark. That look changed three things: Tab from the text box reached the
+window and not the Relaunch button, which was drawn only after the box was left; the box was a heavy grey; and the
+red of a problem's line was too dark in the dark theme, in the Boosts and Live Folders cards too.
+
+S-238 has a seventh service: "Get image descriptions from Google", for people with a screen reader (privacy Q28,
+in patch 0262). It is off until someone switches it on, and then sends pictures to a service that refuses them.
+
+On the Mac (`release`) the twelve new tests pass, and fail with the changes taken out. Not run on Windows or
+Linux yet.
+
 ## 2026-12-23 -- 0.8.0: no Google service without its key, and a region screenshot measured
 
 Not released. S-238 is done (patch 0262, privacy Q22 to Q27, ADR 0047). A network log of a fresh profile on Linux

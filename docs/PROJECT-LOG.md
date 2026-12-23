@@ -26,8 +26,8 @@ Chromium's in place of the 12 to 15 that a session beside the number would have 
 
 On the Mac (`release`) the five new tests pass; four of them fail with the part they cover taken out, the fifth is a
 case that did not exist before. Chromium's own unit tests of push messages pass, and so does the whole unit suite.
-Push messages are sent by Chromium's test driver there: no message from a real push server has been tried yet. Not run
-on Windows or Linux yet.
+Push messages are sent by Chromium's test driver there: no message from a real push server has been tried yet. On
+Windows (`win-release`) and Linux (`linux-release`) the five tests pass too.
 
 ## 2026-12-23 -- 0.8.0: tab group styles, and what the last two entries missed
 

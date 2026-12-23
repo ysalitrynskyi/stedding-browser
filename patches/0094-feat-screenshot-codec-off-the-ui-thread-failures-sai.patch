@@ -69,13 +69,16 @@ Seen red: ScreenshotCaptureTest.APageThatHasJustComeIsCaptured: with no second t
  chrome/browser/ui/toasts/api/toast_id.cc      |   2 +
  chrome/browser/ui/toasts/api/toast_id.h       |   5 +-
  chrome/browser/ui/toasts/toast_service.cc     |  33 +-
+ chrome/test/stedding/BUILD.gn                 |   2 +
  .../test/stedding/command_bar_browsertest.cc  |  54 ++
  .../test/stedding/screenshot_browsertest.cc   | 727 +++++++++++++++++-
+ .../screenshot_region_mac_browsertest.mm      | 178 +++++
  .../browser/devtools/protocol/page_handler.cc |  80 +-
- 14 files changed, 2301 insertions(+), 176 deletions(-)
+ 16 files changed, 2481 insertions(+), 176 deletions(-)
  create mode 100644 chrome/browser/ui/stedding/screenshot/screenshot_codec.cc
  create mode 100644 chrome/browser/ui/stedding/screenshot/screenshot_codec.h
  create mode 100644 chrome/browser/ui/stedding/screenshot/screenshot_codec_unittest.cc
+ create mode 100644 chrome/test/stedding/screenshot_region_mac_browsertest.mm
 
 diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
 index e4968f81b049f..0d5989edc1ffe 100644
@@ -2032,6 +2035,19 @@ index 32620802ede79..a6a92681d525b 100644
            .Build());
  
    // Stedding: "Opened in <Space> · Undo" after a route moved a tab (routing
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index ab43a69a15e48..12cbf0201e1dc 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -317,6 +317,8 @@ test("stedding_browser_tests") {
+       "little_window_row_mac_browsertest.mm",
+       "make_app_mac_browsertest.mm",
+       "popup_over_full_screen_browsertest.mm",
++      # screenshot C2 (BACKLOG S-702): a region dragged out in full screen.
++      "screenshot_region_mac_browsertest.mm",
+       "scroll_events_mac.h",
+       "scroll_events_mac.mm",
+       "shortcut_file_mac_browsertest.mm",
 diff --git a/chrome/test/stedding/command_bar_browsertest.cc b/chrome/test/stedding/command_bar_browsertest.cc
 index 5e8b799c66c9c..b213f19f83f2b 100644
 --- a/chrome/test/stedding/command_bar_browsertest.cc
@@ -2932,6 +2948,190 @@ index a6c311cc82c91..1ae5fce09b154 100644
 +}
 +
  }  // namespace
+diff --git a/chrome/test/stedding/screenshot_region_mac_browsertest.mm b/chrome/test/stedding/screenshot_region_mac_browsertest.mm
+new file mode 100644
+index 0000000000000..3bd7ef3a2fe35
+--- /dev/null
++++ b/chrome/test/stedding/screenshot_region_mac_browsertest.mm
+@@ -0,0 +1,178 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// docs/features/screenshot.md C2 (BACKLOG S-702): on the Mac, a region
++// screenshot holds what the drag went round, in a window and in full screen,
++// with the address row always shown there and without it.
++
++#import <AppKit/AppKit.h>
++
++#include <algorithm>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/files/file_enumerator.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/functional/callback_helpers.h"
++#include "base/run_loop.h"
++#include "base/strings/stringprintf.h"
++#include "base/test/run_until.h"
++#include "base/threading/thread_restrictions.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/stedding/screenshot/screenshot_capture.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/common/pref_names.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/prefs/pref_service.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/clipboard/clipboard.h"
++#include "ui/base/clipboard/test/test_clipboard.h"
++#include "ui/gfx/codec/png_codec.h"
++#include "ui/gfx/geometry/point.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/vector2d.h"
++#include "ui/gfx/native_ui_types.h"
++#include "url/gurl.h"
++
++namespace {
++
++// A black square on a white page, and the area dragged round it, both in the
++// page's own points.
++constexpr gfx::Rect kSquare(300, 260, 20, 20);
++constexpr gfx::Rect kDragged(240, 200, 180, 140);
++
++class ScreenshotRegionMacTest : public InProcessBrowserTest {
++ protected:
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    ASSERT_TRUE(downloads_.CreateUniqueTempDir());
++    prefs()->SetFilePath(prefs::kDownloadDefaultDirectory,
++                         downloads_.GetPath());
++    // A capture is copied too: to a test clipboard, not the machine's own.
++    ui::TestClipboard::CreateForCurrentThread();
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(
++        browser(),
++        GURL(base::StringPrintf(
++            "data:text/html,<body style='margin:0;background:white'><div "
++            "style='position:absolute;left:%dpx;top:%dpx;width:%dpx;height:"
++            "%dpx;background:black'></div></body>",
++            kSquare.x(), kSquare.y(), kSquare.width(), kSquare.height()))));
++  }
++
++  void TearDownOnMainThread() override {
++    base::RunLoop run_loop;
++    stedding::FlushCapturesForTesting(run_loop.QuitClosure());
++    run_loop.Run();
++    ui::Clipboard::DestroyClipboardForCurrentThread();
++    InProcessBrowserTest::TearDownOnMainThread();
++  }
++
++  PrefService* prefs() { return browser()->GetProfile()->GetPrefs(); }
++
++  content::WebContents* page() {
++    return browser()->GetTabStripModel()->GetActiveWebContents();
++  }
++
++  // The left button at `at`, in the page's points, as AppKit queues it: from
++  // the queue it passes the monitors the selection listens with. The place is
++  // the page's own view's in its window, as AppKit has it, not the bounds the
++  // selection reckons with.
++  void Post(NSEventType type, const gfx::Point& at) {
++    NSView* const view = page()->GetNativeView().GetNativeNSView();
++    const CGFloat y = view.flipped ? at.y() : NSHeight(view.bounds) - at.y();
++    const NSPoint in_window = [view convertPoint:NSMakePoint(at.x(), y)
++                                          toView:nil];
++    NSEvent* const event = [NSEvent
++        mouseEventWithType:type
++                  location:in_window
++             modifierFlags:0
++                 timestamp:NSProcessInfo.processInfo.systemUptime
++              windowNumber:view.window.windowNumber
++                   context:nil
++               eventNumber:0
++                clickCount:1
++                  pressure:type == NSEventTypeLeftMouseUp ? 0.0 : 1.0];
++    [NSApp postEvent:event atStart:NO];
++    base::RunLoop().RunUntilIdle();
++  }
++
++  // The picture the region screenshot saved, once it has.
++  std::optional<SkBitmap> Picture() {
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    base::FileEnumerator files(downloads_.GetPath(), /*recursive=*/false,
++                               base::FileEnumerator::FILES, "*.png");
++    const base::FilePath path = files.Next();
++    if (path.empty()) {
++      return std::nullopt;
++    }
++    std::optional<std::vector<uint8_t>> bytes = base::ReadFileToBytes(path);
++    SkBitmap picture = bytes ? gfx::PNGCodec::Decode(*bytes) : SkBitmap();
++    if (picture.drawsNothing()) {
++      return std::nullopt;  // still being written
++    }
++    base::DeleteFile(path);
++    return picture;
++  }
++
++  // Drags kDragged out and says where the square is in the picture, in the
++  // page's points: at kSquare's place in kDragged when the picture is of what
++  // the drag went round.
++  gfx::Rect SquareInTheCapture() {
++    stedding::CaptureScreenshot(browser(), stedding::CaptureMode::kRegion);
++    base::RunLoop().RunUntilIdle();
++    Post(NSEventTypeLeftMouseDown, kDragged.origin());
++    Post(NSEventTypeLeftMouseDragged, kDragged.CenterPoint());
++    Post(NSEventTypeLeftMouseDragged, kDragged.bottom_right());
++    Post(NSEventTypeLeftMouseUp, kDragged.bottom_right());
++    std::optional<SkBitmap> picture;
++    if (!base::test::RunUntil([&]() {
++          picture = Picture();
++          return picture.has_value();
++        })) {
++      ADD_FAILURE() << "no picture was saved";
++      return gfx::Rect();
++    }
++    const float scale = static_cast<float>(picture->width()) / kDragged.width();
++    int left = picture->width(), top = picture->height(), right = 0, bottom = 0;
++    for (int y = 0; y < picture->height(); ++y) {
++      for (int x = 0; x < picture->width(); ++x) {
++        if (SkColorGetG(picture->getColor(x, y)) < 100) {
++          left = std::min(left, x);
++          top = std::min(top, y);
++          right = std::max(right, x + 1);
++          bottom = std::max(bottom, y + 1);
++        }
++      }
++    }
++    return gfx::Rect(left / scale, top / scale, (right - left) / scale,
++                     (bottom - top) / scale);
++  }
++
++  base::ScopedTempDir downloads_;
++};
++
++// screenshot C2 (BACKLOG S-702)
++IN_PROC_BROWSER_TEST_F(ScreenshotRegionMacTest,
++                       ThePictureIsWhatTheDragWentRound) {
++  const gfx::Rect wanted = kSquare - kDragged.OffsetFromOrigin();
++  EXPECT_EQ(wanted, SquareInTheCapture()) << "in a window";
++  for (const bool row : {true, false}) {
++    prefs()->SetBoolean(prefs::kShowFullscreenToolbar, row);
++    ui_test_utils::ToggleFullscreenModeAndWait(browser());
++    EXPECT_EQ(wanted, SquareInTheCapture())
++        << "in full screen, " << (row ? "the address row shown" : "no row");
++    ui_test_utils::ToggleFullscreenModeAndWait(browser());
++  }
++}
++
++}  // namespace
 diff --git a/content/browser/devtools/protocol/page_handler.cc b/content/browser/devtools/protocol/page_handler.cc
 index 5a2a450ea5a3f..d621a091c5491 100644
 --- a/content/browser/devtools/protocol/page_handler.cc

@@ -44,10 +44,8 @@ choose are run by others, under their own terms. Using them is your choice.
 | Security component updates | Google's component updater, `update.googleapis.com`, with downloads from `edgedl.me.gvt1.com`, as in stock Chromium. Google's Subresource Filter Rules component is not registered (`features/blocker.md` Bk4). | Component name and version. | Security data Chromium ships as components, certificate revocation among it. Which components to mirror or drop is decided before 1.0 (`BACKLOG.md` S-241). The on-device translator's components are the next row. |
 | On-device translation | Google's component updater, `update.googleapis.com`, with downloads from `edgedl.me.gvt1.com`, only for a language not yet on the computer: when a secure (https) site the user has clicked or typed in asks the web's Translator API for it, as in Chrome, or the first time Stedding's own Translate translates a page into or from it, after saying its size (`features/translate.md` Tr9). Once installed, the engine and each language are checked for updates with the other components. | Each component's id and version. The engine is one component and each language pack another, so a pack's id names its languages. No page text. | The engine (21 MB, once) and each language (78 MB for English–German) that translate on the computer ([ADR 0038](decisions/0038-on-device-translation.md), `features/translate.md`). |
 | Safe Browsing list updates | `safebrowsing.googleapis.com`. The request is made and refused: these builds carry no API key, so no page is checked ("Safe Browsing"). | The list-update request. It carries your IP, not your browsing history. | The setting is on. The lists stay empty. |
-| Download check | `sb-ssl.google.com`, while Safe Browsing is on, for a file Chromium's download check covers. | The check, with the placeholder API key. | Not the page check above. Turning it off is open (`BACKLOG.md` S-238). |
-| Password leak check | `passwordsleakcheck-pa.googleapis.com`, when a password is saved. The preference defaults on. | A short hash of the username and an encrypted copy of the username and password, with the placeholder API key. No account. | Chromium's leak check. Turning it off is open (`BACKLOG.md` S-238). |
 | Network time | `clients2.google.com` | A request for the current time. | Chromium judges certificate dates with it. Turning it off is still to do (below). |
-| Spell check dictionaries (Linux; Windows for some languages) | `redirector.gvt1.com` (Google), and any host it redirects to (not yet recorded: `BACKLOG.md` S-669), while spell check is on, as it is by default: on Linux for each spell check language whose dictionary is not yet on the computer (a fresh profile's list starts with the language of the interface), and on Windows only for a language Windows' own spell checker does not have. On the Mac spell check uses the system's checker and downloads nothing. | A request for the dictionary file, whose name gives the language and the dictionary's version (`/edgedl/chrome/dict/<language>-<version>.bdic`), with no cookies. | Chromium's spell check dictionaries, fetched as stock Chromium fetches them. Turning the download off would leave Linux with no spell check; what to do instead is open (`BACKLOG.md` S-669). |
+| Spell check dictionaries (Linux; Windows for some languages) | `redirector.gvt1.com` (Google), which sends the request on to a `*.gvt1.com` host near the user, while spell check is on, as it is by default: on Linux for each spell check language whose dictionary is not yet on the computer (a fresh profile's list starts with the language of the interface), and on Windows only for a language Windows' own spell checker does not have. On the Mac spell check uses the system's checker and downloads nothing. | A request for the dictionary file, whose name gives the language and the dictionary's version (`/edgedl/chrome/dict/<language>-<version>.bdic`), with no cookies. | Chromium's spell check dictionaries, fetched as stock Chromium fetches them. Turning the download off would leave Linux with no spell check; what to do instead is open (`BACKLOG.md` S-669). |
 | The user's own browsing | Sites the user visits, with the DNS, TLS (OCSP and certificate transparency) and favicon traffic browsing implies. | Whatever the user does. | This is a web browser. |
 | Extension install and update | Chrome Web Store (Google). | Ordinary store traffic. | Only when the user installs or updates an extension ("Extensions"). |
 
@@ -144,19 +142,40 @@ queries, and the client's IP.
 In these builds the setting is on, but with no Google API key the list update is refused,
 the local lists stay empty, and no page is checked, whichever mode is chosen. Settings ›
 Privacy and security › Security says so, above the modes (`features/privacy.md` Q13,
-`SettingsSecurityTest.ThePageSaysSafeBrowsingDoesNotWork`). The requests still reach
-Google, and so do the download check and the password leak check (the table above). The
-chosen route, lists through stedding.dev with the key on the server (`BACKLOG.md`
-S-75), is set aside for now.
+`SettingsSecurityTest.ThePageSaysSafeBrowsingDoesNotWork`). The list requests still reach
+Google. The chosen route, lists through stedding.dev with the key on the server
+(`BACKLOG.md` S-75), is set aside for now.
 
 The stance, once it is settled:
 
 - **By default:** standard hash-prefix Safe Browsing that is shown to work. Shipping with
   phishing protection off is not a defensible default.
 - **By choice:** turning it off, one switch, clearly explained.
-- **Never by default:** an "Enhanced" mode that sends full URLs or page content in real
-  time. Stedding does not turn it on, though Chromium's Security page still offers it.
-  Removing that choice is open (`BACKLOG.md` S-238).
+- **Never:** the "Enhanced" mode, which sends full URLs and page content in real time. It is
+  not offered, and a profile that had chosen it has standard protection
+  ([ADR 0047](decisions/0047-no-google-service-without-a-key.md)).
+
+## Google services that need a key
+
+Some of Chromium's services are Google's and refuse a build without Google's API key.
+Stedding's builds carry none, so they ask these for nothing and do not offer them
+([ADR 0047](decisions/0047-no-google-service-without-a-key.md), `features/privacy.md` Q22
+to Q27):
+
+- **the check of a downloaded file:** its address and hash are not sent;
+- **the check of a sign-in against leaked passwords:** no name or password is sent, in any form;
+- **the check of a page where you type a password saved for another site:** the page's address
+  is not sent;
+- **a page's voice input** (the Web Speech API): the page is told that there is no such
+  service, and the microphone is not opened;
+- **the enhanced spell check:** nothing typed is sent;
+- **a page's location where the system gives none** (always on Linux; on the Mac with Wi-Fi
+  off): the Wi-Fi networks around are not sent, and the page is told that no position is
+  known. On the Mac and Windows a location you allow comes from the system's own service.
+
+Up to 0.7.11 each was sent to Google and refused. Someone who gives the browser a key of
+their own, in the `GOOGLE_API_KEY` environment variable, gets these services as Chromium has
+them.
 
 ## Snapshots an early build left on disk
 
@@ -284,6 +303,14 @@ sync, no preinstalled Google apps. The launcher, its signature, its icon and the
 shortcuts are made on this machine. The profile's `Preferences` file holds the cookie jar
 of the Space the app was made in (`stedding.apps.jars`) and, on the Mac, the launcher its
 Dock tile points at (`stedding.apps.dock_tiles`). Both go when the app is removed.
+
+## How passwords and cookies are kept
+
+Saved passwords and cookies are encrypted on the disk, with a key the system keeps: in the
+login keychain on the Mac, in the desktop's keyring on Linux, and under the Windows account on
+Windows. On Windows, tying that key to the browser itself (App-Bound Encryption) needs a copy
+installed for every user, as in Chrome; in a copy installed for one user, any program that user
+runs can ask Windows for it.
 
 ## Imports from Dia and from Safari's export file
 
@@ -475,7 +502,7 @@ Full Chrome extension compatibility is a core feature, with privacy consequences
 | Try HTTPS first | On (balanced mode) | Turn off |
 | Quiet notification and location prompts | On | Turn off |
 | Ad topics, site-suggested ads and ad measurement | Off, with no switch to turn them on | — |
-| Safe Browsing | The setting is on (hash-prefix only), but page checks are not active: list updates are refused without an API key. A checked download and a saved password are still sent | Turn off. Enhanced mode is still offered (above) |
+| Safe Browsing | The setting is on (hash-prefix only), but page checks are not active: list updates are refused without an API key | Turn off |
 | Google sync | Not available | — |
 | Sidebar sync (a folder, or WebDAV or S3 storage) | Off. "Sync" says what the files hold | Settings › Stedding › Sync and import |
 | WebRTC local IPs | Hidden (mDNS) | Stricter policies through an extension |

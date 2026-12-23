@@ -445,11 +445,10 @@ Settings → Stedding → Pages and menus → turn off **Short context menus**.
 No telemetry, crash reports, experiments or identifiers, and no Google sign-in.
 Chromium itself still contacts Google for component updates, Safe Browsing lists and
 network time. The Safe Browsing list requests carry no API key and are refused, so Safe
-Browsing’s warning pages are not active yet (`S-75`). Chromium’s code also does three
-more things by default: it checks some downloads with Google, checks a password you
-save against Google’s list of leaked passwords, and, on Linux and for some languages on
-Windows, downloads spell check’s dictionaries from Google. No network log has confirmed
-these three yet (`S-238`, `S-669`). The Web Store is contacted only when you install or
+Browsing’s warning pages are not active yet (`S-75`). On Linux, and for some languages on
+Windows, it also downloads spell check’s dictionaries from Google (`S-669`). Google’s
+checks of downloads and sign-ins, voice input, enhanced spell check and location service
+need a key Stedding does not carry, so nothing is sent to them. The Web Store is contacted only when you install or
 update an extension. As for the project: the update check on the Mac and Windows reads
 its releases on GitHub, and stedding.dev’s thank-you page opens once when the welcome
 flow ends and once after each update, as a plain page request. Settings → Stedding →

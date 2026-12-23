@@ -10,6 +10,8 @@ history and, from 2026-10-15, under its date in [PROJECT-LOG.md](../PROJECT-LOG.
 
 | Id | Item | Closed by |
 |---|---|---|
+| S-238 | Google services that cannot work here are offered, and asked for nothing useful | Done for 0.8.0 (privacy Q22 to Q27; [ADR 0047](../decisions/0047-no-google-service-without-a-key.md)): the check of a download, the check of a sign-in, voice input, the enhanced spell check and the location service are asked for nothing without a key, and Enhanced protection is removed. Settings' Translate rows were done with Q19. |
+| S-702 | macOS: a region screenshot in full screen seems to take the area above the box drawn | Measured for 0.8.0, no fault: with a real event stream the picture is what the drag went round, in a window and in full screen with the address row and without. `ScreenshotRegionMacTest.ThePictureIsWhatTheDragWentRound` is the drag's first test (screenshot C2). |
 | S-731 | With ⌘ held (Ctrl elsewhere), the number of the row under the pointer is drawn over that row's ×, and neither reads | Fixed for 0.8.0 (tabs R2, R11): the number stands in the close button's place, which is not drawn meanwhile. `NumberBadgeTest.TheNumberTakesTheCloseButtonsPlace`. |
 | S-729 | In a switch between Spaces, a tab list longer than the next one loses its last rows while it slides out | Fixed for 0.8.0 (spaces B32): the leaving rows hang above the strip, so its height no longer clips them. `SpaceSwitchTest.ALongerSpaceGoesOutWithAllItsRows`. |
 | S-730 | Sync: a tab pinned right after it opens shows its address, not its name, on the other computer | Fixed for 0.8.0 (sidebar-file Sf12, Sf17): a pin with no name of its own travels with its page's title. `SidebarSyncTest.APinIsCalledByItsPagesTitleElsewhere`. |

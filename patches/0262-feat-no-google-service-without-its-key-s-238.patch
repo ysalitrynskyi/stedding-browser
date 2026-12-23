@@ -1,0 +1,759 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Wed, 23 Dec 2026 01:07:47 -0500
+Subject: feat: no Google service without its key (S-238)
+
+Some of Chromium's services are Google's and refuse a build without Google's
+API key, which Stedding's builds do not carry. Each request was refused after
+what it holds had been sent. Now a build without a key asks these for
+nothing: the check of a downloaded file, the check of a sign-in against
+leaked passwords, the check of a page where a password saved for another site
+is typed, a page's voice input, the enhanced spell check, and the location
+service. Settings and the right-click menu do not offer them. Voice input is
+refused before the microphone is asked for, and a location that could only
+come from the service fails at once. With a person's own key, in
+GOOGLE_API_KEY, each is Chromium's again.
+
+Enhanced protection, which sends the addresses of pages and some of their
+content as they are opened, is removed: Settings and the warning pages do not
+offer it, and a profile or a policy that chose it has standard protection.
+
+Chromium's own unit tests of Enhanced protection, and those of the location
+service that give an empty key, do not hold with this patch.
+
+Why: privacy Q22 to Q27 (docs/features/privacy.md), docs/PRIVACY.md,
+docs/decisions/0047-no-google-service-without-a-key.md, PLAN.md decision 54,
+BACKLOG S-238
+Removable when: Chromium asks its keyed services only in a build with a key,
+and Enhanced protection can be left out by a build argument
+---
+ .../browser/chrome_content_browser_client.cc  |   5 +-
+ .../render_view_context_menu.cc               |  10 +-
+ .../security/security_page.html.ts            |   4 +
+ .../privacy_page/security/security_page.ts    |   9 +
+ chrome/browser/safe_browsing/BUILD.gn         |   1 +
+ .../check_client_download_request_base.cc     |   6 +-
+ ...ome_safe_browsing_blocking_page_factory.cc |   4 +-
+ .../chrome_password_protection_service.cc     |   5 +-
+ .../safe_browsing/safe_browsing_service.cc    |   4 +
+ .../settings_localized_strings_provider.cc    |   5 +
+ chrome/test/stedding/BUILD.gn                 |   1 +
+ .../stedding/google_services_browsertest.cc   | 290 ++++++++++++++++++
+ .../stedding/settings_security_browsertest.cc |  19 ++
+ .../leak_detection_check_factory_impl.cc      |   7 +
+ .../core/common/safe_browsing_prefs.cc        |   9 +
+ .../core/common/safe_browsing_prefs.h         |   6 +
+ .../content/ssl_blocking_page_base.cc         |   4 +-
+ .../browser/spelling_service_client.cc        |   6 +
+ .../speech/speech_recognition_manager_impl.cc |   8 +
+ .../geolocation/location_provider_manager.cc  |  14 +-
+ 20 files changed, 405 insertions(+), 12 deletions(-)
+ create mode 100644 chrome/test/stedding/google_services_browsertest.cc
+
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 398c7b94cf9f6..d0ef90aab5d9a 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -3913,7 +3913,10 @@ std::string ChromeContentBrowserClient::GetGeolocationApiKey() {
+ #if BUILDFLAG(IS_CHROMEOS)
+   return google_apis::GetCrosChromeGeoAPIKey();
+ #else
+-  return google_apis::GetAPIKey();
++  // Stedding (privacy Q27, BACKLOG S-238): none where Chromium has only its
++  // placeholder, and then no location is asked of Google.
++  return google_apis::HasAPIKeyConfigured() ? google_apis::GetAPIKey()
++                                            : std::string();
+ #endif
+ }
+ 
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+index 5e9001780232f..c927e39e61d8c 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -35,8 +35,8 @@
+ #include "base/strings/string_tokenizer.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+-#include "base/task/single_thread_task_runner.h"
+ #include "base/system/sys_info.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
+@@ -150,8 +150,8 @@
+ #include "chrome/browser/ui/stedding/boosts_tab_helper.h"
+ #include "chrome/browser/ui/stedding/dark_pages.h"
+ #include "chrome/browser/ui/stedding/little_window.h"
+-#include "chrome/browser/ui/stedding/peek.h"
+ #include "chrome/browser/ui/stedding/menu_rules.h"
++#include "chrome/browser/ui/stedding/peek.h"
+ #include "chrome/browser/ui/stedding/stedding_command_ids.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding_ui_metrics.h"
+@@ -270,6 +270,7 @@
+ #include "content/public/common/url_constants.h"
+ #include "content/public/common/url_utils.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "google_apis/google_api_keys.h"
+ #include "media/base/media_switches.h"
+ #include "mojo/public/cpp/bindings/associated_remote.h"
+ #include "net/base/network_anonymization_key.h"
+@@ -1157,6 +1158,11 @@ bool RenderViewContextMenu::IsDevToolsURL(const GURL& url) {
+ // static
+ void RenderViewContextMenu::AddSpellCheckServiceItem(ui::SimpleMenuModel* menu,
+                                                      bool is_checked) {
++  // Stedding (privacy Q26, BACKLOG S-238): the enhanced spell check is
++  // Google's, and not offered without its key.
++  if (!google_apis::HasAPIKeyConfigured()) {
++    return;
++  }
+   if (is_checked) {
+     menu->AddCheckItemWithStringId(IDC_CONTENT_CONTEXT_SPELLING_TOGGLE,
+                                    IDS_CONTENT_CONTEXT_SPELLING_ASK_GOOGLE);
+diff --git a/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts b/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
+index 6e58701dbb8e5..8897358825475 100644
+--- a/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
++++ b/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
+@@ -24,7 +24,9 @@ export function getHtml(this: SettingsSecurityPageElement) {
+         pref-key="generated.safe_browsing"
+         selectable-elements="cr-radio-button, settings-collapse-radio-button"
+         @change="${this.onSafeBrowsingRadioChange_}">
++      <!-- Stedding (privacy Q25): not offered. -->
+       <settings-collapse-radio-button id="safeBrowsingEnhanced"
++          ?hidden="${!this.steddingEnhancedProtectionOffered_}"
+           name="${SafeBrowsingSetting.ENHANCED}"
+           pref-key="generated.safe_browsing" label="$i18n{safeBrowsingEnhanced}"
+           sub-label="$i18n{safeBrowsingEnhancedDescUpdated}"
+@@ -171,7 +173,9 @@ export function getHtml(this: SettingsSecurityPageElement) {
+   <div class="cr-row first">
+     <h2 class="cr-title-text">$i18n{advancedPageTitle}</h2>
+   </div>
++  <!-- Stedding (privacy Q23): Google's, with its key alone. -->
+   <settings-toggle-button id="passwordsLeakToggle"
++      ?hidden="${!this.steddingPasswordLeakCheckOffered_}"
+       label="$i18n{passwordsLeakDetectionLabel}"
+       pref-key="generated.password_leak_detection"
+       sub-label="${this.getPasswordsLeakToggleSubLabel_()}">
+diff --git a/chrome/browser/resources/settings/privacy_page/security/security_page.ts b/chrome/browser/resources/settings/privacy_page/security/security_page.ts
+index d1475324a58c4..d5f2d4b076694 100644
+--- a/chrome/browser/resources/settings/privacy_page/security/security_page.ts
++++ b/chrome/browser/resources/settings/privacy_page/security/security_page.ts
+@@ -109,6 +109,10 @@ export class SettingsSecurityPageElement extends
+        */
+       showSecureDnsSetting_: {type: Boolean},
+ 
++      // Stedding (privacy Q23, Q25): what these builds do not offer.
++      steddingEnhancedProtectionOffered_: {type: Boolean},
++      steddingPasswordLeakCheckOffered_: {type: Boolean},
++
+       // <if expr="is_chromeos">
+       /**
+        * Whether a link to secure DNS OS setting should be displayed.
+@@ -156,6 +160,11 @@ export class SettingsSecurityPageElement extends
+   protected accessor showSecureDnsSetting_: boolean =
+       loadTimeData.getBoolean('showSecureDnsSetting');
+ 
++  protected accessor steddingEnhancedProtectionOffered_: boolean =
++      loadTimeData.getBoolean('steddingEnhancedProtectionOffered');
++  protected accessor steddingPasswordLeakCheckOffered_: boolean =
++      loadTimeData.getBoolean('steddingPasswordLeakCheckOffered');
++
+   // <if expr="is_chromeos">
+   protected accessor showSecureDnsSettingLink_: boolean =
+       loadTimeData.getBoolean('showSecureDnsSettingLink');
+diff --git a/chrome/browser/safe_browsing/BUILD.gn b/chrome/browser/safe_browsing/BUILD.gn
+index 2b29d9e544efc..dadc2fe230962 100644
+--- a/chrome/browser/safe_browsing/BUILD.gn
++++ b/chrome/browser/safe_browsing/BUILD.gn
+@@ -411,6 +411,7 @@ static_library("safe_browsing") {
+       "//components/variations/service",
+       "//components/version_info",
+       "//content/public/browser",
++      "//google_apis",
+       "//services/preferences/public/mojom",
+     ]
+ 
+diff --git a/chrome/browser/safe_browsing/download_protection/check_client_download_request_base.cc b/chrome/browser/safe_browsing/download_protection/check_client_download_request_base.cc
+index 0e180e114bcd4..742d5708f41ab 100644
+--- a/chrome/browser/safe_browsing/download_protection/check_client_download_request_base.cc
++++ b/chrome/browser/safe_browsing/download_protection/check_client_download_request_base.cc
+@@ -30,6 +30,7 @@
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
++#include "google_apis/google_api_keys.h"
+ #include "net/base/load_flags.h"
+ #include "net/http/http_request_headers.h"
+ #include "net/http/http_status_code.h"
+@@ -78,7 +79,10 @@ CheckClientDownloadRequestBase::CheckClientDownloadRequestBase(
+       callback_(std::move(callback)),
+       service_(service),
+       database_manager_(std::move(database_manager)),
+-      pingback_enabled_(service_->enabled()),
++      // Stedding (privacy Q24, BACKLOG S-238): Google's service refuses a
++      // request without its key, so no file's address and hash are sent to it.
++      pingback_enabled_(service_->enabled() &&
++                        google_apis::HasAPIKeyConfigured()),
+       download_request_maker_(std::move(download_request_maker)) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+ 
+diff --git a/chrome/browser/safe_browsing/interstitials/chrome_safe_browsing_blocking_page_factory.cc b/chrome/browser/safe_browsing/interstitials/chrome_safe_browsing_blocking_page_factory.cc
+index e6cc795b82956..544cc01dd1fde 100644
+--- a/chrome/browser/safe_browsing/interstitials/chrome_safe_browsing_blocking_page_factory.cc
++++ b/chrome/browser/safe_browsing/interstitials/chrome_safe_browsing_blocking_page_factory.cc
+@@ -20,6 +20,7 @@
+ #include "chrome/browser/ui/safety_hub/abusive_notification_permissions_manager.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/safe_browsing/core/common/features.h"
++#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
+ #include "components/security_interstitials/content/content_metrics_helper.h"
+ #include "components/security_interstitials/content/security_interstitial_controller_client.h"
+ #include "content/public/browser/web_contents.h"
+@@ -82,7 +83,8 @@ ChromeSafeBrowsingBlockingPageFactory::CreateSafeBrowsingPage(
+           IsEnhancedProtectionEnabled(*prefs), is_proceed_anyway_disabled,
+           false,  // should_open_links_in_new_tab
+           true,   // always_show_back_to_safety
+-          true,   // is_enhanced_protection_message_enabled
++          // Stedding (privacy Q25).
++          IsEnhancedProtectionOffered(),  // is_enhanced_protection_message_enabled
+           IsSafeBrowsingPolicyManaged(*prefs), kHelpCenterLink);
+ 
+   auto* trigger_manager =
+diff --git a/chrome/browser/safe_browsing/password_protection/chrome_password_protection_service.cc b/chrome/browser/safe_browsing/password_protection/chrome_password_protection_service.cc
+index 7eab4fd6e1c07..71984d86ce2f1 100644
+--- a/chrome/browser/safe_browsing/password_protection/chrome_password_protection_service.cc
++++ b/chrome/browser/safe_browsing/password_protection/chrome_password_protection_service.cc
+@@ -104,6 +104,7 @@
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
+ #include "google_apis/gaia/gaia_auth_util.h"
++#include "google_apis/google_api_keys.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/mojom/window_open_disposition.mojom.h"
+@@ -1728,7 +1729,9 @@ bool ChromePasswordProtectionService::IsInPasswordAlertMode(
+ bool ChromePasswordProtectionService::IsPingingEnabled(
+     LoginReputationClientRequest::TriggerType trigger_type,
+     ReusedPasswordAccountType password_type) {
+-  if (!IsSafeBrowsingEnabled()) {
++  // Stedding (privacy Q24, BACKLOG S-238): Google's service refuses a request
++  // without its key, so the page's address is not sent.
++  if (!IsSafeBrowsingEnabled() || !google_apis::HasAPIKeyConfigured()) {
+     return false;
+   }
+   bool extended_reporting_enabled = IsExtendedReporting();
+diff --git a/chrome/browser/safe_browsing/safe_browsing_service.cc b/chrome/browser/safe_browsing/safe_browsing_service.cc
+index 3b50f849c377f..94d7c0768b351 100644
+--- a/chrome/browser/safe_browsing/safe_browsing_service.cc
++++ b/chrome/browser/safe_browsing/safe_browsing_service.cc
+@@ -231,6 +231,10 @@ base::FilePath SafeBrowsingServiceImpl::GetBaseFilename() {
+ 
+ // static
+ bool SafeBrowsingServiceImpl::IsUserEligibleForESBPromo(Profile* profile) {
++  // Stedding (privacy Q25).
++  if (!IsEnhancedProtectionOffered()) {
++    return false;
++  }
+   if (IsSafeBrowsingPolicyManaged(*profile->GetPrefs()) ||
+       profile->IsOffTheRecord()) {
+     return false;
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index 7f71ff811c49c..98e8a1f1c70eb 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -2912,6 +2912,11 @@ void AddPrivacyStrings(content::WebUIDataSource* html_source,
+       u"sites come from Google with a key that Stedding builds do not carry, "
+       u"so pages are not checked against them, whichever option is chosen "
+       u"below.");
++  // privacy Q23, Q25: what these builds do not offer is not on the page.
++  html_source->AddBoolean("steddingEnhancedProtectionOffered",
++                          safe_browsing::IsEnhancedProtectionOffered());
++  html_source->AddBoolean("steddingPasswordLeakCheckOffered",
++                          google_apis::HasAPIKeyConfigured());
+ 
+   html_source->AddString("cookiesSettingsHelpCenterURL",
+                          chrome::kCookiesSettingsHelpCenterURL);
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 1e2693be4d3c8..671acae0c5969 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -114,6 +114,7 @@ test("stedding_browser_tests") {
+     "find_words_browsertest.cc",
+     "from_arc_browsertest.cc",
+     "fullscreen_hint_browsertest.cc",
++    "google_services_browsertest.cc",
+     "hidden_row_controls_browsertest.cc",
+     "horizontal_strip_browsertest.cc",
+     "hover_card_picture_browsertest.cc",
+diff --git a/chrome/test/stedding/google_services_browsertest.cc b/chrome/test/stedding/google_services_browsertest.cc
+new file mode 100644
+index 0000000000000..6ceccc683768e
+--- /dev/null
++++ b/chrome/test/stedding/google_services_browsertest.cc
+@@ -0,0 +1,290 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// docs/features/privacy.md Q22 to Q27 (BACKLOG S-238;
++// docs/decisions/0047-no-google-service-without-a-key.md): a service of
++// Google's that refuses a build without its key is asked for nothing and
++// offered nowhere.
++
++#include <memory>
++#include <string>
++#include <utility>
++
++#include "base/callback_list.h"
++#include "base/functional/bind.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/test/bind.h"
++#include "base/test/run_until.h"
++#include "base/test/scoped_feature_list.h"
++#include "build/build_config.h"
++#include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
++#include "chrome/browser/interstitials/security_interstitial_page_test_utils.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
++#include "chrome/browser/safe_browsing/download_protection/download_protection_service.h"
++#include "chrome/browser/safe_browsing/password_protection/chrome_password_protection_service.h"
++#include "chrome/browser/safe_browsing/safe_browsing_service.h"
++#include "chrome/browser/signin/identity_manager_factory.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/common/channel_info.h"
++#include "chrome/common/pref_names.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/content_settings/core/browser/host_content_settings_map.h"
++#include "components/content_settings/core/common/content_settings.h"
++#include "components/content_settings/core/common/content_settings_types.h"
++#include "components/password_manager/core/browser/leak_detection/leak_detection_check.h"
++#include "components/password_manager/core/browser/leak_detection/leak_detection_check_factory_impl.h"
++#include "components/password_manager/core/browser/password_manager_metrics_util.h"
++#include "components/prefs/pref_service.h"
++#include "components/safe_browsing/core/common/proto/csd.pb.h"
++#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
++#include "components/spellcheck/browser/pref_names.h"
++#include "components/spellcheck/browser/spelling_service_client.h"
++#include "content/public/browser/context_menu_params.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "content/public/test/url_loader_interceptor.h"
++#include "google_apis/api_key_cache.h"
++#include "google_apis/google_api_keys.h"
++#include "net/ssl/ssl_server_config.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "net/test/embedded_test_server/http_request.h"
++#include "net/test/embedded_test_server/http_response.h"
++#include "services/device/public/cpp/device_features.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "ui/base/models/menu_model.h"
++#include "url/gurl.h"
++
++namespace {
++
++class GoogleServicesTest : public InProcessBrowserTest {
++ protected:
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
++        [](const net::test_server::HttpRequest& request)
++            -> std::unique_ptr<net::test_server::HttpResponse> {
++          if (request.relative_url != "/tool.exe") {
++            return nullptr;
++          }
++          auto response =
++              std::make_unique<net::test_server::BasicHttpResponse>();
++          response->set_content_type("application/octet-stream");
++          response->AddCustomHeader("Content-Disposition",
++                                    "attachment; filename=\"tool.exe\"");
++          response->set_content("MZ" + std::string(4096, 'x'));
++          return response;
++        }));
++    ASSERT_TRUE(embedded_test_server()->Start());
++  }
++
++  Profile* profile() { return browser()->GetProfile(); }
++
++  content::WebContents* page() {
++    return browser()->GetTabStripModel()->GetActiveWebContents();
++  }
++
++  // Whether the menu over a misspelled word in a text field, or a menu inside
++  // it, has the enhanced spell check's item.
++  bool SpellingMenuOffersGoogle() {
++    content::ContextMenuParams params;
++    params.is_editable = true;
++    params.misspelled_word = u"wrod";
++    params.dictionary_suggestions = {u"word"};
++    params.page_url = page()->GetLastCommittedURL();
++    TestRenderViewContextMenu menu(*page()->GetPrimaryMainFrame(), params);
++    menu.Init();
++    EXPECT_TRUE(menu.GetMenuModelAndItemIndex(IDC_SPELLCHECK_ADD_TO_DICTIONARY))
++        << "not the menu of a misspelled word";
++    return menu.GetMenuModelAndItemIndex(IDC_CONTENT_CONTEXT_SPELLING_TOGGLE)
++        .has_value();
++  }
++
++  bool SpellingAsksGoogle() {
++    profile()->GetPrefs()->SetBoolean(
++        spellcheck::prefs::kSpellCheckUseSpellingService, true);
++    return SpellingServiceClient::IsAvailable(profile(),
++                                              SpellingServiceClient::SUGGEST) ||
++           SpellingServiceClient::IsAvailable(
++               profile(), SpellingServiceClient::SPELLCHECK);
++  }
++
++  // Whether a sign-in's name and password would be checked with Google.
++  bool SignInIsChecked() {
++    return !!password_manager::LeakDetectionCheckFactoryImpl()
++                 .TryCreateLeakCheck(
++                     IdentityManagerFactory::GetForProfile(profile()),
++                     profile()
++                         ->GetDefaultStoragePartition()
++                         ->GetURLLoaderFactoryForBrowserProcess(),
++                     chrome::GetChannel());
++  }
++
++  // Types a saved password on a page it is not saved for, and says whether
++  // Google is asked about that page.
++  bool ReusedPasswordIsChecked() {
++    content::URLLoaderInterceptor interceptor(base::BindRepeating(
++        [](content::URLLoaderInterceptor::RequestParams* params) {
++          return params->url_request.url.host() == "sb-ssl.google.com";
++        }));
++    safe_browsing::ChromePasswordProtectionService* const service =
++        safe_browsing::ChromePasswordProtectionService::
++            GetPasswordProtectionService(profile());
++    service->MaybeStartProtectedPasswordEntryRequest(
++        page(), GURL("https://www.example.com/"), "someone",
++        password_manager::metrics_util::PasswordType::SAVED_PASSWORD, {},
++        /*password_field_exists=*/true);
++    return !service->get_pending_requests_for_testing().empty();
++  }
++
++  // Downloads a program, and says whether Google was asked about it.
++  bool DownloadIsChecked() {
++    bool asked = false;
++    const base::CallbackListSubscription subscription =
++        g_browser_process->safe_browsing_service()
++            ->download_protection_service()
++            ->RegisterClientDownloadRequestCallback(base::BindLambdaForTesting(
++                [&asked](download::DownloadItem*,
++                         const safe_browsing::ClientDownloadRequest*) {
++                  asked = true;
++                }));
++    ui_test_utils::DownloadURL(browser(),
++                               embedded_test_server()->GetURL("/tool.exe"));
++    return asked;
++  }
++};
++
++// The same with a key, given as Chromium's OverrideAPIKey feature gives one.
++class GoogleServicesWithKeyTest : public GoogleServicesTest {
++ public:
++  GoogleServicesWithKeyTest() {
++    feature_list_.InitAndEnableFeatureWithParameters(
++        google_apis::kOverrideAPIKeyFeature,
++        {{"api_key", "stedding-test-key"}});
++  }
++
++ private:
++  base::test::ScopedFeatureList feature_list_;
++};
++
++// privacy Q22: a page's voice input is told that there is no speech service,
++// before the microphone is asked for.
++IN_PROC_BROWSER_TEST_F(GoogleServicesTest, VoiceInputIsRefusedAtOnce) {
++  ASSERT_FALSE(google_apis::HasAPIKeyConfigured());
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/empty.html")));
++  EXPECT_EQ("service-not-allowed", content::EvalJs(page(), R"(
++      new Promise(done => {
++        const said = [];
++        const voice = new webkitSpeechRecognition();
++        voice.onstart = () => said.push('start');
++        voice.onerror = event => said.push(event.error);
++        voice.onend = () => done(said.join(' '));
++        setTimeout(() => done('no end: ' + said.join(' ')), 10000);
++        voice.start();
++      }))"));
++}
++
++// privacy Q23
++IN_PROC_BROWSER_TEST_F(GoogleServicesTest, ASignInIsNotSentToGoogle) {
++  ASSERT_FALSE(google_apis::HasAPIKeyConfigured());
++  EXPECT_FALSE(SignInIsChecked());
++}
++
++// privacy Q24
++IN_PROC_BROWSER_TEST_F(GoogleServicesTest, ADownloadIsNotSentToGoogle) {
++  ASSERT_FALSE(google_apis::HasAPIKeyConfigured());
++  EXPECT_FALSE(DownloadIsChecked());
++}
++
++IN_PROC_BROWSER_TEST_F(GoogleServicesTest, AReusedPasswordIsNotSentToGoogle) {
++  ASSERT_FALSE(google_apis::HasAPIKeyConfigured());
++  EXPECT_FALSE(ReusedPasswordIsChecked());
++}
++
++// privacy Q25: a profile that chose Enhanced protection before it was removed
++// has standard protection, and a warning page does not offer it.
++IN_PROC_BROWSER_TEST_F(GoogleServicesTest, EnhancedProtectionIsNotOffered) {
++  PrefService* const prefs = profile()->GetPrefs();
++  prefs->SetBoolean(::prefs::kSafeBrowsingEnhanced, true);
++  EXPECT_FALSE(safe_browsing::IsEnhancedProtectionEnabled(*prefs));
++  EXPECT_EQ(safe_browsing::SafeBrowsingState::STANDARD_PROTECTION,
++            safe_browsing::GetSafeBrowsingState(*prefs));
++
++  prefs->ClearPref(::prefs::kSafeBrowsingEnhanced);
++  net::EmbeddedTestServer expired(net::EmbeddedTestServer::TYPE_HTTPS);
++  expired.SetSSLConfig(net::EmbeddedTestServer::CERT_EXPIRED);
++  ASSERT_TRUE(expired.Start());
++  // The warning is shown at the page's own address, which this waits for.
++  ASSERT_TRUE(
++      ui_test_utils::NavigateToURL(browser(), expired.GetURL("/empty.html")));
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return chrome_browser_interstitials::IsShowingInterstitial(page());
++  }));
++  EXPECT_EQ("hidden", content::EvalJs(page()->GetPrimaryMainFrame(), R"(
++      (() => {
++        const line = document.getElementById('enhanced-protection-message');
++        return line.offsetParent === null ? 'hidden' : line.textContent.trim();
++      })())"));
++}
++
++// privacy Q26
++IN_PROC_BROWSER_TEST_F(GoogleServicesTest, SpellingAsksGoogleNothing) {
++  ASSERT_FALSE(google_apis::HasAPIKeyConfigured());
++  EXPECT_FALSE(SpellingMenuOffersGoogle());
++  EXPECT_FALSE(SpellingAsksGoogle());
++}
++
++#if !BUILDFLAG(IS_MAC)
++// privacy Q27: where a location comes from Google's service (Linux, and
++// Windows without its own), a page is told at once that there is none. The
++// service's own answer, or its silence, comes with words that name it. Not on
++// the Mac, where the system's own setting for the browser answers first.
++class GoogleLocationTest : public GoogleServicesTest {
++ public:
++  GoogleLocationTest() {
++    feature_list_.InitAndEnableFeatureWithParameters(
++        features::kLocationProviderManager,
++        {{"LocationProviderManagerMode", "NetworkOnly"}});
++  }
++
++ private:
++  base::test::ScopedFeatureList feature_list_;
++};
++
++IN_PROC_BROWSER_TEST_F(GoogleLocationTest, ALocationIsNotAskedOfGoogle) {
++  ASSERT_FALSE(google_apis::HasAPIKeyConfigured());
++  HostContentSettingsMapFactory::GetForProfile(profile())
++      ->SetDefaultContentSetting(ContentSettingsType::GEOLOCATION,
++                                 CONTENT_SETTING_ALLOW);
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/empty.html")));
++  EXPECT_EQ("2 []", content::EvalJs(page(), R"(
++      new Promise(done => {
++        navigator.geolocation.getCurrentPosition(
++            () => done('a position'),
++            error => done(`${error.code} [${error.message}]`));
++      }))"));
++}
++#endif  // !BUILDFLAG(IS_MAC)
++
++// privacy Q23, Q24, Q26: with a key they are Chromium's.
++IN_PROC_BROWSER_TEST_F(GoogleServicesWithKeyTest, AKeyBringsTheServicesBack) {
++  ASSERT_TRUE(google_apis::HasAPIKeyConfigured());
++  EXPECT_TRUE(SpellingMenuOffersGoogle());
++  EXPECT_TRUE(SpellingAsksGoogle());
++  EXPECT_TRUE(SignInIsChecked());
++  EXPECT_TRUE(DownloadIsChecked());
++  EXPECT_TRUE(ReusedPasswordIsChecked());
++}
++
++}  // namespace
+diff --git a/chrome/test/stedding/settings_security_browsertest.cc b/chrome/test/stedding/settings_security_browsertest.cc
+index ec419afed6ba3..a2c9e16088f81 100644
+--- a/chrome/test/stedding/settings_security_browsertest.cc
++++ b/chrome/test/stedding/settings_security_browsertest.cc
+@@ -131,6 +131,25 @@ IN_PROC_BROWSER_TEST_F(SettingsSecurityTest, ThePageSaysSafeBrowsingDoesNotWork)
+       << note;
+ }
+ 
++// privacy Q23, Q25 (BACKLOG S-238): the page offers no Enhanced protection,
++// and no check of sign-ins with Google without its key.
++IN_PROC_BROWSER_TEST_F(SettingsSecurityTest, ThePageOffersNoGoogleService) {
++  ASSERT_FALSE(google_apis::HasAPIKeyConfigured());
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(),
++                                           GURL("chrome://settings/security")));
++  content::WebContents* const page =
++      browser()->tab_strip_model()->GetActiveWebContents();
++  const auto state = [&](const std::string& id) {
++    return content::EvalJs(page, content::JsReplace(kDrawnState, id))
++        .ExtractString();
++  };
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return state("safeBrowsingStandard") == "drawn"; }));
++  EXPECT_NE("drawn", state("safeBrowsingEnhanced"));
++  EXPECT_EQ("drawn", state("safeBrowsingDisabled"));
++  EXPECT_NE("drawn", state("passwordsLeakToggle"));
++}
++
+ using SettingsAppearanceTest = InProcessBrowserTest;
+ 
+ // settings T12, switcher X1: the Appearance page a user opens from the settings
+diff --git a/components/password_manager/core/browser/leak_detection/leak_detection_check_factory_impl.cc b/components/password_manager/core/browser/leak_detection/leak_detection_check_factory_impl.cc
+index c2b6a8b1f8843..0b97cbf1892ed 100644
+--- a/components/password_manager/core/browser/leak_detection/leak_detection_check_factory_impl.cc
++++ b/components/password_manager/core/browser/leak_detection/leak_detection_check_factory_impl.cc
+@@ -43,6 +43,13 @@ LeakDetectionCheckFactoryImpl::TryCreateLeakCheck(
+     version_info::Channel channel) const {
+   CHECK(identity_manager);
+ 
++  // Stedding (privacy Q23, BACKLOG S-238): Google's service refuses a request
++  // without its key, so no name and password are sent to it.
++  if (!LeakDetectionCheckImpl::HasAccountForRequest(identity_manager) &&
++      !google_apis::HasAPIKeyConfigured()) {
++    return nullptr;
++  }
++
+   return std::make_unique<LeakDetectionCheckImpl>(
+       identity_manager, std::move(url_loader_factory),
+       GetAPIKey(LeakDetectionCheckImpl::HasAccountForRequest(identity_manager),
+diff --git a/components/safe_browsing/core/common/safe_browsing_prefs.cc b/components/safe_browsing/core/common/safe_browsing_prefs.cc
+index 71ef1f8222390..a25866919cbec 100644
+--- a/components/safe_browsing/core/common/safe_browsing_prefs.cc
++++ b/components/safe_browsing/core/common/safe_browsing_prefs.cc
+@@ -254,7 +254,16 @@ bool IsSafeBrowsingEnabled(const PrefService& prefs) {
+   return prefs.GetBoolean(prefs::kSafeBrowsingEnabled);
+ }
+ 
++bool IsEnhancedProtectionOffered() {
++  return false;
++}
++
+ bool IsEnhancedProtectionEnabled(const PrefService& prefs) {
++  // Stedding (privacy Q25): a profile that chose it before it was removed, or
++  // a policy that asks for it, has standard protection.
++  if (!IsEnhancedProtectionOffered()) {
++    return false;
++  }
+   // SafeBrowsingEnabled is checked too due to devices being out
+   // of sync or not on a version that includes SafeBrowsingEnhanced pref.
+   return prefs.GetBoolean(prefs::kSafeBrowsingEnhanced) &&
+diff --git a/components/safe_browsing/core/common/safe_browsing_prefs.h b/components/safe_browsing/core/common/safe_browsing_prefs.h
+index 65d54dd324256..e3f617f17a640 100644
+--- a/components/safe_browsing/core/common/safe_browsing_prefs.h
++++ b/components/safe_browsing/core/common/safe_browsing_prefs.h
+@@ -461,6 +461,12 @@ bool IsSafeBrowsingEnabled(const PrefService& prefs);
+ // Returns whether Safe Browsing enhanced protection is enabled for the user.
+ bool IsEnhancedProtectionEnabled(const PrefService& prefs);
+ 
++// Stedding (privacy Q25,
++// docs/decisions/0047-no-google-service-without-a-key.md): whether enhanced
++// protection, which sends the addresses and the content of pages to Google as
++// they are opened, can be chosen. It cannot.
++bool IsEnhancedProtectionOffered();
++
+ // Returns the level of reporting available for the current user.
+ ExtendedReportingLevel GetExtendedReportingLevel(const PrefService& prefs);
+ 
+diff --git a/components/security_interstitials/content/ssl_blocking_page_base.cc b/components/security_interstitials/content/ssl_blocking_page_base.cc
+index 917f8c6a85efc..5eccc1063a0c8 100644
+--- a/components/security_interstitials/content/ssl_blocking_page_base.cc
++++ b/components/security_interstitials/content/ssl_blocking_page_base.cc
+@@ -47,7 +47,9 @@ bool SSLBlockingPageBase::ShouldShowEnhancedProtectionMessage() {
+   // the window is not incognito AND
+   // Safe Browsing is not managed by policy AND
+   // the user is not already in enhanced protection mode.
+-  if (!can_show_enhanced_protection_message_) {
++  // Stedding (privacy Q25): and it is offered at all.
++  if (!can_show_enhanced_protection_message_ ||
++      !safe_browsing::IsEnhancedProtectionOffered()) {
+     return false;
+   }
+ 
+diff --git a/components/spellcheck/browser/spelling_service_client.cc b/components/spellcheck/browser/spelling_service_client.cc
+index ca5b2d2ef9b98..ba5a588e448cd 100644
+--- a/components/spellcheck/browser/spelling_service_client.cc
++++ b/components/spellcheck/browser/spelling_service_client.cc
+@@ -184,6 +184,12 @@ bool SpellingServiceClient::RequestTextCheck(
+ 
+ bool SpellingServiceClient::IsAvailable(content::BrowserContext* context,
+                                         ServiceType type) {
++  // Stedding (privacy Q26, BACKLOG S-238): Google's service refuses a request
++  // without its key, so nothing typed is sent to it.
++  if (!google_apis::HasAPIKeyConfigured()) {
++    return false;
++  }
++
+   const PrefService* pref = user_prefs::UserPrefs::Get(context);
+   DCHECK(pref);
+   // If prefs don't allow spell checking, if enhanced spell check is disabled,
+diff --git a/content/browser/speech/speech_recognition_manager_impl.cc b/content/browser/speech/speech_recognition_manager_impl.cc
+index ceecca8afdd3a..58a25e6b1c744 100644
+--- a/content/browser/speech/speech_recognition_manager_impl.cc
++++ b/content/browser/speech/speech_recognition_manager_impl.cc
+@@ -44,6 +44,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/common/content_client.h"
++#include "google_apis/google_api_keys.h"
+ #include "media/audio/audio_device_description.h"
+ #include "media/base/limits.h"
+ #include "media/base/media_switches.h"
+@@ -784,6 +785,13 @@ int SpeechRecognitionManagerImpl::CreateSession(
+     if (config.recognition_context.has_value()) {
+       error = media::mojom::SpeechRecognitionErrorCode::kPhrasesNotSupported;
+     }
++    // Stedding (privacy Q22, BACKLOG S-238): anything else streams the
++    // microphone to Google's speech service, which refuses a build without its
++    // key. The page is told that there is no such service, before the
++    // microphone is asked for and before a request is made.
++    if (!google_apis::HasAPIKeyConfigured()) {
++      error = media::mojom::SpeechRecognitionErrorCode::kServiceNotAllowed;
++    }
+   }
+ 
+   if (audio_forwarder_config.has_value() &&
+diff --git a/services/device/geolocation/location_provider_manager.cc b/services/device/geolocation/location_provider_manager.cc
+index fc299cb971b50..b4347b54c269e 100644
+--- a/services/device/geolocation/location_provider_manager.cc
++++ b/services/device/geolocation/location_provider_manager.cc
+@@ -219,7 +219,9 @@ bool LocationProviderManager::InitializeProvider() {
+       break;
+     case kNetworkOnly:
+     case kHybridFallbackNetwork:
+-      if (!url_loader_factory_) {
++      // Stedding (privacy Q27, BACKLOG S-238): Google's service refuses a
++      // request without its key, so the Wi-Fi networks around are not sent.
++      if (!url_loader_factory_ || api_key_.empty()) {
+         return false;
+       }
+       network_location_provider_ =
+@@ -262,10 +264,12 @@ void LocationProviderManager::OnLocationUpdate(
+         // 1. The current mode is `kHybridPlatform2`, OR
+         // 2. The current mode is `kHybridPlatform` and the error is
+         // `kWifiDisabled`.
+-        if (provider_manager_mode_ == kHybridPlatform2 ||
+-            (provider_manager_mode_ == kHybridPlatform &&
+-             new_result->get_error()->error_code ==
+-                 device::mojom::GeopositionErrorCode::kWifiDisabled)) {
++        // Stedding (privacy Q27): and there is a key for Google's service.
++        if (!api_key_.empty() &&
++            (provider_manager_mode_ == kHybridPlatform2 ||
++             (provider_manager_mode_ == kHybridPlatform &&
++              new_result->get_error()->error_code ==
++                  device::mojom::GeopositionErrorCode::kWifiDisabled))) {
+           provider_manager_mode_ = kHybridFallbackNetwork;
+           platform_location_provider_->StopProvider();
+           platform_location_provider_.reset();

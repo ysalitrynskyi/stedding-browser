@@ -7,6 +7,23 @@ November 2026 are in
 [docs/history/project-log-2026-10-11.md](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-23 -- 0.8.0: no Google service without its key, and a region screenshot measured
+
+Not released. S-238 is done (patch 0262, privacy Q22 to Q27, ADR 0047). A network log of a fresh profile on Linux
+(`linux-release`, the code before the change; local pages only) showed what was sent and refused: a request for
+each downloaded program; one for each sign-in, saved or not, where `docs/PRIVACY.md` said "when a password is
+saved"; and a page's voice input, the microphone opened first. Reading for the others that need the key found
+three more: the enhanced spell check, the check of a page where a password saved for another site is typed, and
+the location service. The log also gave the host `redirector.gvt1.com` sends a spell check dictionary's request
+to (S-669). A log of a build with the change is still owed.
+
+S-702 is closed with no fault. A drag posted as real events, in a window and in full screen with the address row
+and without, gives the picture of what it went round. The drag had no test before; it has one on the Mac now.
+
+On the Mac (`release`) the new tests pass, and the seven that look for something no longer sent or offered fail
+with the change taken out. `GoogleLocationTest`, for Windows and Linux, has not run yet: that computer was busy
+with the AddressSanitizer build's browser tests.
+
 ## 2026-12-23 -- 0.8.0, the first batch: the faults people meet first, and what was decided on 2026-12-18
 
 Not released. The first batch of the plan in `BACKLOG.md` ("The next release"): 36 rows closed and 27 cut to

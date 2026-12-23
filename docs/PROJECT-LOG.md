@@ -12,7 +12,7 @@ November 2026 are in
 Not released. The looks at a real build that open items waited for were done on the Mac, light and dark. Closed by
 them: the row that fills the title bar in full screen (S-590), a right-to-left window with nothing above the page
 (S-558), the rail and the welcome's steps (S-582), a double-click on an Essential (S-593) and the export's Save dialog
-(S-592). S-607, S-654 and S-655 keep what was not looked at.
+(S-592). S-601, S-607, S-654 and S-655 keep what is left of them.
 
 Two faults were found and fixed. In full screen and in a maximized window the address row's last buttons sat 6 DIP too
 far from the window's edge, and stayed there until the next layout after leaving (S-744): measured on the real window,

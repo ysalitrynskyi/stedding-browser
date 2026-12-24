@@ -40,8 +40,8 @@ keyboard; and two of Chromium's own unit tests crashed, one of them showing a na
 Reading mode had no frame to read. The rest were the tests' own: a file that waits for a question, a server without
 encryption that the updater rightly does not ask.
 
-Tests. On Linux (`linux-release`) every new test passes, and so do the suites round the changes; the whole sweep of the
-final code is still to come, and so are Windows and the Mac. Of the 60 new tests 53 were seen to fail without their fixes.
+Tests. On Linux (`linux-release`) the whole sweep of the final code passes, 2,183 browser and 3,030 unit tests; 64 browser
+tests failed beside other builds on the same machine and passed alone. Windows and the Mac are still to come. Of the 60 new tests 53 were seen to fail without their fixes.
 Six guard what was right before, and one runs only on Windows and the Mac, where its red run is owed; the commit names them.
 
 ## 2026-12-24 -- 0.8.0: the second wave

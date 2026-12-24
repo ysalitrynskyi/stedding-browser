@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Puts files on a GitHub release that exists, a draft too: each on its own, tried again until
+# GitHub holds it whole.
+#
+#   tooling/upload-assets <owner/name> <tag> <file>...
+#
+# `gh release create` and `gh release upload` send all their files over one connection and end
+# at the first that fails, and `create` then takes the whole release back. On a line that lost
+# one packet in twenty that connection carried 0.1 to 0.3 MB a second, and four to six of them
+# 1.4 to 1.6 (BACKLOG S-759). Here each file has a connection of its own, four at a time. A
+# file that is up, by the SHA-256 GitHub computed of it, is passed over, so a run that failed
+# can be run again; anything else under its name is replaced, so a caller that must not replace
+# another build looks first, as tooling/publish-release does.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=./lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib.sh"
+
+TRIES=6
+
+digest_of() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d' ' -f1
+}
+
+# Whether the release holds this file whole. GitHub not answering is a no.
+is_up() {
+  local repo="$1" tag="$2" name="$3" want="$4"
+  gh release view "$tag" --repo "$repo" --json assets --jq '.assets[] | "\(.name) \(.digest)"' 2>/dev/null |
+    matches -xF "$name sha256:$want"
+}
+
+upload_one() {
+  local repo="$1" tag="$2" file="$3" name want try
+  name="$(basename "$file")"
+  [ -f "$file" ] || die "no file $file"
+  want="$(digest_of "$file")"
+  for ((try = 1; try <= TRIES; try++)); do
+    if is_up "$repo" "$tag" "$name" "$want"; then
+      log "$name is up"
+      return 0
+    fi
+    [ "$try" -eq 1 ] || sleep "${STEDDING_UPLOAD_WAIT_S:-5}"
+    gh release upload "$tag" --repo "$repo" --clobber "$file" >/dev/null ||
+      warn "$name: try $try of $TRIES failed"
+  done
+  is_up "$repo" "$tag" "$name" "$want" || die "$name is not on $tag after $TRIES tries"
+  log "$name is up"
+}
+
+main() {
+  if [ "${1:-}" = --one ]; then
+    shift
+    upload_one "$@"
+    return
+  fi
+  [ "$#" -ge 3 ] || die "usage: tooling/upload-assets <owner/name> <tag> <file>..."
+  local repo="$1" tag="$2"
+  shift 2
+  printf '%s\0' "$@" | xargs -0 -n 1 -P 4 "$STEDDING_ROOT/tooling/upload-assets" --one "$repo" "$tag" ||
+    die "not every file is on $tag; run this again"
+}
+
+main "$@"

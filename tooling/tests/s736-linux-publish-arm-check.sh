@@ -8,9 +8,10 @@
 # shellcheck source=./lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
 
+export STEDDING_UPLOAD_WAIT_S=0
 repo="$WORK/repo"
 make_repo "$repo"
-install_tooling "$repo" lib.sh arm-check linux/publish.sh || finish
+install_tooling "$repo" lib.sh arm-check upload-assets linux/publish.sh || finish
 printf '0.9.1\n' > "$repo/VERSION"
 write_pin "$repo" 150.0.1.1
 mkdir -p "$repo/updates/linux"
@@ -30,9 +31,13 @@ case "\$1 \$2" in
   "release view")
     case "\$*" in
       *isDraft*) echo "false false" ;;
+      *"(.name) "*digest*) cat "$WORK/held-\$3" 2>/dev/null ;;
       *digest*) cat "$WORK/digest" ;;
     esac
     exit 0 ;;
+  "release upload")
+    for file in "\$@"; do :; done
+    echo "\$(basename "\$file") sha256:\$(sha256sum "\$file" | cut -d' ' -f1)" >> "$WORK/held-\$3" ;;
 esac
 echo "gh \$*" >> "$WORK/calls"
 STUB
@@ -75,6 +80,7 @@ make_dist() {
 publish() {
   local name="$1"
   : > "$WORK/calls"
+  rm -f "$WORK"/held-*
   printf '[%s]\n' "$3" > "$WORK/runs"
   echo "$2" > "$WORK/status"
   shift 3

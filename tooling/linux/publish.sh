@@ -101,9 +101,9 @@ upload_apt() {
   local apt="$1" repo="$2" name old paths=()
   shift 2
   for name in "$@"; do paths+=("$apt/$name"); done
-  gh release upload linux-apt --repo "$repo" --clobber "${paths[@]}" ||
+  "$STEDDING_ROOT/tooling/upload-assets" "$repo" linux-apt "${paths[@]}" ||
     die "upload of $* to linux-apt failed; the repository is as it was"
-  gh release upload linux-apt --repo "$repo" --clobber \
+  "$STEDDING_ROOT/tooling/upload-assets" "$repo" linux-apt \
     "$apt/Packages" "$apt/Packages.gz" "$apt/Release" "$apt/Release.gpg" "$apt/InRelease" ||
     die "upload of the index to linux-apt failed part way; run tooling/linux/publish.sh again"
   for old in $(gh release view linux-apt --repo "$repo" --json assets --jq '.assets[].name'); do
@@ -265,8 +265,8 @@ main() {
   fi
   sums="$(mktemp -d)/stedding-linux-SHA256SUMS"
   cp "$dir/SHA256SUMS" "$sums"
-  gh release upload "$tag" --repo "$repo" --clobber "${uploads[@]}" "$sums" ||
-    die "upload to $tag failed"
+  "$STEDDING_ROOT/tooling/upload-assets" "$repo" "$tag" "${uploads[@]}" "$sums" ||
+    die "upload to $tag failed; run this again"
 
   if ! gh release view linux-apt --repo "$repo" >/dev/null 2>&1; then
     gh release create linux-apt --repo "$repo" --prerelease --latest=false --target main \

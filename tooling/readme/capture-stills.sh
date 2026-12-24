@@ -6,9 +6,8 @@
 #   tooling/readme/capture-stills.sh <out-dir> [options] [still ...]
 #   tooling/readme/capture-stills.sh --list
 #
-# With no still named, every still of the current build is taken; --with-new adds
-# the stills of this round's features (dark-pages, local-tabs, isolated-space),
-# which show what they should only once those features are built.
+# With no still named, every still but dark-pages, local-tabs and isolated-space is
+# taken; --with-new adds those three.
 #
 # Options:
 #   --app PATH        photograph an installed copy (e.g. /Applications/Stedding.app)
@@ -16,7 +15,7 @@
 #   --build DIR       the output directory under out/ (default release); the capture
 #                     params need a build that is not an official one
 #   --scheme S        light (default) or dark, for every still but hero-dark
-#   --with-new        also the stills of this round's features
+#   --with-new        also dark-pages, local-tabs and isolated-space
 #                     file: the step lists that profile's Spaces and counts
 #   --keep-profiles   keep the seeded profiles (work/profiles/) for a look afterwards
 #   --settle S        wait S seconds for the pages before each capture (capture-state's
@@ -225,16 +224,16 @@ still_dark_pages() {
     "$URL_HN_DAY" "$URL_REPO" "$URL_MDN" "$URL_DDG" "$URL_DJANGO" "$URL_PYTHON" "$URL_TRENDING"
 }
 
-# This round's: two pages on local servers, the first on screen (the outline shows
-# on the tab on screen). CONFIRM once built: the dashed outline and host:port.
+# Two pages on local servers, the first on screen: its row has the dashed outline, and
+# both rows their host and port.
 still_local_tabs() {
   seeded local-tabs demo --scheme "$SCHEME"
   shoot local-tabs demo "--user-data-dir=$PROFILE" "${BROWSER_ARGS[@]}" \
     "$URL_SAMPLE_APP" "$URL_SAMPLE_API" "$URL_REPO" "$URL_DJANGO" "$URL_PYTHON"
 }
 
-# This round's: the Space on screen has its own session (the fixture puts Personal
-# first). CONFIRM once built: the mark on its chip and title row.
+# The Space on screen has its own session (the fixture puts Personal first): the mark is
+# on its chip and its title row.
 still_isolated_space() {
   seeded isolated-space isolated --scheme "$SCHEME"
   shoot isolated-space isolated "--user-data-dir=$PROFILE" "${BROWSER_ARGS[@]}" \

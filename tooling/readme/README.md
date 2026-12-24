@@ -75,15 +75,6 @@ Each still is `<out>/<still>.png`, 1800 px wide as `docs/images/readme/` keeps i
 
 `welcome-import` gets a scratch home holding `arc-demo-sidebar.py`'s sidebar, handed to the browser alone through `STEDDING_LAUNCH_ENV` (`tooling/lib.sh`).
 
-### The four pictures under "What Arc never had"
-
-`sign-in-work`, `sign-in-own`, `dark-before-after` and `page-as-app` (`.webp`) are not made here:
-they are frames of the captures behind the README's animation, Stedding 0.7.11 on Linux,
-2800 × 1760, cut by 3 px a side, 1600 px wide, corners rounded at 18 px, WebP quality 88.
-`dark-before-after` is two captures of one page, with dark pages off and on, joined along a
-slanted edge. A README picture shows the browser and has a caption that names the feature: a page
-that fills its window, with nothing of Stedding in sight, tells a reader nothing.
-
 ### Looking at a still
 
 A capture can pass every check and still be wrong. Look for:
@@ -96,6 +87,25 @@ A capture can pass every check and still be wrong. Look for:
   product. Live pages change: on 2026-10-28 Wikipedia, MDN, GitHub and Hacker News each showed
   one of these, and example.com a dark theme (git history). Hence the map, GitHub's trending page, the
   Python tutorial and one day's Hacker News (`URL_HN_DAY` in `common.sh`).
+
+## The pictures the README shows
+
+`tooling/check-repo pictures` holds this table to `README.md`: a picture without a row, or
+without words under it, fails. Fill in the third column from the picture itself, at the width
+the README gives it. If nothing of Stedding is in it, the picture does not go in: until
+2026-12-23 "apps from any page" was shown by another site filling its whole window, a stand-in
+from before the feature was built.
+
+| Picture, in `docs/images/` | What it is there to show | What of Stedding is in sight | Taken from |
+|---|---|---|---|
+| `readme/demo.webp`, `readme/demo-dark.webp` | The tour, in the reader's look | The window in every shot, with the shot's name over it | The tour film of 2026-12-22, 0.7.11 for Linux (`make-animation.sh`) |
+| `readme/sign-in-work.webp` | Two sign-ins: the team's | The sidebar in the Studio Space, its session's dot, the address row | The tour's captures, 0.7.11 for Linux |
+| `readme/sign-in-own.webp` | Two sign-ins: the same site, another account | The sidebar in the Weekend Space, its session's dot, the address row | The same |
+| `readme/dark-before-after.webp` | Dark pages, off and on | The sidebar, and the address row with the moon lit; two captures of one page, joined along a slanted edge | The same |
+| `readme/page-as-app.webp` | A page made into an app | The app's window, with its own icon and name, over a browser window with its sidebar | The same |
+
+The last four are 2800 × 1760 captures cut by 3 px a side, 1600 px wide, corners rounded at
+18 px, WebP at quality 88.
 
 ## The Windows pictures
 

@@ -7,6 +7,34 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-24 -- 0.8.0: Windows' own material behind the window, and four small faults
+
+Not released. S-644 (GitHub issue 164) is patch 0266: "Window material" in Settings puts Windows 11's Mica or Acrylic
+behind the sidebar and the ground round the page (sidebar Y67, settings T96). None is the default. How much of the
+Space's colour lies over the material is still the owner's choice. Its three tests were seen to fail on Windows
+with its parts switched off, and so was the test of the updater's hand-off (updates Up30), which was still owed.
+
+Four faults, each in the patch that owns the code:
+
+- S-703: a peek and an open find bar go with the page when the sidebar changes sides. Where the page kept its size
+  they stayed at the old place. A peek hears of a move from its own pane's dialog host, which was told of the pane's
+  place in its parent alone; it is told now when what holds the pane moves, as any dialog of a tab is.
+- S-664: choosing another tab no longer brings an address's write to the synced file forward from 30 seconds to two.
+  A pin or a folder renamed just before is still stamped first, which the first form of the fix had lost; a review
+  found it before it was pushed.
+- S-691: `tabs.get` answers for a shown peek's page as `tabs.query` does, and says that it is not active while another
+  tab hides the peek.
+- S-688: a WebDAV folder another computer made while this one was testing the place is not taken for this one's, so
+  Cancel leaves it.
+
+Their tests, the 378 browser tests of the parts they touch (sync, peeks, splits, the sidebar's forms, full screen) and
+275 unit tests pass on Windows (`win-release`), and with DCHECKs and the dangling-pointer detector (`win-checks`). On
+Linux (`linux-release`) four of 377 failed four at a time and pass alone. On the Mac the tests of the faults were seen
+to fail without the fixes; with them they have not run there yet.
+
+S-747: Chromium's own tests of restoring tabs and windows failed with our defaults because a second window's tabs are
+listed in the first. They run with "Every window shows the same tabs" off now, and all of `TabRestore*` passes on Windows.
+
 ## 2026-12-23 -- 0.8.0: a release's upload can be run again
 
 S-706. `tooling/publish-release` refused a release that already held one of this machine's files, so an upload that

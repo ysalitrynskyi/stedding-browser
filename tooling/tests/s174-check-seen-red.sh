@@ -55,6 +55,23 @@ commit_at 2026-12-12 "move a test to the next patch"
 check moved "$base..HEAD"
 [ "$RC" -eq 0 ] || fail "a moved test was taken for a new one: $(head -2 "$WORK/moved.out")"
 
+# A later patch that re-wraps an old test's first line takes the old form out and puts the
+# new one in: no new test. A patch that takes one test out and brings another names that one.
+rewrap="$repo/patches/0003-c.patch"
+printf 'From 1 Mon Sep 17 00:00:00 2001\n--- a/x_unittest.cc\n+++ b/x_unittest.cc\n@@ -1,2 +1,1 @@\n%s\n%s\n%s\n' \
+  '-TEST_F(OldTest,' '-       Stays) {' '+TEST_F(OldTest, Stays) {' > "$rewrap"
+commit_at 2026-12-12 "re-wrap a test's first line in a later patch"
+check rewrapped "HEAD~1..HEAD"
+[ "$RC" -eq 0 ] || fail "a re-wrapped test was taken for a new one: $(head -2 "$WORK/rewrapped.out")"
+printf '%s\n' '-TEST_F(OldTest, Goes) {' '+TEST_F(OldTest, Comes) {' >> "$rewrap"
+commit_at 2026-12-12 "one test out, another in"
+check swapped "HEAD~1..HEAD"
+if ! { [ "$RC" -eq 1 ] && has "$WORK/swapped.out" 'OldTest\.Comes is new' &&
+  ! has "$WORK/swapped.out" 'OldTest\.Goes'; }; then
+  fail "one test out and another in: $(head -2 "$WORK/swapped.out")"
+fi
+git -C "$repo" reset -q --hard HEAD~2
+
 # The footers: one test seen red, one not, with the reason.
 patch_with 0002-b.patch 'TEST_F(OldTest, Stays) {' '}' 'TEST_F(FooTest, Bar) {' '}' \
   'IN_PROC_BROWSER_TEST_F(ShotTest, TheCaptureMatches) {'

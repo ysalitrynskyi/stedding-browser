@@ -7,8 +7,8 @@
 #   tooling/readme/capture-stills.sh --list
 #
 # With no still named, every still of the current build is taken; --with-new adds
-# the stills of this round's features (dark-pages, local-tabs, isolated-space,
-# web-app), which show what they should only once those features are built.
+# the stills of this round's features (dark-pages, local-tabs, isolated-space),
+# which show what they should only once those features are built.
 #
 # Options:
 #   --app PATH        photograph an installed copy (e.g. /Applications/Stedding.app)
@@ -49,7 +49,7 @@
 STILLS=(hero hero-dark spaces command-bar folders pins rail private
         welcome-search welcome-import welcome-appearance welcome-behaviour
         welcome-default welcome-keys)
-NEW_STILLS=(dark-pages local-tabs isolated-space web-app)
+NEW_STILLS=(dark-pages local-tabs isolated-space)
 
 SCHEME="light"
 KEEP_PROFILES=0
@@ -239,13 +239,6 @@ still_isolated_space() {
   seeded isolated-space isolated --scheme "$SCHEME"
   shoot isolated-space isolated "--user-data-dir=$PROFILE" "${BROWSER_ARGS[@]}" \
     "$URL_OSM" "$URL_WIKI_COOKIE" "$URL_LOBSTERS"
-}
-
-# This round's: a page in a window of its own. Chromium's --app window stands in
-# for an app made from a page. CONFIRM once built: an app made with the feature has
-# the same window; if not, take this still from an installed app instead.
-still_web_app() {
-  shoot web-app - --seed "$SCHEME" "${BROWSER_ARGS[@]}" "--app=$URL_WEB_APP"
 }
 
 # ------------------------------------------------------------------------ main

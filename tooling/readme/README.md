@@ -45,7 +45,7 @@ tooling/readme/promote-readme.py
 tooling/readme/promote-readme.py --write
 ```
 
-`--with-new` adds `dark-pages`, `local-tabs`, `isolated-space` and `web-app` to the stills, and all but `web-app` to `slideshow`.
+`--with-new` adds `dark-pages`, `local-tabs` and `isolated-space` to the stills and to `slideshow`.
 
 The scripts write only under their folder, never inside `docs/` or `tooling/`, and a rerun replaces a step's output. Pictures go into `docs/images/readme/` by hand, after a look. Never edit these scripts or `common.sh` mid-run: bash reads a running script by offset (`-z: command not found`).
 
@@ -70,11 +70,19 @@ Each still is `<out>/<still>.png`, 1800 px wide as `docs/images/readme/` keeps i
 | `dark-pages` | Dark pages (the seed's `force_dark_mode_enabled`) over Hacker News |
 | `local-tabs` | The sample app and sample API, the app on screen |
 | `isolated-space` | The `isolated` fixture: Personal, with its own session |
-| `web-app` | A page in its own window (`--app=`), standing in for an app made with the feature |
 
 `media.py seed` writes the fresh profile, passed as a second `--user-data-dir` after `capture-state`'s, which Chromium's last-switch-wins rule makes the one used. Essentials, folders and pins come from the testing params about a second after the tabs exist.
 
 `welcome-import` gets a scratch home holding `arc-demo-sidebar.py`'s sidebar, handed to the browser alone through `STEDDING_LAUNCH_ENV` (`tooling/lib.sh`).
+
+### The four pictures under "What Arc never had"
+
+`sign-in-work`, `sign-in-own`, `dark-before-after` and `page-as-app` (`.webp`) are not made here:
+they are frames of the captures behind the README's animation, Stedding 0.7.11 on Linux,
+2800 × 1760, cut by 3 px a side, 1600 px wide, corners rounded at 18 px, WebP quality 88.
+`dark-before-after` is two captures of one page, with dark pages off and on, joined along a
+slanted edge. A README picture shows the browser and has a caption that names the feature: a page
+that fills its window, with nothing of Stedding in sight, tells a reader nothing.
 
 ### Looking at a still
 

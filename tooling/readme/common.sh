@@ -48,7 +48,6 @@ URL_PYPI="https://pypi.org/"
 URL_NASA="https://www.nasa.gov/"
 URL_APOLLO="https://en.wikipedia.org/wiki/Apollo_11"
 URL_MDN_JS="https://developer.mozilla.org/en-US/docs/Web/JavaScript"
-URL_WEB_APP="https://squoosh.app/"
 SAMPLE_APP_PORT=5173
 SAMPLE_API_PORT=8797
 URL_SAMPLE_APP="http://localhost:$SAMPLE_APP_PORT/"

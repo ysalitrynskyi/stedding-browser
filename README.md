@@ -43,10 +43,16 @@ Homebrew: `brew install --cask ysalitrynskyi/stedding/stedding` · [Install guid
 | **[Site cleanup](docs/features/commandbar.md)** | ⌥⇧⌘R (Ctrl+Alt+Shift+R) signs you out of the site in front of you and nothing else. Close Duplicate Tabs is one command away |
 | **[Clean links](docs/features/clean-links.md) and [blocking](docs/features/blocker.md)** | Built in and offered on the first launch's Privacy step: `utm_` and the like come off the links you open, and ads and trackers are blocked. Both stay off until you choose them, since either can cost you something on a site |
 
-<p>
-  <img src="docs/images/readme/dark-pages.png" width="49%" alt="A white website shown dark, the moon button by the address row lit">
-  <img src="docs/images/readme/web-app.png" width="49%" alt="A page in a window of its own, without the sidebar">
-</p>
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/readme/sign-in-work.webp" alt="Stedding on a mail site in the Studio Space, signed in as a team: Studio North, Team inbox"><br><b>Two sign-ins.</b> A mail site in the Studio Space, signed in as the team</td>
+    <td width="50%" valign="top"><img src="docs/images/readme/sign-in-own.webp" alt="The same mail site in the Weekend Space, signed in as one person: Maya Chen, Just you"><br>The same site in the Weekend Space, signed in as yourself</td>
+  </tr>
+  <tr>
+    <td valign="top"><img src="docs/images/readme/dark-before-after.webp" alt="One Wikipedia article in Stedding, cut in two: white on the left, dark on the right, the moon button by the address lit"><br><b>Dark pages.</b> Left, the page as it comes; right, the same page drawn dark</td>
+    <td valign="top"><img src="docs/images/readme/page-as-app.webp" alt="A radio site in a window of its own, with its own icon and name, over a Stedding window"><br><b>Apps from any page.</b> A radio site in a window of its own, over the browser</td>
+  </tr>
+</table>
 
 ## Moving from Arc
 

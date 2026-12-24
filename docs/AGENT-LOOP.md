@@ -263,7 +263,7 @@ patch numbers. The critical path stays in the session that has the context.
 
 ```bash
 tooling/dev test all        # the release sweep (--no-build on Windows)
-tooling/dev check           # check-repo, check-shell
+tooling/dev check           # check-repo, check-shell, check-gn, check-seen-red: after the commit, before the push
 tooling/dev status          # what the repo actually contains, for docs
 tooling/check-repo          # every hygiene check
 ```

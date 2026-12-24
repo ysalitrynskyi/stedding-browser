@@ -44,7 +44,7 @@ has "$WORK/build.out" '^BUILD linux-release unit_tests' ||
   fail "the test run's build is not linux-release: $(tail -3 "$WORK/build.out")"
 
 # T03-05: every checker runs, and a failure of any is the exit status.
-for c in check-repo check-shell check-gn; do
+for c in check-repo check-shell check-gn check-seen-red; do
   cat >"$repo/tooling/$c" <<EOF2
 #!/usr/bin/env bash
 echo "$c ran" >> "$WORK/checks.log"
@@ -54,7 +54,7 @@ EOF2
 done
 capture "$WORK/check.out" env CHROMIUM_ROOT="$WORK/chromium" "$TEST_BASH" "$repo/tooling/dev" check
 [ "$RC" -ne 0 ] || fail "dev check passed with check-repo failing"
-for c in check-repo check-shell check-gn; do
+for c in check-repo check-shell check-gn check-seen-red; do
   grep -q "^$c ran" "$WORK/checks.log" 2>/dev/null || fail "$c did not run after an earlier checker failed"
 done
 

@@ -7,6 +7,24 @@ November 2026 are in
 [docs/history/project-log-2026-10-11.md](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-24 -- 0.7.12: Settings in a tab of a Space with its own session (S-751)
+
+The series is 0.7.11's, 260 patches on Chromium 159.0.8154.113, with one fix folded into patch 0232;
+in 0233, 0237, 0243 and 0258 only line numbers and the lines beside a change moved. Its tree is
+`5d427832`. Nothing of 0.8.0's work is in it.
+
+`chrome://settings` typed in a tab of a Space with its own session ended the browser: found by hand on
+Linux, four times of four, and once of once in the published 0.7.11. The tab is made again in the
+profile's jar for such a page, and `RebindTab` began the page's load before
+`TabStripModel::DiscardWebContents` had given the new contents the tab's helpers. Settings asks for
+autofill's as its page is made. `DiscardWebContents` now takes a callback that runs once the contents
+are the tab's, and the load begins there. A tab moved to such a Space before its first page came had
+the same wrong order, and stayed marked asleep with its page loaded; both are mended. Three browser
+tests, in `space_jar_browsertest.cc`.
+
+Gates. Windows: TBD. Linux: TBD. macOS: TBD. By hand, Settings typed in such a tab and in an agent's
+tab with a session of its own: TBD. Checksums are in the release notes.
+
 ## 2026-12-23 -- 0.7.12: a release's upload can be run again
 
 S-706. `tooling/publish-release` refused a release that already held one of this machine's files, so an upload that

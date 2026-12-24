@@ -142,7 +142,7 @@ Chromium's own importer also lists Firefox when it finds it.
 
 From [stedding.dev](https://stedding.dev/#download) or the
 [Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases). The newest release
-is **0.7.11**, for macOS, Windows and Linux, on Chromium 159.0.8154.113.
+is **0.7.12**, for macOS, Windows and Linux, on Chromium 159.0.8154.113.
 
 | Platform | File | |
 |---|---|---|

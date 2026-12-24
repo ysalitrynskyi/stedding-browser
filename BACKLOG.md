@@ -20,9 +20,10 @@ spec rows, patches and `docs/PROJECT-LOG.md` entries it names, and in this file'
 
 ### The next release
 
-0.7.12, on macOS, Windows and Linux, x64 and ARM64 alike (`PLAN.md` decisions 33, 35 and 37).
-0.7.11 shipped on 2026-12-22 on Chromium 159.0.8154.113: the fixes of audits 2, 3 and 4 and of the
-faults people reported.
+0.7.12 is 0.7.11's code with one fix: Settings typed in a tab of a Space with its own session closed
+the browser (S-751). All that follows here goes into the release after it, on macOS, Windows and
+Linux, x64 and ARM64 alike (`PLAN.md` decisions 33, 35 and 37). 0.7.11 shipped on 2026-12-22 on
+Chromium 159.0.8154.113: the fixes of audits 2, 3 and 4 and of the faults people reported.
 
 First come the two tests S-728 and S-733 correct, so that a sweep has no known failure. Then what
 the audits left open, S-662 to S-734 under "Defects", S-685 (high contrast) among them, and what is
@@ -248,6 +249,7 @@ Crashes and broken privacy promises first, then what a user sees.
 | S-733 | `PageColourRowTest.AColourOfTheSameLevelsPaintsTheRowAlone` fails on a Mac: it sets its first colour before the page's first paint, which reads the page's white again | `docs/features/toolbar.md` T7 | Found 2026-12-22 by 0.7.11's suite in the Mac's virtual machine, the test's first run on a Mac. The row is right to follow the page's paint. With a wait for that paint the test passed there. Its correction goes into the series after 0.7.11, with S-728's |
 | S-734 | `BoostsTest.ATapsTouchesStopAtThePicker` fails now and then on `win-asan`: "the touches never came to the page" | `docs/features/boosts.md` Bo2 | Seen 2026-12-22 in 0.7.11's sweep, twice of three runs; it passes on `win-release` and `win-checks`. It sends one touch as soon as the picker's overlay is in the page, and on this slow build perhaps before the page's touch listeners are known to the browser; not checked. It ends before it asks whether the page heard the tap. Done when it waits for the listeners, or touches until one arrives, and passes ten times of ten there |
 | S-736 | Nothing stops an ARM64 item from going into a feed or a repository before ADR 0041's check has passed | `docs/decisions/0041-arm64-joins-the-main-line.md` point 4; `docs/HANDOFF.md` | The check was not run for 0.7.9 and 0.7.10, and for 0.7.11 it was started only once publishing had begun. Built 2026-12-22: `tooling/arm-check passed` guards `tooling/linux/publish.sh`, `flatpak.sh publish` and `publish-appcast.ps1 -Arch arm64`, and `tooling/arm-check files` makes the side release's files. Left: `files` with a release's real files and the signing key, at the next release. A rebuild under the same version after a passed check is not noticed |
+| S-751 | Left from the crash when a tab of a Space with its own session went to Settings | `docs/features/sessions.md` S20, S21 | Found on Linux on 2026-12-24, in 0.7.11; the code is the same on every system. The page began to load before the tab's new contents had their helpers. Fixed in 0.7.12 (patch 0232). Left: the same looked at by hand on the three systems, in an agent's tab with a session of its own too. By reading, on a browser page in such a Space: `view-source:` typed shows the page, not its source; a download typed leaves the tab empty. |
 
 ### Checks still owed
 

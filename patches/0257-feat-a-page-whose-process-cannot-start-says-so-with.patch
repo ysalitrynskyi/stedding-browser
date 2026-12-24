@@ -42,8 +42,8 @@ Seen red: LaunchFailedTest.ATabClosedWhileItLoadsSaysNothing: with the toast sho
  chrome/browser/ui/toasts/toast_service.cc     |  10 +
  chrome/browser/ui/views/sad_tab_view.cc       |   6 +-
  chrome/test/stedding/BUILD.gn                 |   5 +
- .../stedding/launch_failed_browsertest.cc     | 267 ++++++++++++++++++
- 13 files changed, 389 insertions(+), 11 deletions(-)
+ .../stedding/launch_failed_browsertest.cc     | 338 ++++++++++++++++++
+ 13 files changed, 460 insertions(+), 11 deletions(-)
  create mode 100644 chrome/test/stedding/launch_failed_browsertest.cc
 
 diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
@@ -437,10 +437,10 @@ index 6f1fad3504c4c..338a83fa3b86c 100644
      "//chrome/browser:primitives",
 diff --git a/chrome/test/stedding/launch_failed_browsertest.cc b/chrome/test/stedding/launch_failed_browsertest.cc
 new file mode 100644
-index 0000000000000..0d9bbe3a374b7
+index 0000000000000..50902676010ea
 --- /dev/null
 +++ b/chrome/test/stedding/launch_failed_browsertest.cc
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,338 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -450,17 +450,22 @@ index 0000000000000..0d9bbe3a374b7
 +// error instead of an empty page.
 +
 +#include <string>
++#include <utility>
 +#include <vector>
 +
 +#include "base/callback_list.h"
 +#include "base/command_line.h"
 +#include "base/files/file_path.h"
++#include "base/functional/callback.h"
 +#include "base/logging.h"
++#include "base/process/kill.h"
 +#include "base/run_loop.h"
++#include "base/scoped_observation.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "base/task/single_thread_task_runner.h"
 +#include "base/test/bind.h"
 +#include "base/test/run_until.h"
++#include "base/test/test_future.h"
 +#include "base/time/time.h"
 +#include "build/build_config.h"
 +#include "chrome/browser/ui/browser.h"
@@ -477,8 +482,14 @@ index 0000000000000..0d9bbe3a374b7
 +#include "chrome/test/base/in_process_browser_test.h"
 +#include "chrome/test/base/ui_test_utils.h"
 +#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/child_process_termination_info.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
++#include "content/public/browser/render_process_host_observer.h"
 +#include "content/public/browser/web_contents.h"
 +#include "content/public/common/content_switches.h"
++#include "content/public/common/result_codes.h"
 +#include "content/public/test/browser_test.h"
 +#include "content/public/test/browser_test_utils.h"
 +#include "content/public/test/no_renderer_crashes_assertion.h"
@@ -576,6 +587,30 @@ index 0000000000000..0d9bbe3a374b7
 +  }
 +
 +  content::ScopedAllowRendererCrashes allow_crashes_;
++};
++
++// Says how a page's process ended, after the observers that came before it.
++class EndObserver : public content::RenderProcessHostObserver {
++ public:
++  EndObserver(content::RenderProcessHost* process,
++              base::OnceCallback<void(base::TerminationStatus)> ended)
++      : ended_(std::move(ended)) {
++    observation_.Observe(process);
++  }
++
++  // content::RenderProcessHostObserver:
++  void RenderProcessExited(
++      content::RenderProcessHost* host,
++      const content::ChildProcessTerminationInfo& info) override {
++    observation_.Reset();
++    std::move(ended_).Run(info.status);
++  }
++
++ private:
++  base::OnceCallback<void(base::TerminationStatus)> ended_;
++  base::ScopedObservation<content::RenderProcessHost,
++                          content::RenderProcessHostObserver>
++      observation_{this};
 +};
 +
 +IN_PROC_BROWSER_TEST_F(LaunchFailedTest, APageThatCannotStartShowsAnError) {
@@ -687,6 +722,42 @@ index 0000000000000..0d9bbe3a374b7
 +    EXPECT_FALSE(toasts->IsShowingToast());
 +  }
 +  EXPECT_TRUE(shown.empty()) << shown.size() << " shown";
++}
++
++// Only a process that never started counts: the new page's process starts, and
++// is ended before the page is there. The page stays, and nothing is said, since
++// quitting and opening Stedding again would help nobody. On Windows the two are
++// told apart by the process itself: one that ran has an exit code, which never
++// reads as a launch that failed.
++IN_PROC_BROWSER_TEST_F(LaunchFailedTest,
++                       AProcessThatStartedAndEndedSaysNothing) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("a.test")));
++  content::WebContents* const contents =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  ToastController* const toasts = ToastController::From(browser());
++  ASSERT_TRUE(toasts);
++  const GURL before = contents->GetLastCommittedURL();
++  const GURL next = Page("b.test");
++  content::TestNavigationManager navigation(contents, next);
++  ASSERT_TRUE(content::ExecJs(
++      contents, content::JsReplace("location.href = $1", next)));
++  // Held where the page has arrived and its process is chosen.
++  ASSERT_TRUE(navigation.WaitForResponse());
++  content::RenderProcessHost* const process =
++      navigation.GetNavigationHandle()->GetRenderFrameHost()->GetProcess();
++  ASSERT_NE(contents->GetPrimaryMainFrame()->GetProcess(), process);
++  ASSERT_TRUE(base::test::RunUntil([&] { return process->IsReady(); }));
++
++  base::test::TestFuture<base::TerminationStatus> ended;
++  EndObserver observer(process, ended.GetCallback());
++  ASSERT_TRUE(process->Shutdown(content::RESULT_CODE_KILLED));
++  EXPECT_NE(base::TERMINATION_STATUS_LAUNCH_FAILED, ended.Get());
++  EXPECT_FALSE(toasts->IsShowingToast());
++  EXPECT_TRUE(base::test::RunUntil([&] { return !contents->IsLoading(); }));
++  EXPECT_FALSE(toasts->IsShowingToast());
++  EXPECT_EQ(before, contents->GetLastCommittedURL());
++  EXPECT_FALSE(contents->IsCrashed());
++  EXPECT_FALSE(ErrorOf(contents));
 +}
 +
 +// For a person to look at: the error, and the toast, on screen for a capture.

@@ -33,30 +33,59 @@ Under a peek, extensions see the peek's page as the active tab.
 Why: windows G42-G46 (docs/features/windows.md; BACKLOG S-572; ADR 0046).
 Removable when: Chromium shares one tab across windows itself.
 ---
+ chrome/browser/extensions/BUILD.gn            |   4 +
  .../cookies/chrome_cookies_api_delegate.cc    |  33 +-
  .../extension_action/extension_action_api.cc  |   9 +-
  chrome/browser/extensions/api/search/BUILD.gn |   1 +
  .../extensions/api/search/search_api.cc       |  13 +
  .../api/tab_capture/tab_capture_api.cc        |  12 +-
- .../api/tab_groups/tab_groups_api.cc          |  39 ++
- .../browser/extensions/api/tabs/tabs_api.cc   | 256 +++++++---
+ .../api/tab_groups/tab_groups_api.cc          |  39 +
+ .../browser/extensions/api/tabs/tabs_api.cc   | 281 +++++--
  chrome/browser/extensions/api/tabs/tabs_api.h |   6 +
  .../extensions/api/tabs/tabs_event_router.cc  |  44 +-
  .../extensions/api/tabs/tabs_event_router.h   |   6 +-
  .../browser_extension_window_controller.cc    |  41 +-
- .../extension_browser_window_helper.cc        |  98 +++-
+ .../extensions/context_menu_matcher.cc        |  18 +
+ .../extension_browser_window_helper.cc        |  98 ++-
  .../extension_browser_window_helper.h         |  17 +-
- .../browser/extensions/extension_tab_util.cc  | 124 ++++-
+ .../browser/extensions/extension_tab_util.cc  | 124 ++-
  .../browser/extensions/extension_tab_util.h   |  51 ++
- .../extensions/extension_tab_util_unittest.cc | 121 +++++
+ .../extensions/extension_tab_util_unittest.cc | 121 +++
+ chrome/browser/extensions/open_tab_helper.cc  |   9 +
+ chrome/browser/payments/BUILD.gn              |   3 +
+ .../chrome_payment_request_delegate.cc        |  17 +-
+ chrome/browser/ui/autofill/BUILD.gn           |   2 +
+ .../ui/autofill/chrome_autofill_client.cc     |   7 +-
  chrome/browser/ui/spaces/BUILD.gn             |   2 +
+ chrome/browser/ui/spaces/new_tab_space.cc     |   8 +-
  chrome/browser/ui/spaces/tab_list_mirror.cc   |  21 +-
  .../ui/stedding/extension_visible_page.cc     |   8 +
  .../ui/stedding/extension_visible_page.h      |   2 +
- .../stedding/peek_over_page_browsertest.cc    | 144 ++++++
- .../test/stedding/shared_tabs_browsertest.cc  | 459 ++++++++++++++++++
- 22 files changed, 1414 insertions(+), 93 deletions(-)
+ chrome/browser/ui/stedding/pin_lifecycle.cc   |  66 +-
+ chrome/browser/ui/stedding/pin_lifecycle.h    |  33 +
+ chrome/browser/ui/views/payments/BUILD.gn     |   2 +
+ ...ayment_handler_web_flow_view_controller.cc |  20 +-
+ .../stedding/agent_session_browsertest.cc     |  30 +
+ .../stedding/peek_over_page_browsertest.cc    | 726 ++++++++++++++++++
+ .../test/stedding/shared_tabs_browsertest.cc  | 459 +++++++++++
+ chrome/test/stedding/space_jar_browsertest.cc | 273 +++++++
+ 36 files changed, 2502 insertions(+), 104 deletions(-)
 
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+index 9acadf37fcaad..565f8d3c5a039 100644
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -502,6 +502,10 @@ source_set("extensions") {
+     # reached by its tab id.
+     "//chrome/browser/ui/stedding:extension_visible_page",
+ 
++    # Stedding (docs/features/windows.md G42): the page behind a row that
++    # stands in for it.
++    "//chrome/browser/ui/stedding:page_stand_in",
++
+     # Stedding (docs/features/agents.md Ag1, Ag13, BACKLOG S-600): an
+     # extension's own tabs and groups, and the agents' tabs no discard takes.
+     "//chrome/browser/ui/stedding:agent_marks",
 diff --git a/chrome/browser/extensions/api/cookies/chrome_cookies_api_delegate.cc b/chrome/browser/extensions/api/cookies/chrome_cookies_api_delegate.cc
 index 3faee52401b99..f039113d89a2b 100644
 --- a/chrome/browser/extensions/api/cookies/chrome_cookies_api_delegate.cc
@@ -278,7 +307,7 @@ index fb4007c635c66..38141ece1343c 100644
      new_index = target_tab_list->GetTabCount();
    }
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
-index 77518b18385fb..2565ece7a7451 100644
+index 77518b18385fb..08ada8280bc86 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
 @@ -36,14 +36,14 @@
@@ -308,10 +337,14 @@ index 77518b18385fb..2565ece7a7451 100644
  #include "extensions/browser/api/constants.h"
  #include "extensions/browser/extension_user_activation_service.h"
  #include "extensions/browser/extension_zoom_request_client.h"
-@@ -183,6 +184,14 @@ bool MatchesBool(const std::optional<bool>& boolean, bool value) {
+@@ -183,6 +184,18 @@ bool MatchesBool(const std::optional<bool>& boolean, bool value) {
    return !boolean || *boolean == value;
  }
  
++// Stedding (docs/features/splits.md J4): what the tabs of one split share
++// besides Chromium's own, in the words of its error.
++constexpr char kSpaceKey[] = "space";
++
 +// Stedding (docs/features/peek.md P26): whether `asked` only sends the page to
 +// another address. The page of a peek is the active tab and highlighted, so
 +// asking for those as well changes nothing.
@@ -323,7 +356,7 @@ index 77518b18385fb..2565ece7a7451 100644
  // Stedding (docs/features/peek.md P26, GitHub issue 102): whether `page`, the
  // page of a peek shown over a window's active tab, matches `query` in that
  // tab's place: no tab strip holds it, so it is in no group or split, and not
-@@ -600,6 +609,19 @@ ExtensionFunction::ResponseAction TabsGetSelectedFunction::Run() {
+@@ -600,6 +613,19 @@ ExtensionFunction::ResponseAction TabsGetSelectedFunction::Run() {
    if (!tab) {
      return RespondNow(Error(tabs_constants::kNoSelectedTabError));
    }
@@ -343,7 +376,7 @@ index 77518b18385fb..2565ece7a7451 100644
  
    return RespondNow(
        ArgumentList(tabs::Get::Results::Create(CreateTabObjectHelper(
-@@ -716,22 +738,27 @@ base::ListValue TabsQueryFunction::BuildTabList(
+@@ -716,22 +742,27 @@ base::ListValue TabsQueryFunction::BuildTabList(
      if (!tab_list) {
        continue;
      }
@@ -379,7 +412,7 @@ index 77518b18385fb..2565ece7a7451 100644
  
        // Stedding (docs/features/peek.md P26, GitHub issue 102): the page of a
        // peek over the active tab's page is the window's active tab while it
-@@ -739,28 +766,28 @@ base::ListValue TabsQueryFunction::BuildTabList(
+@@ -739,28 +770,28 @@ base::ListValue TabsQueryFunction::BuildTabList(
        // place; a query that does not ask lists it after that tab. A password
        // manager's popup and keys acted on the pinned page under the peek.
        content::WebContents* const peek =
@@ -425,7 +458,7 @@ index 77518b18385fb..2565ece7a7451 100644
        }
      }
    }
-@@ -837,11 +864,15 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+@@ -837,11 +868,15 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
      return false;
    }
  
@@ -443,7 +476,7 @@ index 77518b18385fb..2565ece7a7451 100644
      return false;
    }
  
-@@ -1087,6 +1118,13 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+@@ -1087,6 +1122,13 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
        // tab.
        if (create_properties.index) {
          int index = *create_properties.index;
@@ -457,7 +490,7 @@ index 77518b18385fb..2565ece7a7451 100644
          if (index < target_index || index > target_index + 1) {
            return RespondNow(
                Error(tabs_constants::kSplitWithTabIndexNotAdjacentError));
-@@ -1243,6 +1281,12 @@ void TabsCreateFunction::OpenTabInBrowser(BrowserWindowInterface& browser,
+@@ -1243,6 +1285,12 @@ void TabsCreateFunction::OpenTabInBrowser(BrowserWindowInterface& browser,
    options.active = active_;
    options.pinned = pinned_;
    options.index = index_;
@@ -470,7 +503,7 @@ index 77518b18385fb..2565ece7a7451 100644
    options.split_with_tab_id = split_with_tab_id_;
  
    // Stedding (docs/features/agents.md Ag20, BACKLOG S-601): the tab is made
-@@ -1458,13 +1502,17 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
+@@ -1458,13 +1506,17 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
  
    std::set<::tabs::TabHandle> tabs;
    for (int index : tab_indices) {
@@ -490,7 +523,7 @@ index 77518b18385fb..2565ece7a7451 100644
      CHECK(tab);
      tabs.insert(tab->GetHandle());
  
-@@ -1482,6 +1530,8 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
+@@ -1482,6 +1534,8 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
  
    // We just checked all the indices above (of which active_tab_index is a
    // member), so it must be valid.
@@ -499,7 +532,7 @@ index 77518b18385fb..2565ece7a7451 100644
    CHECK(active_tab_index >= 0 && active_tab_index <= tab_list->GetTabCount());
    ::tabs::TabInterface* active_tab = tab_list->GetTab(active_tab_index);
  
-@@ -1536,6 +1586,15 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+@@ -1536,6 +1590,15 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
      return RespondNow(Error(tabs_constants::kNotAllowedForDevToolsError));
    }
  
@@ -515,7 +548,7 @@ index 77518b18385fb..2565ece7a7451 100644
    // GetTabById may return a null window for prerender tabs.
    if (!window || !ExtensionTabUtil::BrowserSupportsTabs(
                       window->GetBrowserWindowInterface())) {
-@@ -1663,6 +1722,46 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+@@ -1663,6 +1726,46 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
    return RespondNow(GetResult(original_contents));
  }
  
@@ -562,7 +595,7 @@ index 77518b18385fb..2565ece7a7451 100644
  bool TabsUpdateFunction::ComputeDefaultTabId(int& tab_id,
                                               content::WebContents*& contents,
                                               std::string& error) {
-@@ -2022,14 +2121,24 @@ bool TabsMoveFunction::MoveTab(int tab_id,
+@@ -2022,14 +2125,24 @@ bool TabsMoveFunction::MoveTab(int tab_id,
  
      BrowserWindowInterface* target_browser =
          target_controller->GetBrowserWindowInterface();
@@ -589,7 +622,7 @@ index 77518b18385fb..2565ece7a7451 100644
  
      if (has_callback()) {
        content::WebContents* web_contents =
-@@ -2065,31 +2174,37 @@ bool TabsMoveFunction::MoveTab(int tab_id,
+@@ -2065,31 +2178,37 @@ bool TabsMoveFunction::MoveTab(int tab_id,
      *error = ExtensionTabUtil::kTabStripNotEditableError;
      return false;
    }
@@ -640,7 +673,7 @@ index 77518b18385fb..2565ece7a7451 100644
  
    return true;
  }
-@@ -2207,8 +2322,15 @@ bool TabsRemoveFunction::RemoveTab(int tab_id, std::string* error) {
+@@ -2207,8 +2326,15 @@ bool TabsRemoveFunction::RemoveTab(int tab_id, std::string* error) {
    content::WebContents* contents = nullptr;
    if (!tabs_util::GetTabById(tab_id, browser_context(),
                               include_incognito_information(), &window,
@@ -658,7 +691,7 @@ index 77518b18385fb..2565ece7a7451 100644
      return false;
    }
  
-@@ -2241,9 +2363,9 @@ bool TabsRemoveFunction::RemoveTab(int tab_id, std::string* error) {
+@@ -2241,9 +2367,9 @@ bool TabsRemoveFunction::RemoveTab(int tab_id, std::string* error) {
    // Stedding (docs/features/pins.md H3, H31, BACKLOG S-614): a pin is not
    // closed but sent home asleep, as when its page closes itself, and keeps
    // its contents (tabs R69): WebContentsDestroyed may never come, and the
@@ -671,7 +704,7 @@ index 77518b18385fb..2565ece7a7451 100644
    if (stedding::SendPinHomeForExtension(
            contents, base::BindOnce(&TabsRemoveFunction::TabDestroyed, this))) {
      AddRef();
-@@ -2499,8 +2621,13 @@ bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {
+@@ -2499,8 +2625,13 @@ bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {
    int tab_index = -1;
    if (!tabs_util::GetTabById(tab_id, browser_context(),
                               include_incognito_information(), &window, nullptr,
@@ -687,7 +720,49 @@ index 77518b18385fb..2565ece7a7451 100644
      return false;
    }
  
-@@ -2709,6 +2836,12 @@ ExtensionFunction::ResponseAction TabsDetectLanguageFunction::Run() {
+@@ -2564,6 +2695,15 @@ ExtensionFunction::ResponseAction TabsCreateSplitFunction::Run() {
+                                &web_contents, &tab_index, &error)) {
+       return RespondNow(Error(std::move(error)));
+     }
++    // Stedding (docs/features/windows.md G43): neighbours are told by the index
++    // extensions see: a stand-in between two pages is no tab to them.
++    if (TabListInterface* const tab_list =
++            tab_window && tab_window->GetBrowserWindowInterface()
++                ? TabListInterface::From(
++                      tab_window->GetBrowserWindowInterface())
++                : nullptr) {
++      tab_index = ExtensionTabUtil::ToExtensionIndex(*tab_list, tab_index);
++    }
+     // 1. Check that the tab is not a DevTools tab.
+     if (DevToolsWindow::IsDevToolsWindow(web_contents)) {
+       return RespondNow(Error(tabs_constants::kNotAllowedForDevToolsError));
+@@ -2575,6 +2715,13 @@ ExtensionFunction::ResponseAction TabsCreateSplitFunction::Run() {
+     if (!tab) {
+       return RespondNow(Error(ExtensionTabUtil::kTabStripNotEditableError));
+     }
++    // Stedding (docs/features/peek.md P24): a page found in no window, a
++    // prerendered one say, is no tab to split. The CHECK of the window below
++    // would stop the browser.
++    if (!tab_window) {
++      return RespondNow(Error(ErrorUtils::FormatErrorMessage(
++          kTabNotFoundError, base::NumberToString(tab_ids[i]))));
++    }
+     // 3. Check that the tab is not already in a split view.
+     if (tab->IsSplit()) {
+       return RespondNow(Error(ErrorUtils::FormatErrorMessage(
+@@ -2609,6 +2756,11 @@ ExtensionFunction::ResponseAction TabsCreateSplitFunction::Run() {
+             tabs_constants::kSplitWithTabsMatchingStateError,
+             tabs_constants::kGroupIdKey)));
+       }
++      // Stedding (docs/features/splits.md J4): a split is one row of one Space.
++      if (!stedding::MaySplitForExtension(tab_handles.front().Get(), tab)) {
++        return RespondNow(Error(ErrorUtils::FormatErrorMessage(
++            tabs_constants::kSplitWithTabsMatchingStateError, kSpaceKey)));
++      }
+       if (std::abs(tab_index - previous_tab_index) != 1) {
+         return RespondNow(
+             Error(tabs_constants::kSplitWithTabIndexNotAdjacentError));
+@@ -2709,6 +2861,12 @@ ExtensionFunction::ResponseAction TabsDetectLanguageFunction::Run() {
      return RespondNow(Error(kLanguageDetectionNotSupported));
    }
  
@@ -700,7 +775,7 @@ index 77518b18385fb..2565ece7a7451 100644
    // Language detection is asynchronous.
    return StartLanguageDetection(contents);
  }
-@@ -2826,7 +2959,11 @@ content::WebContents* TabsCaptureVisibleTabFunction::GetWebContentsForID(
+@@ -2826,7 +2984,11 @@ content::WebContents* TabsCaptureVisibleTabFunction::GetWebContentsForID(
      *error = "No active web contents to capture";
      return nullptr;
    }
@@ -713,7 +788,7 @@ index 77518b18385fb..2565ece7a7451 100644
  
    if (!extension()->permissions_data()->CanCaptureVisiblePage(
            contents->GetLastCommittedURL(),
-@@ -3091,7 +3228,12 @@ ScriptExecutor* ExecuteCodeInTabFunction::GetScriptExecutor(
+@@ -3091,7 +3253,12 @@ ScriptExecutor* ExecuteCodeInTabFunction::GetScriptExecutor(
    bool success = tabs_util::GetTabById(execute_tab_id_, browser_context(),
                                         include_incognito_information(), &window,
                                         &contents, nullptr, error) &&
@@ -745,7 +820,7 @@ index b2c49734e5ff5..385596d2aa0af 100644
    // update and its web contents, or an error string.
    bool ComputeDefaultTabId(int& tab_id,
 diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.cc b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
-index 2d86f50f18f15..20b98f8731da6 100644
+index 82bdd62336ba7..ccd2cf7658004 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
 @@ -410,7 +410,8 @@ void TabsEventRouter::DispatchTabRemovedEvent(
@@ -931,6 +1006,46 @@ index 7c31738c4ac6c..4099f6aec53bf 100644
    }
  
    return tab_list;
+diff --git a/chrome/browser/extensions/context_menu_matcher.cc b/chrome/browser/extensions/context_menu_matcher.cc
+index 96ab3fa2a8686..c0a834dd58478 100644
+--- a/chrome/browser/extensions/context_menu_matcher.cc
++++ b/chrome/browser/extensions/context_menu_matcher.cc
+@@ -10,10 +10,12 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "build/chromeos_buildflags.h"
+ #include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/common/extensions/api/context_menus.h"
+ #include "components/guest_view/common/guest_view_constants.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/context_menu_params.h"
++#include "content/public/browser/web_contents.h"
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -265,6 +267,22 @@ void ContextMenuMatcher::ExecuteCommand(
+     return;
+ 
+   MenuManager* manager = MenuManager::Get(browser_context_);
++  // Stedding (docs/features/windows.md G42, BACKLOG S-698): an item chosen in
++  // the tab menu of a row that stands in for a page open in another window is
++  // run on that page, the one tab extensions know. It was given the stand-in's
++  // own tab id, which no call finds, and activeTab went to the stand-in.
++  if (const auto* const stand_in =
++          web_contents ? stedding::PageStandIn::FromWebContents(web_contents)
++                       : nullptr) {
++    if (content::WebContents* const page = stand_in->page()) {
++      content::ContextMenuParams page_params(params);
++      page_params.page_url = page->GetLastCommittedURL();
++      manager->ExecuteCommand(browser_context_, page,
++                              /*render_frame_host=*/nullptr, page_params,
++                              item->id());
++    }
++    return;
++  }
+   manager->ExecuteCommand(browser_context_, web_contents, render_frame_host,
+                           params, item->id());
+ }
 diff --git a/chrome/browser/extensions/extension_browser_window_helper.cc b/chrome/browser/extensions/extension_browser_window_helper.cc
 index ab11a7517cac4..bb3a3fde2c292 100644
 --- a/chrome/browser/extensions/extension_browser_window_helper.cc
@@ -1516,6 +1631,145 @@ index 16bf1e7074061..c44046458bd3c 100644
 +#endif  // !BUILDFLAG(IS_ANDROID)
 +
  }  // namespace extensions
+diff --git a/chrome/browser/extensions/open_tab_helper.cc b/chrome/browser/extensions/open_tab_helper.cc
+index e2732c3ad258b..562ae8dbd127c 100644
+--- a/chrome/browser/extensions/open_tab_helper.cc
++++ b/chrome/browser/extensions/open_tab_helper.cc
+@@ -19,6 +19,7 @@
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
++#include "chrome/browser/ui/stedding/pin_lifecycle.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+@@ -251,7 +252,12 @@ base::expected<content::WebContents*, std::string> OpenTabHelper::OpenTab(
+ 
+   MaybeSetPdfNavigateParams(function, navigate_params);
+ 
++  // Stedding (docs/features/splits.md J4): a tab made to share a split is made
++  // in the Space of the tab it joins, before its first request.
++  std::optional<stedding::ScopedNewTabBesideForExtension> beside_split;
++  beside_split.emplace(split_tab, pinned);
+   base::WeakPtr<content::NavigationHandle> handle = Navigate(&navigate_params);
++  beside_split.reset();
+   if (handle && params.bookmark_id) {
+     ChromeNavigationUIData* ui_data =
+         static_cast<ChromeNavigationUIData*>(handle->GetNavigationUIData());
+@@ -273,6 +279,9 @@ base::expected<content::WebContents*, std::string> OpenTabHelper::OpenTab(
+     tabs::TabInterface* new_tab =
+         tabs::TabInterface::GetFromContents(new_contents);
+     CHECK(new_tab);
++    // Stedding (docs/features/splits.md J4): both panes in one Space, which a
++    // new active tab brings on screen.
++    stedding::FileBesideForExtensionSplit(new_tab, split_tab);
+     if (!tab_list->CreateSplit({split_tab->GetHandle(), new_tab->GetHandle()},
+                                split_tabs::SplitTabVisualData(
+                                    split_tabs::SplitTabLayout::kSideBySide))) {
+diff --git a/chrome/browser/payments/BUILD.gn b/chrome/browser/payments/BUILD.gn
+index 8159a44784643..bcf01cdac1df5 100644
+--- a/chrome/browser/payments/BUILD.gn
++++ b/chrome/browser/payments/BUILD.gn
+@@ -46,6 +46,8 @@ source_set("impl") {
+       "//chrome/browser/profiles:profile",
+       "//chrome/browser/signin",
+       "//chrome/browser/ui:browser_window_header",
++      # Stedding peek P20: a page over a tab's page.
++      "//chrome/browser/ui/stedding:extension_visible_page",
+       "//chrome/browser/ui/views/payments",
+       "//chrome/browser/ui/web_applications",
+       "//chrome/browser/web_applications",
+@@ -54,6 +56,7 @@ source_set("impl") {
+       "//components/payments/content:utils",
+       "//components/webauthn/content/browser",
+       "//components/webdata_services",
++      "//ui/views",
+     ]
+ 
+     if (is_chromeos) {
+diff --git a/chrome/browser/payments/chrome_payment_request_delegate.cc b/chrome/browser/payments/chrome_payment_request_delegate.cc
+index 6b1023872f5fa..239528bf32c84 100644
+--- a/chrome/browser/payments/chrome_payment_request_delegate.cc
++++ b/chrome/browser/payments/chrome_payment_request_delegate.cc
+@@ -25,6 +25,7 @@
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "chrome/browser/ui/stedding/extension_visible_page.h"
+ #include "chrome/browser/ui/views/payments/payment_request_dialog_view.h"
+ #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
+ #include "components/autofill/core/browser/data_quality/addresses/address_normalizer_impl.h"
+@@ -48,6 +49,7 @@
+ #include "third_party/libaddressinput/chromium/chrome_metadata_source.h"
+ #include "third_party/libaddressinput/src/cpp/include/libaddressinput/source.h"
+ #include "third_party/libaddressinput/src/cpp/include/libaddressinput/storage.h"
++#include "ui/views/widget/widget.h"
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/common/chrome_version.h"
+@@ -182,9 +184,20 @@ bool ChromePaymentRequestDelegate::IsBrowserWindowActive() const {
+   if (!FrameSupportsPayments(rfh))
+     return false;
+ 
++  content::WebContents* const web_contents =
++      content::WebContents::FromRenderFrameHost(rfh);
++  // Stedding (peek P20, BACKLOG S-741): the page of a peek over a tab's page
++  // is in no tab and no browser window, but in a window of its own over them.
++  // The sheet shows over the peek.
++  if (stedding::ExtensionVisiblePage::PageUnder(*web_contents)) {
++    const views::Widget* const peek =
++        views::Widget::GetTopLevelWidgetForNativeView(
++            web_contents->GetNativeView());
++    return peek && peek->IsActive();
++  }
++
+   BrowserWindowInterface* browser =
+-      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+-          content::WebContents::FromRenderFrameHost(rfh));
++      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
+   return browser && browser->GetWindow() && browser->GetWindow()->IsActive();
+ }
+ 
+diff --git a/chrome/browser/ui/autofill/BUILD.gn b/chrome/browser/ui/autofill/BUILD.gn
+index 745f3e010136d..69338dc08dece 100644
+--- a/chrome/browser/ui/autofill/BUILD.gn
++++ b/chrome/browser/ui/autofill/BUILD.gn
+@@ -263,6 +263,8 @@ source_set("impl") {
+       "//chrome/browser/ui/browser_window",
+       "//chrome/browser/ui/desktop_to_mobile_promos:utils",
+       "//chrome/browser/ui/page_action",
++      # Stedding peek P20: a page over a tab's page.
++      "//chrome/browser/ui/stedding:extension_visible_page",
+       "//chrome/browser/ui/toasts",
+       "//chrome/browser/ui/toasts/api:toasts",
+       "//chrome/browser/ui/user_education",
+diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+index 9afc7ce950aa9..a45bc64d7f39b 100644
+--- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
++++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+@@ -248,6 +248,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/ui/page_info/page_info_dialog.h"
++#include "chrome/browser/ui/stedding/extension_visible_page.h"
+ #include "chrome/browser/ui/tabs/public/tab_features.h"  // nogncheck
+ #include "chrome/browser/ui/toasts/api/toast_id.h"
+ #include "chrome/browser/ui/toasts/toast_controller.h"
+@@ -804,9 +805,13 @@ void ChromeAutofillClient::ShowAutofillSettings(
+       break;
+   }
+ #else
++  // Stedding (peek P20, BACKLOG S-741): a page in a peek is in no tab; the
++  // settings open in the window of the tab under it, as they do from there.
++  content::WebContents* const under =
++      stedding::ExtensionVisiblePage::PageUnder(*web_contents());
+   BrowserWindowInterface* browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+-          web_contents());
++          under ? under : web_contents());
+   if (browser) {
+     switch (suggestion_type) {
+       case SuggestionType::kManageAddress:
 diff --git a/chrome/browser/ui/spaces/BUILD.gn b/chrome/browser/ui/spaces/BUILD.gn
 index eb95082c14994..6e41d3f805ee2 100644
 --- a/chrome/browser/ui/spaces/BUILD.gn
@@ -1529,6 +1783,25 @@ index eb95082c14994..6e41d3f805ee2 100644
      "//chrome/browser/profiles:profile",
      "//chrome/browser/sessions",
      "//chrome/browser/tab_list",
+diff --git a/chrome/browser/ui/spaces/new_tab_space.cc b/chrome/browser/ui/spaces/new_tab_space.cc
+index bf634c5ba5d42..8a049f96ae418 100644
+--- a/chrome/browser/ui/spaces/new_tab_space.cc
++++ b/chrome/browser/ui/spaces/new_tab_space.cc
+@@ -137,7 +137,13 @@ std::optional<NewTabSpaceChoice> ChooseSpaceForNewTab(
+   // menus M14: the Space the page menu named, in its own jar.
+   if (const SpaceId* const named = ScopedNewTabSpace::Current();
+       named && !essential && model->GetSpace(*named)) {
+-    return NewTabSpaceChoice{.space = *named};
++    // agents Ag20: a tab an extension opens to share a split (splits J4) is
++    // filed in the split's Space and made in its agent's session, as any tab
++    // it opens is.
++    return NewTabSpaceChoice{
++        .space = *named,
++        .agent_session = AgentSessionForNewTab(*model, window, source,
++                                               /*opened_by_page=*/false)};
+   }
+   NewTabSpaceChoice choice{
+       .space = essential ? model->active_id()
 diff --git a/chrome/browser/ui/spaces/tab_list_mirror.cc b/chrome/browser/ui/spaces/tab_list_mirror.cc
 index 6c9cbfe359d45..94a4b00500590 100644
 --- a/chrome/browser/ui/spaces/tab_list_mirror.cc
@@ -1618,11 +1891,309 @@ index e779799ab7bb0..3253574a11a1a 100644
  
   private:
    explicit ExtensionVisiblePage(content::WebContents* contents);
+diff --git a/chrome/browser/ui/stedding/pin_lifecycle.cc b/chrome/browser/ui/stedding/pin_lifecycle.cc
+index 229a3f96069c6..46b0cd5f8c2e5 100644
+--- a/chrome/browser/ui/stedding/pin_lifecycle.cc
++++ b/chrome/browser/ui/stedding/pin_lifecycle.cc
+@@ -21,8 +21,10 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
++#include "chrome/browser/ui/spaces/new_tab_space.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
+ #include "chrome/browser/ui/stedding/agent_tabs.h"
+@@ -225,11 +227,19 @@ void ReplaceWithHomeAsleep(TabStripModel* tabs,
+   // Asleep: no renderer, the dimmed row, a load when it is next shown.
+   fresh->SetWasDiscarded(true);
+   content::WebContents* const raw_fresh = fresh.get();
+-  // DiscardWebContents attaches the tab helpers through the strip's delegate
+-  // and tells the observers the contents were replaced.
++  // DiscardWebContents gives the contents the tab's helpers and tells the
++  // observers the contents were replaced.
+   std::unique_ptr<content::WebContents> gone =
+       tabs->DiscardWebContents(old_contents, std::move(fresh));
+   gone.reset();
++  // tabs R69 (BACKLOG S-698): asleep to extensions and the browser's own
++  // discards too, as a pin that sleeps in place is. It said `discarded: false`,
++  // so a tab suspender counted it as awake.
++  if (auto* const unit =
++          resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
++              raw_fresh)) {
++    unit->NoteReplacedAsleep();
++  }
+   // The row reads its tab again: told of the discard while the tab still held
+   // the old contents, it kept their title, address and the drifted mark, so
+   // a pin sent home looked as if it had kept its last page (found
+@@ -659,6 +669,58 @@ void UnloadPinsOfExtension(BrowserWindowInterface* browser,
+   UnloadPinsAtHome(browser, left);
+ }
+ 
++bool MaySplitForExtension(tabs::TabInterface* a, const tabs::TabInterface* b) {
++  BrowserWindowInterface* const browser = a->GetBrowserWindowInterface();
++  const spaces::SpaceModel* const model =
++      browser ? spaces::SpaceModel::From(browser) : nullptr;
++  if (!model) {
++    return true;
++  }
++  if (a->IsPinned() && b->IsPinned() && !model->IsOwnEssential(a) &&
++      !model->IsOwnEssential(b)) {
++    return true;
++  }
++  return model->IsOwnEssential(a) == model->IsOwnEssential(b) &&
++         model->FindSpaceForTab(a) == model->FindSpaceForTab(b);
++}
++
++ScopedNewTabBesideForExtension::ScopedNewTabBesideForExtension(
++    tabs::TabInterface* beside,
++    bool pinned) {
++  if (!beside || pinned || beside->IsPinned()) {
++    return;
++  }
++  BrowserWindowInterface* const browser = beside->GetBrowserWindowInterface();
++  const spaces::SpaceModel* const model =
++      browser ? spaces::SpaceModel::From(browser) : nullptr;
++  if (const std::optional<spaces::SpaceId> space =
++          model ? model->FindSpaceForTab(beside) : std::nullopt) {
++    space_ = std::make_unique<spaces::ScopedNewTabSpace>(*space);
++  }
++}
++
++ScopedNewTabBesideForExtension::~ScopedNewTabBesideForExtension() = default;
++
++void FileBesideForExtensionSplit(tabs::TabInterface* tab,
++                                 const tabs::TabInterface* beside) {
++  BrowserWindowInterface* const browser = tab->GetBrowserWindowInterface();
++  spaces::SpaceModel* const model =
++      browser ? spaces::SpaceModel::From(browser) : nullptr;
++  if (!model || tab->IsPinned() || beside->IsPinned()) {
++    return;
++  }
++  const std::optional<spaces::SpaceId> space = model->FindSpaceForTab(beside);
++  if (!space) {
++    return;
++  }
++  if (model->FindSpaceForTab(tab) != space) {
++    model->SetSpaceForTab(tab, *space);
++  }
++  if (tab->IsActivated() && model->active_id() != *space) {
++    model->SetActiveSpace(*space, tab);
++  }
++}
++
+ void LetPinsGoForExtensionGroup(std::vector<tabs::TabInterface*> tabs) {
+   std::erase(tabs, nullptr);
+   // In the strip's order, so the two pins of a split are made again in
+diff --git a/chrome/browser/ui/stedding/pin_lifecycle.h b/chrome/browser/ui/stedding/pin_lifecycle.h
+index 845d926d7be2d..b8c4603bae77e 100644
+--- a/chrome/browser/ui/stedding/pin_lifecycle.h
++++ b/chrome/browser/ui/stedding/pin_lifecycle.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_STEDDING_PIN_LIFECYCLE_H_
+ #define CHROME_BROWSER_UI_STEDDING_PIN_LIFECYCLE_H_
+ 
++#include <memory>
+ #include <optional>
+ #include <vector>
+ 
+@@ -20,6 +21,10 @@ namespace content {
+ class WebContents;
+ }
+ 
++namespace spaces {
++class ScopedNewTabSpace;
++}
++
+ namespace tabs {
+ class FolderTabCollection;
+ }
+@@ -127,6 +132,34 @@ void UnloadPinsOfExtension(BrowserWindowInterface* browser,
+ // without Spaces is left as it is.
+ void LetPinsGoForExtensionGroup(std::vector<tabs::TabInterface*> tabs);
+ 
++// splits J1, J4 (BACKLOG S-698): a split is one row, in one Space, and an
++// extension cannot see the Spaces: two tabs it reads as neighbours may be of
++// two. Whether chrome.tabs.createSplit may join `a` and `b`, two tabs of one
++// window: tabs of one Space, or essentials shown in the same Spaces (B6). True
++// in a window without Spaces.
++bool MaySplitForExtension(tabs::TabInterface* a, const tabs::TabInterface* b);
++// The same for chrome.tabs.create's splitWithTabId: while one is alive, the tab
++// Navigate() makes to share a split with `beside`, if any, is made in that
++// tab's Space and session. Moved there once made, it had sent its first request
++// in the session of the Space on screen, and then loaded again. Nothing for a
++// tab that comes in `pinned`, an essential.
++class ScopedNewTabBesideForExtension {
++ public:
++  ScopedNewTabBesideForExtension(tabs::TabInterface* beside, bool pinned);
++  ScopedNewTabBesideForExtension(const ScopedNewTabBesideForExtension&) =
++      delete;
++  ScopedNewTabBesideForExtension& operator=(
++      const ScopedNewTabBesideForExtension&) = delete;
++  ~ScopedNewTabBesideForExtension();
++
++ private:
++  std::unique_ptr<spaces::ScopedNewTabSpace> space_;
++};
++// Once `tab` is made: it is in the Space of `beside`, and brings that Space on
++// screen when it is the active tab.
++void FileBesideForExtensionSplit(tabs::TabInterface* tab,
++                                 const tabs::TabInterface* beside);
++
+ // H29 (GitHub issue 50): what the close button on `tab`'s row does. A Space
+ // pin that is awake, on screen or not, shows a minus and goes to sleep by H3's
+ // rule; one asleep at its home shows an x that asks first, and then removes
+diff --git a/chrome/browser/ui/views/payments/BUILD.gn b/chrome/browser/ui/views/payments/BUILD.gn
+index 4307fa1adae53..5c89b3b4ec68d 100644
+--- a/chrome/browser/ui/views/payments/BUILD.gn
++++ b/chrome/browser/ui/views/payments/BUILD.gn
+@@ -94,6 +94,8 @@ source_set("impl") {
+     "//chrome/browser/ui:chrome_pages",
+     "//chrome/browser/ui/color:color_headers",
+     "//chrome/browser/ui/dialogs:browser_dialogs",
++    # Stedding peek P20: a page over a tab's page.
++    "//chrome/browser/ui/stedding:extension_visible_page",
+     "//chrome/browser/ui/tabs/alert:tab_alert",
+     "//chrome/browser/ui/views:layout_provider",
+     "//chrome/browser/ui/views/accessibility",
+diff --git a/chrome/browser/ui/views/payments/payment_handler_web_flow_view_controller.cc b/chrome/browser/ui/views/payments/payment_handler_web_flow_view_controller.cc
+index 5b669fbc2a5bd..250d88ec5fea6 100644
+--- a/chrome/browser/ui/views/payments/payment_handler_web_flow_view_controller.cc
++++ b/chrome/browser/ui/views/payments/payment_handler_web_flow_view_controller.cc
+@@ -28,6 +28,7 @@
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
++#include "chrome/browser/ui/stedding/extension_visible_page.h"
+ #include "chrome/browser/ui/tabs/alert/child_tab_alert_helper.h"
+ #include "chrome/browser/ui/views/bubble/webui_bubble_reopen_suppressor.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+@@ -828,10 +829,14 @@ void PaymentHandlerWebFlowViewController::OnIsCapturingVideoChanged(
+   }
+ 
+   if (is_capturing_video) {
+-    video_recording_tab_alert_ =
+-        tabs::ChildTabAlertHelper::From(
+-            tabs::TabInterface::GetFromContents(state()->GetWebContents()))
+-            ->CreateChildMediaAlert(tabs::TabAlert::kVideoRecording);
++    // Stedding (peek P20, BACKLOG S-741): a page in a peek is in no tab, and
++    // has none to mark.
++    if (auto* const tab = tabs::TabInterface::MaybeGetFromContents(
++            state()->GetWebContents())) {
++      video_recording_tab_alert_ =
++          tabs::ChildTabAlertHelper::From(tab)->CreateChildMediaAlert(
++              tabs::TabAlert::kVideoRecording);
++    }
+     ShowInUseCameraIndicator();
+   } else {
+     video_recording_tab_alert_.RunAndReset();
+@@ -1247,7 +1252,12 @@ bool PaymentHandlerWebFlowViewController::ShowPageInfoDialog() {
+           .AddGetBrowserCallback(base::BindRepeating(
+               [](content::WebContents* parent_contents,
+                  content::WebContents*) -> BrowserWindowInterface* {
+-                return tabs::TabInterface::GetFromContents(parent_contents)
++                // Stedding (peek P20, BACKLOG S-741): a page in a peek is in
++                // no tab; its window is that of the tab under it.
++                content::WebContents* const under =
++                    stedding::ExtensionVisiblePage::PageUnder(*parent_contents);
++                return tabs::TabInterface::GetFromContents(
++                           under ? under : parent_contents)
+                     ->GetBrowserWindowInterface();
+               },
+               parent_tab_contents))
+diff --git a/chrome/test/stedding/agent_session_browsertest.cc b/chrome/test/stedding/agent_session_browsertest.cc
+index 928af57b22123..9af73397e131f 100644
+--- a/chrome/test/stedding/agent_session_browsertest.cc
++++ b/chrome/test/stedding/agent_session_browsertest.cc
+@@ -25,6 +25,7 @@
+ #include "base/i18n/rtl.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/run_loop.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_split.h"
+ #include "base/synchronization/lock.h"
+ #include "base/test/bind.h"
+@@ -443,6 +444,35 @@ IN_PROC_BROWSER_TEST_F(AgentSessionJarTest,
+   EXPECT_EQ("", JarNow(tabs()->GetActiveTab()));
+ }
+ 
++// Ag20, splits J4: so does a tab the agent opens to share a split with the
++// user's tab: the Space is that tab's, the session the agent's.
++IN_PROC_BROWSER_TEST_F(AgentSessionJarTest,
++                       AnAgentsTabMadeForASplitTakesItsSession) {
++  const scoped_refptr<const extensions::Extension> agent = LoadAgent();
++  ASSERT_TRUE(agent);
++  const std::string session = MakeAgentsSession();
++  ChooseForAgents(*agent, session);
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), Url("a.test", "/title1.html?user")));
++  tabs::TabInterface* const user = tabs()->GetActiveTab();
++  const int user_id =
++      extensions::ExtensionTabUtil::GetTabId(user->GetContents());
++
++  const std::string id =
++      Run(*agent, "chrome.tabs.create({splitWithTabId: " +
++                      base::NumberToString(user_id) +
++                      ", active: false, url: '" +
++                      Url("a.test", "/title1.html?beside").spec() +
++                      "'}).then(tab => tab.id)");
++  EXPECT_EQ("jar=agents", FirstCookieFor("/title1.html?beside"));
++  tabs::TabInterface* const tab = TabById(id);
++  ASSERT_TRUE(tab) << id;
++  EXPECT_EQ(session, JarNow(tab));
++  ASSERT_TRUE(user->GetSplit());
++  EXPECT_EQ(user->GetSplit(), tab->GetSplit());
++  EXPECT_EQ(model()->FindSpaceForTab(user), model()->FindSpaceForTab(tab));
++}
++
+ // Ag20, Ag22: the agent's tab, opened in a Space with a session of its own
+ // while "Shared" is chosen for agents, is in the shared jar; the debugger the
+ // agent attaches stays attached through its next page and through a change
 diff --git a/chrome/test/stedding/peek_over_page_browsertest.cc b/chrome/test/stedding/peek_over_page_browsertest.cc
-index 0f1dfb64a54cc..0797dc019a161 100644
+index 0f1dfb64a54cc..0678f0300f8b7 100644
 --- a/chrome/test/stedding/peek_over_page_browsertest.cc
 +++ b/chrome/test/stedding/peek_over_page_browsertest.cc
-@@ -60,6 +60,7 @@
+@@ -16,8 +16,10 @@
+ #include <variant>
+ #include <vector>
+ 
++#include "base/base_paths.h"
+ #include "base/files/file_enumerator.h"
+ #include "base/files/file_path.h"
++#include "base/files/file_util.h"
+ #include "base/files/scoped_temp_dir.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/run_loop.h"
+@@ -28,6 +30,8 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/test/bind.h"
+ #include "base/test/run_until.h"
++#include "base/test/scoped_path_override.h"
++#include "base/test/test_file_util.h"
+ #include "base/test/test_future.h"
+ #include "base/threading/thread_restrictions.h"
+ #include "base/time/time.h"
+@@ -37,6 +41,8 @@
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/download/save_package_file_picker.h"
+ #include "chrome/browser/extensions/chrome_test_extension_loader.h"
++#include "chrome/browser/file_system_access/chrome_file_system_access_permission_context.h"
++#include "chrome/browser/file_system_access/file_system_access_permission_context_factory.h"
+ #include "chrome/browser/printing/print_preview_dialog_controller.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
+@@ -49,6 +55,8 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
++#include "chrome/browser/ui/find_bar/find_bar.h"
++#include "chrome/browser/ui/find_bar/find_bar_controller.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_router.h"
+ #include "chrome/browser/ui/stedding/boosts.h"
+@@ -60,12 +68,15 @@
  #include "chrome/browser/ui/stedding/screenshot/screenshot_capture.h"
  #include "chrome/browser/ui/stedding/stedding_command_ids.h"
  #include "chrome/browser/ui/stedding/stedding_prefs.h"
@@ -1630,7 +2201,40 @@ index 0f1dfb64a54cc..0797dc019a161 100644
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
  #include "chrome/browser/ui/views/commandbar/command_bar_view.h"
-@@ -96,6 +97,8 @@
+ #include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
++#include "chrome/browser/ui/views/find_bar_host.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/contents_container_view.h"
++#include "chrome/browser/ui/views/peek/peek_find.h"
+ #include "chrome/browser/ui/views/peek/peek_overlay.h"
+ #include "chrome/browser/ui/views/peek/peek_press.h"
+ #include "chrome/browser/ui/views/sad_tab_view.h"
+@@ -73,6 +84,7 @@
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/browser/webauthn/password_credential_fetcher.h"
+ #include "chrome/common/pref_names.h"
++#include "chrome/common/webui_url_constants.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/search_test_utils.h"
+ #include "chrome/test/base/ui_test_utils.h"
+@@ -82,22 +94,28 @@
+ #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
+ #include "components/autofill/core/browser/foundations/autofill_client.h"
+ #include "components/autofill/core/browser/suggestions/payments/payments_suggestion_generator_util.h"
++#include "components/autofill/core/browser/suggestions/suggestion_type.h"
+ #include "components/autofill/core/common/form_field_data.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/content_settings/core/common/content_settings.h"
+ #include "components/content_settings/core/common/content_settings_types.h"
+ #include "components/download/public/common/download_item.h"
++#include "components/find_in_page/find_tab_helper.h"
+ #include "components/input/native_web_keyboard_event.h"
+ #include "components/javascript_dialogs/app_modal_dialog_controller.h"
+ #include "components/javascript_dialogs/app_modal_dialog_queue.h"
+ #include "components/javascript_dialogs/app_modal_dialog_view.h"
++#include "components/media_router/browser/media_router_dialog_controller.h"
+ #include "components/permissions/fake_bluetooth_chooser_controller.h"
+ #include "components/permissions/permission_request_manager.h"
  #include "components/permissions/test/permission_request_observer.h"
  #include "components/prefs/pref_service.h"
  #include "components/sessions/content/session_tab_helper.h"
@@ -1638,16 +2242,474 @@ index 0f1dfb64a54cc..0797dc019a161 100644
 +#include "components/split_tabs/split_tab_visual_data.h"
  #include "components/tabs/public/split_tab_data.h"
  #include "components/tabs/public/tab_interface.h"
++#include "components/web_modal/web_contents_modal_dialog_manager.h"
  #include "components/zoom/zoom_controller.h"
-@@ -148,6 +151,7 @@
+ #include "content/public/browser/context_menu_params.h"
+ #include "content/public/browser/download_manager.h"
+@@ -111,6 +129,7 @@
+ #include "content/public/common/content_switches.h"
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
++#include "content/public/test/file_system_chooser_test_helpers.h"
+ #include "content/public/test/hit_test_region_observer.h"
+ #include "content/public/test/no_renderer_crashes_assertion.h"
+ #include "content/public/test/test_navigation_observer.h"
+@@ -138,16 +157,22 @@
+ #include "ui/gfx/animation/animation.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/vector2d.h"
+ #include "ui/gfx/image/image_skia.h"
+ #include "ui/gfx/image/image_skia_rep.h"
++#include "ui/gfx/range/range.h"
+ #include "ui/gfx/skia_util.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++#include "ui/shell_dialogs/select_file_dialog_factory.h"
+ #include "ui/views/controls/button/image_button.h"
+ #include "ui/views/controls/label.h"
+ #include "ui/views/controls/native/native_view_host.h"
+ #include "ui/views/controls/textfield/textfield.h"
  #include "ui/views/controls/webview/webview.h"
++#include "ui/views/focus/focus_manager.h"
  #include "ui/views/test/button_test_api.h"
  #include "ui/views/test/mock_activation_controller.h"
 +#include "ui/views/test/views_test_utils.h"
  #include "ui/views/test/widget_test.h"
  #include "ui/views/view_test_api.h"
  #include "ui/views/view_utils.h"
-@@ -1464,6 +1468,68 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, OpenInSplitPairsThePageWithItsPin) {
+@@ -157,6 +182,7 @@
+ #include "ui/views/widget/widget_utils.h"
+ #include "ui/views/window/dialog_delegate.h"
+ #include "url/gurl.h"
++#include "url/origin.h"
+ 
+ #if defined(USE_AURA)
+ #include "ui/aura/window.h"
+@@ -347,6 +373,54 @@ class PeekOverPageTest : public InProcessBrowserTest {
+ #endif
+   }
+ 
++  // Has the user pick `file`, a text file it makes, in `page`, whose
++  // window.picked it is then.
++  static void PickAFile(content::WebContents* page,
++                        const base::FilePath& file) {
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    ASSERT_TRUE(base::WriteFile(file, "as it was"));
++#if BUILDFLAG(IS_WIN)
++    // No page may open a file in the user's AppData, where Windows keeps the
++    // temporary folder this one is in: a dialog would say so, and wait. The
++    // folders no page may open are read as a page first picks a file.
++    const base::ScopedPathOverride app_data(
++        base::DIR_LOCAL_APP_DATA, file.DirName().AppendASCII("AppData"));
++#endif
++    ui::SelectFileDialog::SetFactory(
++        std::make_unique<content::FakeSelectFileDialogFactory>(
++            std::vector<base::FilePath>{file}));
++    EXPECT_EQ(file.BaseName().MaybeAsASCII(),
++              content::EvalJs(page,
++                              "(async () => {"
++                              "  [window.picked] = await showOpenFilePicker();"
++                              "  return window.picked.name;"
++                              "})()"));
++    ui::SelectFileDialog::SetFactory(nullptr);
++  }
++
++  // `page` asks to write to window.picked. window.answer holds the answer once
++  // it comes, and 'none' until then.
++  static void AskToWrite(content::WebContents* page) {
++    EXPECT_TRUE(content::ExecJs(
++        page,
++        "window.answer = 'none';"
++        "window.picked.requestPermission({mode: 'readwrite'})"
++        "    .then(a => { window.answer = a; });"
++        "true;"));
++  }
++
++  // The answer, once it has come.
++  static content::EvalJsResult AnswerToWrite(content::WebContents* page) {
++    return content::EvalJs(
++        page,
++        "(async () => {"
++        "  while (window.answer == 'none') {"
++        "    await new Promise(done => setTimeout(done, 20));"
++        "  }"
++        "  return window.answer;"
++        "})()");
++  }
++
+   static void Press(views::Button* button) {
+     const gfx::Point centre = button->GetLocalBounds().CenterPoint();
+     views::test::ButtonTestApi(button).NotifyClick(ui::MouseEvent(
+@@ -430,6 +504,43 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest,
+   EXPECT_EQ(pin, tab());
+ }
+ 
++// page U1: the address of the link that opened a peek, shown in the page's
++// corner while the pointer was on the link, goes as the peek opens, and none
++// comes under the peek. It stayed there, under the card, until the peek closed.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, NoLinksAddressIsShownUnderThePeek) {
++  const auto pill_shows = [] {
++    return std::ranges::any_of(
++        views::test::WidgetTest::GetAllWidgets(), [](views::Widget* widget) {
++          return widget->GetName() == "StatusBubble" && widget->IsVisible();
++        });
++  };
++  const GURL link = Url("b.test", "/title2.html");
++  ASSERT_NO_FATAL_FAILURE(OpenPin(link));
++  tabs::TabInterface* const pin = tab();
++  // What the page says as the pointer comes to the link.
++  pin->GetContents()->GetDelegate()->UpdateTargetURL(pin->GetContents(), link);
++  ASSERT_TRUE(base::test::RunUntil(pill_shows)) << "no address on hover";
++
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  EXPECT_TRUE(base::test::RunUntil([&] { return !pill_shows(); }))
++      << "the address stays under the peek";
++  // A link that moves under the place the pointer had. The pill waits a moment
++  // before it shows, so the test does too.
++  pin->GetContents()->GetDelegate()->UpdateTargetURL(pin->GetContents(), link);
++  base::RunLoop wait;
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, wait.QuitClosure(), base::Milliseconds(500));
++  wait.Run();
++  EXPECT_FALSE(pill_shows()) << "an address came under the peek";
++
++  peek->Close();
++  ASSERT_TRUE(WaitForNoPeek(pin));
++  pin->GetContents()->GetDelegate()->UpdateTargetURL(pin->GetContents(), link);
++  EXPECT_TRUE(base::test::RunUntil(pill_shows)) << "none after the peek";
++}
++
+ // P23 (BACKLOG S-93, PLAN.md WIN-18): the screenshot keys take the peek on
+ // top, not the pin under it.
+ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, AScreenshotTakesThePeekNotThePin) {
+@@ -1339,6 +1450,324 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ADeviceIsChosenOverThePeek) {
+   EXPECT_TRUE(base::test::RunUntil([&] { return !chooser; }));
+ }
+ 
++// P20 (BACKLOG S-741): Find, from the window's menu or its keys in the peek's
++// page, searches the peek's page, from a bar of its own over the card, and
++// leaves the pinned page alone. Find was off while a peek was open: the
++// window's bar searches the pinned page, which takes no input under a peek.
++// Esc closes the bar first, as in a tab, and the peek next.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, FindTakesThePeek) {
++  const auto no_animation = FindBarHost::SetEnableAnimationsForTesting(false);
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  content::WebContents* const page = peek->page();
++  ASSERT_TRUE(content::ExecJs(
++      page, "document.body.textContent = 'needle hay needle hay needle';"));
++  const auto finding = [](content::WebContents* contents) {
++    auto* const find = find_in_page::FindTabHelper::FromWebContents(contents);
++    return find && find->find_ui_active();
++  };
++
++  EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FIND)) << "Find is off";
++  ASSERT_TRUE(peek->find_for_testing()) << "no bar over the peek";
++  FindBar* const bar = peek->find_for_testing()->find_bar();
++  EXPECT_TRUE(bar->IsFindBarVisible());
++  EXPECT_TRUE(finding(page));
++  EXPECT_FALSE(finding(pin->GetContents())) << "the pinned page is searched";
++
++  // The bar hangs in the peek's own window, at the top right of its page, and
++  // stays there as the page changes size.
++  views::Widget* const bar_widget = bar->GetHostWidget();
++  EXPECT_EQ(peek->widget(), bar_widget->GetTopLevelWidget());
++  const auto page_bounds = [&]() {
++    return peek->view()->web_view()->GetBoundsInScreen();
++  };
++  const auto from_the_corner = [&]() {
++    return bar_widget->GetWindowBoundsInScreen().top_right() -
++           page_bounds().top_right();
++  };
++  EXPECT_TRUE(page_bounds().Contains(
++      bar_widget->GetWindowBoundsInScreen().CenterPoint()));
++  const gfx::Vector2d corner = from_the_corner();
++  gfx::Rect narrower = peek->widget()->GetWindowBoundsInScreen();
++  narrower.set_width(narrower.width() - 160);
++  peek->widget()->SetBounds(narrower);
++  views::test::RunScheduledLayout(peek->widget());
++  EXPECT_EQ(corner, from_the_corner()) << "the bar stayed behind";
++
++  auto* const find = find_in_page::FindTabHelper::FromWebContents(page);
++  ASSERT_TRUE(find);
++  const auto at_match = [&](int match) {
++    return base::test::RunUntil([&]() {
++      return find->find_result().final_update() &&
++             find->find_result().number_of_matches() == 3 &&
++             find->find_result().active_match_ordinal() == match;
++    });
++  };
++  bar->SetFindTextAndSelectedRange(u"needle", gfx::Range());
++  EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FIND_NEXT));
++  ASSERT_TRUE(at_match(1)) << find->find_result().number_of_matches();
++  EXPECT_FALSE(bar->GetFindBarTesting()->GetMatchCountText().empty())
++      << "the bar does not say what was found";
++
++  // The same from the page's own keys, whichever window is the active one.
++  const auto press = [&](ui::KeyboardCode code, ui::DomCode dom_code,
++                         ui::DomKey dom_key, int modifiers) {
++    input::NativeWebKeyboardEvent event(
++        blink::WebInputEvent::Type::kRawKeyDown, modifiers,
++        base::TimeTicks::Now());
++    event.windows_key_code = code;
++    event.dom_code = static_cast<int>(dom_code);
++    event.dom_key = dom_key;
++    return page->GetDelegate()->HandleKeyboardEvent(page, event);
++  };
++#if BUILDFLAG(IS_MAC)
++  constexpr int kCommandKey = blink::WebInputEvent::kMetaKey;
++#else
++  constexpr int kCommandKey = blink::WebInputEvent::kControlKey;
++#endif
++  EXPECT_TRUE(press(ui::VKEY_G, ui::DomCode::US_G,
++                    ui::DomKey::FromCharacter('g'), kCommandKey));
++  EXPECT_TRUE(at_match(2)) << find->find_result().active_match_ordinal();
++
++  EXPECT_TRUE(press(ui::VKEY_ESCAPE, ui::DomCode::ESCAPE, ui::DomKey::ESCAPE,
++                    blink::WebInputEvent::kNoModifiers));
++  EXPECT_FALSE(bar->IsFindBarVisible());
++  EXPECT_FALSE(finding(page));
++  // The key still held closes nothing more.
++  EXPECT_TRUE(press(ui::VKEY_ESCAPE, ui::DomCode::ESCAPE, ui::DomKey::ESCAPE,
++                    blink::WebInputEvent::kIsAutoRepeat));
++  base::RunLoop().RunUntilIdle();
++  ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin))
++      << "Esc closed the peek with the bar";
++  EXPECT_TRUE(press(ui::VKEY_ESCAPE, ui::DomCode::ESCAPE, ui::DomKey::ESCAPE,
++                    blink::WebInputEvent::kNoModifiers));
++  EXPECT_TRUE(WaitForNoPeek(pin));
++}
++
++// P20 (BACKLOG S-741): the peek's Find bar goes with the peek: a page kept as
++// a tab comes with no search, and the window's bar finds in it; a peek closed
++// with its bar up leaves the pinned page the window's Find.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ThePeeksFindGoesWithThePeek) {
++  const auto no_animation = FindBarHost::SetEnableAnimationsForTesting(false);
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  // The page the window's own bar finds in, or null while that bar is down.
++  const auto window_finds_in = [&]() -> content::WebContents* {
++    FindBarController* const find = FindBarController::From(browser());
++    return find->HasFindBar() && find->find_bar()->IsFindBarVisible()
++               ? find->web_contents()
++               : nullptr;
++  };
++  {
++    SCOPED_TRACE("closed");
++    ClickLink();
++    stedding::PeekOverlay* const peek = WaitForPeek(pin);
++    ASSERT_TRUE(peek);
++    EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FIND));
++    ASSERT_TRUE(peek->find_for_testing());
++    EXPECT_FALSE(window_finds_in());
++    peek->Close();
++    ASSERT_TRUE(WaitForNoPeek(pin));
++    EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FIND));
++    EXPECT_EQ(pin->GetContents(), window_finds_in());
++    chrome::CloseFind(browser());
++    ASSERT_FALSE(window_finds_in());
++  }
++  {
++    SCOPED_TRACE("kept as a tab");
++    ClickLink();
++    stedding::PeekOverlay* const peek = WaitForPeek(pin);
++    ASSERT_TRUE(peek);
++    content::WebContents* const page = peek->page();
++    EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FIND));
++    ASSERT_TRUE(peek->find_for_testing());
++    Press(peek->view()->open_as_tab_button());
++    ASSERT_TRUE(WaitForNoPeek(pin));
++    ASSERT_EQ(page, contents());
++    EXPECT_FALSE(window_finds_in());
++    EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FIND));
++    EXPECT_EQ(page, window_finds_in());
++  }
++}
++
++// P20 (BACKLOG S-741): Cast, from the window's menu or its toolbar button,
++// takes the peek's page while it is open. It offered to cast the pinned page
++// under it.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, CastTakesThePeek) {
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  const auto dialog_of = [](content::WebContents* page) {
++    return media_router::MediaRouterDialogController::
++        GetOrCreateForWebContents(page);
++  };
++  ASSERT_TRUE(chrome::CanRouteMedia(browser()));
++
++  chrome::RouteMediaInvokedFromAppMenu(browser());
++  EXPECT_TRUE(dialog_of(peek->page())->IsShowingMediaRouterDialog());
++  EXPECT_FALSE(dialog_of(pin->GetContents())->IsShowingMediaRouterDialog())
++      << "the pin under the peek is offered";
++  dialog_of(peek->page())->HideMediaRouterDialog();
++}
++
++// P20 (BACKLOG S-741): "Manage addresses" under a field in a peek opens the
++// settings in a tab of the window, as from a tab. It looked for the window
++// whose tab the page is, found none, and did nothing.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ManageAddressesOpensTheSettings) {
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  const int count = tabs().count();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  autofill::AutofillClient* const client =
++      autofill::ContentAutofillClient::FromWebContents(peek->page());
++  ASSERT_TRUE(client);
++
++  client->ShowAutofillSettings(autofill::SuggestionType::kManageAddress);
++  ASSERT_TRUE(
++      base::test::RunUntil([&]() { return tabs().count() == count + 1; }))
++      << "nothing opened";
++  EXPECT_EQ(GURL(chrome::kChromeUISettingsURL).host(),
++            contents()->GetVisibleURL().host());
++  EXPECT_EQ(peek, stedding::PeekOverlay::ForSource(pin))
++      << "the page with the form is gone";
++}
++
++// P20 (BACKLOG S-741): a page in a peek that asks to write to a file the user
++// picked asks over the card, and has the answer. With no tab to ask in, it was
++// refused. What the site was given ends with its last page, the peek's: no one
++// counted that page as open.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, WritingToAFileIsAskedOverThePeek) {
++  base::ScopedAllowBlockingForTesting allow_blocking;
++  base::ScopedTempDir folder;
++  ASSERT_TRUE(
++      folder.CreateUniqueTempDirUnderPath(base::GetTempDirForTesting()));
++  // From this machine's own address: a page not secure may not ask for a file.
++  const GURL link = embedded_test_server()->GetURL("/title3.html");
++  ASSERT_NO_FATAL_FAILURE(OpenPin(link));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  content::WebContents* const page = peek->page();
++  ASSERT_NO_FATAL_FAILURE(
++      PickAFile(page, folder.GetPath().AppendASCII("notes.txt")));
++
++  const views::Widget* const over = peek->widget();
++  views::Widget* question = nullptr;
++  views::AnyWidgetObserver widgets(views::test::AnyWidgetTestPasskey{});
++  widgets.set_shown_callback(
++      base::BindLambdaForTesting([&](views::Widget* widget) {
++        if (widget->parent() == over) {
++          question = widget;
++        }
++      }));
++  AskToWrite(page);
++  ASSERT_TRUE(base::test::RunUntil([&]() { return question != nullptr; }))
++      << "nothing asked: " << content::EvalJs(page, "window.answer");
++  EXPECT_TRUE(peek->widget()->GetWindowBoundsInScreen().Contains(
++      question->GetWindowBoundsInScreen().CenterPoint()))
++      << "the question is not over the peek";
++  // Find is off while it stands there, as in a tab: the bar would take the
++  // keyboard from it.
++  chrome::ExecuteCommand(browser(), IDC_FIND);
++  EXPECT_FALSE(peek->find_for_testing()) << "Find opened over the question";
++  question->widget_delegate()->AsDialogDelegate()->AcceptDialog();
++  EXPECT_EQ("granted", AnswerToWrite(page));
++
++  ChromeFileSystemAccessPermissionContext* const access =
++      FileSystemAccessPermissionContextFactory::GetForProfile(
++          browser()->GetProfile());
++  const url::Origin site = url::Origin::Create(link);
++  EXPECT_TRUE(access->OriginHasWriteAccess(site));
++  peek->Close();
++  ASSERT_TRUE(WaitForNoPeek(pin));
++  EXPECT_TRUE(base::test::RunUntil(
++      [&]() { return !access->OriginHasWriteAccess(site); }))
++      << "the site keeps the file with no page of it open";
++}
++
++// P20 (BACKLOG S-741): a page in a peek may open the file picker while its
++// window, or another, is the active one, as the active tab's page may: content
++// asks whether the page is the one its window shows, and the peek answered
++// whether it held the activation. The picker was refused, as if the person had
++// cancelled it; so were the files of a folder just picked, the picker having
++// the activation still. Under another tab the page is not the one shown.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, AFileIsPickedWhileTheWindowIsActive) {
++  base::ScopedAllowBlockingForTesting allow_blocking;
++  base::ScopedTempDir folder;
++  ASSERT_TRUE(
++      folder.CreateUniqueTempDirUnderPath(base::GetTempDirForTesting()));
++  ASSERT_NO_FATAL_FAILURE(
++      OpenPin(embedded_test_server()->GetURL("/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  content::WebContents* const page = peek->page();
++  BrowserView::GetBrowserViewForBrowser(browser())->GetWidget()->Activate();
++  ASSERT_TRUE(
++      base::test::RunUntil([&]() { return !peek->widget()->IsActive(); }));
++  PickAFile(page, folder.GetPath().AppendASCII("notes.txt"));
++
++  ASSERT_GE(tabs().count(), 2);
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(pin) == 0 ? 1 : 0);
++  ASSERT_TRUE(
++      base::test::RunUntil([&]() { return !peek->widget()->IsVisible(); }));
++  EXPECT_FALSE(page->GetDelegate()->IsContentsActive(page));
++}
++
++// P20 (BACKLOG S-741): a question about a file that is up as the page is kept
++// as a tab is asked again there, as a permission is, and the page has the
++// answer given in the tab. The dialog's close on the way answered it: no.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, AFileQuestionFollowsThePageIntoATab) {
++  base::ScopedAllowBlockingForTesting allow_blocking;
++  base::ScopedTempDir folder;
++  ASSERT_TRUE(
++      folder.CreateUniqueTempDirUnderPath(base::GetTempDirForTesting()));
++  ASSERT_NO_FATAL_FAILURE(
++      OpenPin(embedded_test_server()->GetURL("/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  content::WebContents* const page = peek->page();
++  ASSERT_NO_FATAL_FAILURE(
++      PickAFile(page, folder.GetPath().AppendASCII("notes.txt")));
++  // Whether a dialog stands over the page.
++  const auto asked = [&]() {
++    return web_modal::WebContentsModalDialogManager::FromWebContents(page)
++        ->IsDialogActive();
++  };
++  AskToWrite(page);
++  ASSERT_TRUE(base::test::RunUntil(asked)) << "nothing asked in the peek";
++
++  views::Widget* question = nullptr;
++  views::AnyWidgetObserver widgets(views::test::AnyWidgetTestPasskey{});
++  widgets.set_shown_callback(
++      base::BindLambdaForTesting([&](views::Widget* widget) {
++        if (widget->widget_delegate() &&
++            widget->widget_delegate()->AsDialogDelegate()) {
++          question = widget;
++        }
++      }));
++  Press(peek->view()->open_as_tab_button());
++  ASSERT_TRUE(WaitForNoPeek(pin));
++  ASSERT_EQ(page, contents());
++  ASSERT_TRUE(base::test::RunUntil([&]() { return question && asked(); }))
++      << "not asked again in the tab: "
++      << content::EvalJs(page, "window.answer");
++  EXPECT_EQ("none", content::EvalJs(page, "window.answer"));
++  question->widget_delegate()->AsDialogDelegate()->AcceptDialog();
++  EXPECT_EQ("granted", AnswerToWrite(page));
++}
++
+ // P20 (BACKLOG S-376): a page in a peek that asks for a permission gets the
+ // prompt, over the peek, for the page's own site, and the answer reaches the
+ // page. A peek's page had no one to ask: the request manager comes with a tab,
+@@ -1464,6 +1893,68 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, OpenInSplitPairsThePageWithItsPin) {
    EXPECT_EQ(pin->GetSplit(), kept->GetSplit());
  }
  
@@ -1716,7 +2778,7 @@ index 0f1dfb64a54cc..0797dc019a161 100644
  // P20: the peek is the pinned tab's: another tab on screen hides it, and it
  // comes back with its tab; the window's Cmd-O keeps it.
  IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ThePeekGoesAndComesWithItsTab) {
-@@ -1976,6 +2042,16 @@ class PeekOverPageTabIdTest : public PeekOverPageTest {
+@@ -1976,6 +2467,16 @@ class PeekOverPageTabIdTest : public PeekOverPageTest {
      return said.is_string() ? said.GetString() : std::string("not a string");
    }
  
@@ -1733,7 +2795,7 @@ index 0f1dfb64a54cc..0797dc019a161 100644
    static int IdOf(content::WebContents* page) {
      return sessions::SessionTabHelper::IdForTab(page).id();
    }
-@@ -2059,6 +2135,74 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTabIdTest, TabsDiscardRefusesThePeeksPage) {
+@@ -2059,6 +2560,86 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTabIdTest, TabsDiscardRefusesThePeeksPage) {
    EXPECT_EQ("b.test", peek->page()->GetLastCommittedURL().host());
  }
  
@@ -1799,6 +2861,18 @@ index 0f1dfb64a54cc..0797dc019a161 100644
 +                window, pinned)))
 +      << "a query for the tabs that are not active left the pinned tab out";
 +
++  // Behind another tab the peek is hidden, and its page is not the active one.
++  const std::string window_and_active =
++      "(tab => [tab.active, tab.highlighted, tab.windowId].join(' '))";
++  ASSERT_TRUE(AddTabAtIndex(tabs().count(), Url("d.test", "/title3.html"),
++                            ui::PAGE_TRANSITION_TYPED));
++  ASSERT_NE(pin, tab());
++  EXPECT_EQ(base::StringPrintf("false false %d", window),
++            Ask(base::StringPrintf("chrome.tabs.get(%d).then(%s)", page,
++                                   window_and_active.c_str())));
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(pin));
++  EXPECT_EQ(only_page, active_of(queried));
++
 +  Press(peek->view()->close_button());
 +  ASSERT_TRUE(WaitForNoPeek(pin));
 +  EXPECT_EQ(only_pin, active_of(queried));
@@ -1808,6 +2882,158 @@ index 0f1dfb64a54cc..0797dc019a161 100644
  // sidePanel.close with the peek's page's id, as an extension that toggles
  // its panel from its button closes it for the click's tab, the peek's page
  // while the peek shows: the page's window, null, was read. sidePanel.open
+@@ -3523,6 +4104,151 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageActivationTest,
+       << "the peek did not come back with its tab";
+   EXPECT_FALSE(button->holding());
+ }
++
++// P20, P25 (BACKLOG S-741): with the keyboard in the peek's Find bar, where it
++// stays after a search, the window's keys for a page act on the peek's page:
++// Back, the zoom keys. They passed the peek by and went to the window, whose
++// Back took the pinned page back and could close the peek with it. A key for
++// the pinned tab, unseen under the peek, does nothing. Esc closes the bar, and
++// the next one the peek. A command that comes to the window past the keys, from
++// the Mac's menu or a keyboard's own Back key on Windows, is the peek's too.
++IN_PROC_BROWSER_TEST_F(PeekOverPageActivationTest,
++                       KeysInTheFindBarStayInThePeek) {
++#if BUILDFLAG(IS_MAC)
++  const ui::Accelerator back(ui::VKEY_OEM_4, ui::EF_COMMAND_DOWN);
++  const ui::Accelerator zoom_in(ui::VKEY_OEM_PLUS,
++                                ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN);
++#else
++  const ui::Accelerator back(ui::VKEY_LEFT, ui::EF_ALT_DOWN);
++  const ui::Accelerator zoom_in(ui::VKEY_OEM_PLUS, ui::EF_CONTROL_DOWN);
++#endif
++  const ui::Accelerator pin_in_space(ui::VKEY_D, ui::EF_PLATFORM_ACCELERATOR);
++  const ui::Accelerator escape(ui::VKEY_ESCAPE, ui::EF_NONE);
++  const auto no_animation = FindBarHost::SetEnableAnimationsForTesting(false);
++  ASSERT_NO_FATAL_FAILURE(
++      OpenPin(Url("b.test", "/title3.html"), /*in_space=*/true));
++  tabs::TabInterface* const pin = tab();
++  // The pinned page can go back too.
++  ASSERT_TRUE(content::ExecJs(contents(),
++                              "history.pushState({}, '', '?further');"));
++  content::NavigationController& pinned = contents()->GetController();
++  ASSERT_TRUE(pinned.CanGoBack());
++  const int pinned_entry = pinned.GetLastCommittedEntryIndex();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  content::WebContents* const page = peek->page();
++  const base::WeakPtr<content::WebContents> alive = page->GetWeakPtr();
++  // Two pages on in the peek, so it can go back twice.
++  ASSERT_TRUE(content::NavigateToURLFromRenderer(
++      page, Url("b.test", "/title2.html")));
++  ASSERT_TRUE(content::NavigateToURLFromRenderer(
++      page, Url("b.test", "/title1.html")));
++  const auto peek_is_at = [&](int entry) {
++    return base::test::RunUntil([&]() {
++      return !alive ||
++             (alive->GetController().GetLastCommittedEntryIndex() == entry &&
++              !alive->IsLoading());
++    });
++  };
++  ASSERT_TRUE(peek_is_at(2));
++  ASSERT_TRUE(ActivatePeek(peek));
++  // Puts the keyboard in the Find bar: going back closes it, as in a tab.
++  const auto find = [&]() {
++    chrome::ExecuteCommand(browser(), IDC_FIND);
++    return peek->find_for_testing() &&
++           peek->find_for_testing()->find_bar()->HasFocus();
++  };
++  views::FocusManager* const keys = peek->widget()->GetFocusManager();
++
++  {
++    SCOPED_TRACE("Back");
++    ASSERT_TRUE(find());
++    EXPECT_TRUE(keys->ProcessAccelerator(back)) << "no one took the key";
++    EXPECT_TRUE(peek_is_at(1)) << "the peek's page did not go back";
++    ASSERT_TRUE(alive) << "the peek closed, and its page went with it";
++    EXPECT_EQ(pinned_entry, pinned.GetLastCommittedEntryIndex())
++        << "the pin under the peek went back";
++  }
++  {
++    SCOPED_TRACE("Back, as a command of the window");
++    ASSERT_TRUE(ActivatePeek(peek));
++    ASSERT_TRUE(find());
++    EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_BACK));
++    EXPECT_TRUE(peek_is_at(0)) << "the peek's page did not go back";
++    ASSERT_TRUE(alive) << "the peek closed, and its page went with it";
++    EXPECT_EQ(pinned_entry, pinned.GetLastCommittedEntryIndex())
++        << "the pin under the peek went back";
++  }
++  ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
++  ASSERT_TRUE(ActivatePeek(peek));
++  ASSERT_TRUE(find());
++  {
++    SCOPED_TRACE("Zoom In");
++    const auto zoom_of = [](content::WebContents* contents) {
++      return zoom::ZoomController::FromWebContents(contents)->GetZoomPercent();
++    };
++    const int before = zoom_of(page);
++    const int pinned_before = zoom_of(pin->GetContents());
++    EXPECT_TRUE(keys->ProcessAccelerator(zoom_in)) << "no one took the key";
++    EXPECT_LT(before, zoom_of(page));
++    EXPECT_EQ(pinned_before, zoom_of(pin->GetContents()))
++        << "the pin under the peek zoomed";
++  }
++  {
++    SCOPED_TRACE("Pin in Space");
++    const spaces::SpaceModel* const model =
++        spaces::SpaceModel::From(browser());
++    ASSERT_TRUE(model->IsSpacePinned(pin));
++    EXPECT_TRUE(keys->ProcessAccelerator(pin_in_space))
++        << "the key went on to the window";
++    EXPECT_TRUE(model->IsSpacePinned(pin)) << "the pin under the peek is none";
++  }
++  {
++    SCOPED_TRACE("Esc");
++    FindBar* const bar = peek->find_for_testing()->find_bar();
++    ASSERT_TRUE(bar->HasFocus());
++    EXPECT_TRUE(keys->ProcessAccelerator(escape));
++    EXPECT_FALSE(bar->IsFindBarVisible());
++    base::RunLoop().RunUntilIdle();
++    ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin))
++        << "one Esc closed the bar and the peek";
++    EXPECT_TRUE(keys->ProcessAccelerator(escape));
++    EXPECT_TRUE(WaitForNoPeek(pin));
++  }
++}
++
++// P20 (BACKLOG S-741): a site's payment sheet shows over the peek its page is
++// in. Asked for there, it was refused as one from a tab in the background.
++IN_PROC_BROWSER_TEST_F(PeekOverPageActivationTest,
++                       APaymentIsAskedOverThePeek) {
++  // From this machine's own address: a page not secure may not ask for one.
++  ASSERT_NO_FATAL_FAILURE(
++      OpenPin(embedded_test_server()->GetURL("/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  ASSERT_TRUE(ActivatePeek(peek));
++  const views::Widget* const over = peek->widget();
++  bool sheet_shown = false;
++  views::AnyWidgetObserver widgets(views::test::AnyWidgetTestPasskey{});
++  widgets.set_shown_callback(
++      base::BindLambdaForTesting([&](views::Widget* widget) {
++        sheet_shown |= widget->parent() == over;
++      }));
++
++  // No one takes this method, so the sheet goes again, and the page is told.
++  const content::EvalJsResult answer = content::EvalJs(
++      peek->page(),
++      "new PaymentRequest("
++      "    [{supportedMethods: 'https://pay.test/pay'}],"
++      "    {total: {label: 'Total',"
++      "             amount: {currency: 'USD', value: '1.00'}}})"
++      "    .show().then(() => 'paid', e => e.name + ': ' + e.message)");
++  EXPECT_TRUE(sheet_shown) << answer;
++  EXPECT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
++}
+ #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ 
+ }  // namespace
 diff --git a/chrome/test/stedding/shared_tabs_browsertest.cc b/chrome/test/stedding/shared_tabs_browsertest.cc
 index 23dfe4fce6a3b..d47ccff1213f6 100644
 --- a/chrome/test/stedding/shared_tabs_browsertest.cc
@@ -2315,3 +3541,329 @@ index 23dfe4fce6a3b..d47ccff1213f6 100644
  // docs/features/windows.md G24, G28 (BACKLOG S-572, D8 of the plan): renders
  // two windows of one list from a real build, light or dark, for the owner's
  // review of the stand-in's look. Not a check.
+diff --git a/chrome/test/stedding/space_jar_browsertest.cc b/chrome/test/stedding/space_jar_browsertest.cc
+index 4d98528d9c3e8..1c4fb87985e5a 100644
+--- a/chrome/test/stedding/space_jar_browsertest.cc
++++ b/chrome/test/stedding/space_jar_browsertest.cc
+@@ -21,6 +21,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/callback_list.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/run_loop.h"
+@@ -37,6 +38,7 @@
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
++#include "chrome/browser/extensions/api/tabs/tabs_api.h"
+ #include "chrome/browser/extensions/api/tabs/windows_api.h"
+ #include "chrome/browser/extensions/chrome_test_extension_loader.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+@@ -60,6 +62,7 @@
+ #include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/stedding_command_ids.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/stedding/tab_names.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -84,6 +87,7 @@
+ #include "components/content_settings/core/common/content_settings.h"
+ #include "components/content_settings/core/common/content_settings_types.h"
+ #include "components/prefs/pref_service.h"
++#include "components/tabs/public/split_tab_data.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/bluetooth_delegate.h"
+ #include "content/public/browser/browsing_data_remover.h"
+@@ -355,6 +359,37 @@ class SpaceJarTest : public InProcessBrowserTest {
+     return made.has_value() ? created.Wait() : nullptr;
+   }
+ 
++  // chrome.tabs.create({splitWithTabId}) beside `tab`, as an extension calls
++  // it; the new pane, or null when the call failed.
++  tabs::TabInterface* CreateBesideFromAnExtension(tabs::TabInterface* tab,
++                                                  const GURL& url,
++                                                  bool active) {
++    scoped_refptr<const extensions::Extension> extension =
++        extensions::ExtensionBuilder("Stedding splits test").Build();
++    auto create = base::MakeRefCounted<extensions::TabsCreateFunction>();
++    create->set_extension(extension.get());
++    const int tab_id =
++        extensions::ExtensionTabUtil::GetTabId(tab->GetContents());
++    const std::optional<base::Value> made =
++        extensions::api_test_utils::RunFunctionAndReturnSingleResult(
++            create,
++            R"([{"splitWithTabId": )" + base::NumberToString(tab_id) +
++                R"(, "active": )" + (active ? "true" : "false") +
++                R"(, "url": ")" + url.spec() + R"("}])",
++            browser()->GetProfile());
++    EXPECT_TRUE(made.has_value());
++    if (!made.has_value() || !tab->GetSplit()) {
++      return nullptr;
++    }
++    for (tabs::TabInterface* const pane :
++         tabs()->GetSplitData(*tab->GetSplit())->ListTabs()) {
++      if (pane != tab) {
++        return pane;
++      }
++    }
++    return nullptr;
++  }
++
+   raw_ptr<spaces::SpaceModel> model_ = nullptr;
+   // Set up in SetUpOnMainThread.
+   spaces::SpaceId home_ = spaces::SpaceId::GenerateNew();
+@@ -1061,6 +1096,48 @@ IN_PROC_BROWSER_TEST_F(SpaceJarTest, OpenLinkInSpaceCarriesThatSpacesJar) {
+   EXPECT_TRUE(base::test::RunUntil([&] { return model_->active_id() == home_; }));
+ }
+ 
++// splits J4, sessions S11 (BACKLOG S-698): a tab an extension makes to share a
++// split with a tab of another Space (chrome.tabs.create's splitWithTabId) is
++// made in that Space's session, and sends one request. Made in the session of
++// the Space on screen and moved after, it asked for the address there, and then
++// again in the right one: an address that works once was used up.
++IN_PROC_BROWSER_TEST_F(SpaceJarTest,
++                       ATabMadeForASplitIsMadeInTheSplitsSession) {
++  ASSERT_EQ(home_, model_->active_id());
++  {
++    SCOPED_TRACE("behind the page on screen");
++    content::WebContentsAddedObserver added;
++    tabs::TabInterface* const pane = CreateBesideFromAnExtension(
++        work_tab_.Get(), Url("b.test", "/echo?beside"), /*active=*/false);
++    ASSERT_TRUE(pane);
++    const content::WebContents* const made = added.GetWebContents();
++    EXPECT_EQ("jar=work", FirstCookieFor("/echo?beside"));
++    ASSERT_TRUE(content::WaitForLoadStop(pane->GetContents()));
++    base::RunLoop().RunUntilIdle();
++    EXPECT_EQ(made, pane->GetContents())
++        << "the tab was made in another session and made again";
++    EXPECT_EQ(1, RequestsFor("/echo?beside"));
++    EXPECT_EQ(work_, model_->FindSpaceForTab(pane));
++    EXPECT_EQ(JarOf(work_tab_.Get()), JarOf(pane));
++    EXPECT_EQ(home_, model_->active_id()) << "the window left its Space";
++  }
++  {
++    // Active, it brings its Space on screen.
++    SCOPED_TRACE("on screen");
++    tabs::TabInterface* const beside =
++        tabs::TabInterface::GetFromContents(OpenNewTabInWork());
++    ASSERT_TRUE(model_->SetActiveSpace(home_));
++    tabs::TabInterface* const pane = CreateBesideFromAnExtension(
++        beside, Url("b.test", "/echo?beside-on-screen"), /*active=*/true);
++    ASSERT_TRUE(pane);
++    EXPECT_EQ("jar=work", FirstCookieFor("/echo?beside-on-screen"));
++    EXPECT_EQ(work_, model_->active_id());
++    EXPECT_EQ(pane, tabs()->GetActiveTab());
++    ASSERT_TRUE(content::WaitForLoadStop(pane->GetContents()));
++    EXPECT_EQ(1, RequestsFor("/echo?beside-on-screen"));
++  }
++}
++
+ // A new tab page, an address typed there, a link from it, and a settings
+ // page in an isolated Space stay on the profile's jar. The site a settings
+ // page opens does not.
+@@ -2200,6 +2277,202 @@ IN_PROC_BROWSER_TEST_F(SpaceJarTest, AStepToABrowserPageIsTakenOnceInItsJar) {
+   }
+ }
+ 
++// Notes each page that begins to load in contents made while this lives, and
++// whether the contents were a tab's by then. A tab gives new contents its
++// helpers before it takes them, so contents that are a tab's have them.
++class PageStarts {
++ public:
++  struct Start {
++    GURL url;
++    bool in_its_tab = false;
++  };
++
++  PageStarts()
++      : created_(content::RegisterWebContentsCreationCallback(
++            base::BindRepeating(&PageStarts::OnCreated,
++                                base::Unretained(this)))) {}
++
++  // Those that began in `contents`, in order; none for contents made before.
++  std::vector<Start> In(content::WebContents* contents) const {
++    for (const std::unique_ptr<Watch>& watch : watches_) {
++      if (watch->web_contents() == contents) {
++        return watch->starts();
++      }
++    }
++    return {};
++  }
++
++ private:
++  class Watch : public content::WebContentsObserver {
++   public:
++    explicit Watch(content::WebContents* contents)
++        : content::WebContentsObserver(contents) {}
++
++    const std::vector<Start>& starts() const { return starts_; }
++
++    // content::WebContentsObserver:
++    void DidStartNavigation(content::NavigationHandle* handle) override {
++      if (!handle->IsInPrimaryMainFrame()) {
++        return;
++      }
++      tabs::TabInterface* const tab =
++          tabs::TabInterface::MaybeGetFromContents(web_contents());
++      starts_.push_back(
++          {handle->GetURL(), tab && tab->GetContents() == web_contents()});
++    }
++
++   private:
++    std::vector<Start> starts_;
++  };
++
++  void OnCreated(content::WebContents* contents) {
++    watches_.push_back(std::make_unique<Watch>(contents));
++  }
++
++  std::vector<std::unique_ptr<Watch>> watches_;
++  base::CallbackListSubscription created_;
++};
++
++// sessions S20: Settings typed in a tab of a Space with its own session opens
++// there, on any of its pages, in the profile's jar, and the tab stays what it
++// was. Settings asks for the tab's autofill as its page is made; the page
++// began to load before the tab's new contents had it, and the browser ended.
++IN_PROC_BROWSER_TEST_F(SpaceJarTest, SettingsTypedInATabOfASpaceOpens) {
++  ASSERT_TRUE(model_->SetActiveSpace(work_));
++  tabs::TabInterface* const tab = work_tab_.Get();
++  ASSERT_EQ(tab, tabs()->GetActiveTab());
++  const int index = tabs()->GetIndexOfTab(tab);
++  const GURL web = tab->GetContents()->GetLastCommittedURL();
++  stedding::SetTabName(browser(), tab, u"My page");
++  for (const char* const address :
++       {"chrome://settings/", "chrome://settings/?search=session",
++        "chrome://settings/content#all"}) {
++    SCOPED_TRACE(address);
++    ASSERT_TRUE(spaces::IsSpaceStoragePartition(JarOf(tab)));
++    NavigateParams params(browser(), GURL(address), ui::PAGE_TRANSITION_TYPED);
++    params.disposition = WindowOpenDisposition::kCurrentTab;
++    params.source_contents = tab->GetContents();
++    Navigate(&params);
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      return tab->GetContents()->GetLastCommittedURL().host() == "settings";
++    })) << tab->GetContents()->GetVisibleURL();
++    ASSERT_TRUE(content::WaitForLoadStop(tab->GetContents()));
++    EXPECT_FALSE(spaces::IsSpaceStoragePartition(JarOf(tab)));
++    EXPECT_EQ(work_, model_->FindSpaceForTab(tab));
++    EXPECT_EQ(index, tabs()->GetIndexOfTab(tab));
++    EXPECT_EQ(u"My page", stedding::TabName(tab->GetContents()));
++
++    // The tab's history came along.
++    ASSERT_TRUE(tab->GetContents()->GetController().CanGoBack());
++    tab->GetContents()->GetController().GoBack();
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      return tab->GetContents()->GetLastCommittedURL() == web;
++    })) << tab->GetContents()->GetVisibleURL();
++    ASSERT_TRUE(content::WaitForLoadStop(tab->GetContents()));
++  }
++}
++
++// sessions S20: a page that takes its tab to another jar -- a browser page, a
++// web page, an extension's, one whose server gives no answer -- begins to load
++// once, in contents that are the tab's by then, and the page left behind does
++// not load again on the way. It began in contents that were no tab's yet:
++// nothing a tab gives its pages, and none of the checks that go by the tab,
++// was there for it.
++IN_PROC_BROWSER_TEST_F(SpaceJarTest, APageInAnotherJarBeginsOnceInItsTab) {
++  extensions::TestExtensionDir dir;
++  dir.WriteManifest(
++      R"({"name": "Page", "version": "1", "manifest_version": 3})");
++  dir.WriteFile(FILE_PATH_LITERAL("page.html"),
++                "<!doctype html><title>Page</title>");
++  extensions::ChromeTestExtensionLoader loader(browser()->GetProfile());
++  const scoped_refptr<const extensions::Extension> extension =
++      loader.LoadExtension(dir.UnpackedPath());
++  ASSERT_TRUE(extension);
++
++  ASSERT_TRUE(model_->SetActiveSpace(work_));
++  tabs::TabInterface* const tab = work_tab_.Get();
++  ASSERT_EQ(tab, tabs()->GetActiveTab());
++  const std::string first = "/echo?left-for-a-browser-page";
++  ASSERT_TRUE(content::NavigateToURL(tab->GetContents(), Url("b.test", first)));
++  const std::string second = "/echo?left-for-an-extensions-page";
++  struct Step {
++    GURL url;
++    bool in_works_jar;
++  };
++  // Each needs the jar the one before it was not in.
++  const Step steps[] = {
++      {GURL("chrome://version/"), false},
++      {Url("b.test", second), true},
++      {extension->ResolveExtensionURL("page.html"), false},
++      {Url("b.test", "/close-socket"), true},
++  };
++  for (const Step& step : steps) {
++    SCOPED_TRACE(step.url);
++    content::WebContents* const before = tab->GetContents();
++    const int entries = before->GetController().GetEntryCount();
++    const PageStarts starts;
++    NavigateParams params(browser(), step.url, ui::PAGE_TRANSITION_TYPED);
++    params.disposition = WindowOpenDisposition::kCurrentTab;
++    params.source_contents = before;
++    Navigate(&params);
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      return tab->GetContents()->GetLastCommittedURL() == step.url &&
++             !tab->GetContents()->IsLoading();
++    })) << tab->GetContents()->GetVisibleURL();
++    if (tab->GetContents()
++            ->GetController()
++            .GetLastCommittedEntry()
++            ->GetPageType() != content::PAGE_TYPE_ERROR) {
++      EXPECT_EQ(step.in_works_jar, spaces::IsSpaceStoragePartition(JarOf(tab)));
++    }
++    EXPECT_EQ(entries + 1, tab->GetContents()->GetController().GetEntryCount());
++
++    const std::vector<PageStarts::Start> seen = starts.In(tab->GetContents());
++    ASSERT_EQ(1u, seen.size()) << "the page left behind loaded again";
++    EXPECT_EQ(step.url, seen[0].url);
++    EXPECT_TRUE(seen[0].in_its_tab)
++        << "the page began before the contents were the tab's";
++  }
++  EXPECT_EQ(1, RequestsFor(first));
++  EXPECT_EQ(std::vector<std::string>{"jar=work"}, CookiesFor(second));
++}
++
++// sessions S20, S21: a tab off screen that is taken to another Space while its
++// first page is still on its way has no history to load the page from later.
++// The page loads at once in the new jar, in contents that are the tab's by
++// then, and the tab does not go to sleep.
++IN_PROC_BROWSER_TEST_F(SpaceJarTest, ATabMovedBeforeItsFirstPageLoadsIt) {
++  ASSERT_EQ(home_, model_->active_id());
++  // A page the server never sends.
++  const std::string path = "/hung?moved";
++  ui_test_utils::NavigateToURLWithDisposition(
++      browser(), Url("b.test", path), WindowOpenDisposition::kNewBackgroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_TAB);
++  tabs::TabInterface* tab = nullptr;
++  for (int i = 0; i < tabs()->count(); ++i) {
++    if (tabs()->GetWebContentsAt(i)->GetVisibleURL() == Url("b.test", path)) {
++      tab = tabs()->GetTabAtIndex(i);
++    }
++  }
++  ASSERT_TRUE(tab);
++  ASSERT_NE(tab, tabs()->GetActiveTab());
++  ASSERT_EQ("jar=shared", FirstCookieFor(path));
++
++  const PageStarts starts;
++  model_->SetSpaceForTab(tab, work_);
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return spaces::IsSpaceStoragePartition(JarOf(tab)) &&
++           RequestsFor(path) == 2;
++  }));
++  EXPECT_EQ("jar=work", CookiesFor(path).back());
++  EXPECT_FALSE(tab->GetContents()->WasDiscarded());
++  const std::vector<PageStarts::Start> seen = starts.In(tab->GetContents());
++  ASSERT_EQ(1u, seen.size());
++  EXPECT_EQ(Url("b.test", path), seen[0].url);
++  EXPECT_TRUE(seen[0].in_its_tab)
++      << "the page began before the contents were the tab's";
++}
++
+ // sessions S21 (bug hunt 2026-11-16): a page that keeps its jar for changes
+ // the user has not saved keeps no other page of that jar for Back. A page
+ // kept for Back comes back with no navigation the jar is checked for, so

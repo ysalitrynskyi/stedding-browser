@@ -9,7 +9,7 @@ A new tab opens Chromium's local third-party page, whichever search engine is th
 
 | Id | Behaviour | Test | State |
 |---|---|---|---|
-| N1 | A new tab opens the local page (`chrome://new-tab-page-third-party`), never a search engine's remote new-tab page, Google included. `NewTabURLDetails::ForProfile` returns that URL for every provider. | `search.cc` (`kUseProviderNewTabPage` false); live: `tooling/probes/ntp.json` | built |
+| N1 | A new tab opens the local page (`chrome://new-tab-page-third-party`), never a search engine's remote new-tab page, Google included. `NewTabURLDetails::ForProfile` returns that URL for every provider. `about:newtab`, from an extension too, opens it. | `search.cc` (`kUseProviderNewTabPage` false); live: `tooling/probes/ntp.json` | built |
 | N2 | The shortcut row is most-visited sites, so a fresh profile has no tile and there is no built-in Chrome Web Store shortcut. | live: `tooling/probes/ntp.json` | built |
 | N3 | The page says how to open the command bar: "Press ⌘T to search, open a URL, or find a tab" on the Mac, and Ctrl+T elsewhere (the platform accelerator for T). "Show the command-bar hint on the new tab page" (`stedding.new_tab.show_hint`, on by default) off removes the line (settings T4). | live: `tooling/probes/ntp.json`; settings T4 | built |
 | N4 | The page background is Stedding's new-tab colour: white (`#FFFFFF`) in a light window and `#36383F` in a dark one, not the Space's tint and not Google's new-tab colours (`kNewTabLight`, `kNewTabDark` in `stedding_color_mixer.cc`; spaces B11). | `tooling/probes/ntp.json` (a dark window) | built |

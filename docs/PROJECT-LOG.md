@@ -7,6 +7,52 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-24 -- 0.8.0: the second wave
+
+Not released. Reviews of what 0.8.0 had so far, looks at real builds on Windows 11 and on GNOME, and a second look at
+what is asked of Google's servers. Each fix is in the patch that owns the code, but for the updaters' (patch 0267, new).
+
+- **A crash.** Settings opened in a tab of a Space with its own session could end the browser, in 0.7.11 too. The page
+  began to load before the tab's new contents had their helpers. It begins once they are the tab's (S-751, sessions S20,
+  S21).
+- **One tab list in every window.** `windows.remove` closes the pages opened in that window and hands on the others
+  (windows G44): until now an extension that saved a window and closed it found its tabs in the next one. A tab moved to
+  another window stays where it was put, last session's stand-ins are no tabs to extensions, and a pin sent home says so
+  (S-698, parts 1 to 4). A row moved up the list moves that one row elsewhere (S-662), and a page told to stay at its
+  "Leave site?" is listed again at once (S-684).
+- **Peeks and splits.** Find has a bar over the peek, Cast takes the peek's page, a payment sheet and the question about
+  writing to a file show over the card, and the window's keys for a page act on the peek's (S-741, peek P20). A
+  permission given for "this time" in a peek had outlived it, in 0.7.11 too. A page that takes full screen in a pane has
+  the whole of a full-screen window, and the split comes back with every page (S-703, splits J31).
+- **Google's servers.** The updaters of components and extensions report nothing and send nothing that counts a copy, and
+  a new profile fetches only what protects people or what pages need (ADR 0048, privacy Q35, Q36). Reset settings sends
+  no report, no page is loaded before Enter, no page brings the speech engine, and the Passwords page and Settings ask no
+  site for an icon (ADR 0047's amendment, privacy Q29 to Q34, Q37). Two features had used lists that no longer come,
+  History's "By group" and the offer of a saved IBAN; a review found it before a build did.
+- **Switches kept in Settings.** A list that stops the browser is left out at the third start whatever ends the first
+  two, since each try is on the disk before a switch can act; a computer that needs its list is given it again
+  (command-line Sw7). Fewer switches can be kept (Sw4, Sw5).
+- **Windows, installed for every user.** An installer that ends without starting the browser again is made good by a
+  process the browser leaves behind (S-667, updates Up30).
+- **Looks.** A light window's group tints come from the light palette, and a title on them has 4.5:1 or better (sidebar
+  Y64). The empty Space's page can be read, a grey Space icon no longer vanishes in dark, the page menu names the keys
+  that work, the welcome fits a small screen, and the video's buttons go with a hidden card.
+
+Seen on real builds that day, before these fixes: GNOME keeps nine of the documented chords for itself, now in
+`docs/SHORTCUTS.md` (S-711); the Flatpak's Trash and web app launchers, a closed window brought back, the snap layouts,
+the beta setting and the site controls held (S-675, S-712, S-655, S-374, S-612, S-118).
+
+Tests. On Windows (`win-release`) the whole sweep of `stedding_browser_tests` ran on this code but for its last fixes;
+what failed was fixed, and those tests, the new ones and the suites around them pass on the final code, but for the
+five tests written or changed last (`QuietPromptsTest.*`, `RestoreTest.WindowsComeBackWithNameAndPlace`,
+`SharedTabsExtensionTest.APageJustMovedOutOutlivesItsWindow`), which have run on Linux only.
+`MotionFramesTest.TheSlideNeverStopsWhereTheSpaceChanges` failed, alone too, while the machine was building: it is owed
+a run on a quiet one. On Linux (`linux-release`) the new tests pass; the whole sweep of the final code is still to
+come, and so are `win-checks` and everything on the Mac. The new tests were seen to fail without their fixes, but for
+the few the commit names. 39 of Chromium's own tests of sessions and of permission prompts failed with our defaults
+alone (one list in every window, quiet questions, tabs that sleep after a restart, a sidebar that sets the least width
+of a window); none showed a fault, and they set the defaults they need now. A new profile's downloads have not been measured on the new build.
+
 ## 2026-12-24 -- 0.8.0: Windows' own material behind the window, and four small faults
 
 Not released. S-644 (GitHub issue 164) is patch 0266: "Window material" in Settings puts Windows 11's Mica or Acrylic

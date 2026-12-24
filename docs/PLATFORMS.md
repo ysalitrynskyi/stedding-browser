@@ -46,15 +46,15 @@ the acceptance scripts runs there too.
 
 ## Two builds on the PC
 
-Windows and Linux can build at once. Both count what the PC has free: `tooling/win/build.ps1`
-when it starts and again while it runs (it stops and goes on with fewer jobs when memory runs
-out, with more when there is room for half as many again), and `tooling/build-chromium` in WSL
-when it starts, by what Windows has left and not by WSL's own count. What a build takes: about
+Windows and Linux can build at once. Both count what the PC has free, when they start and again
+while they run (they stop and go on with fewer jobs when memory runs out, with more when there
+is room for half as many again): `tooling/win/build.ps1`, and `tooling/build-chromium` in WSL,
+by what Windows has left and not by WSL's own count. What a build takes: about
 1.1 to 1.7 GB a job, and one large link of 7 GB (`win-release`), 18 (`win-checks`) or 15 (`win-asan`).
 
-- The build that starts second still gets the leftovers. Beside a Windows build, give Linux
-  about a third yourself: `STEDDING_LINUX_JOBS=6`. Tests in WSL and Windows' own suites run
-  beside a build of the other.
+- The build that starts second gets the leftovers until the other ends or memory runs out.
+  `STEDDING_LINUX_JOBS=6` fixes the Linux build's number. Tests in WSL and Windows' own suites
+  run beside a build of the other.
 - Save the VM when no check uses it (`Save-VM stedding-linux`): idle, it holds 6 GB.
 - Never run a build script under test against a second checkout's output folder of the same
   name while a gate builds, unless it stops only its own processes (trap 156).

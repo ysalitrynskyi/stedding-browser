@@ -204,7 +204,7 @@ local heuristic (no spec row yet).
 - **Picture-in-picture** **[1.0]** — `⌥⇧⌘P`; popping out when the tab is left is a setting,
   off by default (`features/player.md` Mp2, Mp4, Mp5).
 - **What's playing** **[1.0]** — a sidebar card for background sound, on by default
-  (`features/player.md` Mp3, Mp7–Mp11). A player in the card is not built (Mp1, `S-95`).
+  (`features/player.md` Mp3, Mp7–Mp11). The card can hold the video too (Mp1, Mp12).
 - **Downloads** **[1.0]** — Chromium's, with a progress ring (`features/toolbar.md` T14,
   `features/sidebar-panels.md`).
 - **History and Downloads panels** **[M10]** — on by default (`features/sidebar-panels.md`).

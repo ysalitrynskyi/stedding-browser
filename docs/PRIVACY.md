@@ -41,13 +41,13 @@ choose are run by others, under their own terms. Using them is your choice.
 | Browser update check (Mac, Windows) | GitHub: the feed on `raw.githubusercontent.com`; a new version's image from `github.com`, which redirects to `release-assets.githubusercontent.com`. Shortly after a launch when the last check is over an hour old, then every six hours while the browser runs. Off in Settings › Stedding › Updates. | A plain HTTPS GET with no cookies, no install id and no machine id. When, the user agent and the rest: "The update check". | Security updates for a Chromium fork. |
 | Linux package updates | Not the browser: when the system checks for updates, its package manager (apt, dnf or zypper) reads Stedding's repository on GitHub (the `linux-apt` release's assets on `github.com`, `updates/rpm` on `raw.githubusercontent.com`) and downloads a new package from `github.com` (ADR 0039). Removing `/etc/apt/sources.list.d/stedding.sources` or `/etc/yum.repos.d/stedding.repo` stops it. | What the package manager sends to any repository: its own user agent, no browser data. | Security updates on Linux. |
 | Thank-you pages | stedding.dev: `/thanks/` once per installation, when the welcome flow ends, with no switch; `/thanks/updated/#v`*version* on the first launch of each later version, turned off with "Show a thank-you page after an update". | A plain page request. The version is in the fragment, which the browser does not send. The pages are not on the update path, so an update installs if the site is down, and they load nothing from another host ([ADR 0022](decisions/0022-sparkle-updates-the-mac.md)). | The project's thanks, and a link to sponsor it. |
-| Security component updates | Google's component updater, `update.googleapis.com`, with downloads from `edgedl.me.gvt1.com`, as in stock Chromium. Google's Subresource Filter Rules component is not registered (`features/blocker.md` Bk4). | Component name and version. | Security data Chromium ships as components, certificate revocation among it. Which components to mirror or drop is decided before 1.0 (`BACKLOG.md` S-241). The on-device translator's components are the next row. |
-| On-device translation | Google's component updater, `update.googleapis.com`, with downloads from `edgedl.me.gvt1.com`, only for a language not yet on the computer: when a secure (https) site the user has clicked or typed in asks the web's Translator API for it, as in Chrome, or the first time Stedding's own Translate translates a page into or from it, after saying its size (`features/translate.md` Tr9). Once installed, the engine and each language are checked for updates with the other components. | Each component's id and version. The engine is one component and each language pack another, so a pack's id names its languages. No page text. | The engine (21 MB, once) and each language (78 MB for English–German) that translate on the computer ([ADR 0038](decisions/0038-on-device-translation.md), `features/translate.md`). |
+| Component updates | Google's component updater, `update.googleapis.com`, a minute after each start and every five hours, with downloads from `edgedl.me.gvt1.com` over plain HTTP (each file is signed, and checked before it is used). A new profile downloads ten files, about 11 MB, 8.5 MB of it the list of revoked certificates; on the Mac nine, about 10 MB. After that, only what changed. | What is installed: each component's id, version and file checksum. For what: the browser's version and language, the system and its version (on Linux its name only), the kind of processor, and on the Mac and Windows whether an organization manages the computer. Numbers made for that one check. No id or token that stays, no date of the last check or of the install, and no report of what was downloaded (`features/privacy.md` Q35). | What protects you: revoked certificates, certificate authorities and logs, what is behind a certificate error, dangerous file types, look-alike addresses, words for judging weak passwords, and a list of sites that abuse prompts, which has no effect until Safe Browsing works (`BACKLOG.md` S-75). What pages need: hyphenation (not on the Mac), sites that may start with sound, keys for Private State Tokens, withdrawn web trials. Chromium's other components come with the feature that needs them, or not at all (`features/privacy.md` Q36, `features/blocker.md` Bk4, [ADR 0048](decisions/0048-what-the-component-updater-asks-for.md)). A mirror of our own is `BACKLOG.md` S-241. |
+| On-device translation | Google's component updater, `update.googleapis.com`, with downloads from `edgedl.me.gvt1.com`, only for a language not yet on the computer: when a secure (https) site the user has clicked or typed in asks the web's Translator API for it, as in Chrome, or the first time Stedding's own Translate translates a page into or from it, after saying its size (`features/translate.md` Tr9). Once installed, the engine and each language are checked for updates with the other components. | The same as "Component updates". The engine is one component and each language pack another, so a pack's id names its languages. No page text. | The engine (21 MB, once) and each language (78 MB for English–German) that translate on the computer ([ADR 0038](decisions/0038-on-device-translation.md), `features/translate.md`). |
 | Safe Browsing list updates | `safebrowsing.googleapis.com`. The request is made and refused: these builds carry no API key, so no page is checked ("Safe Browsing"). | The list-update request. It carries your IP, not your browsing history. | The setting is on. The lists stay empty. |
 | Network time | `clients2.google.com` | A request for the current time. | Chromium judges certificate dates with it. Turning it off is still to do (below). |
 | Spell check dictionaries (Linux; Windows for some languages) | `redirector.gvt1.com` (Google), which sends the request on to a `*.gvt1.com` host near the user, while spell check is on, as it is by default: on Linux for each spell check language whose dictionary is not yet on the computer (a fresh profile's list starts with the language of the interface), and on Windows only for a language Windows' own spell checker does not have. On the Mac spell check uses the system's checker and downloads nothing. | A request for the dictionary file, whose name gives the language and the dictionary's version (`/edgedl/chrome/dict/<language>-<version>.bdic`), with no cookies. | Chromium's spell check dictionaries, fetched as stock Chromium fetches them. Turning the download off would leave Linux with no spell check; what to do instead is open (`BACKLOG.md` S-669). |
 | The user's own browsing | Sites the user visits, with the DNS, TLS (OCSP and certificate transparency) and favicon traffic browsing implies. | Whatever the user does. | This is a web browser. |
-| Extension install and update | Chrome Web Store (Google). | Ordinary store traffic. | Only when the user installs or updates an extension ("Extensions"). |
+| Extension install and update | The Chrome Web Store (Google) for an install; Google's `update.googleapis.com` for update checks, at each start and about every five hours while an extension from the store is installed, and when you press Update. An extension that names an update address of its own is asked about there, not at Google. | An install is ordinary store traffic. A check carries each such extension's id and version, whether it is on and how it was installed, and the same about the browser and the system as "Component updates". Nothing in it counts or marks your copy, but the list itself can be rare enough to tell you apart. | Security updates for extensions. The answer also says when the store took one down for malware ("Extensions"). |
 
 ### Only after the user turns it on
 
@@ -56,7 +56,16 @@ choose are run by others, under their own terms. Using them is your choice.
 | Ad and tracker lists | `easylist.to` (`/easylist/easylist.txt` and `/easylist/easyprivacy.txt`), only while Settings › Stedding › Privacy › **Block ads and trackers** is on (off by default). Each list is fetched again when its own expiry says (clamped to between one and fourteen days), and at once on **Update lists now**. | A conditional GET (If-None-Match, If-Modified-Since): no cookies, no cache, no query string, Chromium's own user agent. Nothing about the machine or the pages visited. | The filter lists. Nothing from them is built into the browser ([ADR 0030](decisions/0030-ad-and-tracker-blocking.md)). |
 | Live folder of GitHub pull requests | `api.github.com` (`/search/issues`), only once the user makes a live folder with a token they made on github.com (Settings › Stedding › Sync and import), and nowhere else. It asks when the folder is made, every 10 minutes while a normal window of the profile is open, when such a window comes to the front, and on Refresh, never more than once a minute. Deleting the folder stops it and forgets the token. | Four HTTPS GETs, one per search (pull requests the user opened, is assigned, is asked to review or is mentioned in), with the token in the Authorization header, through the browser's own network context: no cookies, no cache shared with pages, nothing extensions see, nothing about the pages visited. The token is sealed by the system's key store and never synced. | The folder's list ([ADR 0036](decisions/0036-live-folders-for-github.md), `features/live-folders.md`). |
 | Sidebar sync through WebDAV or S3 | The address the user typed, and nowhere else, only while sync is set up there. Off by default. | The sync files, as plain text, with no cookies and no referrer ("Sync"). | The user's own storage carries the sidebar between computers ([ADR 0032](decisions/0032-sidebar-sync-through-webdav-or-s3.md)). |
-| Live Caption and Live Translate | Live Caption, turned on in Settings' Accessibility section, downloads its speech engine and each language from Google's component updater (`update.googleapis.com`). Live Translate, under it, translates captions on the computer, for every pair of languages, and shows a caption it cannot translate untranslated. Chromium sends captions to `translation.googleapis.com` for a pair with no English or with Chinese (Taiwan) in it, and when the computer fails; Stedding does that only in a build with a Google API key, which it does not ship. | For the downloads, each component's id and version. Without a key, Live Translate sends nothing. | Chromium's Live Caption; Live Translate with its Google path gated on a key (`features/privacy.md` Q19). |
+| Live Caption and Live Translate | Live Caption, turned on in Settings' Accessibility section, downloads its speech engine and each language from Google's component updater (`update.googleapis.com`). Live Translate, under it, translates captions on the computer, for every pair of languages, and shows a caption it cannot translate untranslated. Chromium sends captions to `translation.googleapis.com` for a pair with no English or with Chinese (Taiwan) in it, and when the computer fails; Stedding does that only in a build with a Google API key, which it does not ship. | For the downloads, the same as "Component updates". Without a key, Live Translate sends nothing. A page cannot bring the engine or a language: its request to install them is refused, and it can use only what Live Caption has brought (`features/privacy.md` Q37). | Chromium's Live Caption; Live Translate with its Google path gated on a key (`features/privacy.md` Q19). |
+| Web Push | Google's push service: `android.clients.google.com` to check in and register, then a standing connection to `mtalk.google.com`, from the first time a site you allow, or an extension, subscribes to push messages, and at each start while one is subscribed. | The id Google gives the profile's push service when it checks in, and each subscription's own. Google carries the messages; a site's are encrypted for that site. | Chromium's Web Push has no other service. |
+| Search suggestions | The search engine you chose, only while **Send what you type to the search engine for suggestions** is on. A connection to it is kept ready. | What you type in the address field. Not the address of the page in front, unless it is the engine's own page of results. | Suggestions as you type. The engine can mark one of them; its page is still not loaded before you press Enter (`features/privacy.md` Q33). |
+| A passkey on a phone | `cable.ua5v.com` (Google) or `cable.auth.com` (Apple), whichever the phone names, when you choose to sign in with a phone. | An encrypted tunnel between the phone and this computer. | Chromium's way to reach a passkey on a phone. |
+| Reading mode | `fonts.googleapis.com` and `fonts.gstatic.com` (Google), each time you open Reading mode. | The names of the fonts it offers, the same for everyone. Not the page, nor its address. | The fonts in its menu (`BACKLOG.md` S-749). |
+| Reading mode's voices | Google: `update.googleapis.com` and `edgedl.me.gvt1.com` for the engine that speaks (4.6 MB), the first time you open Reading mode, then with the other components while you have opened it in the last 90 days; `redirector.gvt1.com`, which sends the request on to a `*.gvt1.com` host near you, for a voice of the language it reads (15 MB for English). | For the engine, the same as "Component updates". For a voice, a request for its file, whose name gives the language. Not the page. | Reading mode reads aloud on this computer. |
+| Text in pictures | `update.googleapis.com` and `edgedl.me.gvt1.com` (Google), the first time a screen reader or Reading mode needs the text or the main part of a page, or a PDF has pages that are pictures (65 MB on Linux). Deleted after 30 days without use. | The same as "Component updates". Not the picture, nor the document. | Chromium's reader of text in pictures, which runs on this computer. |
+| Google Lens | `lensfrontend-pa.googleapis.com` (Google), when you choose Google Lens, which is offered only with Google as the search engine. | A picture of the page on screen, and what you select in it. Not the page's address (`features/privacy.md` Q30). | The search you asked for. Whether Google answers a build without its key is not known yet (`BACKLOG.md` S-750). |
+| Address forms | `chromium-i18n.appspot.com` (Google), when Autofill fills an address you saved into a form with a list of states or provinces, or a payment sheet shows one. | The country's code. Not the address. | The names and codes of that country's regions. |
+| Sign-in pages of public Wi-Fi | `www.gstatic.com` or `connectivitycheck.gstatic.com` (Google), only while **Show Stedding's own error pages** is off, when a page fails to load or is slow to. | A plain request, with no cookies. | Chromium's way to find the network's sign-in page. |
 
 ### Never
 
@@ -77,10 +86,23 @@ choose are run by others, under their own terms. Using them is your choice.
   at `sctauditing-pa.googleapis.com`. Stedding enforces certificate transparency and
   reports nothing, whatever the Safe Browsing setting (`S-237`,
   `CertificateReportsTest.NoCertificateIsReported`).
-- No check-in with Google's push service (`android.clients.google.com`) at start, and no
-  `accounts.google.com/ListAccounts`, not even from a fresh profile (`features/privacy.md`
-  Q11, Q12; `QuietStartTest.AFreshProfileCallsNoGoogleService`). Web Push still works when
-  a site the user allows subscribes to it.
+- No check-in with Google's push service (`android.clients.google.com`) at start while no
+  site or extension is subscribed to push messages, and no `accounts.google.com/ListAccounts`,
+  not even from a fresh profile (`features/privacy.md` Q11, Q12;
+  `QuietStartTest.AFreshProfileCallsNoGoogleService`). Web Push still works when a site the
+  user allows subscribes to it (the table above).
+- No report when you reset settings. Chromium offers, ticked, to send Google the start pages,
+  the search engine and the names of the extensions a reset changed; Stedding has no such box
+  and sends nothing (`features/privacy.md` Q29).
+- No page loaded before you press Enter because of what you type. Chromium's hidden page of
+  Google's search, loaded at the first letter, is off, and a results page is not loaded
+  because the engine marked a suggestion (`features/privacy.md` Q33).
+- No page's address sent to Google because of a yes to "Make searches and browsing better". An
+  earlier version's Privacy Guide could take one; it counts nowhere, not with suggestions,
+  Google Lens, Safe Browsing or a permission prompt (`features/privacy.md` Q30).
+- No request for an icon by the Passwords page to the sites it lists, nor by Settings to a
+  search engine. An icon there is the one kept from a visit (`features/privacy.md` Q32). A
+  profile's picture is the one built into the browser (Q31).
 - Nothing from Translate to Google's Translate servers (`translate.googleapis.com`,
   `translate-pa.googleapis.com`). Pages are translated on the computer, by a script from
   the browser's own resources (`features/translate.md` Tr1). Translating a page keeps
@@ -160,7 +182,7 @@ The stance, once it is settled:
 Some of Chromium's services are Google's and refuse a build without Google's API key.
 Stedding's builds carry none, so they ask these for nothing and do not offer them
 ([ADR 0047](decisions/0047-no-google-service-without-a-key.md), `features/privacy.md` Q22
-to Q28):
+to Q28 and Q34):
 
 - **the check of a downloaded file:** its address and hash are not sent;
 - **the check of a sign-in against leaked passwords:** no name or password is sent, in any form;
@@ -172,11 +194,14 @@ to Q28):
 - **descriptions of pictures for a screen reader:** no picture is sent;
 - **a page's location where the system gives none** (always on Linux; on the Mac with Wi-Fi
   off): the Wi-Fi networks around are not sent, and the page is told that no position is
-  known. On the Mac and Windows a location you allow comes from the system's own service.
+  known. On the Mac and Windows a location you allow comes from the system's own service;
+- **pages fetched ahead through Google's proxy,** which a page can ask for: there is no proxy,
+  so the link loads when you open it, Google is not asked whether your network lets the proxy
+  through, and Settings does not offer "Extended preloading".
 
-Up to 0.7.11 each was sent to Google and refused. Someone who gives the browser a key of
-their own, in the `GOOGLE_API_KEY` environment variable, gets these services as Chromium has
-them.
+Up to 0.7.11 the first seven were sent to Google and refused. Someone who gives the browser
+a key of their own, in the `GOOGLE_API_KEY` environment variable, gets these services as
+Chromium has them.
 
 ## Snapshots an early build left on disk
 
@@ -276,10 +301,12 @@ same way. Settings › Appearance › **Show tab preview images** turns the pict
 
 Choosing **Report a Problem** (the app menu, and the Mac's and a Linux desktop's Help menu)
 opens GitHub's new-issue form in a tab, with Stedding's and Chromium's versions, the
-system's name and version and the processor in the address, so GitHub receives them before
-you submit anything. The issue itself is sent only when you submit it, and needs a GitHub
+system's name and version and the processor in the address and, if you keep command-line
+switches in Settings, the fact that you do but not which, so GitHub receives them before you
+submit anything. The issue itself is sent only when you submit it, and needs a GitHub
 account. Every "Send feedback" goes there too, not to Google, except where a policy turns
-feedback off (`features/menus.md` M20, M21).
+feedback off, and Chromium's own feedback page, `chrome://feedback`, does not open
+(`features/menus.md` M20, M21).
 
 ## PDFs opened in the system viewer
 
@@ -470,8 +497,9 @@ off stops the fetches; the downloaded lists stay on disk.
 
 Full Chrome extension compatibility is a core feature, with privacy consequences:
 
-- Installing and updating extensions talks to the Chrome Web Store, and only when you use
-  extensions.
+- Installing an extension talks to the Chrome Web Store. While one from the store is
+  installed, the browser asks Google at each start and about every five hours whether it has
+  an update, naming it by its id. No other question about your extensions is asked.
 - Stedding does not read Chrome's external-extensions list (on Windows,
   `Software\Google\Chrome\Extensions`; on the Mac, Chrome's External Extensions folder), so
   it does not fetch an extension a Chrome installer registered there (`features/privacy.md`
@@ -529,8 +557,8 @@ these yet:
 | Still to do | Today |
 |---|---|
 | Network time queries off | On by default on desktop, and not gated on branding |
-| No navigation prediction or preconnect | `net.network_prediction_options` defaults to standard preloading |
-| Component updates from our infrastructure | The component updater talks to Google. It needs an endpoint swap and a component allowlist |
+| No navigation prediction or preconnect | `net.network_prediction_options` defaults to standard preloading. A page you open often can be loaded ahead from your history while you type its address. Google's search page is not (`features/privacy.md` Q33), and Google's prefetch proxy is not used (Q34) |
+| Component updates from our infrastructure | The component updater talks to Google, which sees the address each check comes from. It needs an endpoint swap (`BACKLOG.md` S-241) |
 | No placeholder API keys in request URLs | The placeholder key is still appended to some Google requests |
 
 ## The update check

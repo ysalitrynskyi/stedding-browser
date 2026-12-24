@@ -93,40 +93,110 @@ Seen red: SharedTabsRestoreTest.EachRowComesBackInItsPlace: the marked tabs clos
 Seen red: SharedTabsRestoreTest.ASplitComesBackInItsPlace: the marked tabs closed and made again, Mac release: shared_tabs_browsertest.cc(3728): the rows' order; 3731: no split
 Seen red: SharedTabsTest.AWindowBroughtForwardOnAPictureFocusesShowHere: no focus as the window comes forward, Mac release: shared_tabs_browsertest.cc(2082); the button's own focus rule, Mac release: 2098: show_here_for_testing()->HasFocus() false
 ---
+ .../extensions/api/sessions/sessions_api.cc   |    9 +
+ .../extensions/api/tabs/windows_api.cc        |   13 +
  .../lifetime/application_lifetime_desktop.cc  |   20 +
  .../browser/sessions/session_service_base.cc  |    8 +-
  chrome/browser/ui/BUILD.gn                    |   10 +
- chrome/browser/ui/archive/archive_mark.h      |   15 +
+ chrome/browser/ui/archive/archive_mark.h      |   22 +
  chrome/browser/ui/archive/archived_tabs.cc    |    7 +
+ chrome/browser/ui/archive/archived_tabs.h     |   12 +-
+ chrome/browser/ui/archive/closed_folder.cc    |    5 +
+ chrome/browser/ui/archive/closed_folder.h     |    7 +
+ .../ui/archive/closed_folder_unittest.cc      |   21 +
  chrome/browser/ui/browser_live_tab_context.cc |   58 +-
  chrome/browser/ui/browser_tab_restorer.cc     |  177 +
  .../ui/browser_tab_strip_model_delegate.cc    |   22 +
- chrome/browser/ui/browser_tabrestore.cc       |    4 +
+ chrome/browser/ui/browser_tabrestore.cc       |    7 +
  chrome/browser/ui/spaces/BUILD.gn             |    8 +
- chrome/browser/ui/spaces/space_model.cc       |   35 +-
+ chrome/browser/ui/spaces/space_model.cc       |   40 +-
  chrome/browser/ui/spaces/space_model.h        |   16 +
- chrome/browser/ui/spaces/tab_list_mirror.cc   | 1429 +++++++-
- chrome/browser/ui/spaces/tab_list_mirror.h    |  130 +-
+ chrome/browser/ui/spaces/tab_list_mirror.cc   | 1705 ++++++++-
+ chrome/browser/ui/spaces/tab_list_mirror.h    |  171 +-
  chrome/browser/ui/spaces/tab_list_store.cc    |    7 +
  chrome/browser/ui/spaces/tab_list_store.h     |   13 +-
  .../ui/spaces/tab_list_store_unittest.cc      |   16 +
- chrome/browser/ui/stedding/page_stand_in.cc   |   41 +
- chrome/browser/ui/stedding/page_stand_in.h    |   18 +
- chrome/browser/ui/unload_controller.cc        |   58 +
- chrome/browser/ui/unload_controller.h         |   22 +
+ chrome/browser/ui/stedding/little_window.cc   |   20 +-
+ chrome/browser/ui/stedding/page_stand_in.cc   |   52 +
+ chrome/browser/ui/stedding/page_stand_in.h    |   27 +
+ chrome/browser/ui/stedding/tab_parents.cc     |   19 +
+ chrome/browser/ui/stedding/tab_parents.h      |   10 +
+ chrome/browser/ui/unload_controller.cc        |   62 +
+ chrome/browser/ui/unload_controller.h         |   28 +
  chrome/browser/ui/views/frame/browser_view.cc |   24 +
  chrome/browser/ui/views/spaces/BUILD.gn       |    2 +
  .../ui/views/spaces/stand_in_picture_view.cc  |  207 +-
  .../ui/views/spaces/stand_in_picture_view.h   |   28 +-
- chrome/browser/win/BUILD.gn                   |    2 +
+ chrome/browser/ui/web_applications/BUILD.gn   |    3 +
+ .../web_applications/web_app_launch_utils.cc  |    5 +
+ chrome/browser/win/BUILD.gn                   |    3 +-
  chrome/browser/win/jumplist.cc                |    6 +
+ chrome/test/stedding/app_jar_browsertest.cc   |   38 +
  chrome/test/stedding/audit_b06_browsertest.cc |   65 +
  chrome/test/stedding/restore_browsertest.cc   |   50 +
  .../test/stedding/shared_tabs_browsertest.cc  | 3206 ++++++++++++++++-
  components/sessions/core/live_tab_context.h   |    4 +
  .../core/tab_restore_service_helper.cc        |   35 +
- 32 files changed, 5564 insertions(+), 179 deletions(-)
+ 44 files changed, 6067 insertions(+), 201 deletions(-)
 
+diff --git a/chrome/browser/extensions/api/sessions/sessions_api.cc b/chrome/browser/extensions/api/sessions/sessions_api.cc
+index daab83ffc4ff2..b74eed092025a 100644
+--- a/chrome/browser/extensions/api/sessions/sessions_api.cc
++++ b/chrome/browser/extensions/api/sessions/sessions_api.cc
+@@ -35,6 +35,7 @@
+ #include "chrome/browser/tab_list/tab_list_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "components/sessions/content/content_live_tab.h"
+ #include "components/sessions/core/live_tab_context.h"
+ #include "components/sessions/core/serialized_navigation_entry.h"
+@@ -692,6 +693,14 @@ SessionsRestoreFunction::~SessionsRestoreFunction() = default;
+ 
+ ExtensionFunction::ResponseValue SessionsRestoreFunction::GetRestoredTabResult(
+     content::WebContents* contents) {
++  // Stedding (docs/features/windows.md G42, G59): a tab of a closed window
++  // whose page is still open in another one comes back as its row, a stand-in
++  // that takes the page a turn later. The page is the tab extensions know.
++  if (const auto* const stand_in =
++          stedding::PageStandIn::FromWebContents(contents);
++      stand_in && stand_in->page()) {
++    contents = stand_in->page();
++  }
+   ExtensionTabUtil::ScrubTabBehavior scrub_tab_behavior =
+       ExtensionTabUtil::GetScrubTabBehavior(extension(), source_context_type(),
+                                             contents);
+diff --git a/chrome/browser/extensions/api/tabs/windows_api.cc b/chrome/browser/extensions/api/tabs/windows_api.cc
+index f73cea14058b9..89ad5f7dcfceb 100644
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -54,6 +54,7 @@
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_init_state.h"
++#include "chrome/browser/ui/unload_controller.h"
+ #include "chrome/browser/ui/waap/window_creation.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/browser/ui/window_sizer/window_sizer.h"
+@@ -1301,6 +1302,18 @@ ExtensionFunction::ResponseAction WindowsRemoveFunction::Run() {
+   if (tab_list && !tab_list->IsThisTabListEditable()) {
+     return RespondNow(Error(ExtensionTabUtil::kTabStripNotEditableError));
+   }
++#if !BUILDFLAG(IS_ANDROID)
++  // Stedding (docs/features/windows.md G44): the call closes the window with
++  // the tabs opened in it. While every window shows the same tabs, a window
++  // closed by hand hands its pages on (G34); after this call an extension that
++  // had saved a window's tabs and closed it found them all in the next one.
++  if (BrowserWindowInterface* const browser =
++          window_controller->GetBrowserWindowInterface()) {
++    if (UnloadController* const unload = UnloadController::From(browser)) {
++      unload->ClosesWithItsPages();
++    }
++  }
++#endif
+   window_controller->window()->Close();  // nocheck
+   return RespondNow(NoArguments());
+ }
 diff --git a/chrome/browser/lifetime/application_lifetime_desktop.cc b/chrome/browser/lifetime/application_lifetime_desktop.cc
 index 6a5914923a963..fdecba794ca8b 100644
 --- a/chrome/browser/lifetime/application_lifetime_desktop.cc
@@ -221,13 +291,20 @@ index 7c2af1d284ca5..f8fc04ddcb028 100644
    }
  
 diff --git a/chrome/browser/ui/archive/archive_mark.h b/chrome/browser/ui/archive/archive_mark.h
-index d818eecd56162..ae88baf10e65c 100644
+index d818eecd56162..aa2d7feecabdf 100644
 --- a/chrome/browser/ui/archive/archive_mark.h
 +++ b/chrome/browser/ui/archive/archive_mark.h
-@@ -103,6 +103,21 @@ inline constexpr char kArchiveReopensUnlessAWindowOpens[] = "last";
+@@ -103,6 +103,28 @@ inline constexpr char kArchiveReopensUnlessAWindowOpens[] = "last";
  // above says once the launch has settled it.
  inline constexpr char kArchiveLeftClosedKey[] = "stedding.archive.left_closed";
  
++// windows G2, G16 (ADR 0035): the tab was its window's tab of one of the
++// profile's pins or essentials. Every other window has a tab of that pin and
++// every new window gets one, so a window's close closes none of it: the tab
++// of a closed window that carries this is no row (A9). A pin closed on its
++// own is a real close and stays a row.
++inline constexpr char kArchiveProfilePinKey[] = "stedding.archive.profile_pin";
++
 +// windows G59 (BACKLOG S-655): what the Recently Closed entry of a window that
 +// handed its pages on as it closed, every window showing the same tabs, says
 +// on its tabs. The list keeps a window's own extra data in memory only, so
@@ -271,6 +348,95 @@ index a6deba0e11f48..6436e1a76eb34 100644
    const spaces::SpaceModel* const model =
        spaces::SpaceModel::From(tab->GetBrowserWindowInterface());
    const std::optional<spaces::SpaceId> space =
+diff --git a/chrome/browser/ui/archive/archived_tabs.h b/chrome/browser/ui/archive/archived_tabs.h
+index 4f82228baf228..610ed01e4936a 100644
+--- a/chrome/browser/ui/archive/archived_tabs.h
++++ b/chrome/browser/ui/archive/archived_tabs.h
+@@ -43,14 +43,10 @@ namespace stedding {
+ // park the path on the tab and the next session restore would build a second
+ // folder with the same id.
+ inline constexpr char kArchiveFolderPathKey[] = "stedding.archive.folderpath";
+-// windows G2, G16 (ADR 0035): the tab was its window's tab of one of the
+-// profile's pins or essentials. Every other window has a tab of that pin and
+-// every new window gets one, so a window's close closes none of it: the tab
+-// of a closed window that carries this is no row (A9). A pin closed on its
+-// own is a real close and stays a row.
+-inline constexpr char kArchiveProfilePinKey[] = "stedding.archive.profile_pin";
+-// The mark of a closed window the next launch opens again, kArchiveReopensKey
+-// (A13), is in archive_mark.h: ⇧⌘T and the menus read it too.
++// The marks of a closed window's tabs that others read too are in
++// archive_mark.h: kArchiveReopensKey (A13), of a window the next launch opens
++// again, for ⇧⌘T and the menus, and kArchiveProfilePinKey (A9), of a pin's tab,
++// for the Windows Jump List.
+ 
+ // What Chromium's recently-closed list carries for `tab`, in Stedding's
+ // terms (A8, PLAN.md WEB-7): the archive reason when the tab was marked,
+diff --git a/chrome/browser/ui/archive/closed_folder.cc b/chrome/browser/ui/archive/closed_folder.cc
+index 6450d03890dd7..b2be342b83e39 100644
+--- a/chrome/browser/ui/archive/closed_folder.cc
++++ b/chrome/browser/ui/archive/closed_folder.cc
+@@ -315,6 +315,11 @@ bool NextLaunchReopened(const sessions::tab_restore::Entry& entry) {
+   return false;
+ }
+ 
++bool ClosedWithItsWindow(const sessions::tab_restore::Tab& tab) {
++  return !tab.extra_data.contains(kClosedWindowRowKey) &&
++         !tab.extra_data.contains(kArchiveProfilePinKey);
++}
++
+ sessions::TabRestoreService::Entries::const_iterator MostRecentClose(
+     const sessions::TabRestoreService::Entries& entries) {
+   return std::ranges::find_if_not(
+diff --git a/chrome/browser/ui/archive/closed_folder.h b/chrome/browser/ui/archive/closed_folder.h
+index 3a3c844e515f1..6f08654610f81 100644
+--- a/chrome/browser/ui/archive/closed_folder.h
++++ b/chrome/browser/ui/archive/closed_folder.h
+@@ -88,6 +88,13 @@ WindowOpenDisposition FolderRestoreDispositionForClick(
+ // it (SettleWhatTheLaunchReopened in archived_tabs.h).
+ bool NextLaunchReopened(const sessions::tab_restore::Entry& entry);
+ 
++// windows G59, archive A9: whether `tab`, of a closed window, closed with it.
++// Not a page that went on in another window, nor the window's tab of one of
++// the profile's pins or essentials, which every other window still has. For
++// the Windows Jump List, which lists a closed window as its pages and has room
++// for three: the menus' one entry for the window has them all.
++bool ClosedWithItsWindow(const sessions::tab_restore::Tab& tab);
++
+ // The entry ⇧⌘T brings back: the first of `entries` that is not a window the
+ // next launch reopened (A15). `entries.end()` when there is none.
+ sessions::TabRestoreService::Entries::const_iterator MostRecentClose(
+diff --git a/chrome/browser/ui/archive/closed_folder_unittest.cc b/chrome/browser/ui/archive/closed_folder_unittest.cc
+index e860f8e130a09..7bc5298732d86 100644
+--- a/chrome/browser/ui/archive/closed_folder_unittest.cc
++++ b/chrome/browser/ui/archive/closed_folder_unittest.cc
+@@ -135,6 +135,27 @@ TEST(ClosedFolderTest, TheClosesPlacesKeepTheFoldersOrder) {
+   EXPECT_EQ("a.test b.test c.test d.test ", Urls(*folder));
+ }
+ 
++// windows G59, archive A9: of a closed window's tabs, what the Jump List may
++// offer is what closed with it: a page of its own, not one that went on in
++// another window, nor a tab of the profile's pins.
++TEST(ClosedFolderTest, APinIsNotClosedWithItsWindow) {
++  const std::unique_ptr<sessions::tab_restore::Tab> page =
++      Closed("https://page.test/", "", "");
++  page->extra_data[kClosedWindowSpaceKey] = "space";
++  page->extra_data[kClosedWindowShownKey] = "1";
++  EXPECT_TRUE(ClosedWithItsWindow(*page));
++
++  const std::unique_ptr<sessions::tab_restore::Tab> row =
++      Closed("https://row.test/", "", "");
++  row->extra_data[kClosedWindowRowKey] = "row";
++  EXPECT_FALSE(ClosedWithItsWindow(*row));
++
++  const std::unique_ptr<sessions::tab_restore::Tab> pin =
++      Closed("https://pin.test/", "", "");
++  pin->extra_data[kArchiveProfilePinKey] = "1";
++  EXPECT_FALSE(ClosedWithItsWindow(*pin));
++}
++
+ // folders F19: a Restore Folder item clicked with ⇧ held brings the whole
+ // folder into one new window; any other click, the Mac History menu's plain
+ // one (CURRENT_TAB) included, brings it back to its own place, as ⇧⌘T. The
 diff --git a/chrome/browser/ui/browser_live_tab_context.cc b/chrome/browser/ui/browser_live_tab_context.cc
 index 82f23d3aa7162..c6880bcd99743 100644
 --- a/chrome/browser/ui/browser_live_tab_context.cc
@@ -665,10 +831,16 @@ index c55f7d47571f1..4f79cd691856a 100644
    sessions::TabRestoreService* service =
        TabRestoreServiceFactory::GetForProfile(browser_->GetProfile());
 diff --git a/chrome/browser/ui/browser_tabrestore.cc b/chrome/browser/ui/browser_tabrestore.cc
-index 944b2bd0c3051..aa1df6ecd3f0d 100644
+index 944b2bd0c3051..58f2773463f68 100644
 --- a/chrome/browser/ui/browser_tabrestore.cc
 +++ b/chrome/browser/ui/browser_tabrestore.cc
-@@ -29,6 +29,7 @@
+@@ -24,11 +24,13 @@
+ #include "chrome/browser/ui/spaces/app_jar.h"
+ #include "chrome/browser/ui/spaces/space_registry_factory.h"
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/spaces/tab_list_mirror.h"
+ #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
+ #include "chrome/browser/ui/stedding/agent_tabs.h"
  #include "chrome/browser/ui/stedding/sleep_tabs.h"
  #include "chrome/browser/ui/stedding/tab_names.h"
  #include "chrome/browser/ui/stedding/tab_separators.h"
@@ -676,13 +848,15 @@ index 944b2bd0c3051..aa1df6ecd3f0d 100644
  #include "chrome/browser/ui/stedding/tab_parents.h"
  #include "chrome/browser/ui/tab_ui_helper.h"
  #include "chrome/browser/ui/tabs/public/tab_features.h"
-@@ -135,6 +136,9 @@ std::unique_ptr<WebContents> CreateRestoredTab(
+@@ -135,6 +137,11 @@ std::unique_ptr<WebContents> CreateRestoredTab(
    stedding::RestoreTabSeparatorFromExtraData(web_contents.get(), extra_data);
    // tabs R58: the tab's place under the tab that opened it.
    stedding::RestoreTabParentFromExtraData(web_contents.get(), extra_data);
 +  // windows G50 (BACKLOG S-572): a tab that stood in for a page open in
 +  // another window, which its window finds the page of.
-+  stedding::RestoreStandInMarkFromExtraData(web_contents.get(), extra_data);
++  stedding::RestoreStandInMarkFromExtraData(
++      web_contents.get(), extra_data,
++      spaces::TabListMirror::JoinsTheList(browser));
    // archive A1 (PLAN.md TST-18): a tab the session restores goes on from the
    // idle time it had; one reopened from the recently-closed list is opened
    // again.
@@ -725,7 +899,7 @@ index 6e41d3f805ee2..25f001e579921 100644
    ]
  }
 diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
-index edb139b06f5c4..d67cf2272c6fa 100644
+index edb139b06f5c4..0e7d5a5f6a596 100644
 --- a/chrome/browser/ui/spaces/space_model.cc
 +++ b/chrome/browser/ui/spaces/space_model.cc
 @@ -39,27 +39,29 @@
@@ -774,7 +948,19 @@ index edb139b06f5c4..d67cf2272c6fa 100644
    if (TabStripModelDelegate* const delegate = tab_strip_model_->delegate()) {
      delegate->AddTabAt(GURL(chrome::kChromeUINewTabURL), /*index=*/-1,
                         /*foreground=*/false);
-@@ -3365,6 +3371,12 @@ void SpaceModel::SaveTabToSession(tabs::TabInterface* tab, const SpaceId& id) {
+@@ -1862,6 +1868,11 @@ void SpaceModel::OnTabStripModelChanged(
+     bool run_lost_a_tab = false;
+     for (const TabStripModelChange::RemovedTab& removed :
+          change.GetRemove()->contents) {
++      // windows G44: from here on the page is one opened in another window.
++      if (removed.remove_reason ==
++          TabRemovedReason::kInsertedIntoOtherTabStrip) {
++        stedding::NoteOpenedElsewhere(removed.tab->GetContents());
++      }
+       // PLAN.md SPC-14 (pins H1, H2): a tab leaving for another window -- a
+       // drag, Move Tab to New Window -- takes its pin and its home with it.
+       // The window it goes to reads them once, when it files the tab, as it
+@@ -3365,6 +3376,12 @@ void SpaceModel::SaveTabToSession(tabs::TabInterface* tab, const SpaceId& id) {
      session_service->AddTabExtraData(session_id_, tab_id,
                                       stedding::kSessionTabTokenKey, token);
    }
@@ -787,7 +973,7 @@ index edb139b06f5c4..d67cf2272c6fa 100644
  }
  
  std::vector<std::pair<std::string, std::string>>
-@@ -4031,6 +4043,19 @@ SpaceModel::ScopedRoutingPause::~ScopedRoutingPause() {
+@@ -4031,6 +4048,19 @@ SpaceModel::ScopedRoutingPause::~ScopedRoutingPause() {
    }
  }
  
@@ -842,7 +1028,7 @@ index 2bd4717d28179..c63be8806fde6 100644
    int bulk_filing_ = 0;
  
 diff --git a/chrome/browser/ui/spaces/tab_list_mirror.cc b/chrome/browser/ui/spaces/tab_list_mirror.cc
-index 94a4b00500590..6a5fc097fd9a8 100644
+index 94a4b00500590..83d04cd79ceeb 100644
 --- a/chrome/browser/ui/spaces/tab_list_mirror.cc
 +++ b/chrome/browser/ui/spaces/tab_list_mirror.cc
 @@ -5,9 +5,11 @@
@@ -915,7 +1101,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
  
  namespace spaces {
  
-@@ -68,6 +88,52 @@ using mirror_rows::PagesOf;
+@@ -68,6 +88,58 @@ using mirror_rows::PagesOf;
  using mirror_rows::UnpinnedBlock;
  
  bool g_disabled_for_testing = false;
@@ -949,16 +1135,22 @@ index 94a4b00500590..6a5fc097fd9a8 100644
 +  // content::WebContentsObserver: a close told to stay did not happen.
 +  void BeforeUnloadFired(bool proceed) override {
 +    if (!proceed) {
-+      on_ = false;
++      CalledOff();
 +    }
 +  }
-+  void BeforeUnloadDialogCancelled() override { on_ = false; }
++  void BeforeUnloadDialogCancelled() override { CalledOff(); }
 +
 + private:
 +  friend class content::WebContentsUserData<ClosedElsewhereMark>;
 +  explicit ClosedElsewhereMark(content::WebContents* contents)
 +      : content::WebContentsObserver(contents),
 +        content::WebContentsUserData<ClosedElsewhereMark>(*contents) {}
++
++  void CalledOff() {
++    if (std::exchange(on_, false)) {
++      TabListMirror::PageStayed(web_contents());
++    }
++  }
 +
 +  bool on_ = true;
 +  WEB_CONTENTS_USER_DATA_KEY_DECL();
@@ -968,10 +1160,100 @@ index 94a4b00500590..6a5fc097fd9a8 100644
  
  // How soon what waited for a tab drag is tried again (as the pins' mirror).
  constexpr base::TimeDelta kDragRetry = base::Milliseconds(200);
-@@ -175,6 +241,135 @@ void MoveRowToEnd(TabStripModel& strip, const Node& row) {
+@@ -175,6 +247,225 @@ void MoveRowToEnd(TabStripModel& strip, const Node& row) {
    }
  }
  
++// Moves `row` to just before `next`, both rows of the unpinned block, a split
++// or a folder whole. The index of a row's first tab is outside that row, so
++// neither lands in a folder or a split.
++void MoveRowBefore(TabStripModel& strip, const Node& row, const Node& next) {
++  const tabs::TabInterface* const first = FirstTabOf(row);
++  const tabs::TabInterface* const first_of_next = FirstTabOf(next);
++  if (!first || !first_of_next) {
++    return;
++  }
++  const int from = strip.GetIndexOfTab(first);
++  const int before = strip.GetIndexOfTab(first_of_next);
++  // Where the row's first tab lands, as the strip reads once the row has left
++  // its place.
++  const auto to = [&](int tabs) {
++    return from < before ? before - tabs : before;
++  };
++  if (std::holds_alternative<tabs::TabInterface*>(row)) {
++    strip.MoveWebContentsAt(from, to(1), /*select_after_move=*/false,
++                            /*group=*/std::nullopt);
++    return;
++  }
++  const tabs::TabCollection* const collection =
++      std::get<const tabs::TabCollection*>(row);
++  if (collection->type() == tabs::TabCollection::Type::SPLIT) {
++    const std::optional<split_tabs::SplitTabId> split = first->GetSplit();
++    const int panes = static_cast<int>(collection->TabCountRecursive());
++    if (split && to(panes) != from) {
++      strip.MoveSplitTo(*split, to(panes), /*pinned=*/false, std::nullopt);
++    }
++    return;
++  }
++  tabs::TabCollection* const block = UnpinnedBlock(strip);
++  if (!block) {
++    return;
++  }
++  size_t slot = 0;
++  for (const tabs::Child& child : block->GetChildren()) {
++    if (NodeOf(child) == next) {
++      break;
++    }
++    ++slot;
++  }
++  for (const auto& [id, folder] : FoldersById(strip)) {
++    if (folder == collection) {
++      strip.MoveFolderInto(folder, block, slot);
++      return;
++    }
++  }
++}
++
++// Which of `rows` can stay where they are while the others go between them
++// (windows G29): the longest run of them that stands in the strip in this
++// order, neighbours or not, and of two as long the one with more tabs, so a tab
++// and a folder that change places move the tab.
++std::vector<bool> RowsThatStay(const TabStripModel& strip,
++                               const std::vector<Node>& rows) {
++  std::vector<int> places;
++  for (const Node& row : rows) {
++    places.push_back(strip.GetIndexOfTab(FirstTabOf(row)));
++  }
++  if (std::ranges::is_sorted(places)) {
++    return std::vector<bool>(rows.size(), true);
++  }
++  // The best run that ends at each row, as its rows and its tabs, and the row
++  // before that one in it.
++  std::vector<std::pair<size_t, size_t>> best(rows.size());
++  std::vector<std::optional<size_t>> before(rows.size());
++  size_t last = 0;
++  for (size_t i = 0; i < rows.size(); ++i) {
++    for (size_t j = 0; j < i; ++j) {
++      if (places[j] < places[i] && best[j] > best[i]) {
++        best[i] = best[j];
++        before[i] = j;
++      }
++    }
++    const auto* const collection =
++        std::get_if<const tabs::TabCollection*>(&rows[i]);
++    best[i].first += 1;
++    best[i].second += collection ? (*collection)->TabCountRecursive() : 1;
++    if (best[i] > best[last]) {
++      last = i;
++    }
++  }
++  std::vector<bool> stays(rows.size(), false);
++  for (std::optional<size_t> at = last; at; at = before[*at]) {
++    stays[*at] = true;
++  }
++  return stays;
++}
++
 +// Puts `tabs`, a row of `strip` (a split whole), just before the row `beside`
 +// is, in the folder that row is in (windows G30). A row put in by the strip's
 +// index alone lands beside a folder whose first or last row it should be, and
@@ -1104,7 +1386,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
  // What every window that takes part holds of the list, read once for a
  // reconcile.
  struct Survey {
-@@ -186,11 +381,16 @@ struct Survey {
+@@ -186,11 +477,16 @@ struct Survey {
    std::set<raw_ptr<tabs::TabInterface>> second_pages;
    // For each record, the oldest window with a stand-in for it.
    std::map<std::string, int32_t> first_stand_in;
@@ -1121,7 +1403,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    for (BrowserWindowInterface* const window :
         sidebar_sync::RegistryWindows(profile)) {
      const TabListMirror* const mirror = TabListMirror::From(window);
-@@ -214,11 +414,24 @@ Survey SurveyWindows(Profile* profile, const TabListStore& store) {
+@@ -214,11 +510,24 @@ Survey SurveyWindows(Profile* profile, const TabListStore& store) {
          if (!fresh) {
            it->second = std::min(it->second, window_id);
          }
@@ -1146,7 +1428,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    for (auto& [id, found] : pages) {
      const TabListRecord* const record = store.Find(id);
      const auto window_of = [](tabs::TabInterface* tab) {
-@@ -290,6 +503,26 @@ TabListMirror::TabListMirror(BrowserWindowInterface& window, SpaceModel& model)
+@@ -290,6 +599,26 @@ TabListMirror::TabListMirror(BrowserWindowInterface& window, SpaceModel& model)
      return;
    }
    model_->AddObserver(this);
@@ -1173,7 +1455,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    // G36, G40: a row chosen, and the picture's Show Here, take the page.
    SetTabChosenHandler(base::BindRepeating(&TabListMirror::TakeChosenPage));
    SetShowStandInHere(base::BindRepeating(&TabListMirror::TakePageOf));
-@@ -331,6 +564,11 @@ bool TabListMirror::IsOn(Profile* profile) {
+@@ -331,6 +660,11 @@ bool TabListMirror::IsOn(Profile* profile) {
           profile->GetPrefs()->GetBoolean(stedding::prefs::kEveryWindowSameTabs);
  }
  
@@ -1185,7 +1467,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
  // static
  void TabListMirror::SetDisabledForTesting(bool disabled) {
    g_disabled_for_testing = disabled;
-@@ -364,7 +602,7 @@ bool TabListMirror::IsListed(const tabs::TabInterface* tab) const {
+@@ -364,14 +698,16 @@ bool TabListMirror::IsListed(const tabs::TabInterface* tab) const {
  bool TabListMirror::Active() const {
    // A window on its way out takes no tab and gives no record: a window
    // closing removes nothing (G34).
@@ -1194,7 +1476,25 @@ index 94a4b00500590..6a5fc097fd9a8 100644
           !g_disabled_for_testing && !window_->IsDeleteScheduled() &&
           !window_->GetTabStripModel()->closing_all();
  }
-@@ -385,7 +623,10 @@ tabs::TabInterface* TabListMirror::FindPage(Profile* profile,
+ 
+ // static
+-tabs::TabInterface* TabListMirror::FindPage(Profile* profile,
+-                                            const std::string& id) {
++tabs::TabInterface* TabListMirror::FindPage(
++    Profile* profile,
++    const std::string& id,
++    const BrowserWindowInterface* except) {
+   if (id.empty()) {
+     return nullptr;
+   }
+@@ -379,13 +715,16 @@ tabs::TabInterface* TabListMirror::FindPage(Profile* profile,
+        sidebar_sync::RegistryWindows(profile)) {
+     const TabListMirror* const mirror = From(window);
+     TabStripModel* const strip = window->GetTabStripModel();
+-    if (!mirror || !strip || strip->closing_all()) {
++    if (!mirror || !strip || strip->closing_all() || window == except) {
+       continue;
+     }
      for (int i = 0; i < strip->count(); ++i) {
        tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
        content::WebContents* const contents = tab->GetContents();
@@ -1205,7 +1505,19 @@ index 94a4b00500590..6a5fc097fd9a8 100644
            stedding::TabToken(contents) == id && mirror->IsListed(tab)) {
          return tab;
        }
-@@ -425,16 +666,26 @@ void TabListMirror::TakeChosenPage(tabs::TabInterface* tab) {
+@@ -396,6 +735,11 @@ tabs::TabInterface* TabListMirror::FindPage(Profile* profile,
+ 
+ // static
+ bool TabListMirror::OpensOnTheSpacesPage(BrowserWindowInterface* window) {
++  return JoinsTheList(window);
++}
++
++// static
++bool TabListMirror::JoinsTheList(BrowserWindowInterface* window) {
+   const TabListMirror* const mirror = From(window);
+   return mirror && mirror->store_ && mirror->model_ &&
+          mirror->model_->follows_registry() && !g_disabled_for_testing &&
+@@ -425,16 +769,26 @@ void TabListMirror::TakeChosenPage(tabs::TabInterface* tab) {
  }
  
  void TabListMirror::TakePage(tabs::TabInterface* stand_in) {
@@ -1234,7 +1546,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    tabs::TabInterface* const stand_in = handle.Get();
    TabStripModel* const strip = window_->GetTabStripModel();
    if (!stand_in || !Active() || DragUnderWay() ||
-@@ -456,11 +707,44 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle) {
+@@ -456,11 +810,44 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle) {
        OnItsWayOut(*there)) {
      return;
    }
@@ -1280,7 +1592,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    std::set<std::string> ids;
    for (tabs::TabInterface* const pane : pages) {
      ids.insert(stedding::TabToken(pane->GetContents()));
-@@ -468,11 +752,6 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle) {
+@@ -468,11 +855,6 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle) {
    const bool shown_there = std::ranges::contains(pages, from->GetActiveTab());
    const std::optional<SpaceId> space = model_->FindSpaceForTab(stand_in);
  
@@ -1292,7 +1604,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    tabs::TabInterface* left = nullptr;
    {
      // Neither window takes the move for a change of the list: no row is
-@@ -485,44 +764,58 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle) {
+@@ -485,44 +867,58 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle) {
      // picture of the page on screen there (G25): one for each pane of a
      // split, which that window's next reconcile splits as the page's split
      // is. The window is never left empty.
@@ -1379,7 +1691,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
        }
      }
      // On screen first, so no other row is shown on the way; then its
-@@ -531,16 +824,19 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle) {
+@@ -531,16 +927,19 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle) {
          index != TabStripModel::kNoTab) {
        strip->ActivateTabAt(index);
      }
@@ -1403,7 +1715,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
      }
    }
    // The window it left shows the picture where it showed the page.
-@@ -558,22 +854,657 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle) {
+@@ -558,22 +957,753 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle) {
    }
  }
  
@@ -1661,7 +1973,21 @@ index 94a4b00500590..6a5fc097fd9a8 100644
 +  }
 +  BrowserWindowInterface* const to = HandOffTarget(&window_.get());
 +  TabListMirror* const other = to ? From(to) : nullptr;
-+  if (!other) {
++  // G44: with no window to hand on to while others are open -- one asks its
++  // pages, as when an extension closes every window at once, or a tab is
++  // dragged -- the window is recorded as it is below all the same. Recorded as
++  // any window is, its stand-ins came back with it as tabs, each beside the
++  // page of a window that had stayed after all (G59).
++  bool nowhere_to_go = false;
++  if (!other && closes_with_its_pages_ && Active() &&
++      !browser_shutdown::IsTryingToQuit() &&
++      !browser_shutdown::HasShutdownStarted()) {
++    for (tabs::TabInterface* const tab : *strip) {
++      nowhere_to_go |= stedding::IsPageStandIn(tab->GetContents());
++    }
++  }
++  if (!other && !nowhere_to_go) {
++    TakeClosingPagesOffTheList();
 +    return false;
 +  }
 +  // Nothing is published, removed or taken from here on: a window closing
@@ -1679,7 +2005,11 @@ index 94a4b00500590..6a5fc097fd9a8 100644
 +    } else {
 +      // A page made a moment ago, not published yet, moves as the others do.
 +      stedding::EnsureTabToken(tab);
-+      pages.push_back(tab->GetHandle());
++      // G44: one that closes with the window stays in it, and so does one with
++      // nowhere to go.
++      if (other && !ClosesWithTheWindow(tab->GetContents())) {
++        pages.push_back(tab->GetHandle());
++      }
 +    }
 +  }
 +  // S-655: the window is recorded as it stands, its place and its rows; after
@@ -1703,6 +2033,19 @@ index 94a4b00500590..6a5fc097fd9a8 100644
 +    }
 +    record();
 +    rows_living_on_.clear();
++  }
++  // G44: a split goes whole (Receive). One that holds a page of each kind ends
++  // here, so the page handed on brings none that closes.
++  for (const tabs::TabHandle handle : pages) {
++    const std::optional<split_tabs::SplitTabId> split =
++        handle.Get() ? handle.Get()->GetSplit() : std::nullopt;
++    if (split && std::ranges::any_of(
++                     strip->GetSplitData(*split)->ListTabs(),
++                     [&](tabs::TabInterface* pane) {
++                       return ClosesWithTheWindow(pane->GetContents());
++                     })) {
++      strip->RemoveSplit(*split);
++    }
 +  }
 +  // A window with no stand-in has no row that stays as its pages go: the last
 +  // one leaving would empty the strip, and the strip's emptying closes the
@@ -1742,13 +2085,70 @@ index 94a4b00500590..6a5fc097fd9a8 100644
 +      CloseQuietly(tab);
 +    }
 +  }
++  TakeClosingPagesOffTheList();
 +  return true;
++}
++
++bool TabListMirror::ClosesWithTheWindow(
++    const content::WebContents* page) const {
++  return closes_with_its_pages_ && !stedding::IsPageStandIn(page) &&
++         !stedding::WasOpenedElsewhere(page);
++}
++
++void TabListMirror::TakeClosingPagesOffTheList() {
++  // At a quit the saved session has the pages, and the list ends with the run.
++  if (!closes_with_its_pages_ || !observing_ || !store_ ||
++      browser_shutdown::IsTryingToQuit() ||
++      browser_shutdown::HasShutdownStarted()) {
++    return;
++  }
++  // The pages the strip holds now: one an extension has just moved to another
++  // window is not among them, though this window's records still name it. Nor
++  // is one that another window has too, for the turn before one of them gets an
++  // id of its own (D10).
++  Profile* const profile = window_->GetProfile();
++  for (tabs::TabInterface* const tab : *window_->GetTabStripModel()) {
++    const std::string id = stedding::TabToken(tab->GetContents());
++    if (IsListed(tab) && ClosesWithTheWindow(tab->GetContents()) &&
++        store_->Find(id) && !FindPage(profile, id, &window_.get())) {
++      taken_off_the_list_.insert(id);
++    }
++  }
++  // And a page of this window that no window of the list holds any more, moved
++  // to a window of its own (G52) or closed in the same moment: a turn later
++  // this window would have said so (AfterPagesLeft).
++  for (const TabListRecord& record : held_) {
++    if (record.holder == window_->GetSessionID() && store_->Find(record.id) &&
++        !FindPage(profile, record.id)) {
++      taken_off_the_list_.insert(record.id);
++    }
++  }
++  if (taken_off_the_list_.empty()) {
++    return;
++  }
++  // This window follows the list no more: it would close the pages as rows
++  // closed in another window (G29).
++  closing_ = true;
++  store_->Publish(/*order=*/{}, /*changed=*/{}, taken_off_the_list_);
 +}
 +
 +// static
 +void TabListMirror::CloseCalledOff(BrowserWindowInterface* window) {
 +  TabListMirror* const mirror = From(window);
-+  if (!mirror || !mirror->closing_) {
++  if (!mirror) {
++    return;
++  }
++  // G44: closed by hand later, it hands its pages on.
++  mirror->closes_with_its_pages_ = false;
++  // Its pages that left the list are still here: they join it again as tabs
++  // made here do, not as rows closed in another window.
++  for (const std::string& id : std::exchange(mirror->taken_off_the_list_, {})) {
++    mirror->seen_.erase(id);
++    std::erase_if(mirror->held_, [&](const TabListRecord& record) {
++      return record.id == id;
++    });
++  }
++  if (!mirror->closing_) {
 +    return;
 +  }
 +  // The pages that moved stay where they are; this window takes part again
@@ -1764,6 +2164,13 @@ index 94a4b00500590..6a5fc097fd9a8 100644
 +                                   base::FunctionRef<void()> record) {
 +  TabListMirror* const mirror = From(window);
 +  return mirror && !mirror->closing_ && mirror->HandOffPages(record);
++}
++
++// static
++void TabListMirror::CloseWithItsPages(BrowserWindowInterface* window) {
++  if (TabListMirror* const mirror = From(window)) {
++    mirror->closes_with_its_pages_ = true;
++  }
 +}
 +
 +// static
@@ -1984,7 +2391,8 @@ index 94a4b00500590..6a5fc097fd9a8 100644
 +  // Asked only of a window's close (UnloadController's list of the tabs to
 +  // ask), never of a single tab's.
 +  if (!mirror || mirror->closing_ || !contents ||
-+      stedding::IsPageStandIn(contents)) {
++      stedding::IsPageStandIn(contents) ||
++      mirror->ClosesWithTheWindow(contents)) {
 +    return false;
 +  }
 +  tabs::TabInterface* const tab =
@@ -2066,7 +2474,39 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    }
  }
  
-@@ -988,6 +1919,7 @@ void TabListMirror::OnCollectionDataChanged(
+@@ -616,6 +1746,17 @@ std::vector<TabListRecord> TabListMirror::BuildRecords() const {
+   return records;
+ }
+ 
++// static
++void TabListMirror::PageStayed(content::WebContents* contents) {
++  tabs::TabInterface* const tab =
++      tabs::TabInterface::MaybeGetFromContents(contents);
++  TabListMirror* const mirror =
++      tab ? From(tab->GetBrowserWindowInterface()) : nullptr;
++  if (mirror) {
++    mirror->SchedulePublish();
++  }
++}
++
+ void TabListMirror::SchedulePublish() {
+   if (!Active() || reconciling_ || waiting_for_restore_ || publish_scheduled_) {
+     return;
+@@ -639,6 +1780,13 @@ void TabListMirror::Publish() {
+     return;
+   }
+   publish_scheduled_ = false;
++  // G42: a tab the session had marked as a stand-in that came pinned or in a
++  // group is no row, and nothing else would tell extensions of it.
++  for (tabs::TabInterface* const tab : *window_->GetTabStripModel()) {
++    if (!IsListed(tab)) {
++      stedding::ShowRestoredStandInToExtensions(tab->GetContents());
++    }
++  }
+   const std::vector<TabListRecord> records = BuildRecords();
+   std::set<std::string> here;
+   for (const TabListRecord& record : records) {
+@@ -988,9 +2136,17 @@ void TabListMirror::OnCollectionDataChanged(
  
  void TabListMirror::OnSettingChanged() {
    if (IsOn(window_->GetProfile())) {
@@ -2074,7 +2514,26 @@ index 94a4b00500590..6a5fc097fd9a8 100644
      Start();
    } else {
      Stop();
-@@ -1049,6 +1981,8 @@ void TabListMirror::Start() {
++    ShowRestoredStandInsToExtensions();
++  }
++}
++
++void TabListMirror::ShowRestoredStandInsToExtensions() {
++  for (tabs::TabInterface* const tab : *window_->GetTabStripModel()) {
++    stedding::ShowRestoredStandInToExtensions(tab->GetContents());
+   }
+ }
+ 
+@@ -1039,6 +2195,8 @@ void TabListMirror::Settle() {
+                 sidebar_sync::IsRegistryWindow(&window_.get(), profile);
+   if (takes_part_ && IsOn(profile)) {
+     Start();
++  } else {
++    ShowRestoredStandInsToExtensions();
+   }
+ }
+ 
+@@ -1049,6 +2207,8 @@ void TabListMirror::Start() {
    }
    observing_ = true;
    joining_ = true;
@@ -2083,7 +2542,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    store_observation_.Observe(store_.get());
    TabStripModel* const strip = window_->GetTabStripModel();
    strip->AddObserver(this);
-@@ -1058,6 +1992,18 @@ void TabListMirror::Start() {
+@@ -1058,6 +2218,18 @@ void TabListMirror::Start() {
    // after them (D10 of the plan); a window opened later brings its own new
    // tab the same way.
    Reconcile();
@@ -2102,7 +2561,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
  }
  
  void TabListMirror::Stop() {
-@@ -1118,16 +2064,125 @@ void TabListMirror::Reconcile() {
+@@ -1118,16 +2290,125 @@ void TabListMirror::Reconcile() {
    }
    // A change made here and not yet published goes first, so the store has
    // it before this window is brought in line: a tab just made here would
@@ -2230,7 +2689,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
  }
  
  bool TabListMirror::ReconcileNow() {
-@@ -1148,13 +2203,14 @@ bool TabListMirror::ReconcileNow() {
+@@ -1148,22 +2429,28 @@ bool TabListMirror::ReconcileNow() {
      wanted.push_back(&record);
      wanted_ids.insert(record.id);
    }
@@ -2246,7 +2705,10 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    bool made_here = false;
    for (int i = 0; i < strip->count(); ++i) {
      tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
-@@ -1164,6 +2220,10 @@ bool TabListMirror::ReconcileNow() {
+     if (!IsListed(tab)) {
++      stedding::ShowRestoredStandInToExtensions(tab->GetContents());
+       continue;
+     }
      content::WebContents* const contents = tab->GetContents();
      const std::string id = stedding::TabToken(contents);
      const bool stand_in = stedding::IsPageStandIn(contents);
@@ -2257,7 +2719,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
      if (id.empty()) {
        // A tab with no token yet: published as one made here.
        if (!stand_in) {
-@@ -1211,6 +2271,17 @@ bool TabListMirror::ReconcileNow() {
+@@ -1211,6 +2498,17 @@ bool TabListMirror::ReconcileNow() {
        quiet.push_back(tab);
      }
    }
@@ -2275,7 +2737,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    for (tabs::TabInterface* const tab : quiet) {
      CloseQuietly(tab);
    }
-@@ -1218,12 +2289,44 @@ bool TabListMirror::ReconcileNow() {
+@@ -1218,12 +2516,44 @@ bool TabListMirror::ReconcileNow() {
      const int index = strip->GetIndexOfTab(tab);
      if (index != TabStripModel::kNoTab) {
        // One Recently Closed entry for the page, from the window that held
@@ -2321,7 +2783,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    // Many stand-ins to make (a new window of a profile with hundreds of
    // tabs): the Space on screen first, then each other Space a task later.
    std::optional<SpaceId> making;
-@@ -1251,9 +2354,61 @@ bool TabListMirror::ReconcileNow() {
+@@ -1251,9 +2581,74 @@ bool TabListMirror::ReconcileNow() {
        }
      }
    }
@@ -2376,6 +2838,19 @@ index 94a4b00500590..6a5fc097fd9a8 100644
 +    }
 +    return strip->count();
 +  };
++  // G29: whether a window has just closed the page of `id` and says so a turn
++  // later. Its row goes then, and is no tab to make of a stand-in before: made
++  // one, it closed again, with an entry of its own in Recently Closed.
++  const auto closed_a_moment_ago = [&](const std::string& id) {
++    for (BrowserWindowInterface* const window :
++         sidebar_sync::RegistryWindows(profile)) {
++      const TabListMirror* const mirror = From(window);
++      if (mirror && mirror->Active() && mirror->removed_.contains(id)) {
++        return true;
++      }
++    }
++    return false;
++  };
    bool made_every_record = true;
    bool made_stand_ins = false;
 -  for (const TabListRecord* const record : wanted) {
@@ -2384,7 +2859,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
      const auto page = survey.pages.find(record->id);
      auto it = have.find(record->id);
      if (it == have.end()) {
-@@ -1268,7 +2423,7 @@ bool TabListMirror::ReconcileNow() {
+@@ -1268,7 +2663,7 @@ bool TabListMirror::ReconcileNow() {
        tabs::TabInterface* const made = MakeStandIn(
            strip, profile, *page->second,
            record->has_space ? std::make_optional(record->space) : std::nullopt,
@@ -2393,7 +2868,16 @@ index 94a4b00500590..6a5fc097fd9a8 100644
        if (!made) {
          continue;
        }
-@@ -1344,6 +2499,89 @@ bool TabListMirror::ReconcileNow() {
+@@ -1287,7 +2682,7 @@ bool TabListMirror::ReconcileNow() {
+           mark->SetPage(page->second->GetContents());
+           strip->NotifyTabChanged(tab, TabChangeType::kAll);
+         }
+-      } else if (!mark->page()) {
++      } else if (!mark->page() && !closed_a_moment_ago(record->id)) {
+         // G34: the page closed with its window. The oldest window with a
+         // stand-in for it makes that stand-in its tab, asleep on the page
+         // it showed; the others follow that window's publish.
+@@ -1344,6 +2739,89 @@ bool TabListMirror::ReconcileNow() {
    return made_here;
  }
  
@@ -2483,15 +2967,17 @@ index 94a4b00500590..6a5fc097fd9a8 100644
  tabs::TabInterface* TabListMirror::Promote(tabs::TabInterface* stand_in) {
    TabStripModel* const strip = window_->GetTabStripModel();
    content::WebContents* const contents = stand_in->GetContents();
-@@ -1370,6 +2608,7 @@ tabs::TabInterface* TabListMirror::Promote(tabs::TabInterface* stand_in) {
+@@ -1370,6 +2848,9 @@ tabs::TabInterface* TabListMirror::Promote(tabs::TabInterface* stand_in) {
      return nullptr;
    }
    stedding::SetTabToken(made, id);
++  // G44: its page closed with another window; nobody opened it here.
++  stedding::NoteOpenedElsewhere(made->GetContents());
 +  PutInFolderBefore(*strip, {made}, stand_in);
    if (strip->GetActiveTab() == stand_in) {
      strip->ActivateTabAt(strip->GetIndexOfTab(made));
    }
-@@ -1516,6 +2755,10 @@ void TabListMirror::Fold(const std::vector<const TabListRecord*>& records) {
+@@ -1516,6 +2997,10 @@ void TabListMirror::Fold(const std::vector<const TabListRecord*>& records) {
        if (folder->separator_label() != entry.separator_label) {
          folder->SetSeparatorLabel(entry.separator_label);
        }
@@ -2502,7 +2988,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
      }
    }
  }
-@@ -1541,6 +2784,12 @@ void TabListMirror::Split(const std::vector<const TabListRecord*>& records) {
+@@ -1541,6 +3026,12 @@ void TabListMirror::Split(const std::vector<const TabListRecord*>& records) {
        wanted[record->split].push_back(it->second);
      }
    }
@@ -2515,7 +3001,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    // A split here the records do not hold as it is: undone.
    std::set<split_tabs::SplitTabId> undone;
    for (const auto& [id, tab] : by_id) {
-@@ -1566,17 +2815,23 @@ void TabListMirror::Split(const std::vector<const TabListRecord*>& records) {
+@@ -1566,17 +3057,23 @@ void TabListMirror::Split(const std::vector<const TabListRecord*>& records) {
        undone.insert(*split);
      }
    }
@@ -2541,7 +3027,7 @@ index 94a4b00500590..6a5fc097fd9a8 100644
        continue;
      }
      for (tabs::TabInterface* const pane : panes) {
-@@ -1585,26 +2840,14 @@ void TabListMirror::Split(const std::vector<const TabListRecord*>& records) {
+@@ -1585,26 +3082,14 @@ void TabListMirror::Split(const std::vector<const TabListRecord*>& records) {
          strip->RemoveSplit(*split);
        }
      }
@@ -2571,19 +3057,14 @@ index 94a4b00500590..6a5fc097fd9a8 100644
    }
  }
  
-@@ -1671,20 +2914,23 @@ void TabListMirror::Order(const std::vector<const TabListRecord*>& records) {
+@@ -1671,20 +3156,23 @@ void TabListMirror::Order(const std::vector<const TabListRecord*>& records) {
        strip->ReorderFolder(folder, order);
      }
    }
 -  // Each Space's rows: when their order is not the store's, each row goes to
 -  // the end of the strip in turn, a split or a folder whole. Rows of other
 -  // Spaces, pins and groups keep their order among themselves.
-+  // Each Space's rows: the first ones that are already in the store's order
-+  // stay where they are, and each row after them goes to the end of the
-+  // strip in turn, a split or a folder whole, so a row moved to the end of
-+  // the list moves one row here. Rows of other Spaces, pins and groups keep
-+  // their order among themselves.
-   for (auto& [space, run] : runs) {
+-  for (auto& [space, run] : runs) {
 -    std::vector<Node> now = run;
 -    std::ranges::sort(now, [&](const Node& a, const Node& b) {
 -      return strip->GetIndexOfTab(FirstTabOf(a)) <
@@ -2591,54 +3072,83 @@ index 94a4b00500590..6a5fc097fd9a8 100644
 -    });
 -    if (now == run) {
 -      continue;
-+    size_t kept = 0;
-+    int last = -1;
-+    for (; kept < run.size(); ++kept) {
-+      const int at = strip->GetIndexOfTab(FirstTabOf(run[kept]));
-+      if (at <= last) {
-+        break;
-+      }
-+      last = at;
-     }
+-    }
 -    for (const Node& row : run) {
 -      MoveRowToEnd(*strip, row);
-+    for (size_t i = kept; i < run.size(); ++i) {
-+      MoveRowToEnd(*strip, run[i]);
++  // Each Space's rows: the most that are already in the store's order among
++  // themselves stay where they are, and each other row goes just before the
++  // row after it, a split or a folder whole, the last one to the strip's end.
++  // So one row moved in the list, up or down, moves one row here (G29). From
++  // the last row to the first: the row after is then in its place. Rows of
++  // other Spaces, pins and groups keep their order among themselves.
++  for (const auto& [space, run] : runs) {
++    const std::vector<bool> stays = RowsThatStay(*strip, run);
++    for (size_t i = run.size(); i-- > 0;) {
++      if (stays[i]) {
++        continue;
++      }
++      if (i + 1 < run.size()) {
++        MoveRowBefore(*strip, run[i], run[i + 1]);
++      } else {
++        MoveRowToEnd(*strip, run[i]);
++      }
      }
    }
  }
-@@ -1730,10 +2976,27 @@ void TabListMirror::AfterTheDrag() {
+@@ -1730,10 +3218,49 @@ void TabListMirror::AfterTheDrag() {
  }
  
  void TabListMirror::Hold(std::vector<TabListRecord> records) {
 -  std::set<std::string> ids;
 +  std::map<std::string, int> tabs;
-   std::erase_if(records, [&](const TabListRecord& record) {
--    return !ids.insert(record.id).second;
++  std::erase_if(records, [&](const TabListRecord& record) {
 +    return ++tabs[record.id] > 1;
-   });
++  });
 +  // Two tabs of one record, a page dropped in beside its stand-in: this window
 +  // speaks for neither (TabListStore::ChangesSince), so what it held before is
-+  // still what it told. Held as the first of the two is, a page dropped above
-+  // its stand-in counted as told of the Space it was dropped in, and went back
-+  // to the one it came from (S-742).
++  // still what it told, its place included. Held as the first of the two is, a
++  // page dropped above its stand-in counted as told of the Space it was dropped
++  // in, and went back to the one it came from (S-742); held in the first one's
++  // place, it counted as told of where it was dropped, and went back to its
++  // row's place in the same Space (G28).
++  const auto twice = [&](const std::string& id) {
++    const auto count = tabs.find(id);
++    return count != tabs.end() && count->second > 1;
++  };
+   std::erase_if(records, [&](const TabListRecord& record) {
+-    return !ids.insert(record.id).second;
++    return twice(record.id) &&
++           std::ranges::contains(held_, record.id, &TabListRecord::id);
+   });
 +  for (TabListRecord& record : records) {
-+    if (tabs[record.id] == 1) {
++    if (!twice(record.id)) {
 +      continue;
 +    }
-+    if (const auto was =
-+            std::ranges::find(held_, record.id, &TabListRecord::id);
-+        was != held_.end()) {
-+      record = *was;
-+    } else if (const TabListRecord* const theirs = store_->Find(record.id)) {
++    if (const TabListRecord* const theirs = store_->Find(record.id)) {
 +      record = *theirs;
 +    }
++  }
++  for (size_t i = 0; i < held_.size(); ++i) {
++    if (!twice(held_[i].id)) {
++      continue;
++    }
++    // After the record it followed, or first.
++    auto at = records.begin();
++    for (size_t j = i; j > 0; --j) {
++      const auto before =
++          std::ranges::find(records, held_[j - 1].id, &TabListRecord::id);
++      if (before != records.end()) {
++        at = before + 1;
++        break;
++      }
++    }
++    records.insert(at, held_[i]);
 +  }
    held_ = std::move(records);
    rows_.clear();
    TabStripModel* const strip = window_->GetTabStripModel();
 diff --git a/chrome/browser/ui/spaces/tab_list_mirror.h b/chrome/browser/ui/spaces/tab_list_mirror.h
-index e7e8f439fe507..3bc2373f81aed 100644
+index e7e8f439fe507..a493b43358843 100644
 --- a/chrome/browser/ui/spaces/tab_list_mirror.h
 +++ b/chrome/browser/ui/spaces/tab_list_mirror.h
 @@ -12,6 +12,7 @@
@@ -2649,7 +3159,28 @@ index e7e8f439fe507..3bc2373f81aed 100644
  #include "base/memory/raw_ptr.h"
  #include "base/memory/raw_ref.h"
  #include "base/memory/weak_ptr.h"
-@@ -96,9 +97,67 @@ class TabListMirror : public TabListStore::Observer,
+@@ -74,9 +75,17 @@ class TabListMirror : public TabListStore::Observer,
+   // Brings this window in line with the store now.
+   void Reconcile();
+ 
+-  // The window's page tab of `id` in any registry window of `profile`; null
+-  // when none holds it.
+-  static tabs::TabInterface* FindPage(Profile* profile, const std::string& id);
++  // The window's page tab of `id` in any registry window of `profile`, `except`
++  // left out; null when none holds it.
++  static tabs::TabInterface* FindPage(
++      Profile* profile,
++      const std::string& id,
++      const BrowserWindowInterface* except = nullptr);
++
++  // Whether `window` lists the profile's loose tabs, or will once it settles: a
++  // window with the profile's Spaces while the setting is on. A little or a
++  // peek's window is found out only as it settles.
++  static bool JoinsTheList(BrowserWindowInterface* window);
+ 
+   // windows G35 (D3 of the plan): whether `window`, a window being opened
+   // with New Window, shows its Space's page (tabs R66) rather than a New
+@@ -96,9 +105,80 @@ class TabListMirror : public TabListStore::Observer,
    // G36: `tab`'s row chosen (spaces::TabChosen); a stand-in takes its page.
    static void TakeChosenPage(tabs::TabInterface* tab);
  
@@ -2661,6 +3192,14 @@ index e7e8f439fe507..3bc2373f81aed 100644
 +  // records the window for Recently Closed as it stands (BACKLOG S-655).
 +  static bool HandOffPagesOf(BrowserWindowInterface* window,
 +                             base::FunctionRef<void()> record);
++
++  // windows G44: `window`, about to be closed by an extension's
++  // chrome.windows.remove, takes its pages with it: they are asked "Leave
++  // site?" and close in every window, as chrome.tabs.remove closes one, rather
++  // than move to another window. A page opened elsewhere
++  // (stedding::WasOpenedElsewhere) is handed on all the same. Until the close
++  // is called off.
++  static void CloseWithItsPages(BrowserWindowInterface* window);
 +
 +  // G59 (BACKLOG S-655): while `window` is recorded so, what `tab`'s record
 +  // says for the window to come back (archive_mark.h, kClosedWindow*Key), and
@@ -2703,6 +3242,11 @@ index e7e8f439fe507..3bc2373f81aed 100644
 +  // the list again.
 +  static void CloseCalledOff(BrowserWindowInterface* window);
 +
++  // G29 (BACKLOG S-684): `contents`, a page whose row was closed in another
++  // window, was told to stay at its "Leave site?". Its row left the list with
++  // that close, and nothing changes here to list it again.
++  static void PageStayed(content::WebContents* contents);
++
 +  // G34: whether `contents`, a tab of `window`, is a page that will move to
 +  // another window when `window` closes, so it is asked no "Leave site?".
 +  static bool WillHandOff(BrowserWindowInterface* window,
@@ -2717,7 +3261,7 @@ index e7e8f439fe507..3bc2373f81aed 100644
  
   private:
    // TabListStore::Observer:
-@@ -144,7 +203,28 @@ class TabListMirror : public TabListStore::Observer,
+@@ -144,9 +224,33 @@ class TabListMirror : public TabListStore::Observer,
    // G38: a stand-in shown here of a page asleep and on screen nowhere takes
    // its page, however it came on screen.
    void OnActivated(const TabStripSelectionChange& selection);
@@ -2746,8 +3290,13 @@ index e7e8f439fe507..3bc2373f81aed 100644
 +                  const std::optional<SpaceId>& space);
  
    void OnSettingChanged();
++  // G42: every tab the session had marked as a stand-in is a tab to
++  // extensions: this window does not take part.
++  void ShowRestoredStandInsToExtensions();
    void OnSessionRestored(Profile* profile, int tab_count);
-@@ -162,8 +242,42 @@ class TabListMirror : public TabListStore::Observer,
+   void Settle();
+   void Start();
+@@ -162,8 +266,49 @@ class TabListMirror : public TabListStore::Observer,
    // takes part holds it; a page gone to a Blank Window leaves the list.
    void AfterPagesLeft(std::vector<std::string> ids);
  
@@ -2760,6 +3309,13 @@ index e7e8f439fe507..3bc2373f81aed 100644
 +  // for it, asleep. False, and nothing changed, when it cannot.
 +  bool Receive(tabs::TabInterface* page);
 +  bool HandOffPages(base::FunctionRef<void()> record);
++  // G44: whether `page`, a page of this window, closes with it
++  // (CloseWithItsPages).
++  bool ClosesWithTheWindow(const content::WebContents* page) const;
++  // G44: the pages that close with this window leave the list, in every
++  // window, before the first of them goes. Left on it until then, another
++  // window would find its stand-in's page gone and make the stand-in a tab.
++  void TakeClosingPagesOffTheList();
 +  // S-655: shows this window's row for `page`, a page of another window, and
 +  // takes the page there, as a choice of the row does (G36).
 +  tabs::TabInterface* ChoosePage(tabs::TabInterface* page);
@@ -2790,13 +3346,17 @@ index e7e8f439fe507..3bc2373f81aed 100644
    void CloseQuietly(tabs::TabInterface* tab);
    void Align(tabs::TabInterface* tab, const TabListRecord& record);
    void Split(const std::vector<const TabListRecord*>& records);
-@@ -207,6 +321,20 @@ class TabListMirror : public TabListStore::Observer,
+@@ -207,6 +352,24 @@ class TabListMirror : public TabListStore::Observer,
    bool joining_ = false;
    // G34: the other windows were told this window is closing.
    bool told_others_of_close_ = false;
 +  // G34: this window is handing its pages on: it publishes, removes and
 +  // takes nothing from here.
 +  bool closing_ = false;
++  // G44: CloseWithItsPages.
++  bool closes_with_its_pages_ = false;
++  // G44: the ids of the pages TakeClosingPagesOffTheList took off.
++  std::set<std::string> taken_off_the_list_;
 +  // S-655: the window is being recorded before it hands its pages on, and
 +  // its tabs that live on in another window: its stand-ins, and the pages
 +  // that window takes.
@@ -2888,8 +3448,50 @@ index 88cd4c7657f26..4cbe4cf4b98a1 100644
 +
  }  // namespace
  }  // namespace spaces
+diff --git a/chrome/browser/ui/stedding/little_window.cc b/chrome/browser/ui/stedding/little_window.cc
+index f2fab7d724b92..0c1df073c63f2 100644
+--- a/chrome/browser/ui/stedding/little_window.cc
++++ b/chrome/browser/ui/stedding/little_window.cc
+@@ -32,6 +32,7 @@
+ #include "chrome/browser/ui/stedding/little_mark.h"
+ #include "chrome/browser/ui/stedding/peek.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/stedding/tab_parents.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/grit/branded_strings.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -599,14 +600,25 @@ bool PromoteLittleWindow(BrowserWindowInterface* little,
+   if (!LittleWindowOffersSplit(little)) {
+     split = false;
+   }
++  // windows G44: the page was opened in this window, not in the one it goes to,
++  // so an extension that closes that one does not close it. A peek's page was
++  // opened over a page of the window it goes back to.
++  const bool opened_elsewhere =
++      !peek_source || peek_source->GetBrowserWindowInterface() != target;
+   TabStripModel* const little_tabs = from;
+   if (!PlacePromotedPage(target, peek_source, split, /*stays_behind=*/false,
+                          base::BindOnce(
+-                             [](TabStripModel* tabs) {
+-                               return tabs->DetachWebContentsAtForInsertion(
+-                                   tabs->active_index());
++                             [](TabStripModel* tabs, bool opened_elsewhere) {
++                               std::unique_ptr<content::WebContents> page =
++                                   tabs->DetachWebContentsAtForInsertion(
++                                       tabs->active_index());
++                               if (opened_elsewhere) {
++                                 NoteOpenedElsewhere(page.get());
++                               }
++                               return page;
+                              },
+-                             base::Unretained(little_tabs)))) {
++                             base::Unretained(little_tabs),
++                             opened_elsewhere))) {
+     return false;
+   }
+   if (little->GetWindow()) {
 diff --git a/chrome/browser/ui/stedding/page_stand_in.cc b/chrome/browser/ui/stedding/page_stand_in.cc
-index cc76ba9aee5dd..d5b5ab18d31f3 100644
+index cc76ba9aee5dd..3caf75a5dcc75 100644
 --- a/chrome/browser/ui/stedding/page_stand_in.cc
 +++ b/chrome/browser/ui/stedding/page_stand_in.cc
 @@ -11,6 +11,28 @@
@@ -2921,16 +3523,20 @@ index cc76ba9aee5dd..d5b5ab18d31f3 100644
  PageStandIn::PageStandIn(content::WebContents* contents,
                           content::WebContents* page)
      : content::WebContentsUserData<PageStandIn>(*contents) {
-@@ -75,6 +97,25 @@ bool IsPageStandIn(const content::WebContents* contents) {
+@@ -75,6 +97,36 @@ bool IsPageStandIn(const content::WebContents* contents) {
    return contents && PageStandIn::FromWebContents(contents);
  }
  
 +void RestoreStandInMarkFromExtraData(
 +    content::WebContents* contents,
-+    const std::map<std::string, std::string>& extra_data) {
++    const std::map<std::string, std::string>& extra_data,
++    bool joins_the_list) {
 +  const auto mark = extra_data.find(kSessionStandInKey);
 +  if (contents && mark != extra_data.end() && mark->second == "1") {
 +    RestoredStandIn::CreateForWebContents(contents);
++    if (joins_the_list) {
++      ExtensionHiddenPage::Hide(*contents);
++    }
 +  }
 +}
 +
@@ -2940,7 +3546,14 @@ index cc76ba9aee5dd..d5b5ab18d31f3 100644
 +
 +void ForgetRestoredStandIn(content::WebContents* contents) {
 +  if (contents) {
++    ShowRestoredStandInToExtensions(contents);
 +    RestoredStandIn::Forget(contents);
++  }
++}
++
++void ShowRestoredStandInToExtensions(content::WebContents* contents) {
++  if (WasRestoredAsStandIn(contents)) {
++    ExtensionHiddenPage::Reveal(*contents);
 +  }
 +}
 +
@@ -2948,7 +3561,7 @@ index cc76ba9aee5dd..d5b5ab18d31f3 100644
  
  }  // namespace stedding
 diff --git a/chrome/browser/ui/stedding/page_stand_in.h b/chrome/browser/ui/stedding/page_stand_in.h
-index f708191ed949d..96c03ca2d88ad 100644
+index f708191ed949d..a124882c22238 100644
 --- a/chrome/browser/ui/stedding/page_stand_in.h
 +++ b/chrome/browser/ui/stedding/page_stand_in.h
 @@ -5,6 +5,9 @@
@@ -2961,7 +3574,7 @@ index f708191ed949d..96c03ca2d88ad 100644
  #include "base/callback_list.h"
  #include "base/functional/callback_forward.h"
  #include "base/memory/weak_ptr.h"
-@@ -69,6 +72,21 @@ class PageStandIn : public content::WebContentsUserData<PageStandIn> {
+@@ -69,6 +72,30 @@ class PageStandIn : public content::WebContentsUserData<PageStandIn> {
  // for null.
  bool IsPageStandIn(const content::WebContents* contents);
  
@@ -2972,19 +3585,100 @@ index f708191ed949d..96c03ca2d88ad 100644
 +
 +// Notes on `contents`, restored from a session, whether it was a stand-in
 +// when the session was written. The restored tab is a plain asleep tab with
-+// the page's address until its window finds the page (G50).
++// the page's address until its window finds the page (G50). With
++// `joins_the_list`, its window will: until then it is hidden from extensions
++// as the stand-in was (G42), so that they hear of no tab that then vanishes.
 +void RestoreStandInMarkFromExtraData(
 +    content::WebContents* contents,
-+    const std::map<std::string, std::string>& extra_data);
++    const std::map<std::string, std::string>& extra_data,
++    bool joins_the_list);
 +bool WasRestoredAsStandIn(const content::WebContents* contents);
 +// The tab is a page of its own now: no page of its record was restored.
++// Extensions hear of it as of a new tab.
 +void ForgetRestoredStandIn(content::WebContents* contents);
++// G42: extensions hear of `contents`, a tab the session had marked as a
++// stand-in and no list takes: its window keeps out of the list, the setting is
++// off, or the tab is no row of it (a pin, a tab in a group). Nothing for any
++// other tab.
++void ShowRestoredStandInToExtensions(content::WebContents* contents);
 +
  }  // namespace stedding
  
  #endif  // CHROME_BROWSER_UI_STEDDING_PAGE_STAND_IN_H_
+diff --git a/chrome/browser/ui/stedding/tab_parents.cc b/chrome/browser/ui/stedding/tab_parents.cc
+index f937d1a3c8b31..2f6a758b7f768 100644
+--- a/chrome/browser/ui/stedding/tab_parents.cc
++++ b/chrome/browser/ui/stedding/tab_parents.cc
+@@ -57,6 +57,8 @@ class TabParentData : public content::WebContentsUserData<TabParentData> {
+   void set_token(std::string token);
+   void set_parent(std::string parent) { parent_ = std::move(parent); }
+   void set_children_folded(bool folded) { children_folded_ = folded; }
++  bool opened_elsewhere() const { return opened_elsewhere_; }
++  void set_opened_elsewhere(bool elsewhere) { opened_elsewhere_ = elsewhere; }
+   void set_opened_from(content::WebContents* source) {
+     opened_from_ = source->GetWeakPtr();
+   }
+@@ -78,6 +80,8 @@ class TabParentData : public content::WebContentsUserData<TabParentData> {
+   std::string parent_;
+   // R60: this tab's children are folded away under it.
+   bool children_folded_ = false;
++  // windows G44: NoteOpenedElsewhere.
++  bool opened_elsewhere_ = false;
+   // R56: the page a link that opens its own tab came from, until the tab is
+   // in a strip.
+   base::WeakPtr<content::WebContents> opened_from_;
+@@ -315,6 +319,18 @@ std::string TabParentToken(const content::WebContents* contents) {
+   return data ? data->parent() : std::string();
+ }
+ 
++void NoteOpenedElsewhere(content::WebContents* contents) {
++  if (contents) {
++    DataFor(contents).set_opened_elsewhere(true);
++  }
++}
++
++bool WasOpenedElsewhere(const content::WebContents* contents) {
++  const TabParentData* const data =
++      contents ? TabParentData::FromWebContents(contents) : nullptr;
++  return data && data->opened_elsewhere();
++}
++
+ std::string EnsureTabToken(tabs::TabInterface* tab) {
+   content::WebContents* const contents = tab ? tab->GetContents() : nullptr;
+   if (!contents) {
+@@ -620,6 +636,9 @@ base::CallbackListSubscription AddTabParentsChangedCallback(
+ void CarryTabParent(content::WebContents* from, content::WebContents* to) {
+   const std::string token = TabToken(from);
+   const std::string parent = TabParentToken(from);
++  if (to && WasOpenedElsewhere(from)) {
++    NoteOpenedElsewhere(to);
++  }
+   if (!to || (token.empty() && parent.empty())) {
+     return;
+   }
+diff --git a/chrome/browser/ui/stedding/tab_parents.h b/chrome/browser/ui/stedding/tab_parents.h
+index e784f4557cae3..1aeb8e7dc2ad0 100644
+--- a/chrome/browser/ui/stedding/tab_parents.h
++++ b/chrome/browser/ui/stedding/tab_parents.h
+@@ -66,6 +66,16 @@ void SetTabToken(tabs::TabInterface* tab, const std::string& token);
+ // parent.
+ std::string TabParentToken(const content::WebContents* contents);
+ 
++// windows G44: whether the page of `contents` was opened somewhere other than
++// the window it is in: it has left a window for another, however and by whom,
++// or another computer opened it. An extension that closes the window closes the
++// pages opened in it, and hands the others on. Stays with the page, also back
++// where it was opened, and not over a restart. A tab dropped on its own
++// window's page to make a split has it too: the strip lets go of it as for
++// another window. False for null.
++void NoteOpenedElsewhere(content::WebContents* contents);
++bool WasOpenedElsewhere(const content::WebContents* contents);
++
+ // R56: the tab a tab inserted into `model` at `index` is a child of, or null:
+ // the page whose own window.open made it, or the tab a link was opened from
+ // in a new tab; not for a new tab, a bookmark, a duplicate or a drop, and
 diff --git a/chrome/browser/ui/unload_controller.cc b/chrome/browser/ui/unload_controller.cc
-index 5a7061a01f067..e460957b94769 100644
+index 5a7061a01f067..04d009dbbb2c0 100644
 --- a/chrome/browser/ui/unload_controller.cc
 +++ b/chrome/browser/ui/unload_controller.cc
 @@ -5,6 +5,8 @@
@@ -3036,7 +3730,7 @@ index 5a7061a01f067..e460957b94769 100644
  
    if (tab_restore_service && notify_restore_service) {
      // Stedding (docs/features/archive.md A13): the tabs of a window the next
-@@ -238,6 +252,23 @@ void UnloadController::OnWindowClosing() {
+@@ -238,6 +252,27 @@ void UnloadController::OnWindowClosing() {
    }
  }
  
@@ -3057,10 +3751,14 @@ index 5a7061a01f067..e460957b94769 100644
 +  return handed_pages_on_;
 +}
 +
++void UnloadController::ClosesWithItsPages() {
++  spaces::TabListMirror::CloseWithItsPages(browser_);
++}
++
  UnloadController::UnloadController(BrowserWindowInterface* browser)
      : browser_(browser),
        scoped_unowned_user_data_(browser->GetUnownedUserDataHost(), *this),
-@@ -620,6 +651,7 @@ bool UnloadController::RunBeforeUnloadForShutdown(
+@@ -620,6 +655,7 @@ bool UnloadController::RunBeforeUnloadForShutdown(
  }
  
  void UnloadController::ResetBeforeUnloadForShutdown() {
@@ -3068,7 +3766,7 @@ index 5a7061a01f067..e460957b94769 100644
    cancel_download_confirmation_state_ =
        CancelDownloadConfirmationState::kNotPrompted;
    if (state_ != State::kRunningBeforeUnloadForShutdown &&
-@@ -659,6 +691,12 @@ UnloadController::GetTabsNeedingBeforeUnloadFired() const {
+@@ -659,6 +695,12 @@ UnloadController::GetTabsNeedingBeforeUnloadFired() const {
          should_show_custom_confirmation = true;
        }
      }
@@ -3081,7 +3779,7 @@ index 5a7061a01f067..e460957b94769 100644
      const bool should_fire_beforeunload =
          !should_skip &&
          (contents->NeedToFireBeforeUnloadOrUnloadEvents() ||
-@@ -706,6 +744,26 @@ void UnloadController::CancelWindowClose() {
+@@ -706,6 +748,26 @@ void UnloadController::CancelWindowClose() {
    }
  
    chrome::OnClosingAllBrowsers(false);
@@ -3109,7 +3807,7 @@ index 5a7061a01f067..e460957b94769 100644
  
  ////////////////////////////////////////////////////////////////////////////////
 diff --git a/chrome/browser/ui/unload_controller.h b/chrome/browser/ui/unload_controller.h
-index d28b2af06830f..d60ef44bddea4 100644
+index d28b2af06830f..1c317ba484baa 100644
 --- a/chrome/browser/ui/unload_controller.h
 +++ b/chrome/browser/ui/unload_controller.h
 @@ -6,6 +6,7 @@
@@ -3128,7 +3826,7 @@ index d28b2af06830f..d60ef44bddea4 100644
  #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
  
  class TabStripModel;
-@@ -248,6 +250,17 @@ class UnloadController : public WebContentsCollection::Observer,
+@@ -248,6 +250,23 @@ class UnloadController : public WebContentsCollection::Observer,
    // events since the user cancelled closing the window.
    void CancelWindowClose();
  
@@ -3143,10 +3841,16 @@ index d28b2af06830f..d60ef44bddea4 100644
 +  // Until the close is called off (ResetBeforeUnloadForShutdown).
 +  void ClosesWithEveryWindowOfTheProfile() { closes_with_all_ = true; }
 +
++  // Stedding (windows G44): an extension's chrome.windows.remove is about to
++  // close this window: the pages opened in it close with it, as that call
++  // promises, and are asked first; one opened elsewhere is handed on. Until the
++  // close is called off (CancelWindowClose).
++  void ClosesWithItsPages();
++
    bool ShouldRunUnloadListenerBeforeClosing(content::WebContents* web_contents);
  
    bool RunUnloadListenerBeforeClosing(content::WebContents* web_contents);
-@@ -443,6 +456,9 @@ class UnloadController : public WebContentsCollection::Observer,
+@@ -443,6 +462,9 @@ class UnloadController : public WebContentsCollection::Observer,
    // BrowserList::TryToCloseBrowserList.
    base::RepeatingCallback<void(bool)> on_close_confirmed_;
  
@@ -3156,7 +3860,7 @@ index d28b2af06830f..d60ef44bddea4 100644
    // Tells if the browser should skip warning the user when closing the window.
    bool force_skip_warning_user_on_close_ = false;
  
-@@ -469,6 +485,12 @@ class UnloadController : public WebContentsCollection::Observer,
+@@ -469,6 +491,12 @@ class UnloadController : public WebContentsCollection::Observer,
    // shortly (after a PostTask).
    bool is_delete_scheduled_ = false;
  
@@ -3170,10 +3874,10 @@ index d28b2af06830f..d60ef44bddea4 100644
  
    // For custom confirmation callbacks, which must stay valid when
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index e2677887656c8..ddee08a886009 100644
+index 7823695297026..4ac76c19f65e7 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
-@@ -2394,6 +2394,13 @@ bool BrowserView::IsFullscreen() const {
+@@ -2395,6 +2395,13 @@ bool BrowserView::IsFullscreen() const {
  }
  
  void BrowserView::RestoreFocus() {
@@ -3187,7 +3891,7 @@ index e2677887656c8..ddee08a886009 100644
    WebContents* selected_web_contents = GetActiveWebContents();
    if (selected_web_contents) {
      selected_web_contents->RestoreFocus();
-@@ -3254,6 +3261,18 @@ void BrowserView::FocusAppMenu() {
+@@ -3255,6 +3262,18 @@ void BrowserView::FocusAppMenu() {
    } else {
      CHECK(!ImmersiveModeController::From(browser())->IsEnabled(),
            base::NotFatalUntil::M162);
@@ -3206,7 +3910,7 @@ index e2677887656c8..ddee08a886009 100644
      toolbar_->SetPaneFocusAndFocusAppMenu();
    }
  }
-@@ -6124,6 +6143,11 @@ void BrowserView::OnThemeChanged() {
+@@ -6181,6 +6200,11 @@ void BrowserView::OnThemeChanged() {
      return;
    }
  
@@ -3628,43 +4332,139 @@ index 305ee361b0f7d..a3165ea073451 100644
    // Answers for a stand-in no longer shown are dropped.
    base::WeakPtrFactory<StandInPictureView> weak_factory_{this};
  };
+diff --git a/chrome/browser/ui/web_applications/BUILD.gn b/chrome/browser/ui/web_applications/BUILD.gn
+index 9f408b12fdee4..b731ca645379e 100644
+--- a/chrome/browser/ui/web_applications/BUILD.gn
++++ b/chrome/browser/ui/web_applications/BUILD.gn
+@@ -225,6 +225,9 @@ source_set("impl") {
+       # Stedding web apps Wa7, Wa18: the records an app keeps, and on the
+       # Mac its Dock tile.
+       "//chrome/browser/ui/stedding:app_records_keeper",
++
++      # windows G44: a page that leaves an app's window was opened there.
++      "//chrome/browser/ui/stedding:tab_parents",
+       # Stedding dark pages Dk8, web apps Wa9: the title bar's colour over a
+       # darkened page.
+       "//chrome/browser/ui/stedding:dark_pages",
+diff --git a/chrome/browser/ui/web_applications/web_app_launch_utils.cc b/chrome/browser/ui/web_applications/web_app_launch_utils.cc
+index 2f54aff255a3a..83c185830987e 100644
+--- a/chrome/browser/ui/web_applications/web_app_launch_utils.cc
++++ b/chrome/browser/ui/web_applications/web_app_launch_utils.cc
+@@ -54,6 +54,7 @@
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/ui/omnibox/omnibox_tab_helper.h"
+ #include "chrome/browser/ui/spaces/app_jar.h"
++#include "chrome/browser/ui/stedding/tab_parents.h"
+ #include "chrome/browser/ui/stedding_ui_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_model.h"
+@@ -378,6 +379,10 @@ void ReparentWebContentsIntoBrowserImpl(BrowserWindowInterface* source_browser,
+ 
+   std::unique_ptr<content::WebContents> contents_move =
+       source_tabstrip->DetachWebContentsAtForInsertion(found_tab_index.value());
++  // Stedding (docs/features/windows.md G44): the page was opened in the window
++  // it leaves, so an extension that closes the other one does not close it. An
++  // app's window has no Spaces to say so as the tab leaves.
++  stedding::NoteOpenedElsewhere(web_contents);
+ 
+   // Clear omnibox state to prevent stale user-typed text from appearing in the
+   // target browser. When reparenting between app windows and browser windows,
 diff --git a/chrome/browser/win/BUILD.gn b/chrome/browser/win/BUILD.gn
-index 8818e555aec4b..646db99e04963 100644
+index 8818e555aec4b..84259b4352ae0 100644
 --- a/chrome/browser/win/BUILD.gn
 +++ b/chrome/browser/win/BUILD.gn
-@@ -118,6 +118,8 @@ source_set("impl") {
+@@ -116,7 +116,8 @@ source_set("impl") {
+     "//chrome/browser/sessions",
+     "//chrome/browser/themes",
      # archive A15: the Jump List's Recently Closed passes over the windows a
-     # launch opened again.
+-    # launch opened again.
++    # launch opened again. windows G59 (BACKLOG S-655): nor lists a page open in
++    # another window, or a pin.
      "//chrome/browser/ui/archive:closed_folder",
-+    # windows G59 (BACKLOG S-655): nor lists a page open in another window.
-+    "//chrome/browser/ui/archive:mark",
      "//chrome/browser/win/conflicts:module_info",
      "//chrome/chrome_elf:constants",
-     "//chrome/chrome_elf:dll_hash",
 diff --git a/chrome/browser/win/jumplist.cc b/chrome/browser/win/jumplist.cc
-index 3622d1d939a2f..4b44d7c3b7250 100644
+index 3622d1d939a2f..e52c2586aa57a 100644
 --- a/chrome/browser/win/jumplist.cc
 +++ b/chrome/browser/win/jumplist.cc
-@@ -34,6 +34,7 @@
- #include "chrome/browser/profiles/profile_manager.h"
- #include "chrome/browser/sessions/tab_restore_service_factory.h"
- #include "chrome/browser/shell_integration_win.h"
-+#include "chrome/browser/ui/archive/archive_mark.h"
- #include "chrome/browser/ui/archive/closed_folder.h"
- #include "chrome/browser/win/jumplist_file_util.h"
- #include "chrome/browser/win/jumplist_update_util.h"
-@@ -543,6 +544,11 @@ void JumpList::AddWindow(const sessions::tab_restore::Window& window,
+@@ -543,6 +543,12 @@ void JumpList::AddWindow(const sessions::tab_restore::Window& window,
    CHECK(!window.tabs.empty(), base::NotFatalUntil::M163);
  
    for (const auto& tab : window.tabs) {
 +    // Stedding (docs/features/windows.md G59, BACKLOG S-655): a page open in
-+    // another window. An item here opens its address, a second copy.
-+    if (tab->extra_data.contains(stedding::kClosedWindowRowKey)) {
++    // another window, or a pin, which no window's close closes. An item here
++    // opens its address, a second copy.
++    if (!stedding::ClosedWithItsWindow(*tab)) {
 +      continue;
 +    }
      if (!AddTab(*tab, cmd_line_profile_dir, max_items))
        return;
    }
+diff --git a/chrome/test/stedding/app_jar_browsertest.cc b/chrome/test/stedding/app_jar_browsertest.cc
+index 313fd888ca484..dce1f65400f28 100644
+--- a/chrome/test/stedding/app_jar_browsertest.cc
++++ b/chrome/test/stedding/app_jar_browsertest.cc
+@@ -20,6 +20,7 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/run_loop.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -47,8 +48,10 @@
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_registry.h"
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/spaces/tab_list_mirror.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/unload_controller.h"
+ #include "chrome/browser/ui/views/spaces/space_dialogs.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
+@@ -686,6 +689,41 @@ IN_PROC_BROWSER_TEST_F(AppJarTest, OpenInSteddingLandsInTheSpaceOfTheJar) {
+   EXPECT_EQ("", JarOf(shared_app_page));
+ }
+ 
++// windows G44, web apps Wa14: a page opened in an app's window and then in
++// Stedding was not opened in the window that took it. An extension that closes
++// that window hands it on to the one that is left.
++IN_PROC_BROWSER_TEST_F(AppJarTest, APageFromAnAppsWindowIsHandedOn) {
++  ASSERT_NO_FATAL_FAILURE(SetUpSpaces());
++  const webapps::AppId app = MakeAppIn(home_);
++  ASSERT_FALSE(app.empty());
++  content::WebContents* const page = Launch(app, "/title2.html");
++  ASSERT_TRUE(page);
++  const base::WeakPtr<content::WebContents> kept = page->GetWeakPtr();
++  ui_test_utils::BrowserCreatedObserver opened;
++  ASSERT_TRUE(chrome::ExecuteCommand(browser(), IDC_NEW_WINDOW));
++  BrowserWindowInterface* const second = opened.Wait();
++  ASSERT_TRUE(second);
++  second->GetWindow()->Activate();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return second->GetWindow()->IsActive(); }));
++  ASSERT_EQ(second, chrome::OpenInChrome(app_window_))
++      << "the premise: the window used last takes the page";
++  app_window_ = nullptr;
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return AppWindowCount() == 0 &&
++           spaces::TabListMirror::WillHandOff(second, page);
++  })) << "the page is no row of both windows";
++
++  // As chrome.windows.remove closes it (windows_api.cc).
++  UnloadController::From(second)->ClosesWithItsPages();
++  second->GetWindow()->Close();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return GetAllBrowserWindowInterfaces().size() == 1u; }));
++  base::RunLoop().RunUntilIdle();
++  ASSERT_TRUE(kept) << "the page closed with a window it was not opened in";
++  EXPECT_NE(TabStripModel::kNoTab, tabs()->GetIndexOfWebContents(kept.get()));
++}
++
+ // web apps Wa14: "Open in Stedding" never files a page of a Space's jar in
+ // a Blank Window, whose Spaces keep no session of their own: with only a
+ // Blank Window open, the page goes to a new window that follows the
 diff --git a/chrome/test/stedding/audit_b06_browsertest.cc b/chrome/test/stedding/audit_b06_browsertest.cc
 index fb624b8f6b3f6..f14e6b69ced80 100644
 --- a/chrome/test/stedding/audit_b06_browsertest.cc

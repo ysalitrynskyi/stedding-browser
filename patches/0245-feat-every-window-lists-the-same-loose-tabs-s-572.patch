@@ -59,7 +59,7 @@ Seen red: PinnedRunTest.ALinkFromANestedPinnedFolderLeavesItInTheRun: the same: 
  chrome/browser/ui/spaces/BUILD.gn             |   80 +-
  chrome/browser/ui/spaces/mirror_rows.cc       |  149 ++
  chrome/browser/ui/spaces/mirror_rows.h        |   64 +
- chrome/browser/ui/spaces/pin_mirror.cc        |  158 +-
+ chrome/browser/ui/spaces/pin_mirror.cc        |  191 +-
  .../ui/spaces/sidebar_backup_unittest.cc      |   10 +-
  .../browser/ui/spaces/sidebar_sync_parts.cc   |    3 +
  chrome/browser/ui/spaces/stand_ins.cc         |   80 +-
@@ -79,7 +79,7 @@ Seen red: PinnedRunTest.ALinkFromANestedPinnedFolderLeavesItInTheRun: the same: 
  .../stedding/archive_sweep_browsertest.cc     |   40 +
  chrome/test/stedding/audit_b06_browsertest.cc |    1 +
  .../test/stedding/shared_tabs_browsertest.cc  |  825 ++++++++-
- 31 files changed, 3760 insertions(+), 266 deletions(-)
+ 31 files changed, 3790 insertions(+), 269 deletions(-)
  create mode 100644 chrome/browser/ui/spaces/mirror_rows.cc
  create mode 100644 chrome/browser/ui/spaces/mirror_rows.h
  create mode 100644 chrome/browser/ui/spaces/tab_list_mirror.cc
@@ -645,10 +645,10 @@ index 0000000000000..0819d1a1879f7
 +
 +#endif  // CHROME_BROWSER_UI_SPACES_MIRROR_ROWS_H_
 diff --git a/chrome/browser/ui/spaces/pin_mirror.cc b/chrome/browser/ui/spaces/pin_mirror.cc
-index 1f9a00f84dd75..9ac623995b9ae 100644
+index 1f9a00f84dd75..659939fa7f3c4 100644
 --- a/chrome/browser/ui/spaces/pin_mirror.cc
 +++ b/chrome/browser/ui/spaces/pin_mirror.cc
-@@ -23,13 +23,14 @@
+@@ -23,17 +23,20 @@
  #include "chrome/browser/tab_list/tab_removed_reason.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
  #include "chrome/browser/ui/spaces/arc_sidebar_importer.h"
@@ -660,11 +660,17 @@ index 1f9a00f84dd75..9ac623995b9ae 100644
 -#include "chrome/browser/ui/spaces/stand_ins.h"
  #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
  #include "chrome/browser/ui/spaces/unloaded_tab.h"
++#include "chrome/browser/ui/stedding/extension_visible_page.h"
 +#include "chrome/browser/ui/stedding/page_stand_in.h"
  #include "chrome/browser/ui/stedding/tab_names.h"
  #include "chrome/browser/ui/stedding/tab_parents.h"
  #include "chrome/browser/ui/stedding/tab_separators.h"
-@@ -48,135 +49,20 @@ namespace spaces {
+ #include "chrome/browser/ui/tabs/stedding_folder_path.h"
++#include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+ #include "components/tabs/public/folder_tab_collection.h"
+@@ -48,135 +51,20 @@ namespace spaces {
  
  namespace {
  
@@ -814,7 +820,7 @@ index 1f9a00f84dd75..9ac623995b9ae 100644
  
  // Whether every turn of a fill is suspended: the tokens are given out first,
  // then every window settles.
-@@ -536,7 +422,10 @@ void PinMirror::OnTabStripModelChanged(
+@@ -536,7 +424,10 @@ void PinMirror::OnTabStripModelChanged(
        for (const TabStripModelChange::RemovedTab& removed :
             change.GetRemove()->contents) {
          const std::string id = stedding::TabToken(removed.contents);
@@ -826,7 +832,7 @@ index 1f9a00f84dd75..9ac623995b9ae 100644
            continue;
          }
          // windows G16: a window closing removes nothing; a tab moved to
-@@ -679,9 +568,6 @@ void PinMirror::Settle() {
+@@ -679,9 +570,6 @@ void PinMirror::Settle() {
      }
      return;
    }
@@ -836,7 +842,7 @@ index 1f9a00f84dd75..9ac623995b9ae 100644
    if (!store_->ready()) {
      FillStoreFromWindows(profile);
      return;
-@@ -891,7 +777,9 @@ bool PinMirror::ReconcileNow() {
+@@ -891,7 +779,9 @@ bool PinMirror::ReconcileNow() {
      tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
      if (!IsMirrored(tab)) {
        const std::string id = stedding::TabToken(tab->GetContents());
@@ -847,6 +853,58 @@ index 1f9a00f84dd75..9ac623995b9ae 100644
          held_here.insert(id);
        }
        continue;
+@@ -1030,6 +920,10 @@ void PinMirror::LetGo(tabs::TabInterface* tab, bool removed_here) {
+   // tab of its Space, with an id of its own. G18: one that came back with an
+   // id the store no longer has always stays, a loose tab.
+   if (removed_here && Asleep(tab) && strip->GetActiveTab() != tab) {
++    // windows G2: extensions hear that the tab closed, and not first that it
++    // was unpinned, as the strip says of any pinned tab on its way out: one
++    // that waits for the tab it unpinned heard of this one.
++    stedding::ExtensionHiddenPage::Hide(*tab->GetContents());
+     strip->CloseWebContentsAt(index, TabCloseTypes::CLOSE_NONE);
+     return;
+   }
+@@ -1054,7 +948,29 @@ tabs::TabInterface* PinMirror::Make(const PinRecord& record,
+   const std::u16string& title = record.title.empty() ? record.name
+                                                      : record.title;
+   TabStripModel* const strip = window_->GetTabStripModel();
+-  if (record.tier != PinTier::kSpacePin || !model_->GetSpace(record.space)) {
++  const std::string home =
++      record.home.is_valid() ? record.home.spec() : std::string();
++  if (record.tier == PinTier::kEssential) {
++    // windows G13: an essential comes in pinned, filed where it lives (spaces
++    // B6), as a restored one does. Made a loose tab and then pinned, it told
++    // extensions of a pin nobody made (`tabs.onUpdated`, `pinned: true`) in
++    // every other window for each tab they pinned in one, and one that answers
++    // a pin with a pin never came to an end.
++    const std::optional<SpaceId> filed =
++        record.has_space ? std::make_optional(record.space)
++                         : model_->SpaceForSharedEssentials();
++    return InsertUnloadedTabAt(
++        strip, window_->GetProfile(), url, title,
++        strip->IndexOfFirstNonPinnedTab(),
++        [&](content::WebContents& contents) {
++          TabSpaceRestoreData::CreateForWebContents(
++              &contents, filed ? filed->ToString() : std::string(),
++              /*space_pinned=*/false, home,
++              /*own_essential=*/record.has_space);
++        },
++        AddTabTypes::ADD_PINNED);
++  }
++  if (!model_->GetSpace(record.space)) {
+     return InsertUnloadedTab(strip, window_->GetProfile(), url, title);
+   }
+   // windows G16 (BACKLOG S-546): a Space pin comes in filed, as a restored one
+@@ -1067,8 +983,7 @@ tabs::TabInterface* PinMirror::Make(const PinRecord& record,
+       strip, window_->GetProfile(), url, title, space_pin_index,
+       [&](content::WebContents& contents) {
+         TabSpaceRestoreData::CreateForWebContents(
+-            &contents, record.space.ToString(), /*space_pinned=*/true,
+-            record.home.is_valid() ? record.home.spec() : std::string(),
++            &contents, record.space.ToString(), /*space_pinned=*/true, home,
+             /*own_essential=*/false);
+       });
+ }
 diff --git a/chrome/browser/ui/spaces/sidebar_backup_unittest.cc b/chrome/browser/ui/spaces/sidebar_backup_unittest.cc
 index 5331fb775b1de..15b6c70c13eb9 100644
 --- a/chrome/browser/ui/spaces/sidebar_backup_unittest.cc

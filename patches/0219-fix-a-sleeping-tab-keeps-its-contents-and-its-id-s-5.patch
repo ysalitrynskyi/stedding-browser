@@ -26,25 +26,28 @@ BACKLOG S-599).
 Removable when: Chromium discards a desktop tab in place (kWebContentsDiscard on by
 default) and keeps a tab's id when its contents are replaced.
 ---
- .../extensions/api/tabs/tabs_event_router.cc  |  17 ++-
- .../tab_lifecycle_unit.cc                     |   9 ++
- .../tab_lifecycle_unit_source_unittest.cc     | 114 +++++++++++++-----
- chrome/browser/ui/archive/tab_archiver.cc     |  36 +++++-
- chrome/browser/ui/archive/tab_archiver.h      |   8 ++
+ .../extensions/api/tabs/tabs_event_router.cc  |  29 ++-
+ .../tab_lifecycle_unit.cc                     |  19 ++
+ .../resource_coordinator/tab_lifecycle_unit.h |   1 +
+ .../tab_lifecycle_unit_external.h             |   5 +
+ .../tab_lifecycle_unit_source_unittest.cc     | 114 +++++++---
+ chrome/browser/ui/archive/tab_archiver.cc     |  36 ++-
+ chrome/browser/ui/archive/tab_archiver.h      |   8 +
  chrome/browser/ui/tabs/BUILD.gn               |   1 +
- .../ui/tabs/alert/tab_alert_controller.cc     |  20 +++
+ .../ui/tabs/alert/tab_alert_controller.cc     |  20 ++
  .../ui/tabs/alert/tab_alert_controller.h      |   1 +
- chrome/browser/ui/tabs/tab_features.cc        |  31 ++++-
+ chrome/browser/ui/tabs/tab_features.cc        |  31 ++-
  chrome/browser/ui/tabs/tab_strip_model.cc     |   5 +
- chrome/test/stedding/restore_browsertest.cc   |  14 ++-
- .../test/stedding/sleep_timer_browsertest.cc  | 101 +++++++++++++++-
- .../sessions/content/session_tab_helper.cc    |  36 +++++-
- .../sessions/content/session_tab_helper.h     |   8 ++
+ chrome/test/stedding/audit_b10_browsertest.cc | 210 ++++++++++++++++++
+ chrome/test/stedding/restore_browsertest.cc   |  14 +-
+ .../test/stedding/sleep_timer_browsertest.cc  | 101 ++++++++-
+ .../sessions/content/session_tab_helper.cc    |  36 ++-
+ .../sessions/content/session_tab_helper.h     |   8 +
  content/public/common/content_features.cc     |  11 +-
- 15 files changed, 358 insertions(+), 54 deletions(-)
+ 18 files changed, 596 insertions(+), 54 deletions(-)
 
 diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.cc b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
-index cdb97bc620ff9..2d86f50f18f15 100644
+index cdb97bc620ff9..82bdd62336ba7 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
 @@ -779,13 +779,18 @@ void TabsEventRouter::OnWebContentsReplaced(
@@ -72,8 +75,27 @@ index cdb97bc620ff9..2d86f50f18f15 100644
  
    UnregisterForTabNotifications(*old_contents,
                                  /*expect_registered=*/true);
+@@ -794,6 +799,18 @@ void TabsEventRouter::OnWebContentsReplaced(
+     RegisterForTabNotifications(*new_contents,
+                                 tab_list.GetIndexOfTab(tab->GetHandle()));
+   }
++
++  // Stedding (tabs R69, pins H3, BACKLOG S-698): the same tab on another page
++  // now, a pin sent home, asleep, from the page it was on. Nothing loads that
++  // would say so, and an extension that keeps the tabs' addresses kept the one
++  // the pin had left.
++  if (new_tab_id == old_tab_id && new_contents->WasDiscarded() &&
++      new_contents->GetLastCommittedURL() !=
++          old_contents->GetLastCommittedURL()) {
++    DispatchTabUpdatedEvent(
++        new_contents, {tabs_constants::kStatusKey, tabs_constants::kTitleKey,
++                       tabs_constants::kUrlKey});
++  }
+ }
+ 
+ void TabsEventRouter::OnTabListDestroyed(TabListInterface& tab_list) {
 diff --git a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
-index 3416296524038..03530c0b91fa0 100644
+index 3416296524038..b479f12af3a26 100644
 --- a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
 +++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
 @@ -149,6 +149,15 @@ void TabLifecycleUnitSource::TabLifecycleUnit::SetWebContents(
@@ -92,6 +114,51 @@ index 3416296524038..03530c0b91fa0 100644
  }
  
  void TabLifecycleUnitSource::TabLifecycleUnit::SetFocused(bool focused) {
+@@ -430,6 +439,16 @@ bool TabLifecycleUnitSource::TabLifecycleUnit::DiscardTab(
+   return Discard(reason, memory_footprint_estimate);
+ }
+ 
++void TabLifecycleUnitSource::TabLifecycleUnit::NoteReplacedAsleep() {
++  if (is_discarded_ || !web_contents()->WasDiscarded()) {
++    return;
++  }
++  last_discard_time_ = NowTicks();
++  discard_reason_ = LifecycleUnitDiscardReason::EXTERNAL;
++  is_discarded_ = true;
++  RecomputeLifecycleUnitState();
++}
++
+ mojom::LifecycleUnitState
+ TabLifecycleUnitSource::TabLifecycleUnit::GetTabState() const {
+   return GetState();
+diff --git a/chrome/browser/resource_coordinator/tab_lifecycle_unit.h b/chrome/browser/resource_coordinator/tab_lifecycle_unit.h
+index 7e1c12da99c89..7d515395992d6 100644
+--- a/chrome/browser/resource_coordinator/tab_lifecycle_unit.h
++++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit.h
+@@ -86,6 +86,7 @@ class TabLifecycleUnitSource::TabLifecycleUnit
+   void SetAutoDiscardable(bool auto_discardable) override;
+   bool DiscardTab(mojom::LifecycleUnitDiscardReason reason,
+                   uint64_t memory_footprint_estimate) override;
++  void NoteReplacedAsleep() override;
+   mojom::LifecycleUnitState GetTabState() const override;
+ 
+   // content::WebContentsObserver:
+diff --git a/chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h b/chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h
+index c818b8b083b6d..e5d23e1f6ed90 100644
+--- a/chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h
++++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h
+@@ -41,6 +41,11 @@ class TabLifecycleUnitExternal {
+   virtual bool DiscardTab(mojom::LifecycleUnitDiscardReason reason,
+                           uint64_t memory_footprint_estimate = 0) = 0;
+ 
++  // Stedding (docs/features/tabs.md R69): the tab was put to sleep by a change
++  // of its contents for ones asleep already, as a pin sent home from another
++  // page is, not by DiscardTab(). It counts as discarded from now.
++  virtual void NoteReplacedAsleep() = 0;
++
+   // Returns the state of the LifecycleUnit.
+   virtual mojom::LifecycleUnitState GetTabState() const = 0;
+ 
 diff --git a/chrome/browser/resource_coordinator/tab_lifecycle_unit_source_unittest.cc b/chrome/browser/resource_coordinator/tab_lifecycle_unit_source_unittest.cc
 index b6ceb7782fa62..0e3438ca74627 100644
 --- a/chrome/browser/resource_coordinator/tab_lifecycle_unit_source_unittest.cc
@@ -548,6 +615,250 @@ index 254056504dc8e..e7270320486ac 100644
    delegate()->WillAddWebContents(new_contents.get());
  
    int index = GetIndexOfWebContents(contents);
+diff --git a/chrome/test/stedding/audit_b10_browsertest.cc b/chrome/test/stedding/audit_b10_browsertest.cc
+index b660c1c1d4fdb..0aadadb2bd07c 100644
+--- a/chrome/test/stedding/audit_b10_browsertest.cc
++++ b/chrome/test/stedding/audit_b10_browsertest.cc
+@@ -20,8 +20,10 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "base/test/run_until.h"
+ #include "base/test/test_timeouts.h"
++#include "base/time/time.h"
+ #include "base/values.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/extensions/chrome_test_extension_loader.h"
+@@ -60,6 +62,7 @@
+ #include "content/public/test/browser_test_utils.h"
+ #include "extensions/browser/background_script_executor.h"
+ #include "extensions/browser/disable_reason.h"
++#include "extensions/browser/event_router.h"
+ #include "extensions/browser/extension_registrar.h"
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/test_extension_registry_observer.h"
+@@ -291,6 +294,73 @@ class PinsEveryWindowB10Test
+     return loader.LoadExtension(dir.UnpackedPath());
+   }
+ 
++  // An extension that keeps, in `self.heard`, what it hears of tabs: made,
++  // closed, replaced, and each change of a pin, an address or a sleep.
++  scoped_refptr<const extensions::Extension> LoadEar(
++      extensions::TestExtensionDir& dir) {
++    dir.WriteManifest(R"({
++        "name": "Hears of tabs",
++        "version": "1",
++        "manifest_version": 3,
++        "background": {"service_worker": "background.js"},
++        "permissions": ["tabs"]
++    })");
++    dir.WriteFile(FILE_PATH_LITERAL("background.js"), R"(
++        self.heard = [];
++        const hear = (...parts) => self.heard.push(parts.join(':'));
++        chrome.tabs.onCreated.addListener(
++            tab => hear('created', tab.id, tab.pinned));
++        chrome.tabs.onRemoved.addListener(id => hear('removed', id));
++        chrome.tabs.onReplaced.addListener(() => hear('replaced'));
++        chrome.tabs.onUpdated.addListener((id, change) => {
++          for (const key of ['pinned', 'url', 'discarded']) {
++            if (key in change) {
++              hear(key, id, change[key]);
++            }
++          }
++        });
++    )");
++    extensions::ChromeTestExtensionLoader loader(browser()->GetProfile());
++    scoped_refptr<const extensions::Extension> extension =
++        loader.LoadExtension(dir.UnpackedPath());
++    // The listeners are added in order: the last stands for all of them.
++    EXPECT_TRUE(extension && base::test::RunUntil([&]() {
++      return extensions::EventRouter::Get(browser()->GetProfile())
++          ->ExtensionHasEventListener(extension->id(), "tabs.onUpdated");
++    })) << "the extension added no listeners";
++    return extension;
++  }
++
++  // What `script`, a promise in the background of `extension`, resolves to.
++  std::string Ask(const extensions::Extension& extension,
++                  const std::string& script) {
++    const base::Value said =
++        extensions::BackgroundScriptExecutor::ExecuteScript(
++            browser()->GetProfile(), extension.id(),
++            "(" + script +
++                ").then(said => chrome.test.sendScriptResult(String(said)));",
++            extensions::BackgroundScriptExecutor::ResultCapture::
++                kSendScriptResult);
++    return said.is_string() ? said.GetString() : std::string("not a string");
++  }
++
++  // Until LoadEar's extension has heard `event`, for about ten seconds. Each
++  // look runs a script, so not inside RunUntil's check.
++  [[nodiscard]] bool Hears(const extensions::Extension& extension,
++                           const std::string& event) {
++    for (int i = 0; i < 40; ++i) {
++      if (Ask(extension, "Promise.resolve(self.heard.includes('" + event +
++                             "'))") == "true") {
++        return true;
++      }
++      base::RunLoop run;
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE, run.QuitClosure(), base::Milliseconds(250));
++      run.Run();
++    }
++    return false;
++  }
++
+   extensions::ExtensionRegistrar& Registrar() {
+     return *extensions::ExtensionRegistrar::Get(browser()->GetProfile());
+   }
+@@ -549,6 +619,146 @@ IN_PROC_BROWSER_TEST_F(PinsEveryWindowB10Test,
+             extensions::ExtensionTabUtil::GetTabId(drifted->GetContents()));
+ }
+ 
++// tabs R69, pins H3 (BACKLOG S-698): a pin sent home from another page is the
++// same tab to extensions, on its home page and asleep, and they hear both. It
++// changed its address with no event, and said `discarded: false`.
++IN_PROC_BROWSER_TEST_F(PinsEveryWindowB10Test,
++                       APinSentHomeTellsExtensionsWhereItIs) {
++  extensions::TestExtensionDir dir;
++  const scoped_refptr<const extensions::Extension> extension = LoadEar(dir);
++  ASSERT_TRUE(extension);
++  TabStripModel* const strip = browser()->GetTabStripModel();
++  tabs::TabInterface* const pin = PinPage(browser(), Page("/simple.html"));
++  ASSERT_TRUE(content::NavigateToURL(pin->GetContents(), Page("/title3.html")));
++  const std::string id = base::NumberToString(
++      extensions::ExtensionTabUtil::GetTabId(pin->GetContents()));
++  const std::string home = Page("/simple.html").spec();
++  ASSERT_EQ("cleared",
++            Ask(*extension, "Promise.resolve((self.heard = [], 'cleared'))"));
++
++  EXPECT_EQ("answered", Ask(*extension, "chrome.tabs.remove(" + id +
++                                            ").then(() => 'answered')"));
++  ASSERT_EQ(Page("/simple.html"), pin->GetContents()->GetLastCommittedURL())
++      << "the pin did not go home";
++  EXPECT_TRUE(Hears(*extension, "url:" + id + ":" + home));
++  EXPECT_TRUE(Hears(*extension, "discarded:" + id + ":true"));
++  const std::string get =
++      "chrome.tabs.get(" + id +
++      ").then(tab => [tab.url, tab.discarded, tab.status].join(' '))";
++  EXPECT_EQ(home + " true unloaded", Ask(*extension, get));
++  EXPECT_EQ("true", Ask(*extension,
++                        "chrome.tabs.query({discarded: true}).then(tabs => "
++                        "tabs.some(tab => tab.id === " +
++                            id + "))"));
++  EXPECT_EQ("false", Ask(*extension,
++                         "Promise.resolve(self.heard.includes('replaced'))"));
++
++  // Awake again, it says so.
++  strip->ActivateTabAt(strip->GetIndexOfTab(pin));
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return !pin->GetContents()->WasDiscarded() &&
++           !pin->GetContents()->IsLoading();
++  }));
++  EXPECT_TRUE(Hears(*extension, "discarded:" + id + ":false"));
++  EXPECT_EQ(home + " false complete", Ask(*extension, get));
++}
++
++// windows G2, G13 (BACKLOG S-698): a tab pinned in one window is an essential
++// of every window, and each other window's tab of it is pinned as it is made.
++// Extensions heard of a pin there too, `onUpdated` with `pinned: true`, as if
++// it had been pinned by hand.
++IN_PROC_BROWSER_TEST_F(PinsEveryWindowB10Test,
++                       AnEssentialElsewhereIsMadePinned) {
++  BrowserWindowInterface* const second = OpenWindow();
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), Page("/title1.html"), WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  tabs::TabInterface* const tab = browser()->GetTabStripModel()->GetActiveTab();
++  const std::string id = base::NumberToString(
++      extensions::ExtensionTabUtil::GetTabId(tab->GetContents()));
++  extensions::TestExtensionDir dir;
++  const scoped_refptr<const extensions::Extension> extension = LoadEar(dir);
++  ASSERT_TRUE(extension);
++
++  EXPECT_EQ("true", Ask(*extension, "chrome.tabs.update(" + id +
++                                        ", {pinned: true}).then(tab => "
++                                        "tab.pinned)"));
++  TabStripModel* const there = second->GetTabStripModel();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return there->GetTabAtIndex(0)->IsPinned(); }))
++      << "the other window has no essential";
++  tabs::TabInterface* const other = there->GetTabAtIndex(0);
++  const std::string other_id = base::NumberToString(
++      extensions::ExtensionTabUtil::GetTabId(other->GetContents()));
++  EXPECT_TRUE(Hears(*extension, "pinned:" + id + ":true"));
++  EXPECT_TRUE(Hears(*extension, "created:" + other_id + ":true"));
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ("pinned:" + id + ":true",
++            Ask(*extension,
++                "Promise.resolve(self.heard.filter("
++                "event => event.startsWith('pinned:')).join(' '))"));
++  EXPECT_EQ(Token(tab), Token(other));
++  EXPECT_EQ(Page("/title1.html"),
++            Model(second).HomeUrl(other).value_or(GURL()));
++  EXPECT_FALSE(Model(second).IsOwnEssential(other));
++  EXPECT_TRUE(other->GetContents()->WasDiscarded());
++  // Each window's tab of it is a tab to `tabs.query`, in its own window.
++  EXPECT_EQ(id + " " + other_id,
++            Ask(*extension,
++                "chrome.tabs.query({pinned: true}).then(tabs => "
++                "tabs.map(tab => tab.id).sort((a, b) => a - b).join(' '))"));
++  EXPECT_EQ("true 0 unloaded",
++            Ask(*extension, "chrome.tabs.get(" + other_id +
++                                ").then(tab => [tab.pinned, tab.index, "
++                                "tab.status].join(' '))"));
++
++  // Unpinned, it is let go there.
++  EXPECT_EQ("false", Ask(*extension, "chrome.tabs.update(" + id +
++                                         ", {pinned: false}).then(tab => "
++                                         "tab.pinned)"));
++  EXPECT_TRUE(Hears(*extension, "removed:" + other_id));
++  EXPECT_EQ("pinned:" + id + ":true pinned:" + id + ":false",
++            Ask(*extension,
++                "Promise.resolve(self.heard.filter("
++                "event => event.startsWith('pinned:')).join(' '))"))
++      << "the other window's tab was told as unpinned";
++}
++
++// windows G13, spaces B6: the essential of a Space with a session of its own is
++// that Space's in the other window too, in that session, from its making.
++IN_PROC_BROWSER_TEST_F(PinsEveryWindowB10Test,
++                       ASpacesOwnEssentialElsewhereIsItsOwnThere) {
++  BrowserWindowInterface* const second = OpenWindow();
++  spaces::SpaceModel& model = Model(browser());
++  const spaces::SpaceId work = model.AddSpace("Work", SK_ColorBLUE)->id();
++  model.SetSpaceIsolated(work, true);
++  ASSERT_TRUE(model.SetActiveSpace(work));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return Model(second).SpaceIsIsolated(work); }));
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), Page("/title1.html"), WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  TabStripModel* const strip = browser()->GetTabStripModel();
++  tabs::TabInterface* const tab = strip->GetActiveTab();
++  strip->SetTabPinned(strip->GetIndexOfTab(tab), true);
++  ASSERT_TRUE(model.IsOwnEssential(tab));
++
++  TabStripModel* const there = second->GetTabStripModel();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return there->GetTabAtIndex(0)->IsPinned(); }))
++      << "the other window has no essential";
++  tabs::TabInterface* const other = there->GetTabAtIndex(0);
++  EXPECT_EQ(Token(tab), Token(other));
++  EXPECT_TRUE(Model(second).IsOwnEssential(other));
++  EXPECT_EQ(work, Model(second).FindSpaceForTab(other));
++  EXPECT_EQ(Page("/title1.html"),
++            Model(second).HomeUrl(other).value_or(GURL()));
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return spaces::StoragePartitionConfigForWebContents(other->GetContents()) ==
++           spaces::StoragePartitionConfigForWebContents(tab->GetContents());
++  })) << "it is not in the Space's session";
++}
++
+ // pins H31 (BACKLOG S-641): the page of a pin an extension's
+ // chrome.tabs.remove is called on is asked "Leave site?" first, as Cmd-W asks
+ // it. Stay keeps the pin awake on its page, Leave sends it home asleep, and
 diff --git a/chrome/test/stedding/restore_browsertest.cc b/chrome/test/stedding/restore_browsertest.cc
 index 4c582241fd654..dbc8ef4e1a020 100644
 --- a/chrome/test/stedding/restore_browsertest.cc

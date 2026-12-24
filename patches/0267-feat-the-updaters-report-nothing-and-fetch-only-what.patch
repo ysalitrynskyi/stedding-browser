@@ -1,0 +1,1439 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 10:23:41 -0500
+Subject: feat: the updaters report nothing and fetch only what is used (S-241)
+
+After each download Chromium's component updater told Google the
+address, the size, the time and the result, and with each later check a
+random token it keeps for each component and the day of the last check,
+which let Google count the copy. The updater of extensions uses the same
+client. Neither reports anything now: no download, install or removal. A
+check carries no token, install id, cohort, date or memory size, and on
+Linux no kernel version. Nothing of the server's answer is kept for the
+next check but the versions, and what earlier versions kept is deleted at
+the start, the days each extension kept among it.
+
+On Linux a new profile fetched 18 components, 21 MB. Now only those that
+protect people or that pages need are registered, not the address bar's
+on-device model, Optimization Hints, the lists for Gemini's agent, the
+CAPTCHA providers, the rules that find a price or a cart, and the
+manifest of AI models that run only on Google's own library. The speech engine of
+reading mode comes when reading mode is first opened, and the model that
+judges prompts only for a profile that chose to have them judged. A
+browser test holds the list, so that a component a new Chromium brings
+is looked at first.
+
+Two features used lists of sites to leave out that came with the hints,
+and Chromium takes a missing list for a no to every site: History's "By
+group" and the offer of a saved IBAN. They leave out no site now.
+
+Chromium's own tests of what a check and a report say (UpdateCheckerTest,
+PingManagerTest, SerializeRequestJSON) do not all hold with this patch.
+
+Why: privacy Q35 and Q36 (docs/features/privacy.md), docs/PRIVACY.md,
+docs/decisions/0048-what-the-component-updater-asks-for.md, BACKLOG S-241
+Removable when: Chromium can leave the reports, the counting and the
+unused components out by a build argument; with a mirror of our own the
+list of components stays
+---
+ .../chrome_component_updater_configurator.cc  |   2 +
+ ...component_updater_configurator_unittest.cc |   7 +-
+ ...ization_guide_on_device_model_installer.cc |   6 +
+ .../browser/component_updater/registration.cc |  50 +--
+ .../wasm_tts_engine_component_installer.cc    |  37 +-
+ .../wasm_tts_engine_component_installer.h     |  18 +-
+ .../extensions/extension_prefs_unittest.cc    |  28 ++
+ .../chrome_extension_downloader_factory.cc    |   3 +-
+ .../updater/chrome_update_client_config.cc    |   8 +-
+ .../extensions/updater/extension_updater.cc   |   8 +-
+ .../updater/extension_updater_unittest.cc     |  41 +-
+ chrome/browser/optimization_guide/BUILD.gn    |   1 +
+ ...ediction_model_handler_provider_factory.cc |  10 +
+ chrome/test/stedding/BUILD.gn                 |  11 +
+ .../stedding/component_updates_browsertest.cc | 409 ++++++++++++++++++
+ .../component_updater/configurator_impl.cc    |   5 +-
+ .../component_updater/configurator_impl.h     |   1 -
+ .../core/hints/hints_manager.cc               |  13 +
+ .../core/hints/hints_manager_unittest.cc      |  33 ++
+ components/update_client/persisted_data.cc    |  32 ++
+ components/update_client/persisted_data.h     |   6 +
+ .../update_client/persisted_data_unittest.cc  |  38 ++
+ .../update_client/protocol_serializer.cc      |   4 +
+ .../update_client/protocol_serializer_json.cc |   3 +-
+ components/update_client/update_checker.cc    |  45 +-
+ .../update_client/update_checker_unittest.cc  |  51 +++
+ extensions/browser/extension_prefs.cc         |   7 +
+ 27 files changed, 793 insertions(+), 84 deletions(-)
+ create mode 100644 chrome/test/stedding/component_updates_browsertest.cc
+
+diff --git a/chrome/browser/component_updater/chrome_component_updater_configurator.cc b/chrome/browser/component_updater/chrome_component_updater_configurator.cc
+index da79189b04484..f25b97939a979 100644
+--- a/chrome/browser/component_updater/chrome_component_updater_configurator.cc
++++ b/chrome/browser/component_updater/chrome_component_updater_configurator.cc
+@@ -138,6 +138,8 @@ ChromeConfigurator::ChromeConfigurator(const base::CommandLine* cmdline,
+       result ? std::optional<base::FilePath>(
+                    path.AppendASCII("component_crx_cache"))
+              : std::nullopt);
++  // Stedding (docs/features/privacy.md Q35)
++  update_client::RemoveCountingData(pref_service);
+ }
+ 
+ base::TimeDelta ChromeConfigurator::InitialDelay() const {
+diff --git a/chrome/browser/component_updater/chrome_component_updater_configurator_unittest.cc b/chrome/browser/component_updater/chrome_component_updater_configurator_unittest.cc
+index 70c9d7fc38fa8..3439963b1ce13 100644
+--- a/chrome/browser/component_updater/chrome_component_updater_configurator_unittest.cc
++++ b/chrome/browser/component_updater/chrome_component_updater_configurator_unittest.cc
+@@ -124,7 +124,8 @@ TEST_F(ChromeComponentUpdaterConfiguratorTest, TestUseEncryption) {
+     ASSERT_EQ(2u, urls.size());
+     ASSERT_STREQ(kUpdaterJSONDefaultUrl, urls[0].spec().c_str());
+     ASSERT_STREQ(kUpdaterJSONFallbackUrl, urls[1].spec().c_str());
+-    ASSERT_EQ(config->UpdateUrl(), config->PingUrl());
++    // Stedding (docs/features/privacy.md Q35): nothing is reported.
++    ASSERT_TRUE(config->PingUrl().empty());
+   }
+ 
+   // Use the configurator implementation to test the filtering of
+@@ -135,7 +136,7 @@ TEST_F(ChromeComponentUpdaterConfiguratorTest, TestUseEncryption) {
+     const auto urls = config.UpdateUrl();
+     ASSERT_EQ(1u, urls.size());
+     ASSERT_STREQ(kUpdaterJSONDefaultUrl, urls[0].spec().c_str());
+-    ASSERT_EQ(config.UpdateUrl(), config.PingUrl());
++    ASSERT_TRUE(config.PingUrl().empty());
+   }
+ 
+   {
+@@ -145,7 +146,7 @@ TEST_F(ChromeComponentUpdaterConfiguratorTest, TestUseEncryption) {
+     ASSERT_EQ(2u, urls.size());
+     ASSERT_STREQ(kUpdaterJSONDefaultUrl, urls[0].spec().c_str());
+     ASSERT_STREQ(kUpdaterJSONFallbackUrl, urls[1].spec().c_str());
+-    ASSERT_EQ(config.UpdateUrl(), config.PingUrl());
++    ASSERT_TRUE(config.PingUrl().empty());
+   }
+ }
+ 
+diff --git a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
+index 23bcf68902335..bc7aed8253baa 100644
+--- a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
++++ b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
+@@ -46,6 +46,7 @@
+ #include "components/optimization_guide/core/model_execution/manifest_broker/manifest.h"
+ #include "components/optimization_guide/core/model_execution/manifest_broker/manifest_asset_manager_delegate.h"
+ #include "components/optimization_guide/core/model_execution/manifest_provider.h"
++#include "components/optimization_guide/optimization_guide_buildflags.h"
+ #include "components/update_client/crx_update_item.h"
+ #include "components/update_client/update_client.h"
+ #include "components/update_client/update_client_errors.h"
+@@ -452,7 +453,12 @@ class ManifestProviderImpl final : public optimization_guide::ManifestProvider {
+       on_ready.Run(manifest_dir_);
+     }
+     auto subscription = manifest_ready_callbacks_.Add(std::move(on_ready));
++    // Stedding (docs/features/privacy.md Q36): the manifest lists models that
++    // run only on Google's own library, so a build without it, which Chromium
++    // asks for the manifest at every start all the same, has no use for it.
++#if BUILDFLAG(BUILD_WITH_INTERNAL_OPTIMIZATION_GUIDE)
+     MaybeRegisterManifestComponent();
++#endif  // BUILDFLAG(BUILD_WITH_INTERNAL_OPTIMIZATION_GUIDE)
+     return subscription;
+   }
+ 
+diff --git a/chrome/browser/component_updater/registration.cc b/chrome/browser/component_updater/registration.cc
+index af4e2de03c49c..ce80deec6955b 100644
+--- a/chrome/browser/component_updater/registration.cc
++++ b/chrome/browser/component_updater/registration.cc
+@@ -16,9 +16,7 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/buildflags.h"
+ #include "chrome/browser/component_updater/ai_embeddings_component_installer.h"
+-#include "chrome/browser/component_updater/captcha_provider_component_installer.h"
+ #include "chrome/browser/component_updater/chrome_origin_trials_component_installer.h"
+-#include "chrome/browser/component_updater/commerce_heuristics_component_installer.h"
+ #include "chrome/browser/component_updater/crl_set_component_installer.h"
+ #include "chrome/browser/component_updater/crowd_deny_component_installer.h"
+ #include "chrome/browser/component_updater/hyphenation_component_installer.h"
+@@ -36,9 +34,6 @@
+ #include "chrome/common/pref_names.h"
+ #include "components/autofill/core/common/autofill_payments_features.h"
+ #include "components/component_updater/component_updater_service.h"
+-#include "components/component_updater/installer_policies/actor_safety_lists_component_installer.h"
+-#include "components/component_updater/installer_policies/on_device_head_suggest_component_installer.h"
+-#include "components/component_updater/installer_policies/optimization_hints_component_installer.h"
+ #include "components/component_updater/installer_policies/safety_tips_component_installer.h"
+ #include "components/on_device_translation/buildflags/buildflags.h"
+ #include "components/prefs/pref_service.h"
+@@ -88,12 +83,6 @@
+ #include "chrome/browser/component_updater/widevine_cdm_component_installer.h"
+ #endif  // BUILDFLAG(ENABLE_WIDEVINE_CDM_COMPONENT)
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+-#include "components/component_updater/installer_policies/amount_extraction_heuristic_regexes_component_installer.h"
+-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+-        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+-
+ #if defined(USE_AURA)
+ #include "ui/aura/env.h"
+ #endif
+@@ -127,6 +116,14 @@ void DeleteOldComponents(const base::FilePath& user_data_dir) {
+            FILE_PATH_LITERAL(
+                "PrivacySandboxAttestationsPreloaded"),    // Remove in M159+
+            FILE_PATH_LITERAL("FirstPartySetsPreloaded"),  // Remove in M165+
++           // Stedding (docs/features/privacy.md Q36): what versions up to
++           // 0.7.11 downloaded and nothing here uses.
++           FILE_PATH_LITERAL("ActorSafetyLists"),
++           FILE_PATH_LITERAL("AmountExtractionHeuristicRegexes"),
++           FILE_PATH_LITERAL("CaptchaProviders"),
++           FILE_PATH_LITERAL("OnDeviceHeadSuggestModel"),
++           FILE_PATH_LITERAL("OptimizationGuideModelsManifest"),
++           FILE_PATH_LITERAL("OptimizationHints"),
+ #if BUILDFLAG(IS_CHROMEOS)
+            FILE_PATH_LITERAL("AppProvisioning"),
+            // TODO(crbug.com/380780352): Remove these after the stepping stone.
+@@ -156,12 +153,23 @@ void RegisterComponentsForUpdate() {
+   // Stedding (docs/features/blocker.md Bk4, ADR 0030): Google's Subresource
+   // Filter Rules component is not registered; the ruleset is made from the
+   // lists Stedding fetches while the user's blocking is on.
+-  RegisterOnDeviceHeadSuggestComponent(
+-      cus, g_browser_process->GetApplicationLocale());
+-  RegisterOptimizationHintsComponent(cus);
++  //
++  // Stedding (docs/features/privacy.md Q36): a component is registered only if
++  // it protects people or something they can use here needs it. Left out:
++  // - the address bar's model of common searches, which only adds to Google's
++  //   own suggestions, off by default;
++  // - Optimization Hints: lists of sites for or against single features, nearly
++  //   all of Google Pay, Lens and Gemini, which need a Google account or key.
++  //   Two are for features that work here, and those do without
++  //   (HintsManager::CanApplyOptimization);
++  // - the lists for Gemini's agent (Actor Safety Lists), the expressions that
++  //   find a price for Google Pay's "pay later", the rules that find a shop's
++  //   cart (Commerce Heuristics) and the list of CAPTCHA providers, which only
++  //   metrics read.
++  // The WASM speech engine comes with the first use of reading mode, below.
++  // ComponentUpdatesTest.TheseComponentsAndNoOthers has the list.
+   RegisterTrustTokenKeyCommitmentsComponentIfTrustTokensEnabled(cus);
+   RegisterPrivateVerificationTokensComponentIfEnabled(cus);
+-  RegisterActorSafetyListsComponent(cus, base::OnceClosure());
+   RegisterSSLErrorAssistantComponent(cus);
+ 
+   RegisterIndigoComponent(cus);
+@@ -203,8 +211,6 @@ void RegisterComponentsForUpdate() {
+   ManageScreenAIComponentRegistration(cus, g_browser_process->local_state());
+ #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
+ 
+-  RegisterCommerceHeuristicsComponent(cus);
+-
+ #if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
+   // TODO(crbug.com/364795294): Support other platforms.
+   RegisterTranslateKitComponent(cus, g_browser_process->local_state(),
+@@ -217,18 +223,10 @@ void RegisterComponentsForUpdate() {
+       cus, g_browser_process->local_state());
+ #endif  // BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+-  RegisterAmountExtractionHeuristicRegexesComponent(cus);
+-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+-        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+-
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+-  RegisterWasmTtsEngineComponent(cus, g_browser_process->local_state());
++  RegisterWasmTtsEngineComponentIfUsed(cus, g_browser_process->local_state());
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+ 
+-  RegisterCaptchaProviderComponent(cus);
+-
+   MaybeRegisterPlatformRuntimeComponent(cus);
+ 
+ #if BUILDFLAG(IS_WIN)
+diff --git a/chrome/browser/component_updater/wasm_tts_engine_component_installer.cc b/chrome/browser/component_updater/wasm_tts_engine_component_installer.cc
+index 2e9734b46a046..607740852b9e8 100644
+--- a/chrome/browser/component_updater/wasm_tts_engine_component_installer.cc
++++ b/chrome/browser/component_updater/wasm_tts_engine_component_installer.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <stdint.h>
+ 
++#include <algorithm>
+ #include <array>
+ #include <memory>
+ #include <string>
+@@ -14,6 +15,7 @@
+ 
+ #include "base/command_line.h"
+ #include "base/files/file_util.h"
++#include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/logging.h"
+ #include "chrome/browser/browser_process.h"
+@@ -283,6 +285,23 @@ void WasmTtsEngineComponentInstallerPolicy::UpdateWasmComponentOnDemand() {
+       !g_browser_process->component_updater()) {
+     return;
+   }
++  // Stedding (docs/features/privacy.md Q36): the engine is not registered until
++  // it is asked for here.
++  if (ComponentUpdateService* const cus =
++          g_browser_process->component_updater();
++      !std::ranges::contains(cus->GetComponentIDs(), GetExtensionId())) {
++    RegisterWasmTtsEngineComponent(cus, g_browser_process->local_state(),
++                                   base::BindOnce(&UpdateNow));
++    return;
++  }
++  UpdateNow();
++}
++
++// static
++void WasmTtsEngineComponentInstallerPolicy::UpdateNow() {
++  if (!g_browser_process || !g_browser_process->component_updater()) {
++    return;
++  }
+   const std::string crx_id = component_updater::
+       WasmTtsEngineComponentInstallerPolicy::GetExtensionId();
+   g_browser_process->component_updater()->GetOnDemandUpdater().OnDemandUpdate(
+@@ -300,11 +319,25 @@ void WasmTtsEngineComponentInstallerPolicy::UpdateWasmComponentOnDemand() {
+ }
+ 
+ void RegisterWasmTtsEngineComponent(ComponentUpdateService* cus,
+-                                    PrefService* prefs) {
++                                    PrefService* prefs,
++                                    base::OnceClosure registered_callback) {
+   VLOG(1) << "Registering WASM TTS Engine component.";
+   auto installer = base::MakeRefCounted<ComponentInstaller>(
+       std::make_unique<WasmTtsEngineComponentInstallerPolicy>(prefs));
+-  installer->Register(cus, base::OnceClosure());
++  installer->Register(cus, std::move(registered_callback));
++}
++
++void RegisterWasmTtsEngineComponentIfUsed(ComponentUpdateService* cus,
++                                          PrefService* prefs) {
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++  // Set when reading mode opens with the engine there, and cleared after 90
++  // days without it (MaybeReinstallTtsEngine).
++  if (prefs->GetTime(prefs::kAccessibilityReadAnythingDateLastOpened)
++          .is_null()) {
++    return;
++  }
++  RegisterWasmTtsEngineComponent(cus, prefs, base::OnceClosure());
++#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+ }
+ 
+ void WasmTtsEngineComponentInstallerPolicy::GetWasmTTSEngineDirectory(
+diff --git a/chrome/browser/component_updater/wasm_tts_engine_component_installer.h b/chrome/browser/component_updater/wasm_tts_engine_component_installer.h
+index 8f69d70423e2c..b77c763b5bc5c 100644
+--- a/chrome/browser/component_updater/wasm_tts_engine_component_installer.h
++++ b/chrome/browser/component_updater/wasm_tts_engine_component_installer.h
+@@ -10,6 +10,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/functional/callback_forward.h"
+ #include "base/time/time.h"
+ #include "base/values.h"
+ #include "components/component_updater/component_installer.h"
+@@ -39,6 +40,9 @@ class WasmTtsEngineComponentInstallerPolicy : public ComponentInstallerPolicy {
+   static void UpdateWasmComponentOnDemand();
+ 
+  private:
++  // The update itself, of the registered component.
++  static void UpdateNow();
++
+   // The following methods override ComponentInstallerPolicy.
+   bool SupportsGroupPolicyEnabledComponentUpdates() const override;
+   bool RequiresNetworkEncryption() const override;
+@@ -69,10 +73,18 @@ class WasmTtsEngineComponentInstallerPolicy : public ComponentInstallerPolicy {
+   raw_ptr<PrefService, DanglingUntriaged> pref_service_;
+ };
+ 
+-// Call once during startup to make the component update service aware of
+-// the WASM TTS Engine component.
++// Makes the component update service aware of the WASM TTS Engine component,
++// and then runs `registered_callback`.
+ void RegisterWasmTtsEngineComponent(ComponentUpdateService* cus,
+-                                    PrefService* pref);
++                                    PrefService* pref,
++                                    base::OnceClosure registered_callback);
++
++// Stedding (docs/features/privacy.md Q36): called once during startup, this
++// registers the engine only if reading mode, its one user, has been opened in
++// the last 90 days. The first opening registers it (UpdateWasmComponentOnDemand
++// above).
++void RegisterWasmTtsEngineComponentIfUsed(ComponentUpdateService* cus,
++                                          PrefService* pref);
+ 
+ }  // namespace component_updater
+ 
+diff --git a/chrome/browser/extensions/extension_prefs_unittest.cc b/chrome/browser/extensions/extension_prefs_unittest.cc
+index 1fcbef62bfb44..d76884863b263 100644
+--- a/chrome/browser/extensions/extension_prefs_unittest.cc
++++ b/chrome/browser/extensions/extension_prefs_unittest.cc
+@@ -1016,6 +1016,34 @@ class ExtensionPrefsObsoletePrefRemoval : public ExtensionPrefsTest {
+ 
+ TEST_F(ExtensionPrefsObsoletePrefRemoval, ExtensionPrefsObsoletePrefRemoval) {}
+ 
++// Stedding (docs/features/privacy.md Q35): the days an extension's use was
++// counted by, which earlier versions kept, go at the start.
++class ExtensionPrefsSteddingCountedDays : public ExtensionPrefsTest {
++ public:
++  void Initialize() override {
++    extension_ = prefs_.AddExtension("a");
++    const std::string& id = extension_->id();
++    prefs()->SetLastPingDay(id, Time::Now());
++    prefs()->SetLastActivePingDay(id, Time::Now());
++    prefs()->SetActiveBit(id, true);
++    ASSERT_FALSE(prefs()->LastPingDay(id).is_null());
++
++    prefs()->MigrateObsoleteExtensionPrefs();
++  }
++
++  void Verify() override {
++    const std::string& id = extension_->id();
++    EXPECT_TRUE(prefs()->LastPingDay(id).is_null());
++    EXPECT_TRUE(prefs()->LastActivePingDay(id).is_null());
++    EXPECT_FALSE(prefs()->GetActiveBit(id));
++  }
++
++ private:
++  scoped_refptr<const Extension> extension_;
++};
++
++TEST_F(ExtensionPrefsSteddingCountedDays, TheyAreRemoved) {}
++
+ // Tests the migration of renamed keys from extension pref entries.
+ class ExtensionPrefsMigratedPref : public ExtensionPrefsTest {
+  public:
+diff --git a/chrome/browser/extensions/updater/chrome_extension_downloader_factory.cc b/chrome/browser/extensions/updater/chrome_extension_downloader_factory.cc
+index fc052a6b4b11a..722dcc05fd290 100644
+--- a/chrome/browser/extensions/updater/chrome_extension_downloader_factory.cc
++++ b/chrome/browser/extensions/updater/chrome_extension_downloader_factory.cc
+@@ -53,7 +53,8 @@ ChromeExtensionDownloaderFactory::CreateForURLLoaderFactory(
+     manifest_query_params += "&testrequest=1";
+   }
+   downloader->set_manifest_query_params(manifest_query_params);
+-  downloader->set_ping_enabled_domain("google.com");
++  // Stedding (docs/features/privacy.md Q35): no host is told how many days ago
++  // an extension was last asked about or used, so no domain is set for pings.
+   return downloader;
+ }
+ 
+diff --git a/chrome/browser/extensions/updater/chrome_update_client_config.cc b/chrome/browser/extensions/updater/chrome_update_client_config.cc
+index a4955ea46609d..7e1dd4ab92a36 100644
+--- a/chrome/browser/extensions/updater/chrome_update_client_config.cc
++++ b/chrome/browser/extensions/updater/chrome_update_client_config.cc
+@@ -195,6 +195,10 @@ ChromeUpdateClientConfig::ChromeUpdateClientConfig(
+       result ? std::optional<base::FilePath>(
+                    path.AppendASCII("extensions_crx_cache"))
+              : std::nullopt);
++  // Stedding (docs/features/privacy.md Q35)
++  if (PrefService* prefs = extensions::GetPrefService(context_)) {
++    update_client::RemoveCountingData(prefs);
++  }
+ }
+ 
+ ChromeUpdateClientConfig::~ChromeUpdateClientConfig() = default;
+@@ -229,9 +233,7 @@ std::vector<GURL> ChromeUpdateClientConfig::UpdateUrl() const {
+ 
+ std::vector<GURL> ChromeUpdateClientConfig::PingUrl() const {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+-  if (url_override_.has_value()) {
+-    return {*url_override_};
+-  }
++  // Stedding (docs/features/privacy.md Q35): none, for any server.
+   return impl_.PingUrl();
+ }
+ 
+diff --git a/chrome/browser/extensions/updater/extension_updater.cc b/chrome/browser/extensions/updater/extension_updater.cc
+index fd6684c925083..eb7ad0241a9a4 100644
+--- a/chrome/browser/extensions/updater/extension_updater.cc
++++ b/chrome/browser/extensions/updater/extension_updater.cc
+@@ -752,13 +752,7 @@ ExtensionUpdateData ExtensionUpdater::GetExtensionUpdateData(
+ void ExtensionUpdater::UpdatePingData(const ExtensionId& id,
+                                       const PingResult& ping_result) {
+   CHECK(alive_, base::NotFatalUntil::M161);
+-  if (ping_result.did_ping) {
+-    extension_prefs_->SetLastPingDay(id, ping_result.day_start);
+-  }
+-  if (extension_prefs_->GetActiveBit(id)) {
+-    extension_prefs_->SetActiveBit(id, false);
+-    extension_prefs_->SetLastActivePingDay(id, ping_result.day_start);
+-  }
++  // Stedding (docs/features/privacy.md Q35): the server's day is not kept.
+ }
+ 
+ void ExtensionUpdater::PutExtensionInCache(const CRXFileInfo& crx_info) {
+diff --git a/chrome/browser/extensions/updater/extension_updater_unittest.cc b/chrome/browser/extensions/updater/extension_updater_unittest.cc
+index 1139b874b4ad4..c56745cad211d 100644
+--- a/chrome/browser/extensions/updater/extension_updater_unittest.cc
++++ b/chrome/browser/extensions/updater/extension_updater_unittest.cc
+@@ -2315,10 +2315,39 @@ class ExtensionUpdaterTest : public testing::Test {
+     updater.downloader_->HandleManifestResults(std::move(fetch_data),
+                                                std::move(results),
+                                                /*error=*/std::nullopt);
+-    Time last_ping_day = extension_prefs()->LastPingDay(extension->id());
+-    EXPECT_FALSE(last_ping_day.is_null());
+-    int64_t seconds_diff = (Time::Now() - last_ping_day).InSeconds();
+-    EXPECT_LT(seconds_diff - kDaystartElapsedSeconds, 5);
++    // Stedding (docs/features/privacy.md Q35): the server's day is not kept.
++    EXPECT_TRUE(extension_prefs()->LastPingDay(extension->id()).is_null());
++  }
++
++  // Stedding (docs/features/privacy.md Q35): Google is asked about an extension
++  // and told nothing of its use, here by the downloader the browser makes.
++  void SteddingTestNoDaysAreTold() {
++    ExtensionDownloaderTestHelper helper;
++    const std::unique_ptr<ExtensionDownloader> downloader =
++        ChromeExtensionDownloaderFactory::CreateForURLLoaderFactory(
++            helper.url_loader_factory(), &helper.delegate(),
++            GetTestVerifierFormat());
++    const std::string update_url = "http://www.google.com/manifest";
++    ExtensionList extensions;
++    CreateTestExtensions(1, 1, &extensions, &update_url,
++                         ManifestLocation::kInternal);
++    const std::string& id = extensions[0]->id();
++    EXPECT_CALL(helper.delegate(), GetPingDataForExtension(id, _))
++        .WillOnce([](const ExtensionId&, DownloadPingData* days) {
++          days->rollcall_days = 5;
++          days->active_days = 3;
++          return true;
++        });
++    downloader->AddPendingExtension(ExtensionDownloaderTask(
++        id, GURL(update_url), extensions[0]->location(), false, 0,
++        DownloadFetchPriority::kBackground, extensions[0]->version(),
++        extensions[0]->GetType(), std::string()));
++    downloader->StartAllPending(nullptr);
++    ASSERT_TRUE(downloader->HasActiveManifestRequestForTesting());
++    const GURL asked =
++        downloader->manifests_queue_.active_request()->full_url();
++    EXPECT_NE(std::string::npos, asked.spec().find(id)) << asked;
++    EXPECT_TRUE(GetPingDataFromURL(asked).empty()) << asked;
+   }
+ 
+   void TestManifestAddExtension(DownloadFetchPriority data_priority,
+@@ -2550,6 +2579,10 @@ TEST_F(ExtensionUpdaterTest, TestHandleManifestResults) {
+   TestHandleManifestResults();
+ }
+ 
++TEST_F(ExtensionUpdaterTest, SteddingTellsGoogleNoDays) {
++  SteddingTestNoDaysAreTold();
++}
++
+ TEST_F(ExtensionUpdaterTest, TestNonAutoUpdateableLocations) {
+   ExtensionDownloaderTestHelper helper;
+   TestDownloaderFactory factory(helper.url_loader_factory());
+diff --git a/chrome/browser/optimization_guide/BUILD.gn b/chrome/browser/optimization_guide/BUILD.gn
+index 17e1b576888e2..e82b8e79f8683 100644
+--- a/chrome/browser/optimization_guide/BUILD.gn
++++ b/chrome/browser/optimization_guide/BUILD.gn
+@@ -121,6 +121,7 @@ source_set("optimization_guide_on_device_model_installer") {
+     "//chrome/browser:browser_process",
+     "//components/component_updater",
+     "//components/crx_file",
++    "//components/optimization_guide:optimization_guide_buildflags",
+     "//components/optimization_guide/core",
+     "//components/optimization_guide/core:manifest_provider",
+     "//components/update_client",
+diff --git a/chrome/browser/permissions/prediction_service/prediction_model_handler_provider_factory.cc b/chrome/browser/permissions/prediction_service/prediction_model_handler_provider_factory.cc
+index d71dd688622b5..46c28f9ced647 100644
+--- a/chrome/browser/permissions/prediction_service/prediction_model_handler_provider_factory.cc
++++ b/chrome/browser/permissions/prediction_service/prediction_model_handler_provider_factory.cc
+@@ -18,9 +18,11 @@
+ #include "chrome/browser/permissions/prediction_service/prediction_model_handler_provider.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/common/chrome_features.h"
++#include "components/content_settings/core/common/pref_names.h"
+ #include "components/passage_embeddings/core/passage_embedder_model_observer.h"
+ #include "components/passage_embeddings/core/passage_embeddings_service_controller.h"
+ #include "components/permissions/features.h"
++#include "components/prefs/pref_service.h"
+ 
+ // static
+ PredictionModelHandlerProviderFactory*
+@@ -65,6 +67,14 @@ PredictionModelHandlerProviderFactory::BuildServiceInstanceForBrowserContext(
+              "PredictionModelHandlerProviderFactory::"
+              "BuildServiceInstanceForBrowserContext";
+   Profile* profile = Profile::FromBrowserContext(context);
++  // Stedding (docs/features/privacy.md Q36): the model that judges whether a
++  // site's prompt is wanted is downloaded only for a profile that lets Chromium
++  // judge prompts, which is off by default (Q5). Turned on while the browser
++  // runs, it comes with the next start; its callers do without it.
++  if (!profile->GetPrefs()->GetBoolean(prefs::kEnableNotificationCPSS) &&
++      !profile->GetPrefs()->GetBoolean(prefs::kEnableGeolocationCPSS)) {
++    return nullptr;
++  }
+   OptimizationGuideGlobalStateHolderKeyedService* global_state_service =
+       OptimizationGuideGlobalStateHolderKeyedServiceFactory::GetForProfile(
+           profile);
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index a0c7b08104000..78f18283c863d 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -97,6 +97,9 @@ test("stedding_browser_tests") {
+     "command_bar_browsertest.cc",
+     # toolbar T64 (GitHub issue 120): the address row only on hover.
+     "compact_row_browsertest.cc",
++    # privacy Q35, Q36 (BACKLOG S-241): what the updaters of components and of
++    # extensions send, and which components there are.
++    "component_updates_browsertest.cc",
+     "copy_link_browsertest.cc",
+     "dark_pages_app_browsertest.cc",
+     "dark_pages_browsertest.cc",
+@@ -342,6 +345,8 @@ test("stedding_browser_tests") {
+     "//chrome/browser/notifications:test_support",
+     "//chrome/browser/gcm",
+     "//chrome/browser/history",
++    # privacy Q36: History's "By group".
++    "//chrome/browser/history_clusters",
+     "//chrome/browser/interstitials:test_support",
+     "//chrome/browser/media/webrtc",
+     "//chrome/browser/policy:policy_util",
+@@ -495,6 +500,11 @@ test("stedding_browser_tests") {
+     "//chrome/browser/ui/stedding:site_controls",
+     "//chrome/browser/ui/views/controls",
+     "//chrome/browser/ui/views/location_bar",
++    # privacy Q5: the chip a site's quiet question comes in.
++    "//chrome/browser/ui/views/permissions/chip",
++    "//components/permissions",
++    # windows G28: a window's own name after a relaunch.
++    "//chrome/browser/ui/window_metadata",
+     "//chrome/browser/ui/views/page_info",
+     "//components/page_info",
+     "//components/zoom",
+@@ -663,6 +673,7 @@ test("stedding_browser_tests") {
+     "//chrome/browser/speech",
+     "//components/omnibox/browser",
+     "//components/safe_browsing/core/browser/realtime:policy_engine",
++    "//components/spellcheck/browser",
+     "//components/unified_consent",
+     "//media/mojo/mojom:web_speech_recognition",
+     "//components/autofill/content/browser",
+diff --git a/chrome/test/stedding/component_updates_browsertest.cc b/chrome/test/stedding/component_updates_browsertest.cc
+new file mode 100644
+index 0000000000000..45a6c67e4af5f
+--- /dev/null
++++ b/chrome/test/stedding/component_updates_browsertest.cc
+@@ -0,0 +1,409 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// docs/features/privacy.md Q35 and Q36 (BACKLOG S-241;
++// docs/decisions/0048-what-the-component-updater-asks-for.md): the updaters of
++// components and of extensions report nothing and say nothing that tells one
++// copy of the browser from another, and only what is used here is downloaded.
++
++#include <algorithm>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/command_line.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/path_service.h"
++#include "base/run_loop.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/synchronization/lock.h"
++#include "base/task/cancelable_task_tracker.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/test/run_until.h"
++#include "base/test/scoped_command_line.h"
++#include "base/test/test_future.h"
++#include "base/test/test_timeouts.h"
++#include "base/test/values_test_util.h"
++#include "base/threading/thread_restrictions.h"
++#include "base/time/time.h"
++#include "base/values.h"
++#include "base/version.h"
++#include "build/build_config.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/component_updater/chrome_component_updater_configurator.h"
++#include "chrome/browser/component_updater/wasm_tts_engine_component_installer.h"
++#include "chrome/browser/extensions/updater/chrome_update_client_config.h"
++#include "chrome/browser/history/history_service_factory.h"
++#include "chrome/browser/history_clusters/history_clusters_service_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/read_anything/read_anything_prefs.h"
++#include "chrome/browser/ui/read_anything/read_anything_service.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/common/chrome_paths.h"
++#include "chrome/common/chrome_switches.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/component_updater/component_updater_service.h"
++#include "components/component_updater/component_updater_switches.h"
++#include "components/history/core/browser/history_service.h"
++#include "components/history/core/browser/history_types.h"
++#include "components/keyed_service/core/service_access_type.h"
++#include "components/prefs/pref_service.h"
++#include "components/prefs/scoped_user_pref_update.h"
++#include "components/update_client/configurator.h"
++#include "components/update_client/persisted_data.h"
++#include "components/update_client/update_client.h"
++#include "components/update_client/update_client_errors.h"
++#include "content/public/common/content_switches.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "content/public/test/test_utils.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "net/test/embedded_test_server/http_request.h"
++
++namespace {
++
++// The list of revoked certificates (CRLSet), which every copy has.
++constexpr char kRevokedCertificates[] = "hfnkpimlhhgieaddgfemjhofmfblmnib";
++
++// What a copy with a new profile registers. An addition is a decision: what it
++// is for, who in this browser needs it, and its row in docs/PRIVACY.md.
++constexpr const char* kComponents[] = {
++    // Protection.
++    kRevokedCertificates,
++    "efniojlnjndmcbiieegkicadnoecjjef",  // PKI metadata: roots, CT logs, pins
++    "giekcmmlnklenlaomppkphknjmnnpneh",  // SSL Error Assistant
++    "khaoiebndkojlmppeemjhbpbandiljpe",  // File Type Policies
++    "jflookgnkcckhobaglndicnbbgbonegd",  // Safety Tips: look-alike addresses
++    "ggkkehgbnfjpeggfpleeakpidbkibbmn",  // Crowd Deny: abusive prompts
++    "ojhpjlocmbogdgmfpkhlaaeamibhnphh",  // zxcvbn: which passwords are weak
++    // What pages need.
++    "llkgjffcdpffmhiakmfcdcblohccpfmo",  // Origin Trials: revoked tokens
++    "kiabhabjdbkjdpjbpigfodbdjmbglcoo",  // Trust Token Key Commitments
++    "laoigpblnllgcgjnjnllmfolckpjlhki",  // MEI Preload: sites that play sound
++#if !BUILDFLAG(IS_MAC)
++    "jamhcnnkihinmdlkakkaopbjbbcngflc",  // Hyphenation; the Mac has its own
++#endif
++};
++
++// The WASM TTS Engine of reading mode.
++constexpr const char* kSpeechEngine = "bjbcblmdcnggnibecjikpoljcgkbgphl";
++
++// The names in `dict`, in order.
++std::string Names(const base::DictValue& dict) {
++  std::string names;
++  for (const auto [name, value] : dict) {
++    names += (names.empty() ? "" : " ") + name;
++  }
++  return names;
++}
++
++// What a copy kept up to 0.7.11 of one component or extension.
++base::DictValue KeptUpTo0711() {
++  return base::DictValue()
++      .Set("cohort", "1:287f:")
++      .Set("cohorthint", "hint")
++      .Set("cohortname", "Auto full")
++      .Set("dla", 7296)
++      .Set("dlrc", 7297)
++      .Set("iid", "one-copy")
++      .Set("installdate", 7290)
++      .Set("pf", "2bca8708-ccd0-432b-bd5c-43a6737d4960")
++      .Set("pv", "11014");
++}
++
++void Keep(PrefService* prefs) {
++  ScopedDictPrefUpdate update(prefs, update_client::kPersistedDataPreference);
++  update->EnsureDict("apps")->Set(kRevokedCertificates, KeptUpTo0711());
++}
++
++std::string Kept(PrefService* prefs) {
++  const base::DictValue* const apps =
++      prefs->GetDict(update_client::kPersistedDataPreference).FindDict("apps");
++  const base::DictValue* const app =
++      apps ? apps->FindDict(kRevokedCertificates) : nullptr;
++  return app ? Names(*app) : "nothing";
++}
++
++// The browser registers its components, with the test's own server in the
++// place of Google's.
++class ComponentUpdatesTest : public InProcessBrowserTest {
++ protected:
++  void SetUpCommandLine(base::CommandLine* command_line) override {
++    InProcessBrowserTest::SetUpCommandLine(command_line);
++    server_.RegisterRequestMonitor(base::BindRepeating(
++        &ComponentUpdatesTest::OnRequest, base::Unretained(this)));
++    ASSERT_TRUE(server_.InitializeAndListen());
++    command_line->AppendSwitchASCII(
++        switches::kComponentUpdater,
++        "initial-delay=3600,url-source=" + server_.GetURL("/update").spec());
++  }
++
++  // The test launcher turns component updates off after SetUpCommandLine.
++  void SetUpDefaultCommandLine(base::CommandLine* command_line) override {
++    InProcessBrowserTest::SetUpDefaultCommandLine(command_line);
++    command_line->RemoveSwitch(switches::kDisableComponentUpdate);
++  }
++
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    server_.StartAcceptingConnections();
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      const std::vector<std::string> ids = updater()->GetComponentIDs();
++      return std::ranges::all_of(kComponents, [&ids](const char* id) {
++        return std::ranges::contains(ids, id);
++      });
++    })) << "a component of the list was not registered";
++  }
++
++  component_updater::ComponentUpdateService* updater() {
++    return g_browser_process->component_updater();
++  }
++
++  PrefService* local_state() { return g_browser_process->local_state(); }
++
++  // The updaters as the browser makes them, one of components and one of
++  // extensions, both with the test's server.
++  std::vector<scoped_refptr<update_client::Configurator>> MakeUpdaters() {
++    return {component_updater::MakeChromeComponentUpdaterConfigurator(
++                base::CommandLine::ForCurrentProcess(), local_state()),
++            extensions::ChromeUpdateClientConfig::Create(
++                browser()->GetProfile(), server_.GetURL("/update"))};
++  }
++
++  // What the server was sent.
++  std::vector<std::string> Sent() {
++    base::AutoLock lock(lock_);
++    return sent_;
++  }
++
++  // The checks for an update of `id` among it.
++  std::vector<std::string> ChecksOf(const std::string& id) {
++    std::vector<std::string> checks = Sent();
++    std::erase_if(checks, [&id](const std::string& body) {
++      return body.find(id) == std::string::npos;
++    });
++    return checks;
++  }
++
++  bool HasSpeechEngine() {
++    return std::ranges::contains(updater()->GetComponentIDs(), kSpeechEngine);
++  }
++
++ private:
++  // On the server's thread.
++  void OnRequest(const net::test_server::HttpRequest& request) {
++    base::AutoLock lock(lock_);
++    sent_.push_back(request.content);
++  }
++
++  base::Lock lock_;
++  std::vector<std::string> sent_;
++
++ protected:
++  // Last, as its thread uses the members above.
++  net::EmbeddedTestServer server_;
++};
++
++// Q36: a component that a new Chromium brings fails this until someone has
++// looked at it.
++IN_PROC_BROWSER_TEST_F(ComponentUpdatesTest, TheseComponentsAndNoOthers) {
++  content::RunAllTasksUntilIdle();
++  for (const component_updater::ComponentInfo& component :
++       updater()->GetComponents()) {
++    EXPECT_TRUE(std::ranges::contains(kComponents, component.id))
++        << component.id << " (" << base::UTF16ToUTF8(component.name)
++        << ") is registered";
++  }
++}
++
++// Q36: the speech engine is not on the list. Opening reading mode registers it
++// and asks for it at once.
++IN_PROC_BROWSER_TEST_F(ComponentUpdatesTest, ReadingModeBringsItsVoices) {
++  content::RunAllTasksUntilIdle();
++  EXPECT_FALSE(HasSpeechEngine()) << "reading mode was never opened";
++  {
++    // In a test the opening leaves the engine alone.
++    base::test::ScopedCommandLine as_for_a_person;
++    as_for_a_person.GetProcessCommandLine()->RemoveSwitch(switches::kTestType);
++    ReadAnythingService::Get(browser()->GetProfile())->OnReadAnythingShown();
++  }
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return !ChecksOf(kSpeechEngine).empty();
++  })) << "the engine was not asked for";
++  EXPECT_TRUE(HasSpeechEngine());
++}
++
++// Q36: once reading mode has been opened, a start registers its engine, so that
++// it is kept up to date.
++IN_PROC_BROWSER_TEST_F(ComponentUpdatesTest, AStartKeepsReadingModesVoices) {
++  local_state()->SetTime(prefs::kAccessibilityReadAnythingDateLastOpened,
++                         base::Time::Now());
++  component_updater::RegisterWasmTtsEngineComponentIfUsed(updater(),
++                                                          local_state());
++  EXPECT_TRUE(base::test::RunUntil([&]() { return HasSpeechEngine(); }));
++}
++
++// Q35: each name in a check for an update. A new one needs a look: could it
++// tell one copy from another?
++IN_PROC_BROWSER_TEST_F(ComponentUpdatesTest, ACheckTellsNoCopyFromAnother) {
++  Keep(local_state());
++  // Asks for an update at once, and runs the callback when it is over.
++  base::test::TestFuture<void> done;
++  updater()->MaybeThrottle(kRevokedCertificates, done.GetCallback());
++  ASSERT_TRUE(done.Wait());
++
++  const std::vector<std::string> sent = ChecksOf(kRevokedCertificates);
++  ASSERT_EQ(1u, sent.size());
++  SCOPED_TRACE(sent[0]);
++  base::DictValue body = base::test::ParseJsonDict(sent[0]);
++  base::DictValue* const request = body.FindDict("request");
++  ASSERT_TRUE(request);
++  // The Mac and Windows say whether an organization manages the computer.
++  request->Remove("domainjoined");
++  EXPECT_EQ(
++      "@os @updater acceptformat apps arch dedup hw ismachine os prodversion "
++      "protocol requestid sessionid updaterversion",
++      Names(*request));
++  EXPECT_EQ("avx sse sse2 sse3 sse41 sse42 ssse3",
++            Names(*request->FindDict("hw")));
++#if BUILDFLAG(IS_LINUX)
++  EXPECT_EQ("arch deviceformfactor platform", Names(*request->FindDict("os")));
++#else
++  EXPECT_EQ("arch deviceformfactor platform version",
++            Names(*request->FindDict("os")));
++#endif
++  const base::ListValue* const apps = request->FindList("apps");
++  ASSERT_TRUE(apps);
++  ASSERT_EQ(1u, apps->size());
++  EXPECT_EQ("appid enabled installsource lang updatecheck version",
++            Names((*apps)[0].GetDict()));
++}
++
++// Q35: a report of an update, or of an extension's removal, is not sent.
++IN_PROC_BROWSER_TEST_F(ComponentUpdatesTest, NothingIsReported) {
++  update_client::CrxComponent crx;
++  crx.app_id = kRevokedCertificates;
++  crx.version = base::Version("1.0");
++  crx.requires_network_encryption = false;
++  for (const scoped_refptr<update_client::Configurator>& config :
++       MakeUpdaters()) {
++    EXPECT_FALSE(config->UpdateUrl().empty());
++    const scoped_refptr<update_client::UpdateClient> client =
++        update_client::UpdateClientFactory(config);
++    base::test::TestFuture<update_client::Error> done;
++    // 4: an uninstall. An update's own events go the same way.
++    client->SendPing(crx, {.event_type = 4, .result = 1}, done.GetCallback());
++    ASSERT_TRUE(done.Wait());
++  }
++  for (const std::string& report : Sent()) {
++    ADD_FAILURE() << "sent: " << report;
++  }
++}
++
++// Q35: what earlier versions kept to be counted by goes at the next start; the
++// version, which updates need, stays.
++IN_PROC_BROWSER_TEST_F(ComponentUpdatesTest, WhatWasKeptIsRemoved) {
++  PrefService* const profile_prefs = browser()->GetProfile()->GetPrefs();
++  Keep(local_state());
++  Keep(profile_prefs);
++  EXPECT_EQ(2u, MakeUpdaters().size());
++  EXPECT_EQ("pv", Kept(local_state()));
++  EXPECT_EQ("pv", Kept(profile_prefs));
++}
++
++// Q36: what earlier versions downloaded and nothing uses goes from the disk;
++// the speech engine, which reading mode may want, stays.
++class ComponentLeftoversTest : public ComponentUpdatesTest {
++ protected:
++  bool SetUpUserDataDirectory() override {
++    for (const base::FilePath& folder : Folders()) {
++      if (!base::CreateDirectory(folder.AppendASCII("1.0")) ||
++          !base::WriteFile(folder.AppendASCII("1.0").AppendASCII("data"),
++                           "data")) {
++        return false;
++      }
++    }
++    return ComponentUpdatesTest::SetUpUserDataDirectory();
++  }
++
++  static std::vector<base::FilePath> Folders() {
++    std::vector<base::FilePath> folders;
++    for (const char* name :
++         {"ActorSafetyLists", "AmountExtractionHeuristicRegexes",
++          "CaptchaProviders", "OnDeviceHeadSuggestModel",
++          "OptimizationGuideModelsManifest", "OptimizationHints",
++          "WasmTtsEngine"}) {
++      folders.push_back(base::PathService::CheckedGet(chrome::DIR_USER_DATA)
++                            .AppendASCII(name));
++    }
++    return folders;
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(ComponentLeftoversTest, UnusedFoldersAreDeleted) {
++  content::RunAllTasksUntilIdle();
++  base::ScopedAllowBlockingForTesting allow_blocking;
++  for (const base::FilePath& folder : Folders()) {
++    EXPECT_EQ(folder.BaseName().AsUTF8Unsafe() == "WasmTtsEngine",
++              base::PathExists(folder))
++        << folder;
++  }
++}
++
++// Q36: the list of sites that History's "By group" leaves out does not come,
++// so it leaves out none: two linked pages make a group. Here, as in most tests,
++// no component is registered at all.
++class HistoryGroupsTest : public InProcessBrowserTest {
++ protected:
++  // The most visits one group in History holds.
++  size_t LargestGroup() {
++    base::CancelableTaskTracker tracker;
++    base::test::TestFuture<std::vector<history::Cluster>> groups;
++    HistoryServiceFactory::GetForProfile(browser()->GetProfile(),
++                                         ServiceAccessType::EXPLICIT_ACCESS)
++        ->GetMostRecentClusters(
++            /*inclusive_min_time=*/base::Time(),
++            /*exclusive_max_time=*/base::Time::Max(), /*max_clusters=*/10,
++            /*max_visits_soft_cap=*/100, groups.GetCallback(),
++            /*include_keywords_and_duplicates=*/false, &tracker);
++    size_t largest = 0;
++    for (const history::Cluster& group : groups.Get()) {
++      largest = std::max(largest, group.visits.size());
++    }
++    return largest;
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(HistoryGroupsTest, LinkedPagesMakeAGroup) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  ASSERT_TRUE(HistoryClustersServiceFactory::GetForBrowserContext(
++      browser()->GetProfile()));
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/title1.html")));
++  ASSERT_TRUE(content::NavigateToURLFromRenderer(
++      browser()->GetTabStripModel()->GetActiveWebContents(),
++      embedded_test_server()->GetURL("/title2.html")));
++
++  // A visit goes to the database and back before its group is written, which
++  // nothing announces.
++  const base::TimeTicks end =
++      base::TimeTicks::Now() + TestTimeouts::action_timeout();
++  size_t largest = LargestGroup();
++  while (largest < 2 && base::TimeTicks::Now() < end) {
++    base::RunLoop pause;
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE, pause.QuitClosure(), base::Milliseconds(50));
++    pause.Run();
++    largest = LargestGroup();
++  }
++  EXPECT_EQ(2u, largest);
++}
++
++}  // namespace
+diff --git a/components/component_updater/configurator_impl.cc b/components/component_updater/configurator_impl.cc
+index 84e6d02f35f53..daa8b4a91ee75 100644
+--- a/components/component_updater/configurator_impl.cc
++++ b/components/component_updater/configurator_impl.cc
+@@ -40,7 +40,6 @@ ConfiguratorImpl::ConfiguratorImpl(
+     : background_downloads_enabled_(config_policy.BackgroundDownloadsEnabled()),
+       deltas_enabled_(config_policy.DeltaUpdatesEnabled()),
+       fast_update_(config_policy.FastUpdate()),
+-      pings_enabled_(config_policy.PingsEnabled()),
+       require_encryption_(require_encryption),
+       url_source_override_(config_policy.UrlSourceOverride()),
+       initial_delay_(config_policy.InitialDelay()) {
+@@ -92,7 +91,9 @@ std::vector<GURL> ConfiguratorImpl::UpdateUrl() const {
+ 
+ std::vector<GURL> ConfiguratorImpl::PingUrl() const {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+-  return pings_enabled_ ? UpdateUrl() : std::vector<GURL>();
++  // Stedding (docs/features/privacy.md Q35): nothing is reported: no download
++  // and how it went, no install, and no extension's removal.
++  return {};
+ }
+ 
+ const base::Version& ConfiguratorImpl::GetBrowserVersion() const {
+diff --git a/components/component_updater/configurator_impl.h b/components/component_updater/configurator_impl.h
+index 8dd8f15bf871a..07da939e9cbcf 100644
+--- a/components/component_updater/configurator_impl.h
++++ b/components/component_updater/configurator_impl.h
+@@ -109,7 +109,6 @@ class ConfiguratorImpl {
+   const bool background_downloads_enabled_;
+   const bool deltas_enabled_;
+   const bool fast_update_;
+-  const bool pings_enabled_;
+   const bool require_encryption_;
+   const GURL url_source_override_;
+   const base::TimeDelta initial_delay_;
+diff --git a/components/optimization_guide/core/hints/hints_manager.cc b/components/optimization_guide/core/hints/hints_manager.cc
+index 8e7fece960101..6f0448ba34608 100644
+--- a/components/optimization_guide/core/hints/hints_manager.cc
++++ b/components/optimization_guide/core/hints/hints_manager.cc
+@@ -1629,6 +1629,19 @@ OptimizationTypeDecision HintsManager::CanApplyOptimization(
+     return type_decision;
+   }
+ 
++  // Stedding (docs/features/privacy.md Q36): the component with these lists is
++  // not downloaded. Two of them name the sites that a feature here leaves out:
++  // History's groups (mail and sign-in pages) and the offer of a saved IBAN in
++  // a form (some banks). Without the list no site is left out; Chromium would
++  // take it for a no to every site, and both would stop.
++  if (filter_it == optimization_filters_.end() &&
++      (optimization_type == proto::HISTORY_CLUSTERS ||
++       optimization_type == proto::IBAN_AUTOFILL_BLOCKED)) {
++    scoped_logger.set_type_decision(
++        OptimizationTypeDecision::kAllowedByOptimizationFilter);
++    return OptimizationTypeDecision::kAllowedByOptimizationFilter;
++  }
++
+   // Check if we had an optimization filter for it, but it was not loaded into
+   // memory.
+   if (filter_it != optimization_filters_.end() ||
+diff --git a/components/optimization_guide/core/hints/hints_manager_unittest.cc b/components/optimization_guide/core/hints/hints_manager_unittest.cc
+index 6b63167449493..afb0c0deabac4 100644
+--- a/components/optimization_guide/core/hints/hints_manager_unittest.cc
++++ b/components/optimization_guide/core/hints/hints_manager_unittest.cc
+@@ -1168,6 +1168,39 @@ TEST_F(HintsManagerTest,
+   RunUntilIdle();
+ }
+ 
++// Stedding (docs/features/privacy.md Q36): the lists do not come. One of sites
++// to leave out leaves out none, on a new profile and on one that had the list;
++// one of the only sites a feature is for still allows none.
++TEST_F(HintsManagerTest, SteddingAListThatDoesNotComeLeavesOutNoSite) {
++  hints_manager()->RegisterOptimizationTypes(
++      {proto::HISTORY_CLUSTERS, proto::IBAN_AUTOFILL_BLOCKED,
++       proto::DIGITAL_CREDENTIALS_LOW_FRICTION});
++  for (const bool had_the_list : {false, true}) {
++    SCOPED_TRACE(had_the_list);
++    if (had_the_list) {
++      ScopedDictPrefUpdate previous(
++          pref_service(), prefs::kPreviousOptimizationTypesWithFilter);
++      for (const proto::OptimizationType type :
++           {proto::HISTORY_CLUSTERS, proto::IBAN_AUTOFILL_BLOCKED,
++            proto::DIGITAL_CREDENTIALS_LOW_FRICTION}) {
++        previous->Set(proto::OptimizationType_Name(type), true);
++      }
++    }
++    for (const proto::OptimizationType type :
++         {proto::HISTORY_CLUSTERS, proto::IBAN_AUTOFILL_BLOCKED}) {
++      EXPECT_EQ(OptimizationTypeDecision::kAllowedByOptimizationFilter,
++                hints_manager()->CanApplyOptimization(
++                    url_without_hints(), type,
++                    /*optimization_metadata=*/nullptr))
++          << proto::OptimizationType_Name(type);
++    }
++    EXPECT_NE(OptimizationTypeDecision::kAllowedByOptimizationFilter,
++              hints_manager()->CanApplyOptimization(
++                  url_without_hints(), proto::DIGITAL_CREDENTIALS_LOW_FRICTION,
++                  /*optimization_metadata=*/nullptr));
++  }
++}
++
+ TEST_F(HintsManagerTest,
+        CanApplyOptimizationHasFilterForTypeButNotLoadedYet_ComponentNotReady) {
+   // Simulate a situation where the component not ready, but we know from
+diff --git a/components/update_client/persisted_data.cc b/components/update_client/persisted_data.cc
+index 31dad0c5be7f9..48b4302d743cd 100644
+--- a/components/update_client/persisted_data.cc
++++ b/components/update_client/persisted_data.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "components/update_client/persisted_data.h"
+ 
++#include <algorithm>
+ #include <memory>
+ #include <set>
+ #include <string>
+@@ -441,4 +442,35 @@ void RegisterPersistedDataPrefs(PrefRegistrySimple* registry) {
+   registry->RegisterIntegerPref(kLastUpdateCheckErrorExtraCode1Preference, 0);
+ }
+ 
++void RemoveCountingData(PrefService* pref_service) {
++  static constexpr const char* kKeys[] = {
++      "cohort",      "cohorthint", "cohortname", "dla", "dlrc",
++      "installdate", "iid",        "pf"};
++  const base::DictValue* const kept =
++      pref_service->GetDict(kPersistedDataPreference).FindDict("apps");
++  if (!kept) {
++    return;
++  }
++  std::vector<std::string> ids;
++  for (const auto [id, app] : *kept) {
++    const base::DictValue* const values = app.GetIfDict();
++    if (values && std::ranges::any_of(kKeys, [values](const char* key) {
++          return values->contains(key);
++        })) {
++      ids.push_back(id);
++    }
++  }
++  if (ids.empty()) {
++    return;
++  }
++  ScopedDictPrefUpdate update(pref_service, kPersistedDataPreference);
++  base::DictValue* const apps = update->FindDict("apps");
++  for (const std::string& id : ids) {
++    base::DictValue* const values = apps->FindDict(id);
++    for (const char* key : kKeys) {
++      values->Remove(key);
++    }
++  }
++}
++
+ }  // namespace update_client
+diff --git a/components/update_client/persisted_data.h b/components/update_client/persisted_data.h
+index 97634d3fe1607..ecb567a6766e7 100644
+--- a/components/update_client/persisted_data.h
++++ b/components/update_client/persisted_data.h
+@@ -167,6 +167,12 @@ std::unique_ptr<PersistedData> CreatePersistedData(
+ // Register prefs for a PersistedData returned by CreatePersistedData.
+ void RegisterPersistedDataPrefs(PrefRegistrySimple* registry);
+ 
++// Stedding (docs/features/privacy.md Q35): removes what earlier versions kept
++// in `pref_service` to be counted by: the days of the install, of the last
++// check and of the last use, the random token beside them, the install id and
++// the server's cohort. The versions, which updates need, stay.
++void RemoveCountingData(PrefService* pref_service);
++
+ }  // namespace update_client
+ 
+ #endif  // COMPONENTS_UPDATE_CLIENT_PERSISTED_DATA_H_
+diff --git a/components/update_client/persisted_data_unittest.cc b/components/update_client/persisted_data_unittest.cc
+index 4ab4ee3063aaa..a460324fa4b4f 100644
+--- a/components/update_client/persisted_data_unittest.cc
++++ b/components/update_client/persisted_data_unittest.cc
+@@ -11,6 +11,7 @@
+ 
+ #include "base/test/bind.h"
+ #include "base/test/task_environment.h"
++#include "base/values.h"
+ #include "base/version.h"
+ #include "components/prefs/testing_pref_service.h"
+ #include "components/update_client/test_activity_data_service.h"
+@@ -315,6 +316,43 @@ TEST(PersistedDataTest, ActivityData) {
+   test::SetDateLastData(metadata.get(), items, 6790);
+ }
+ 
++// Stedding (docs/features/privacy.md Q35): what a copy could be counted by
++// goes, of every app; its versions stay.
++TEST(PersistedDataTest, SteddingRemovesWhatACopyWasCountedBy) {
++  base::test::TaskEnvironment env;
++  auto pref = std::make_unique<TestingPrefServiceSimple>();
++  RegisterPersistedDataPrefs(pref->registry());
++  RemoveCountingData(pref.get());
++  EXPECT_FALSE(pref->HasPrefPath(kPersistedDataPreference));
++
++  auto metadata = CreatePersistedData(
++      base::BindRepeating([](PrefService* pref) { return pref; }, pref.get()),
++      nullptr);
++  for (const char* id : {"someappid", "someotherappid"}) {
++    metadata->SetProductVersion(id, base::Version("1.0"));
++    metadata->SetFingerprint(id, "fingerprint");
++    metadata->SetCohort(id, "c1");
++    metadata->SetCohortHint(id, "ch1");
++    metadata->SetCohortName(id, "cn1");
++    metadata->SetInstallId(id, "iid1");
++    metadata->SetDateLastActive(id, 3382);
++  }
++  test::SetDateLastData(metadata.get(), {"someappid", "someotherappid"}, 3383);
++  ASSERT_FALSE(metadata->GetPingFreshness("someappid").empty());
++
++  RemoveCountingData(pref.get());
++  EXPECT_EQ(base::DictValue().Set(
++                "apps", base::DictValue()
++                            .Set("someappid", base::DictValue()
++                                                  .Set("fp", "fingerprint")
++                                                  .Set("pv", "1.0"))
++                            .Set("someotherappid",
++                                 base::DictValue()
++                                     .Set("fp", "fingerprint")
++                                     .Set("pv", "1.0"))),
++            pref->GetDict(kPersistedDataPreference));
++}
++
+ TEST(PersistedDataTest, LastUpdateCheckError) {
+   base::test::TaskEnvironment env;
+   auto pref = std::make_unique<TestingPrefServiceSimple>();
+diff --git a/components/update_client/protocol_serializer.cc b/components/update_client/protocol_serializer.cc
+index 8c86caf9cb946..6e8665d34372f 100644
+--- a/components/update_client/protocol_serializer.cc
++++ b/components/update_client/protocol_serializer.cc
+@@ -54,6 +54,10 @@ std::string GetOSVersion() {
+   const auto ver = base::win::OSInfo::GetInstance()->version_number();
+   return absl::StrFormat("%u.%u.%u.%u", ver.major, ver.minor, ver.build,
+                          ver.patch);
++#elif BUILDFLAG(IS_LINUX)
++  // Stedding (docs/features/privacy.md Q35): on Linux this is the kernel's
++  // release, which names the distribution's build, or the person's own.
++  return {};
+ #else
+   return base::SysInfo().OperatingSystemVersion();
+ #endif
+diff --git a/components/update_client/protocol_serializer_json.cc b/components/update_client/protocol_serializer_json.cc
+index 600bff6bcde0a..e139b013302dc 100644
+--- a/components/update_client/protocol_serializer_json.cc
++++ b/components/update_client/protocol_serializer_json.cc
+@@ -65,7 +65,8 @@ std::string ProtocolSerializerJSON::Serialize(
+ 
+   // HW platform information.
+   base::DictValue hw_node;
+-  hw_node.Set("physmemory", static_cast<int>(request.hw.physmemory));
++  // Stedding (docs/features/privacy.md Q35): the memory's size is left out: an
++  // odd one helps to tell a computer from the others.
+   hw_node.Set("sse", request.hw.sse);
+   hw_node.Set("sse2", request.hw.sse2);
+   hw_node.Set("sse3", request.hw.sse3);
+diff --git a/components/update_client/update_checker.cc b/components/update_client/update_checker.cc
+index 83d5c223faba7..fc2900717036e 100644
+--- a/components/update_client/update_checker.cc
++++ b/components/update_client/update_checker.cc
+@@ -185,8 +185,6 @@ void UpdateCheckerImpl::CheckForUpdatesHelper(
+         return is_foreground == elem.second->is_foreground();
+       }));
+ 
+-  PersistedData* metadata = config_->GetPersistedData();
+-
+   std::vector<std::string> sent_ids;
+ 
+   std::vector<protocol_request::App> apps;
+@@ -218,15 +216,19 @@ void UpdateCheckerImpl::CheckForUpdatesHelper(
+       cached_hashes.push_back(i->second);
+     }
+ 
++    // Stedding (docs/features/privacy.md Q35): a check says what is installed
++    // and for what kind of computer, and nothing that tells one copy from
++    // another or counts it: no install id, no day of the install, not the group
++    // the server chose the last time (the cohort; it chooses anew), and no
++    // ping, which is the day of the last check and a random token.
+     apps.push_back(MakeProtocolApp(
+         app_id, crx_component->version, crx_component->ap, crx_component->brand,
+-        active_ids.contains(app_id) ? metadata->GetInstallId(app_id) : "",
++        /*install_id=*/std::string(),
+         crx_component->lang.empty() ? config_->GetLang() : crx_component->lang,
+-        metadata->GetInstallDate(app_id), install_source,
+-        crx_component->install_location, crx_component->installer_attributes,
+-        metadata->GetCohort(app_id), metadata->GetCohortHint(app_id),
+-        metadata->GetCohortName(app_id), crx_component->channel,
+-        crx_component->disabled_reasons, cached_hashes,
++        kDateUnknown, install_source, crx_component->install_location,
++        crx_component->installer_attributes, /*cohort=*/std::string(),
++        /*cohort_hint=*/std::string(), /*cohort_name=*/std::string(),
++        crx_component->channel, crx_component->disabled_reasons, cached_hashes,
+         MakeProtocolUpdateCheck(
+             !crx_component->updates_enabled ||
+                 (!crx_component->allow_updates_on_metered_connection &&
+@@ -242,9 +244,7 @@ void UpdateCheckerImpl::CheckForUpdatesHelper(
+             return {{"install", install_data_index, ""}};
+           }
+         }(crx_component->install_data_index),
+-        MakeProtocolPing(app_id, config_->GetPersistedData(),
+-                         active_ids.contains(app_id)),
+-        std::nullopt));
++        /*ping=*/std::nullopt, std::nullopt));
+   }
+ 
+   if (sent_ids.empty()) {
+@@ -323,31 +323,14 @@ void UpdateCheckerImpl::UpdateCheckSucceeded(
+     int retry_after_sec) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  PersistedData* metadata = config_->GetPersistedData();
+-  const int daynum = results.daystart_elapsed_days;
+-  for (const auto& result : results.apps) {
+-    if (result.cohort) {
+-      metadata->SetCohort(result.app_id, *result.cohort);
+-    }
+-    if (result.cohort_name) {
+-      metadata->SetCohortName(result.app_id, *result.cohort_name);
+-    }
+-    if (result.cohort_hint) {
+-      metadata->SetCohortHint(result.app_id, *result.cohort_hint);
+-    }
+-  }
+-
++  // Stedding (docs/features/privacy.md Q35): the server's day and the cohorts
++  // it chose are not kept, as no later check says them.
+   base::OnceClosure reply =
+       base::BindOnce(std::move(update_check_callback_),
+                      std::make_optional<ProtocolParser::Results>(results),
+                      ErrorCategory::kNone, 0, retry_after_sec);
+ 
+-  if (daynum != ProtocolParser::kNoDaystart) {
+-    metadata->SetDateLastData(context->components_to_check_for_updates, daynum,
+-                              std::move(reply));
+-    return;
+-  }
+-  metadata->SetLastUpdateCheckError({});
++  config_->GetPersistedData()->SetLastUpdateCheckError({});
+ 
+   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
+                                                            std::move(reply));
+diff --git a/components/update_client/update_checker_unittest.cc b/components/update_client/update_checker_unittest.cc
+index e98892fc972ad..e595d5b8c6bef 100644
+--- a/components/update_client/update_checker_unittest.cc
++++ b/components/update_client/update_checker_unittest.cc
+@@ -742,6 +742,57 @@ TEST_P(UpdateCheckerTest, UpdateCheckLastActive) {
+   }
+ }
+ 
++// Stedding (docs/features/privacy.md Q35): a check says nothing that tells one
++// copy from another, though an earlier version kept it, and nothing of the
++// server's answer is kept for the next check to say.
++TEST_P(UpdateCheckerTest, SteddingSaysAndKeepsNothingToBeCountedBy) {
++  static constexpr char kFilename[] = "updatecheck_reply_4.json";
++  EXPECT_TRUE(post_interceptor_->ExpectRequest(
++      std::make_unique<PartialMatch>("updatecheck"),
++      GetTestFilePath(kFilename)));
++  EXPECT_TRUE(post_interceptor_->ExpectRequest(
++      std::make_unique<PartialMatch>("updatecheck"),
++      GetTestFilePath(kFilename)));
++
++  PersistedData* const kept = config_->GetPersistedData();
++  kept->SetCohort(kUpdateItemId, "c1");
++  kept->SetCohortHint(kUpdateItemId, "ch1");
++  kept->SetCohortName(kUpdateItemId, "cn1");
++  kept->SetInstallId(kUpdateItemId, "iid1");
++  kept->SetInstallDate(kUpdateItemId, 3380);
++  config_->GetActivityDataService()->SetActiveBit(kUpdateItemId, true);
++  update_context_->components[kUpdateItemId] = MakeComponent();
++
++  for (int check = 0; check < 2; ++check) {
++    SCOPED_TRACE(check);
++    update_checker_ = UpdateChecker::Create(config_);
++    update_checker_->CheckForUpdates(
++        update_context_, {},
++        base::BindOnce(&UpdateCheckerTest::UpdateCheckComplete,
++                       base::Unretained(this)));
++    RunThreads();
++    EXPECT_EQ(ErrorCategory::kNone, error_category_);
++    EXPECT_TRUE(results_);
++
++    const std::optional<base::DictValue> root = ParseRequest(check);
++    ASSERT_TRUE(root);
++    EXPECT_FALSE(root->FindByDottedPath("request.hw.physmemory"));
++#if BUILDFLAG(IS_LINUX)
++    EXPECT_FALSE(root->FindByDottedPath("request.os.version"));
++#endif
++    const base::DictValue app = GetFirstAppAsDict(*root);
++    for (const char* name : {"cohort", "cohorthint", "cohortname", "iid",
++                             "installdate", "ping"}) {
++      EXPECT_FALSE(app.contains(name)) << name;
++    }
++    EXPECT_TRUE(app.contains("updatecheck"));
++
++    EXPECT_EQ(kDateUnknown, kept->GetDateLastRollCall(kUpdateItemId));
++    EXPECT_EQ(kDateUnknown, kept->GetDateLastActive(kUpdateItemId));
++    EXPECT_EQ("", kept->GetPingFreshness(kUpdateItemId));
++  }
++}
++
+ TEST_P(UpdateCheckerTest, UpdateCheckInstallSource) {
+   update_checker_ = UpdateChecker::Create(config_);
+ 
+diff --git a/extensions/browser/extension_prefs.cc b/extensions/browser/extension_prefs.cc
+index bee775affc2ed..ca953aa6be0a9 100644
+--- a/extensions/browser/extension_prefs.cc
++++ b/extensions/browser/extension_prefs.cc
+@@ -2786,6 +2786,13 @@ void ExtensionPrefs::MigrateObsoleteExtensionPrefs() {
+       "mv2_deprecation_user_re_enabled",
+       "mv2_deprecation_unsupported_disabled_dialog_ack",
+       "mv2_deprecation_did_disable",
++
++      // Stedding (docs/features/privacy.md Q35): when Google was last asked
++      // about the extension and last told that it was used, and whether it was
++      // used since.
++      kLastPingDay,
++      kLastActivePingDay,
++      kActiveBit,
+   };
+ 
+   for (auto key_value : extensions_dictionary) {

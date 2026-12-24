@@ -177,7 +177,7 @@ tab. **Open links from pinned tabs in a peek**, a switch further up, stops links
 pinned tabs and essentials from peeking. Shift-click on a link opens a peek from any
 tab; **Shift-click a link to peek at it** turns that off. While a peek is open, ⇧⌘C
 (Ctrl+Shift+C) and the link button on its bar copy the peek's page, not the pinned
-tab's.
+tab's, and ⌘F (Ctrl+F) finds in it.
 
 **Can ⌘Q quit at once?**
 Yes. By default a tap of ⌘Q shows a reminder and holding the keys quits, as in Chrome.
@@ -442,9 +442,26 @@ Settings → Stedding → Pages and menus → turn off **Short context menus**.
 **Can I keep a Chromium command-line switch on?**
 Settings → Stedding → **Command-line switches**: one to a line, as you would type them in a
 terminal (`--disable-smooth-scrolling`). They apply from the next start, and the card offers
-the relaunch. A switch that turns off a protection, such as `--no-sandbox`, is not kept, and
-neither is one that lets another program drive the browser. If the switches stop Stedding from
-starting, it leaves them out after two tries.
+the relaunch. A switch that can make Stedding less safe or less stable, such as
+`--no-sandbox`, is not kept, and neither is one that lets another program drive the browser.
+Nor is one that Stedding reads before its settings, such as `--ozone-platform` on Linux: the
+card says so. `--enable-blink-features=MiddleClickAutoscroll` is not kept;
+`--enable-features=MiddleClickAutoscroll` does the same and is.
+
+If the switches stop Stedding from starting, the third start leaves them out, and a bar in the
+window says so. If Stedding starts and cannot be used, quit it and start it once without them,
+then change the list in Settings:
+
+- Mac: `open -a Stedding --args --stedding-ignore-saved-switches`
+- Windows, in the Run box (Win+R):
+  `"%LOCALAPPDATA%\Stedding\Application\chrome.exe" --stedding-ignore-saved-switches`; installed
+  for every user, `"%ProgramFiles%\Stedding\Application\chrome.exe"` with the same switch
+- Linux, from a package: `stedding --stedding-ignore-saved-switches`; the Flatpak:
+  `flatpak run dev.stedding.Stedding --stedding-ignore-saved-switches`; the AppImage: its file,
+  with the switch after it
+
+To start once with a switch that is not kept, give it after the same command in place of this
+one.
 
 ## Privacy
 
@@ -455,10 +472,12 @@ network time. The Safe Browsing list requests carry no API key and are refused, 
 Browsing’s warning pages are not active yet (`S-75`). On Linux, and for some languages on
 Windows, it also downloads spell check’s dictionaries from Google (`S-669`). Google’s
 checks of downloads and sign-ins, voice input, enhanced spell check, image descriptions and
-location service need a key Stedding does not carry, so nothing is sent to them. The Web Store
-is contacted only when you install or update an extension. As for the project: the update check on the Mac and Windows reads
-its releases on GitHub, and stedding.dev’s thank-you page opens once when the welcome
-flow ends and once after each update, as a plain page request. Settings → Stedding →
+location service need a key Stedding does not carry, so nothing is sent to them.
+Installing an extension talks to the Web Store, and while one is installed Google is asked
+at each start and about every five hours whether it has an update. Reading mode takes its
+fonts from Google when you open it. As for the project: the update check on the Mac and
+Windows reads its releases on GitHub, and stedding.dev’s thank-you page opens once when the
+welcome flow ends and once after each update, as a plain page request. Settings → Stedding →
 Updates → **Show a thank-you page after an update** turns the second off.
 [PRIVACY.md](PRIVACY.md) lists every connection; anything else is a bug.
 

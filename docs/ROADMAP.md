@@ -90,10 +90,8 @@ order, alongside M8 and M9. Built-in AI stays out (ADR 0020). Released: `docs/VI
 - A web app binding the same chord gets the first press, Stedding the second (S-90).
 - A window whose pinned run holds a split does not follow another window's order
   (windows G13); the Mac's checks are owed (S-94).
-- The player inside the sidebar's audio card (S-95, Mp1).
 - A Space's two-colour gradient; the command bar's selected row in the Space's colour.
 - Dia's sidebar (S-101, I33).
-- Site controls' captures (S-118, Si12).
 - Three conveniences (S-125): an empty essentials row as a drop target; each Space's stored
   size in Settings; "Open in the system viewer" on the PDF toolbar.
 

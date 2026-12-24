@@ -273,7 +273,7 @@ Windows build.
 | Child tabs under their opener, and Back returning to it | Built (tabs R56–R60). |
 | A second press of a chord a web app also binds reaches the browser | Not built (S-90). |
 | Shortcuts the user can change | Built (shortcuts Z10–Z22). |
-| A video left playing moves into the sidebar | A background-audio card and picture-in-picture pop-out (player Mp2–Mp10); the player in the sidebar is not built (Mp1, S-95). |
+| A video left playing moves into the sidebar | A background-audio card and picture-in-picture pop-out (player Mp2–Mp10); the video in the sidebar's card is a setting (Mp1, Mp12). |
 | Peek and a little window: one page that becomes a tab without reloading | Built (peek). |
 | "This page is open in another window: show here / go to window" | Built (windows G12); pins and essentials in every window (G2, ADR 0035). |
 | The sidebar on the right | Built (sidebar Y34–Y43). |

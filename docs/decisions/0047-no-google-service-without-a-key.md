@@ -1,6 +1,6 @@
 # 0047 — No Google service without its key
 
-Status: Accepted (`PLAN.md` decision 54)
+Status: Accepted (`PLAN.md` decision 54), amended 2026-12-24 (below)
 Date: 2026-12-23
 
 ## Context
@@ -28,3 +28,12 @@ Standard Safe Browsing's list requests stay as they are until BACKLOG S-75 settl
 - Two of the changes are in `content/` and `services/device`, a condition each (`speech_recognition_manager_impl.cc`, `location_provider_manager.cc`).
 - Chromium's own tests of Enhanced protection and of the descriptions of pictures, and those of the location service that give an empty key, do not hold in this series. No suite of Stedding's runs them.
 - On Linux a page's location request fails at once. A source of location of the system's own, GeoClue, would be a feature of its own.
+
+## Amendment, 2026-12-24
+
+A second look at what these builds ask Google for added the following.
+
+- **Decision 1 also covers** the proxy through which a page can ask the browser to fetch links ahead, and the larger copies of the profile pictures. The pictures need no key; they are held to the same check so that one rule says what a build without a key asks for.
+- **Decision 2:** Settings has no Privacy Guide. Its steps were Enhanced protection, which is not offered, hints about pages, which only a build with Google's own keys gets, and third-party cookies, which has its own page. A yes to "Make searches and browsing better" that an earlier version took there, or that a policy gives, counts nowhere. "Extended preloading", which goes through Google's proxy, is not offered.
+- **No report of settings and no feedback goes to Google, with a key or without** (decision 5). Google takes the report of Reset settings without a key (seen on 2026-12-24), so the check would not have stopped it, and nobody at Google works on this browser. Its box is gone and nothing is sent. Chromium's feedback page does not open.
+- **Consequences:** a profile picture is a little less sharp where it is drawn large on a dense screen. Whether the proxy refused these builds before was not measured. The question Chromium asks the Web Store every day about the installed extensions needs Google's own keys, so it was never asked.

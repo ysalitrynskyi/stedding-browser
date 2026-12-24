@@ -36,7 +36,7 @@ Removable when: never; Chromium has no notion of an agent's session.
  .../spaces/space_jar_navigation_throttle.cc   |   31 +-
  chrome/browser/ui/spaces/space_model.cc       |  578 ++++++++-
  chrome/browser/ui/spaces/space_model.h        |  103 +-
- .../ui/spaces/space_storage_partition.cc      |  152 ++-
+ .../ui/spaces/space_storage_partition.cc      |  201 ++-
  .../ui/spaces/space_storage_partition.h       |   79 ++
  chrome/browser/ui/stedding/agent_marks.cc     |   66 +
  chrome/browser/ui/stedding/agent_marks.h      |   55 +
@@ -46,6 +46,8 @@ Removable when: never; Chromium has no notion of an agent's session.
  chrome/browser/ui/stedding/stedding_prefs.cc  |    8 +-
  chrome/browser/ui/stedding/stedding_prefs.h   |   21 +-
  .../ui/stedding/stedding_prefs_unittest.cc    |    6 +
+ chrome/browser/ui/tabs/tab_strip_model.cc     |    8 +-
+ chrome/browser/ui/tabs/tab_strip_model.h      |    7 +-
  .../browser/ui/views/spaces/space_dialogs.cc  |  237 +++-
  .../browser/ui/views/spaces/space_dialogs.h   |   25 +
  .../tabs/common/tab_group_header_view.cc      |  222 +++-
@@ -62,7 +64,7 @@ Removable when: never; Chromium has no notion of an agent's session.
  .../stedding/agent_session_browsertest.cc     | 1087 ++++++++++++++++
  .../stedding/settings_spaces_browsertest.cc   |  159 +++
  .../stedding/space_jar_restart_browsertest.cc |  201 +++
- 46 files changed, 5297 insertions(+), 129 deletions(-)
+ 48 files changed, 5344 insertions(+), 146 deletions(-)
  create mode 100644 chrome/browser/ui/spaces/agent_session_moves.cc
  create mode 100644 chrome/browser/ui/spaces/agent_session_moves.h
  create mode 100644 chrome/browser/ui/spaces/agent_session_unittest.cc
@@ -3109,7 +3111,7 @@ index e17777db1ed28..84ef5e6259668 100644
    // tabs -- an agents' group's, or the user's -- so a group is all an
    // agent's or all the user's. A tab that leaves a group keeps its mark
 diff --git a/chrome/browser/ui/spaces/space_storage_partition.cc b/chrome/browser/ui/spaces/space_storage_partition.cc
-index e3e2324688ad9..05e4e0341788c 100644
+index e3e2324688ad9..f949554cde005 100644
 --- a/chrome/browser/ui/spaces/space_storage_partition.cc
 +++ b/chrome/browser/ui/spaces/space_storage_partition.cc
 @@ -24,6 +24,7 @@
@@ -3235,7 +3237,17 @@ index e3e2324688ad9..05e4e0341788c 100644
      return;
    }
  
-@@ -354,10 +406,14 @@ void RebindTab(TabStripModel* tabs,
+@@ -343,6 +395,9 @@ void RebindTab(TabStripModel* tabs,
+   if (url.is_empty()) {
+     url = GURL("about:blank");
+   }
++  // The tab's first page is still on its way: there is no history to load it
++  // from later, so it loads now, on screen or not.
++  const bool first_page = !load && navigations.empty() && !url.IsAboutBlank();
+ 
+   // A sleeping tab stays asleep (tabs R5): no renderer, the entries restored
+   // so the row keeps its title, WasDiscarded so the sidebar keeps its dimmed
+@@ -354,10 +409,14 @@ void RebindTab(TabStripModel* tabs,
    // screen or not.
    const bool on_screen =
        tabs->IsTabInForeground(tabs->GetIndexOfTab(tab));
@@ -3244,7 +3256,7 @@ index e3e2324688ad9..05e4e0341788c 100644
 +  // (Ag17); asleep, its page would wait for the user to come to it.
    const bool asleep =
 -      !load && !step && (old_contents->WasDiscarded() || !on_screen);
-+      !load && !step &&
++      !load && !step && !first_page &&
 +      (old_contents->WasDiscarded() || (!keep_awake && !on_screen));
    content::WebContents::CreateParams params(
 -      context, SiteInstanceForSpaceTab(context, url, registry, id, essential));
@@ -3252,7 +3264,78 @@ index e3e2324688ad9..05e4e0341788c 100644
    params.initially_hidden =
        old_contents->GetVisibility() == content::Visibility::HIDDEN;
    params.last_active_time_ticks = old_contents->GetLastActiveTimeTicks();
-@@ -423,7 +479,23 @@ void RebindTabToSpaceJar(TabStripModel* tabs,
+@@ -369,10 +428,10 @@ void RebindTab(TabStripModel* tabs,
+   std::unique_ptr<content::WebContents> fresh =
+       content::WebContents::Create(params);
+   // The contents are the tab's to extensions before anything loads in them.
+-  // The navigation the page began, or the reload, starts below, before they
+-  // take the tab's place: it had no onBeforeNavigate, and its request went to
+-  // extensions with no tab, so a listener or rule for the tab missed the
+-  // page.
++  // The navigation the page began, or the reload, starts as they take the
++  // tab's place, before the window's session has given them its id: it had no
++  // onBeforeNavigate, and its request went to extensions with no tab, so a
++  // listener or rule for the tab missed the page.
+   tabs::TabFeatures::GiveTabIdentityToContents(*tab, fresh.get());
+   if (!navigations.empty()) {
+     std::vector<std::unique_ptr<content::NavigationEntry>> entries =
+@@ -388,9 +447,6 @@ void RebindTab(TabStripModel* tabs,
+     }
+     fresh->GetController().Restore(selected, content::RestoreType::kRestored,
+                                    &entries);
+-  } else if (!load && !url.IsAboutBlank()) {
+-    fresh->GetController().LoadURL(url, content::Referrer(),
+-                                   ui::PAGE_TRANSITION_RELOAD, std::string());
+   }
+   // The user's name for the tab rides on the contents (tabs R14).
+   stedding::CarryTabName(old_contents, fresh.get());
+@@ -400,18 +456,37 @@ void RebindTab(TabStripModel* tabs,
+   if (asleep) {
+     fresh->SetWasDiscarded(true);
+   }
+-  // The navigation the page began starts before the contents take the tab's
+-  // place: the window reloads restored contents that come on screen, and
++  // sessions S20: the navigation the page began, or the tab's first page,
++  // starts once the contents are the tab's and have its helpers, as Chromium
++  // starts a new tab's page. What loads may ask for a helper at once: Settings
++  // asks for autofill's as its page is made, and begun before the contents
++  // took the tab's place it ended the browser. It starts before the window
++  // shows them: the window reloads restored contents that come on screen, and
+   // the page left behind must not load again first.
++  const bool reloads = !load && !asleep && !navigations.empty();
++  base::OnceCallback<void(content::WebContents*)> start;
+   if (load) {
+-    fresh->GetController().LoadURLWithParams(*load);
++    start = base::BindOnce(
++        [](std::unique_ptr<content::NavigationController::LoadURLParams> load,
++           content::WebContents* contents) {
++          contents->GetController().LoadURLWithParams(*load);
++        },
++        std::move(load));
++  } else if (first_page) {
++    start = base::BindOnce(
++        [](const GURL& url, content::WebContents* contents) {
++          contents->GetController().LoadURL(url, content::Referrer(),
++                                            ui::PAGE_TRANSITION_RELOAD,
++                                            std::string());
++        },
++        url);
+   }
+   content::WebContents* const raw_fresh = fresh.get();
+-  // DiscardWebContents attaches the tab helpers through the strip's delegate
+-  // and tells the observers the contents were replaced.
+-  std::unique_ptr<content::WebContents> gone =
+-      tabs->DiscardWebContents(old_contents, std::move(fresh));
+-  if (!load && !asleep && !navigations.empty()) {
++  // DiscardWebContents gives the contents the tab's helpers and tells the
++  // observers the contents were replaced.
++  std::unique_ptr<content::WebContents> gone = tabs->DiscardWebContents(
++      old_contents, std::move(fresh), std::move(start));
++  if (reloads) {
+     raw_fresh->GetController().LoadIfNecessary();
+   }
+   gone.reset();
+@@ -423,7 +498,23 @@ void RebindTabToSpaceJar(TabStripModel* tabs,
                           tabs::TabInterface* tab,
                           const SpaceRegistry* registry,
                           const SpaceId& id) {
@@ -3277,7 +3360,7 @@ index e3e2324688ad9..05e4e0341788c 100644
  }
  
  void RebindTabToSpaceJarForNavigation(
-@@ -432,8 +504,18 @@ void RebindTabToSpaceJarForNavigation(
+@@ -432,8 +523,18 @@ void RebindTabToSpaceJarForNavigation(
      const SpaceRegistry* registry,
      const SpaceId& id,
      std::unique_ptr<content::NavigationController::LoadURLParams> load) {
@@ -3297,7 +3380,7 @@ index e3e2324688ad9..05e4e0341788c 100644
  }
  
  void RebindTabToSpaceJarForHistoryStep(TabStripModel* tabs,
-@@ -441,8 +523,17 @@ void RebindTabToSpaceJarForHistoryStep(TabStripModel* tabs,
+@@ -441,8 +542,17 @@ void RebindTabToSpaceJarForHistoryStep(TabStripModel* tabs,
                                         const SpaceRegistry* registry,
                                         const SpaceId& id,
                                         int history_offset) {
@@ -3316,7 +3399,7 @@ index e3e2324688ad9..05e4e0341788c 100644
  }
  
  bool NeedsOtherJar(content::WebContents* contents,
-@@ -450,6 +541,14 @@ bool NeedsOtherJar(content::WebContents* contents,
+@@ -450,6 +560,14 @@ bool NeedsOtherJar(content::WebContents* contents,
                     const SpaceRegistry* registry,
                     const SpaceId& id,
                     bool essential) {
@@ -3331,7 +3414,7 @@ index e3e2324688ad9..05e4e0341788c 100644
    // A blob: page, or another app's address, stays where its tab is
    // (sessions S20).
    if (!contents || PageStaysInItsJar(url)) {
-@@ -458,8 +557,8 @@ bool NeedsOtherJar(content::WebContents* contents,
+@@ -458,8 +576,8 @@ bool NeedsOtherJar(content::WebContents* contents,
    const std::optional<content::StoragePartitionConfig> target =
        essential || !PageBelongsInSpaceJar(url)
            ? std::nullopt
@@ -3342,7 +3425,7 @@ index e3e2324688ad9..05e4e0341788c 100644
    return !SameJar(StoragePartitionConfigForWebContents(contents), target);
  }
  
-@@ -468,17 +567,24 @@ bool MoveFreshTabToSpaceJar(TabStripModel* tabs,
+@@ -468,17 +586,24 @@ bool MoveFreshTabToSpaceJar(TabStripModel* tabs,
                              const SpaceRegistry* registry,
                              const SpaceId& id,
                              const GURL& url) {
@@ -4005,6 +4088,59 @@ index c94b67e08cad7..03f3061e649f2 100644
    // peek P18: a click peeks until the user asks for a held press.
    ASSERT_TRUE(service.FindPreference(kPeekHoldDelayMs));
    EXPECT_EQ(0, service.GetInteger(kPeekHoldDelayMs));
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
+index 4854d0b15a041..7b9d8b0672b65 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -519,7 +519,8 @@ int TabStripModel::InsertDetachedTabAt(
+ 
+ std::unique_ptr<content::WebContents> TabStripModel::DiscardWebContents(
+     content::WebContents* contents,
+-    std::unique_ptr<WebContents> new_contents) {
++    std::unique_ptr<WebContents> new_contents,
++    base::OnceCallback<void(content::WebContents*)> once_in_tab) {
+   ReentrancyCheck reentrancy_check(&reentrancy_guard_);
+ 
+   // Stedding (tabs R69, BACKLOG S-599): the new contents keep the tab's id,
+@@ -538,6 +539,11 @@ std::unique_ptr<content::WebContents> TabStripModel::DiscardWebContents(
+   WebContents* raw_new_contents = new_contents.get();
+   std::unique_ptr<WebContents> old_contents =
+       GetTabModelAtIndex(index)->DiscardContents(std::move(new_contents));
++  // Stedding (sessions S20): before the observers, one of which puts the
++  // contents on screen and so has them load the page they were restored with.
++  if (once_in_tab) {
++    std::move(once_in_tab).Run(raw_new_contents);
++  }
+ 
+   // When the active WebContents is replaced send out a selection notification
+   // too. We do this as nearly all observers need to treat a replacement of the
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.h b/chrome/browser/ui/tabs/tab_strip_model.h
+index 98f64096dccfb..53cb281fea140 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.h
++++ b/chrome/browser/ui/tabs/tab_strip_model.h
+@@ -18,6 +18,7 @@
+ 
+ #include "base/containers/span.h"
+ #include "base/feature_list.h"
++#include "base/functional/callback.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/functional/function_ref.h"
+ #include "base/gtest_prod_util.h"
+@@ -342,9 +343,13 @@ class TabStripModel {
+   // Discards `contents` and replaces it with `new_contents`.
+   // The WebContents that was discarded is returned and its ownership returns
+   // to the caller.
++  // Stedding (sessions S20): `once_in_tab`, when given, runs with the new
++  // contents once they are the tab's and have its helpers, before any observer
++  // hears of them. A page that is to load in them starts here.
+   std::unique_ptr<content::WebContents> DiscardWebContents(
+       content::WebContents* contents,
+-      std::unique_ptr<content::WebContents> new_contents);
++      std::unique_ptr<content::WebContents> new_contents,
++      base::OnceCallback<void(content::WebContents*)> once_in_tab = {});
+ 
+   // Detaches the tab at the specified index for reinsertion into another tab
+   // strip. Returns the detached tab.
 diff --git a/chrome/browser/ui/views/spaces/space_dialogs.cc b/chrome/browser/ui/views/spaces/space_dialogs.cc
 index ea1e7fd9577a9..1804ea85416c0 100644
 --- a/chrome/browser/ui/views/spaces/space_dialogs.cc

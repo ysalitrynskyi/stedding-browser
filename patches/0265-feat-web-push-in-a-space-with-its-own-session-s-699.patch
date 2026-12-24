@@ -25,23 +25,23 @@ subscription. DevTools' Push button names the session looked at.
 Why: docs/features/sessions.md S56, BACKLOG S-699
 Removable when: Chromium's push messaging tells storage partitions apart
 ---
- .../push_messaging_notification_manager.cc    |  43 ++-
+ .../push_messaging_notification_manager.cc    |  65 +++-
  .../push_messaging_service_impl.cc            |  69 +++-
  .../push_messaging_service_impl.h             |   9 +-
  chrome/test/stedding/BUILD.gn                 |   8 +
- .../test/stedding/push_session_browsertest.cc | 309 ++++++++++++++++++
+ .../test/stedding/push_session_browsertest.cc | 354 ++++++++++++++++++
  .../protocol/service_worker_handler.cc        |   6 +-
  .../push_messaging/push_messaging_context.cc  |  19 +-
  .../push_messaging/push_messaging_manager.cc  |  23 +-
  .../push_messaging/push_messaging_manager.h   |   4 +
  .../push_messaging/push_messaging_router.cc   |  20 +-
- .../public/browser/push_messaging_service.cc  | 164 ++++++++--
- .../public/browser/push_messaging_service.h   |  38 +++
- 12 files changed, 637 insertions(+), 75 deletions(-)
+ .../public/browser/push_messaging_service.cc  | 164 ++++++--
+ .../public/browser/push_messaging_service.h   |  38 ++
+ 12 files changed, 699 insertions(+), 80 deletions(-)
  create mode 100644 chrome/test/stedding/push_session_browsertest.cc
 
 diff --git a/chrome/browser/push_messaging/push_messaging_notification_manager.cc b/chrome/browser/push_messaging/push_messaging_notification_manager.cc
-index 6264065a7ae73..e23c24e8d3425 100644
+index 6264065a7ae73..71814b22a364f 100644
 --- a/chrome/browser/push_messaging/push_messaging_notification_manager.cc
 +++ b/chrome/browser/push_messaging/push_messaging_notification_manager.cc
 @@ -69,11 +69,6 @@ using content::WebContents;
@@ -56,7 +56,22 @@ index 6264065a7ae73..e23c24e8d3425 100644
  NotificationDatabaseData CreateDatabaseData(
      const GURL& origin,
      int64_t service_worker_registration_id) {
-@@ -124,11 +119,22 @@ void PushMessagingNotificationManager::EnforceUserVisibleOnlyRequirements(
+@@ -100,6 +95,14 @@ NotificationDatabaseData CreateDatabaseData(
+   return database_data;
+ }
+ 
++// Stedding (sessions S56): whether the tab is in `partition`, the worker's own.
++// The same site on screen in another session says nothing of this one's.
++bool IsInPartition(WebContents* web_contents,
++                   const content::StoragePartition* partition) {
++  return web_contents->GetPrimaryMainFrame()->GetStoragePartition() ==
++         partition;
++}
++
+ }  // namespace
+ 
+ PushMessagingNotificationManager::PushMessagingNotificationManager(
+@@ -124,11 +127,22 @@ void PushMessagingNotificationManager::EnforceUserVisibleOnlyRequirements(
    }
  
    // TODO(johnme): Relax this heuristic slightly.
@@ -81,14 +96,47 @@ index 6264065a7ae73..e23c24e8d3425 100644
        base::BindOnce(
            &PushMessagingNotificationManager::DidCountVisibleNotifications,
            weak_factory_.GetWeakPtr(), origin, service_worker_registration_id,
-@@ -177,9 +183,12 @@ void PushMessagingNotificationManager::DidCountVisibleNotifications(
+@@ -152,11 +166,16 @@ void PushMessagingNotificationManager::DidCountVisibleNotifications(
+   // schedules too many notifications too far in the future.
+   bool notification_shown = notification_count > 0;
+   bool notification_needed = true;
++  const PushMessagingService::Registration found =
++      PushMessagingService::FindRegistration(profile_, origin,
++                                             service_worker_registration_id);
+ 
+   // Sites with a currently visible tab don't need to show notifications.
+ #if BUILDFLAG(IS_ANDROID)
+   TabModelList::ForEach(profile_, [&](TabModel* model) {
+-    if (IsTabVisible(profile_, model->GetActiveWebContents(), origin)) {
++    WebContents* const active = model->GetActiveWebContents();
++    if (IsTabVisible(profile_, active, origin) &&
++        IsInPartition(active, found.partition)) {
+       notification_needed = false;
+       return false;
+     }
+@@ -164,11 +183,13 @@ void PushMessagingNotificationManager::DidCountVisibleNotifications(
+   });
+ #else
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+-      [this, &origin, &notification_needed](BrowserWindowInterface* browser) {
++      [this, &origin, &found,
++       &notification_needed](BrowserWindowInterface* browser) {
+         Profile* const profile = browser->GetProfile();
+-        if (IsTabVisible(profile,
+-                         browser->GetTabStripModel()->GetActiveWebContents(),
+-                         origin)) {
++        WebContents* const active =
++            browser->GetTabStripModel()->GetActiveWebContents();
++        if (IsTabVisible(profile, active, origin) &&
++            IsInPartition(active, found.partition)) {
+           notification_needed = false;
+         }
+         return notification_needed;
+@@ -177,9 +198,9 @@ void PushMessagingNotificationManager::DidCountVisibleNotifications(
  
    // If more than one notification is showing for this Service Worker, close
    // the default notification if it happens to be part of this group.
 -  if (notification_count >= 2) {
-+  const PushMessagingService::Registration found =
-+      PushMessagingService::FindRegistration(profile_, origin,
-+                                             service_worker_registration_id);
 +  if (notification_count >= 2 && found.partition) {
      scoped_refptr<PlatformNotificationContext> notification_context =
 -        GetStoragePartition(profile_, origin)->GetPlatformNotificationContext();
@@ -96,7 +144,7 @@ index 6264065a7ae73..e23c24e8d3425 100644
      notification_context->DeleteAllNotificationDataWithTag(
          kPushMessagingForcedNotificationTag, /*is_shown_by_browser=*/true,
          origin, base::DoNothing());
-@@ -253,17 +262,23 @@ void PushMessagingNotificationManager::ProcessSilentPush(
+@@ -253,17 +274,23 @@ void PushMessagingNotificationManager::ProcessSilentPush(
    // The site failed to show a notification when one was needed, and they don't
    // have enough budget to cover the cost of suppressing, so we will show a
    // generic notification.
@@ -310,10 +358,10 @@ index 8523885c59688..075c001dc4371 100644
    // Testing methods -----------------------------------------------------------
  
 diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
-index 04fd933ac7fac..e942aa00c58e9 100644
+index 2533824c3675c..b2b2ba443561a 100644
 --- a/chrome/test/stedding/BUILD.gn
 +++ b/chrome/test/stedding/BUILD.gn
-@@ -155,6 +155,7 @@ test("stedding_browser_tests") {
+@@ -158,6 +158,7 @@ test("stedding_browser_tests") {
      # toolbar T71 (BACKLOG S-619): a page's colour leaves the profile's
      # stored colours alone.
      "profile_colours_browsertest.cc",
@@ -321,7 +369,7 @@ index 04fd933ac7fac..e942aa00c58e9 100644
      "quiet_start_browsertest.cc",
      "restore_browsertest.cc",
      "restored_page_state_browsertest.cc",
-@@ -261,6 +262,13 @@ test("stedding_browser_tests") {
+@@ -264,6 +265,13 @@ test("stedding_browser_tests") {
      # new-tab N9: the profile's saved tab groups.
      "//chrome/browser/tab_group_sync:factories",
      "//components/saved_tab_groups/public",
@@ -337,10 +385,10 @@ index 04fd933ac7fac..e942aa00c58e9 100644
      # BACKLOG S-236, S-237: the launched defaults, and the certificate checks
 diff --git a/chrome/test/stedding/push_session_browsertest.cc b/chrome/test/stedding/push_session_browsertest.cc
 new file mode 100644
-index 0000000000000..422e5f65134f0
+index 0000000000000..20440e3f9216b
 --- /dev/null
 +++ b/chrome/test/stedding/push_session_browsertest.cc
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,354 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -360,6 +408,7 @@ index 0000000000000..422e5f65134f0
 +#include <vector>
 +
 +#include "base/functional/bind.h"
++#include "base/functional/callback.h"
 +#include "base/functional/callback_helpers.h"
 +#include "base/memory/raw_ptr.h"
 +#include "base/run_loop.h"
@@ -392,9 +441,13 @@ index 0000000000000..422e5f65134f0
 +#include "components/push_messaging/app_identifier.h"
 +#include "components/site_engagement/content/site_engagement_service.h"
 +#include "content/public/browser/push_messaging_service.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/visibility.h"
 +#include "content/public/browser/web_contents.h"
 +#include "content/public/test/browser_test.h"
 +#include "content/public/test/browser_test_utils.h"
++#include "content/public/test/service_worker_test_helpers.h"
 +#include "content/public/test/test_devtools_protocol_client.h"
 +#include "net/test/embedded_test_server/embedded_test_server.h"
 +#include "third_party/blink/public/mojom/push_messaging/push_messaging.mojom.h"
@@ -563,6 +616,25 @@ index 0000000000000..422e5f65134f0
 +            content::EvalJs(home_page_.get(), "hasSubscription()"));
 +}
 +
++// The site on screen is its own session's answer: with Work's page in front, a
++// message for Work needs no notification, and one for Home, whose page is out
++// of sight, does.
++IN_PROC_BROWSER_TEST_F(PushSessionTest, APageOnScreenAnswersForItsOwnSession) {
++  site_engagement::SiteEngagementService::Get(profile())->ResetBaseScoreForURL(
++      Url(), 0);
++  ASSERT_EQ(work_page_.get(),
++            browser()->GetTabStripModel()->GetActiveWebContents());
++  ASSERT_EQ(content::Visibility::VISIBLE, work_page_->GetVisibility());
++
++  Send(IdOf(/*work=*/true), "for work");
++  EXPECT_EQ("for work", HeardSoon(work_page_));
++  EXPECT_TRUE(Shown().empty()) << "the page on screen is the answer";
++
++  Send(IdOf(/*work=*/false), "for home");
++  EXPECT_EQ("for home", HeardSoon(home_page_));
++  EXPECT_EQ(1u, Shown().size()) << "Work's page answered for Home's worker";
++}
++
 +IN_PROC_BROWSER_TEST_F(PushSessionTest, ClearingASessionEndsItsOwnAlone) {
 +  const std::string home = IdOf(/*work=*/false);
 +  ASSERT_NE("", IdOf(/*work=*/true));
@@ -588,6 +660,27 @@ index 0000000000000..422e5f65134f0
 +  EXPECT_TRUE(
 +      base::test::RunUntil([&]() { return IdOf(/*work=*/false).empty(); }));
 +  EXPECT_EQ(work, IdOf(/*work=*/true));
++}
++
++// The same from the storage itself, with a session's thrown away: its context
++// names its own session to the service.
++IN_PROC_BROWSER_TEST_F(PushSessionTest, ASessionsLostWorkersEndItsOwnAlone) {
++  const std::string home = IdOf(/*work=*/false);
++  ASSERT_NE("", IdOf(/*work=*/true));
++
++  // Runs once every subscription the service was told to end has ended.
++  base::RunLoop ended;
++  service()->SetServiceWorkerDatabaseWipedCallbackForTesting(
++      ended.QuitClosure());
++  content::DeleteAndStartOverServiceWorkerStorage(
++      work_page_->GetPrimaryMainFrame()
++          ->GetStoragePartition()
++          ->GetServiceWorkerContext());
++  ended.Run();
++  service()->SetServiceWorkerDatabaseWipedCallbackForTesting(
++      base::RepeatingClosure());
++  EXPECT_EQ("", IdOf(/*work=*/true));
++  EXPECT_EQ(home, IdOf(/*work=*/false));
 +}
 +
 +IN_PROC_BROWSER_TEST_F(PushSessionTest, AMessageForASessionThatIsGoneEndsIt) {

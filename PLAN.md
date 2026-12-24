@@ -346,6 +346,9 @@ still open is a BACKLOG row naming its id.
     reworked in it (S-739). What is large and matters little may move to a later release, each
     only once the owner has confirmed it. Confirmed the same day: issue 161 is not built (S-620);
     saved passwords in a peek (S-696), S-682, S-687 and S-714 wait for a later release.
+57. Decided on 2026-12-24: the fix for the crash when Settings is opened in a Space with its own
+    session (BACKLOG S-751) goes out on its own, as 0.7.12, before 0.8.0, once it is proven on
+    macOS, Windows and Linux.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

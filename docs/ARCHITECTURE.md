@@ -117,8 +117,10 @@ accepts breakage; Stedding's bar is a polished browser whose network behaviour i
   ([docs/history/plan-2026-09-26.md](history/plan-2026-09-26.md) WEB-5); local warnings for
   dangerous file types remain. With a working list source, the intent is hash-prefix Safe
   Browsing on by default (`BACKLOG.md` S-75).
-- **The component updater stays,** fetching from Google; what to mirror, proxy or remove is
-  `BACKLOG.md` S-241, before 1.0.
+- **The component updater stays,** fetching from Google what protects people and what pages
+  need, and reporting nothing
+  ([ADR 0048](decisions/0048-what-the-component-updater-asks-for.md)); a mirror is
+  `BACKLOG.md` S-241.
 - **Widevine is not built** (no `enable_widevine` in `tooling/args/`), so Netflix, Disney+,
   Prime Video and Spotify's web player do not play (`BACKLOG.md` S-270); it needs a licence
   from Google.

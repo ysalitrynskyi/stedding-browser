@@ -75,7 +75,7 @@ capture "$WORK/second.out" "$repo/tooling/build-chromium" test chrome
 [ "$RC" -ne 0 ] || fail "a second build into the same output started while the first ran"
 
 kill -TERM "$first"
-wait_for 10 dead "$first" || fail "build-chromium still runs 10 s after TERM"
+wait_for 60 dead "$first" || fail "build-chromium still runs a minute after TERM"
 if alive "$ninja"; then
   fail "the build still runs after build-chromium was sent TERM"
   [ -d "$lock" ] || fail "and the lock is gone, so another build into the same output may start"

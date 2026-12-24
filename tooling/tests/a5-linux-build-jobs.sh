@@ -6,7 +6,8 @@
 #
 # A change of the count, the budget, Ctrl-C and kill all have to stop siso, which outlives the
 # autoninja that started it. The stand-in siso stands where the real one does, in its output
-# folder: looked for in the source folder it was never found on Linux, and built on.
+# folder: looked for in the source folder it was never found on Linux, and built on. Another
+# checkout's goes on: on the Mac it was stopped too, by any test that stopped a build beside it.
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=./lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
@@ -30,11 +31,6 @@ cat >> "$repo/tooling/lib.sh" <<EOF
 linux_memory_gb() { cat "$WORK/left"; }
 linux_build_gb() { echo 0; }
 EOF
-# Off Linux there is no /proc to say where a process runs: the stand-ins write one.
-if [ ! -e /proc/self/cwd ]; then
-  sed "s|/proc/|$WORK/proc/|g" "$repo/tooling/build-chromium" > "$WORK/with-proc"
-  cat "$WORK/with-proc" > "$repo/tooling/build-chromium"
-fi
 
 export DEPOT_TOOLS_DIR="$WORK/depot_tools"
 export CHROMIUM_ROOT="$WORK/chromium"
@@ -51,13 +47,12 @@ lock="$src/out/test/.stedding-build.lock.d"
 
 # siso: goes into its output folder, notes its process, and builds until $WORK/done exists
 # (another checkout's, until its own does).
-# Told to stop, it takes a moment, or as long as $WORK/slow exists.
+# Told to stop, it says so in $WORK/told and takes a moment, or as long as $WORK/slow exists.
 cat > "$WORK/siso" <<EOF
 #!/usr/bin/env bash
 while [ "\$1" != -C ]; do shift; done
 cd "\$2" || exit 1
-if [ ! -e /proc/self/cwd ]; then mkdir -p "$WORK/proc/\$\$"; ln -s "\$PWD" "$WORK/proc/\$\$/cwd"; fi
-trap 'while [ -f "$WORK/slow" ]; do /bin/sleep 0.05; done; /bin/sleep 0.3; exit 143' TERM
+trap 'echo \$\$ >> "$WORK/told"; while [ -f "$WORK/slow" ]; do /bin/sleep 0.05; done; /bin/sleep 0.3; exit 143' TERM
 until="$WORK/other/done"
 if [ "\$PWD" -ef "$src/out/test" ]; then
   until="$WORK/done"
@@ -80,7 +75,10 @@ real_pgrep="$(command -v pgrep)"
 stub pgrep <<EOF
 case "\$*" in *clang*) seq 32 ;; *) exec "$real_pgrep" "\$@" ;; esac
 EOF
-stub sleep <<'EOF'
+# The script's seconds and minutes are moments. While a siso is slow to end they are longer, or
+# the script would lose patience and end it by force.
+stub sleep <<EOF
+if [ -f "$WORK/slow" ]; then exec /bin/sleep 1; fi
 exec /bin/sleep 0.05
 EOF
 # Half a minute goes by at each look at the clock, once $WORK/clock exists.
@@ -99,33 +97,37 @@ mkdir -p "$WORK/other/out/test"
 (cd "$WORK/other" && exec "$WORK/siso" ninja --offline -C out/test chrome) &
 other=$!
 
-# soon COMMAND...: whether COMMAND succeeds within half a minute.
+# soon COMMAND...: waits until COMMAND succeeds, and no longer than the build runs. The two
+# minutes only end a test that hangs.
 soon() {
-  local tries=300
+  local tries=1200
   until "$@"; do
     tries=$((tries - 1))
     [ "$tries" -gt 0 ] || return 1
+    if over; then "$@"; return; fi
     /bin/sleep 0.1
   done
 }
+over() { ! kill -0 "$build" 2>/dev/null; }
 runs() { if [ -f "$WORK/runs" ]; then grep -c . "$WORK/runs" || true; else echo 0; fi; }
 # shellcheck disable=SC2329  # called through soon
 ran() { [ "$(runs)" -ge "$1" ] && [ -s "$WORK/siso.pid" ]; }
 siso_runs() { [ -s "$WORK/siso.pid" ] && kill -0 "$(cat "$WORK/siso.pid")" 2>/dev/null; }
+# looked N OUT: the build has looked at its job count N times.
+# shellcheck disable=SC2329  # called through soon
+looked() { [ "$(grep -c 'progress:' "$2" || true)" -ge "$1" ]; }
 # begin OUT ARGS...: a build in the background, its process in $build, once its siso runs. In a
-# group of its own, or bash has it ignore Ctrl-C.
+# group of its own that heeds Ctrl-C, as in a terminal: tooling/tests/run starts the tests in the
+# background, where INT is ignored, and a bash cannot take that back.
 begin() {
-  local out="$1"
+  out="$1"
   shift
-  rm -f "$WORK/done" "$WORK/runs" "$WORK/siso.pid"
-  set -m
-  "$TEST_BASH" "$repo/tooling/build-chromium" test chrome "$@" > "$out" 2>&1 &
+  rm -f "$WORK/done" "$WORK/runs" "$WORK/siso.pid" "$WORK/told"
+  perl -e 'setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec @ARGV' \
+    "$TEST_BASH" "$repo/tooling/build-chromium" test chrome "$@" > "$out" 2>&1 &
   build=$!
-  set +m
   soon ran 1 || fail "the build never started: $(tail -1 "$out")"
 }
-# shellcheck disable=SC2329  # called through soon
-over() { ! kill -0 "$build" 2>/dev/null; }
 # ended WANT WHAT: the build's exit code, once it has ended.
 ended() {
   local status=0
@@ -134,7 +136,7 @@ ended() {
     kill -9 "$build"
   fi
   wait "$build" 2>/dev/null || status=$?
-  [ "$status" -eq "$1" ] || fail "$2: exit $status, not $1"
+  [ "$status" -eq "$1" ] || fail "$2: exit $status, not $1: $(tail -1 "$out")"
 }
 # all_gone WHAT: a build that was stopped has left no siso and no lock.
 all_gone() {
@@ -157,10 +159,10 @@ echo 20 > "$WORK/left"
 begin "$WORK/build.out" --budget 0
 run_is 1 20
 echo 0 > "$WORK/left"
-soon ran 2 || fail "with no memory left the build was not started again"
+soon ran 2 || fail "with no memory left the build was not started again: $(tail -1 "$out")"
 run_is 2 4
 echo 30 > "$WORK/left"
-soon ran 3 || fail "with memory again the build was not started again"
+soon ran 3 || fail "with memory again the build was not started again: $(tail -1 "$out")"
 run_is 3 16
 touch "$WORK/done"
 ended 0 "a build whose count changed"
@@ -170,7 +172,7 @@ has "$WORK/build.out" 'jobs:    20 -> 4' || fail "the log does not say that the 
 # A number the person set stays.
 echo 0 > "$WORK/left"
 STEDDING_LINUX_JOBS=20 begin "$WORK/set.out" --budget 0
-/bin/sleep 2
+soon looked 15 "$WORK/set.out" || fail "a build with a set count did not go on"
 run_is 1 20
 [ "$(runs)" -eq 1 ] || fail "a count the person set was changed"
 touch "$WORK/done"
@@ -183,8 +185,7 @@ kill -TERM "$build"
 ended 143 "a build sent TERM"
 all_gone "after TERM"
 begin "$WORK/int.out" --budget 0
-# To the whole group, as a terminal sends it: bash takes a signal of its own alone for the
-# business of the command it waits for, when that command ends as it would have.
+# To the whole group, as a terminal sends it.
 kill -INT -- "-$build"
 ended 130 "a build sent INT"
 all_gone "after INT"
@@ -199,10 +200,9 @@ all_gone "after the budget"
 touch "$WORK/slow"
 begin "$WORK/between.out" --budget 0
 echo 0 > "$WORK/left"
-soon has "$WORK/between.out" 'jobs:    20 -> 4' || fail "the count did not change"
-/bin/sleep 0.3
+soon test -s "$WORK/told" || fail "the first siso was not told to stop"
 kill -TERM "$build"
-/bin/sleep 0.3
+soon has "$WORK/between.out" 'terminated: stopping the build' || fail "TERM was not heeded"
 [ -d "$lock" ] || fail "the lock is gone while siso still runs"
 rm "$WORK/slow"
 ended 143 "a build sent TERM between two starts"

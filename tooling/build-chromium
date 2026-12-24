@@ -147,32 +147,45 @@ main() {
     trap "rm -rf '$LOCK'" EXIT
     build_pid=""
     tick_pid=""
-    # The siso of this checkout and output. Its command line names only out/<config>, so where
-    # Linux says which folder it runs in, another checkout's is not taken for it: siso starts
-    # in src and goes into its output folder at once.
+    # The siso of this checkout and output. Its command line names only out/<config>, so the
+    # folder it runs in decides, and another checkout's build goes on: siso starts in src and
+    # goes into its output folder at once. One whose folder nothing tells is taken.
     build_sisos() {
-      local pid
-      for pid in $(pgrep -f "siso ninja (.* )?-C $OUT_DIR( |\$)" 2>/dev/null || true); do
-        if [ ! -e "/proc/$pid/cwd" ] || [ "/proc/$pid/cwd" -ef "$ABS_OUT" ] ||
-          [ "/proc/$pid/cwd" -ef "$CHROMIUM_SRC" ]; then echo "$pid"; fi
+      local pids pid folders="" dir
+      pids="$(pgrep -f "siso ninja (.* )?-C $OUT_DIR( |\$)" 2>/dev/null || true)"
+      [ -n "$pids" ] || return 0
+      # The Mac has no /proc. One question for all of them: each takes lsof a third of a second.
+      [ -e /proc/self/cwd ] ||
+        folders="$(PATH="$PATH:/usr/sbin" lsof -a -p "$(printf '%s' "$pids" | tr '\n' ',')" -d cwd -Fpn 2>/dev/null || true)"
+      for pid in $pids; do
+        if [ -e /proc/self/cwd ]; then
+          dir="/proc/$pid/cwd"
+        else
+          dir="$(awk -v pid="p$pid" '/^p/ { mine = $0 == pid } /^n/ && mine { print substr($0, 2) }' <<<"$folders")"
+        fi
+        if [ -z "$dir" ]; then kill -0 "$pid" 2>/dev/null || continue; fi
+        if [ -z "$dir" ] || [ "$dir" -ef "$ABS_OUT" ] || [ "$dir" -ef "$CHROMIUM_SRC" ]; then echo "$pid"; fi
       done
     }
     # Stops the build and returns once its siso has gone, by force after a minute: until then
-    # the output is taken, and the lock stays. Nothing to do when nothing was started.
+    # the output is taken, and the lock stays. It looks twice at least, for a siso that was only
+    # being started. Nothing to do when nothing was started.
     stop_build() {
-      local pid left waited=0
+      local pid left told=" " waited=0
       [ -z "$tick_pid" ] || kill "$tick_pid" 2>/dev/null || true
-      [ "$started" -eq 1 ] || return 0
+      [ "$started" -ne 0 ] || return 0
+      # A signal between the start and the line that keeps its process: bash has the number.
+      [ "$started" -ne 2 ] || build_pid="${!:-}"
       [ -z "$build_pid" ] || kill "$build_pid" 2>/dev/null || true
-      for pid in $(build_sisos); do kill "$pid" 2>/dev/null || true; done
-      [ -z "$build_pid" ] || wait "$build_pid" 2>/dev/null || true
-      build_pid=""
-      while left="$(build_sisos)" && [ -n "$left" ]; do
-        waited=$((waited + 1))
+      while left="$(build_sisos)"; [ -n "$left" ] || [ "$waited" -lt 1 ]; do
         [ "$waited" -lt 90 ] || { warn "siso still runs in $OUT_DIR: $left"; return 1; }
-        if [ "$waited" -eq 60 ]; then
-          for pid in $left; do kill -9 "$pid" 2>/dev/null || true; done
-        fi
+        for pid in $left; do
+          case "$told" in *" $pid "*) ;; *) kill "$pid" 2>/dev/null || true; told="$told$pid " ;; esac
+          [ "$waited" -ne 60 ] || kill -9 "$pid" 2>/dev/null || true
+        done
+        [ -z "$build_pid" ] || wait "$build_pid" 2>/dev/null || true
+        build_pid=""
+        waited=$((waited + 1))
         sleep 1
       done
     }
@@ -304,6 +317,7 @@ main() {
       local options=()
       [ -z "$jobs" ] || options+=(-j "$jobs")
       [ "${KEEP_GOING:-0}" -ne 1 ] || options+=(-k 0)
+      started=2
       autoninja -C "$OUT_DIR" ${options[@]+"${options[@]}"} "${TARGETS[@]}" &
       build_pid=$!
       started=1

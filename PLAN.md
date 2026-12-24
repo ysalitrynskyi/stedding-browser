@@ -349,6 +349,9 @@ still open is a BACKLOG row naming its id.
 57. Decided on 2026-12-24: the fix for the crash when Settings is opened in a Space with its own
     session (BACKLOG S-751) goes out on its own, as 0.7.12, before 0.8.0, once it is proven on
     macOS, Windows and Linux.
+58. Decided on 2026-12-24: 0.7.12 stays as it is. A rarer crash found the same day waits for
+    0.8.0, where it is fixed (BACKLOG S-751): a Space's session changed while a split is on screen
+    and the pane that is not active asks before opening a page without a secure connection.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

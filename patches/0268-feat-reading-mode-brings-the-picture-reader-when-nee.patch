@@ -1,0 +1,835 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 14:54:53 -0500
+Subject: feat: Reading mode brings the picture reader when needed (S-756)
+
+Opening Reading mode downloaded the Screen AI component, 65 MB, on any
+page. Reading mode uses only its model that finds the main part of a
+page, and only where the simple way finds no article. It now asks for
+the component when nothing was found on the page in front, and never
+while it is closed. The model is then fetched at once, the panel says
+"Getting ready", and the page is read again when the model is there. A
+model that is on the computer is used as before, and a scanned PDF or
+a screen reader still brings it.
+
+Why: only what a page needs is downloaded, when it needs it (ADR 0048).
+Removable when: Chromium asks for the model only where it is used.
+---
+ .../screen_ai_component_installer.cc          |   9 +-
+ .../screen_ai_component_installer.h           |   6 +-
+ .../webui/side_panel/read_anything/BUILD.gn   |   3 +
+ .../read_anything_untrusted_page_handler.cc   |  95 ++++++-
+ .../read_anything_untrusted_page_handler.h    |   8 +
+ ...hing_untrusted_page_handler_browsertest.cc |   1 +
+ .../common/read_anything/read_anything.mojom  |   4 +
+ .../accessibility/ax_tree_distiller.cc        |   4 +-
+ .../read_anything_app_controller.cc           |  35 ++-
+ .../read_anything_app_controller.h            |   2 +
+ .../read_anything_app_controller_unittest.cc  |  35 +++
+ .../stedding/component_updates_browsertest.cc | 263 +++++++++++++++++-
+ 12 files changed, 437 insertions(+), 28 deletions(-)
+
+diff --git a/chrome/browser/component_updater/screen_ai_component_installer.cc b/chrome/browser/component_updater/screen_ai_component_installer.cc
+index 2ccfe5488347c..d4b20754c78a8 100644
+--- a/chrome/browser/component_updater/screen_ai_component_installer.cc
++++ b/chrome/browser/component_updater/screen_ai_component_installer.cc
+@@ -8,6 +8,7 @@
+ 
+ #include <memory>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/files/file_path.h"
+@@ -135,20 +136,24 @@ void ManageScreenAIComponentRegistration(ComponentUpdateService* cus,
+   }
+ }
+ 
+-void RegisterScreenAIComponent(ComponentUpdateService* cus) {
++void RegisterScreenAIComponent(ComponentUpdateService* cus,
++                               base::OnceClosure registered) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+ 
+   // Only register if eligible for download (not downloaded or previously
+   // failed). Setting state to downloading prevents duplicate registrations.
+   auto* install_state = screen_ai::ScreenAIInstallState::GetInstance();
+   if (!install_state->MayTryDownload()) {
++    if (registered) {
++      std::move(registered).Run();
++    }
+     return;
+   }
+   install_state->SetState(screen_ai::ScreenAIInstallState::State::kDownloading);
+ 
+   auto installer = base::MakeRefCounted<ComponentInstaller>(
+       std::make_unique<ScreenAIComponentInstallerPolicy>());
+-  installer->Register(cus, base::OnceClosure());
++  installer->Register(cus, std::move(registered));
+ }
+ 
+ }  // namespace component_updater
+diff --git a/chrome/browser/component_updater/screen_ai_component_installer.h b/chrome/browser/component_updater/screen_ai_component_installer.h
+index 916d90abbc195..8b8a7dc54ba6f 100644
+--- a/chrome/browser/component_updater/screen_ai_component_installer.h
++++ b/chrome/browser/component_updater/screen_ai_component_installer.h
+@@ -9,6 +9,7 @@
+ 
+ #include <string>
+ 
++#include "base/functional/callback.h"
+ #include "base/values.h"
+ #include "components/component_updater/component_installer.h"
+ #include "components/update_client/update_client.h"
+@@ -55,7 +56,10 @@ void ManageScreenAIComponentRegistration(ComponentUpdateService* cus,
+ 
+ // Called if ScreenAI component should be installed based on a user trigger of
+ // a required functionality.
+-void RegisterScreenAIComponent(ComponentUpdateService* cus);
++// Stedding (docs/features/privacy.md Q40): `registered` runs when the component
++// can be asked for, at once if it is registered already.
++void RegisterScreenAIComponent(ComponentUpdateService* cus,
++                               base::OnceClosure registered = {});
+ 
+ }  // namespace component_updater
+ 
+diff --git a/chrome/browser/ui/webui/side_panel/read_anything/BUILD.gn b/chrome/browser/ui/webui/side_panel/read_anything/BUILD.gn
+index e58f1830942aa..f876ab5cd14b2 100644
+--- a/chrome/browser/ui/webui/side_panel/read_anything/BUILD.gn
++++ b/chrome/browser/ui/webui/side_panel/read_anything/BUILD.gn
+@@ -32,6 +32,7 @@ source_set("read_anything") {
+   ]
+   deps = [
+     "//chrome/app:command_ids",
++    "//chrome/browser:browser_process",
+     "//chrome/browser/accessibility",
+     "//chrome/browser/accessibility/phrase_segmentation",
+     "//chrome/browser/component_updater",
+@@ -42,6 +43,7 @@ source_set("read_anything") {
+     "//chrome/browser/reader_mode",
+     "//chrome/browser/resources/side_panel/read_anything:resources",
+     "//chrome/browser/resources/side_panel/shared:resources_grit",
++    "//chrome/browser/screen_ai:screen_ai_install_state",
+     "//chrome/browser/screen_ai:screen_ai_service_router_factory",
+     "//chrome/browser/speech",
+     "//chrome/browser/translate",
+@@ -56,6 +58,7 @@ source_set("read_anything") {
+     "//chrome/browser/ui/webui/user_education",
+     "//chrome/browser/user_education",
+     "//chrome/common",
++    "//components/component_updater",
+     "//components/language/core/common",
+     "//components/language_detection/core",
+     "//components/pdf/common:constants",
+diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
+index fae7478dfce82..91acb0b64364b 100644
+--- a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
++++ b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
+@@ -21,11 +21,13 @@
+ #include "base/values.h"
+ #include "chrome/browser/accessibility/phrase_segmentation/dependency_parser_model_loader.h"
+ #include "chrome/browser/accessibility/phrase_segmentation/dependency_parser_model_loader_factory.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/feedback/public/feedback_source.h"
+ #include "chrome/browser/feedback/show_feedback_page.h"
+ #include "chrome/browser/language/language_model_manager_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/reader_mode/reader_mode_service_factory.h"
++#include "chrome/browser/screen_ai/screen_ai_install_state.h"
+ #include "chrome/browser/screen_ai/screen_ai_service_router.h"
+ #include "chrome/browser/screen_ai/screen_ai_service_router_factory.h"
+ #include "chrome/browser/speech/extension_api/tts_engine_extension_api.h"
+@@ -43,6 +45,7 @@
+ #include "chrome/common/read_anything/read_anything_util.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "chrome/grit/generated_resources.h"
++#include "components/component_updater/component_updater_service.h"
+ #include "components/language/core/browser/language_model.h"
+ #include "components/language/core/browser/language_model_manager.h"
+ #include "components/language/core/common/locale_util.h"
+@@ -103,6 +106,7 @@
+ #include "extensions/browser/process_manager.h"
+ using ash::language_packs::LanguagePackManager;
+ #else
++#include "chrome/browser/component_updater/screen_ai_component_installer.h"
+ #include "chrome/browser/component_updater/wasm_tts_engine_component_installer.h"
+ #include "chrome/browser/extensions/component_loader.h"
+ #endif
+@@ -541,15 +545,6 @@ ReadAnythingUntrustedPageHandler::ReadAnythingUntrustedPageHandler(
+   prefs_lang = language::ExtractBaseLanguage(prefs_lang);
+   SetDefaultLanguageCode(prefs_lang);
+ 
+-  if (use_screen_ai_service_) {
+-    screen_ai::ScreenAIServiceRouterFactory::GetForBrowserContext(profile_)
+-        ->GetServiceStateAsync(
+-            screen_ai::ScreenAIServiceRouter::Service::kMainContentExtraction,
+-            base::BindOnce(
+-                &ReadAnythingUntrustedPageHandler::OnScreenAIServiceInitialized,
+-                weak_factory_.GetWeakPtr()));
+-  }
+-
+   if (features::IsReadAnythingWithReadabilityEnabled()) {
+     // Set the JavaScript world ID.
+     if (!web_distiller::DistillerJavaScriptWorldIdIsSet()) {
+@@ -877,6 +872,20 @@ void ReadAnythingUntrustedPageHandler::OnDistillationStateChanged(
+   }
+ 
+   distillation_state_ = new_state;
++  // Stedding (docs/features/privacy.md Q40): no article was found, or in a PDF
++  // no text by the simple rules, so this page is one the model is for. A file
++  // is never searched for an article, so each one counts. The browser's own
++  // pages, those for errors among them, have no text to find.
++  if (new_state == read_anything::mojom::ReadAnythingDistillationState::
++                       kDistillationEmpty) {
++    content::WebContents* contents = main_observer_->web_contents();
++    const GURL& url = contents->GetLastCommittedURL();
++    if ((url.SchemeIsHTTPOrHTTPS() || url.SchemeIsFile()) &&
++        !contents->GetPrimaryMainFrame()->IsErrorDocument()) {
++      page_needs_main_content_model_ = true;
++      MaybeRequestMainContentModel();
++    }
++  }
+   // Update IPH before ReadAnythingController, which moves Reading Mode from
+   // immersive to the side panel when the page is empty.
+   iph_controller_->OnDistillationStateChanged(new_state);
+@@ -1670,6 +1679,7 @@ void ReadAnythingUntrustedPageHandler::Activate(
+         read_anything_controller_->GetPresentationState());
+     tab_will_detach_ = false;
+     RestoreSettingsFromPrefs();
++    MaybeRequestMainContentModel();
+ 
+     // The content may have been distilled before Reading Mode was shown, in
+     // which case the distillation state won't change again.
+@@ -1792,11 +1802,76 @@ void ReadAnythingUntrustedPageHandler::OnTabWillDetach(
+ // screen_ai::ScreenAIInstallState::Observer:
+ ///////////////////////////////////////////////////////////////////////////////
+ 
++void ReadAnythingUntrustedPageHandler::MaybeRequestMainContentModel() {
++  // Closed, or in a tab that is not in front, reading mode goes on following
++  // its tab. Activate() asks again when it is shown.
++  if (!use_screen_ai_service_ || !read_anything_controller_ ||
++      !tab_->IsActivated() ||
++      read_anything_controller_->GetPresentationState() ==
++          ReadAnythingPresentationState::kInactive) {
++    return;
++  }
++  const bool is_there =
++      screen_ai::ScreenAIInstallState::GetInstance()->IsComponentAvailable();
++  if (!is_there && !page_needs_main_content_model_) {
++    return;
++  }
++  page_needs_main_content_model_ = false;
++
++  // Someone is looking at the page, so the model is not left to the next check
++  // for components, hours away. The updater lets half an hour pass between two
++  // such requests, whatever came of the first. The timer ends the waiting, not
++  // the fetch: the page is read again whenever the model comes.
++  auto* updater = g_browser_process->component_updater();
++  if (!is_there && updater && !main_content_model_fetch_timer_.IsRunning() &&
++      features::IsScreenAIMainContentExtractionEnabled() &&
++      screen_ai::ScreenAIInstallState::IsDeviceCompatible()) {
++    main_content_model_fetch_timer_.Start(
++        FROM_HERE, base::Minutes(2), this,
++        &ReadAnythingUntrustedPageHandler::OnMainContentModelFetched);
++    component_updater::RegisterScreenAIComponent(
++        updater,
++        base::BindOnce(
++            &component_updater::ComponentUpdateService::MaybeThrottle,
++            base::Unretained(updater),
++            component_updater::ScreenAIComponentInstallerPolicy::GetOmahaId(),
++            base::BindOnce(
++                &ReadAnythingUntrustedPageHandler::OnMainContentModelFetched,
++                weak_factory_.GetWeakPtr())));
++    // The updater may have said no at once.
++    if (main_content_model_fetch_timer_.IsRunning()) {
++      page_->OnMainContentModelFetch(/*running=*/true);
++    }
++  }
++
++  if (main_content_model_requested_) {
++    return;
++  }
++  main_content_model_requested_ = true;
++  screen_ai::ScreenAIServiceRouterFactory::GetForBrowserContext(profile_)
++      ->GetServiceStateAsync(
++          screen_ai::ScreenAIServiceRouter::Service::kMainContentExtraction,
++          base::BindOnce(
++              &ReadAnythingUntrustedPageHandler::OnScreenAIServiceInitialized,
++              weak_factory_.GetWeakPtr()));
++}
++
++void ReadAnythingUntrustedPageHandler::OnMainContentModelFetched() {
++  main_content_model_fetch_timer_.Stop();
++  if (!screen_ai::ScreenAIInstallState::GetInstance()->IsComponentAvailable()) {
++    page_->OnMainContentModelFetch(/*running=*/false);
++  }
++}
++
+ void ReadAnythingUntrustedPageHandler::OnScreenAIServiceInitialized(
+     bool successful) {
+   if (successful) {
+     page_->ScreenAIServiceReady();
++    return;
+   }
++  // The next page that needs the model may ask again.
++  main_content_model_requested_ = false;
++  page_->OnMainContentModelFetch(/*running=*/false);
+ }
+ 
+ void ReadAnythingUntrustedPageHandler::SetUpPdfObserver() {
+@@ -1875,6 +1950,8 @@ void ReadAnythingUntrustedPageHandler::OnActiveAXTreeIDChanged() {
+   }
+ 
+   is_pdf_with_frame_ = false;
++  page_needs_main_content_model_ = false;
++  MaybeRequestMainContentModel();
+ 
+   content::WebContents* contents = GetWebContents();
+   if (!contents) {
+diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.h b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.h
+index e069583d96f60..65350025f0b85 100644
+--- a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.h
++++ b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.h
+@@ -449,6 +449,10 @@ class ReadAnythingUntrustedPageHandler :
+ 
+   bool HasTransientUserActivation() const;
+ 
++  // Stedding (docs/features/privacy.md Q40): the model that finds a page's
++  // text, 65 MB, is used if it is there, and fetched for a page that needs it.
++  void MaybeRequestMainContentModel();
++  void OnMainContentModelFetched();
+   void OnScreenAIServiceInitialized(bool successful);
+ 
+   // Called to notify this instance that the dependency parser loader
+@@ -540,6 +544,10 @@ class ReadAnythingUntrustedPageHandler :
+   // sent yet.
+   std::optional<bool> last_sent_is_translated_;
+   const bool use_screen_ai_service_;
++  bool main_content_model_requested_ = false;
++  base::OneShotTimer main_content_model_fetch_timer_;
++  // Nothing was found on this page, and the model is not asked for yet.
++  bool page_needs_main_content_model_ = false;
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+   // The ChromeOS language pack manager can't handle more than one language
+diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler_browsertest.cc b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler_browsertest.cc
+index a536731b279b4..d5d0a08f7c7f2 100644
+--- a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler_browsertest.cc
++++ b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler_browsertest.cc
+@@ -167,6 +167,7 @@ class MockPage : public read_anything::mojom::UntrustedPage {
+   MOCK_METHOD(void, SetLanguageCode, (const std::string&));
+   MOCK_METHOD(void, SetDefaultLanguageCode, (const std::string&));
+   MOCK_METHOD(void, ScreenAIServiceReady, ());
++  MOCK_METHOD(void, OnMainContentModelFetch, (bool running));
+   MOCK_METHOD(
+       void,
+       OnReadingModeHidden,
+diff --git a/chrome/common/read_anything/read_anything.mojom b/chrome/common/read_anything/read_anything.mojom
+index a8facf0567e08..c1ae7fb72bcac 100644
+--- a/chrome/common/read_anything/read_anything.mojom
++++ b/chrome/common/read_anything/read_anything.mojom
+@@ -460,6 +460,10 @@ interface UntrustedPage {
+   // Notifies the WebUI that the ScreenAI service is ready on this device.
+   ScreenAIServiceReady();
+ 
++  // Stedding (docs/features/privacy.md Q40): the model that finds a page's text
++  // is being fetched for the page in front, or could not be had.
++  OnMainContentModelFetch(bool running);
++
+   // Notifies the WebUI that the current reading mode panel is hidden. This
+   // might be due to a different side panel opening, the side panel closing
+   // while reading mode is open, or a new tab opening. If reading mode is closed
+diff --git a/chrome/renderer/accessibility/ax_tree_distiller.cc b/chrome/renderer/accessibility/ax_tree_distiller.cc
+index 7a3b14652ed84..3d89d19fe9654 100644
+--- a/chrome/renderer/accessibility/ax_tree_distiller.cc
++++ b/chrome/renderer/accessibility/ax_tree_distiller.cc
+@@ -167,7 +167,9 @@ void AXTreeDistiller::Distill(const ui::AXTree& tree,
+ 
+   // If Screen AI service is ready, kick off Screen 2x run, which distills the
+   // AXTree in the utility process using ML.
+-  if (screen_ai_service_ready_) {
++  // Stedding (docs/features/privacy.md Q40): the connection is made through the
++  // frame, which is gone when "ready" arrives as reading mode's page closes.
++  if (screen_ai_service_ready_ && render_frame()) {
+     DistillViaScreen2x(tree, snapshot, ukm_source_id, start_time,
+                        &content_node_ids);
+     return;
+diff --git a/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc b/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc
+index b4623d3a4d912..e7296b1486c0e 100644
+--- a/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc
++++ b/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc
+@@ -942,6 +942,16 @@ void ReadAnythingAppController::OnAXTreeDistilled(
+     }
+     if (tree_id == ui::AXTreeIDUnknown()) {
+       VLOG(1) << "Distillation terminated because current tree is unknown";
++      // Stedding (docs/features/privacy.md Q40): the model ended while it read
++      // the page, which would leave "Getting ready" on the screen.
++      if (model_.distillation_state() ==
++          read_anything::mojom::ReadAnythingDistillationState::
++              kDistillationInProgress) {
++        SetDistillationState(
++            read_anything::mojom::ReadAnythingDistillationState::
++                kDistillationEmpty);
++        DrawEmptyState();
++      }
+     }
+     return;
+   }
+@@ -1193,7 +1203,11 @@ void ReadAnythingAppController::DrawEmptyState() {
+   model_.set_current_content_distillation_method(
+       ReadAnythingAppModel::DistillationMethod::kScreen2x);
+ 
+-  ExecuteJavaScript("chrome.readingMode.showEmpty();");
++  // Stedding (docs/features/privacy.md Q40): "Getting ready" while the model
++  // that may find something is on its way. It is no help with a selection.
++  ExecuteJavaScript(is_main_content_model_fetching_ && !IsInSelectionMode()
++                        ? "chrome.readingMode.showLoading();"
++                        : "chrome.readingMode.showEmpty();");
+ }
+ 
+ void ReadAnythingAppController::DrawReadabilityContent() {
+@@ -1256,6 +1270,25 @@ void ReadAnythingAppController::ScreenAIServiceReady() {
+   if (!features::IsReadAnythingDistillerRefactorEnabled() && distiller_) {
+     distiller_->ScreenAIServiceReady();
+   }
++  is_main_content_model_fetching_ = false;
++  // Stedding (docs/features/privacy.md Q40): a page where nothing was found is
++  // what the model was fetched for, so it is read again.
++  if (model_.distillation_state() ==
++      read_anything::mojom::ReadAnythingDistillationState::kDistillationEmpty) {
++    DistillNewTree();
++  }
++}
++
++void ReadAnythingAppController::OnMainContentModelFetch(bool running) {
++  is_main_content_model_fetching_ = running;
++  // Text that is shown stays: some that the simple rules did find, or that was
++  // selected on the page.
++  if (model_.distillation_state() ==
++          read_anything::mojom::ReadAnythingDistillationState::
++              kDistillationEmpty &&
++      model_.is_empty()) {
++    DrawEmptyState();
++  }
+ }
+ 
+ void ReadAnythingAppController::TogglePinState() {
+diff --git a/chrome/renderer/accessibility/read_anything/read_anything_app_controller.h b/chrome/renderer/accessibility/read_anything/read_anything_app_controller.h
+index 5e81d9dd1b576..3d3c3b693323c 100644
+--- a/chrome/renderer/accessibility/read_anything/read_anything_app_controller.h
++++ b/chrome/renderer/accessibility/read_anything/read_anything_app_controller.h
+@@ -170,6 +170,7 @@ class ReadAnythingAppController
+   void SetLanguageCode(const std::string& code) override;
+   void SetDefaultLanguageCode(const std::string& code) override;
+   void ScreenAIServiceReady() override;
++  void OnMainContentModelFetch(bool running) override;
+   void OnGetVoicePackInfo(
+       read_anything::mojom::VoicePackInfoPtr voice_pack_info) override;
+   void OnReadingModeHidden(bool tab_active,
+@@ -668,6 +669,7 @@ class ReadAnythingAppController
+   // navigation has already been recorded.
+   bool has_logged_distillation_status_ = false;
+ 
++  bool is_main_content_model_fetching_ = false;
+   std::optional<ReadAnythingAppModel::DistillationMethod>
+       forced_distillation_method_for_testing_;
+ 
+diff --git a/chrome/renderer/accessibility/read_anything/read_anything_app_controller_unittest.cc b/chrome/renderer/accessibility/read_anything/read_anything_app_controller_unittest.cc
+index ab0afcd49b825..bd8a7efd7da45 100644
+--- a/chrome/renderer/accessibility/read_anything/read_anything_app_controller_unittest.cc
++++ b/chrome/renderer/accessibility/read_anything/read_anything_app_controller_unittest.cc
+@@ -6908,6 +6908,41 @@ TEST_F(ReadAnythingAppControllerTest, ScreenAIServiceReady_UpdatesModel) {
+   EXPECT_TRUE(model().is_screen_ai_service_ready());
+ }
+ 
++// Stedding (docs/features/privacy.md Q40): the page that brought the model is
++// the one that is read with it.
++TEST_F(ReadAnythingAppControllerScreen2xTest,
++       SteddingAnEmptyPageIsReadAgainWithTheModel) {
++  ASSERT_EQ(
++      read_anything::mojom::ReadAnythingDistillationState::kDistillationEmpty,
++      model().distillation_state());
++  EXPECT_CALL(*distiller_, Distill).Times(1);
++  controller().ScreenAIServiceReady();
++  Mock::VerifyAndClearExpectations(distiller_);
++}
++
++TEST_F(ReadAnythingAppControllerScreen2xTest,
++       SteddingAPageWithTextIsNotReadAgainForTheModel) {
++  model().set_distillation_state(
++      read_anything::mojom::ReadAnythingDistillationState::
++          kDistillationWithContent);
++  EXPECT_CALL(*distiller_, Distill).Times(0);
++  controller().ScreenAIServiceReady();
++  Mock::VerifyAndClearExpectations(distiller_);
++}
++
++// Q40: the model that ends in the middle of a page leaves nothing waiting.
++TEST_F(ReadAnythingAppControllerScreen2xTest,
++       SteddingAReadingTheModelDidNotEndIsOver) {
++  Distill();
++  ASSERT_EQ(read_anything::mojom::ReadAnythingDistillationState::
++                kDistillationInProgress,
++            model().distillation_state());
++  controller().OnAXTreeDistilled(ui::AXTreeIDUnknown(), {});
++  EXPECT_EQ(
++      read_anything::mojom::ReadAnythingDistillationState::kDistillationEmpty,
++      model().distillation_state());
++}
++
+ // Runs the controller with kReadAnythingDistillerRefactor and its real
+ // distiller factory. Without ScreenAI, Screen2x finishes synchronously.
+ class ReadAnythingAppControllerDistillerRefactorTest
+diff --git a/chrome/test/stedding/component_updates_browsertest.cc b/chrome/test/stedding/component_updates_browsertest.cc
+index 45a6c67e4af5f..e2b71569da35e 100644
+--- a/chrome/test/stedding/component_updates_browsertest.cc
++++ b/chrome/test/stedding/component_updates_browsertest.cc
+@@ -2,12 +2,13 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-// docs/features/privacy.md Q35 and Q36 (BACKLOG S-241;
++// docs/features/privacy.md Q35, Q36 and Q40 (BACKLOG S-241, S-756;
+ // docs/decisions/0048-what-the-component-updater-asks-for.md): the updaters of
+ // components and of extensions report nothing and say nothing that tells one
+ // copy of the browser from another, and only what is used here is downloaded.
+ 
+ #include <algorithm>
++#include <memory>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -16,6 +17,7 @@
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
++#include "base/functional/function_ref.h"
+ #include "base/location.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/path_service.h"
+@@ -34,6 +36,7 @@
+ #include "base/values.h"
+ #include "base/version.h"
+ #include "build/build_config.h"
++#include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/component_updater/chrome_component_updater_configurator.h"
+ #include "chrome/browser/component_updater/wasm_tts_engine_component_installer.h"
+@@ -41,12 +44,17 @@
+ #include "chrome/browser/history/history_service_factory.h"
+ #include "chrome/browser/history_clusters/history_clusters_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/screen_ai/screen_ai_install_state.h"
+ #include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/read_anything/read_anything_entry_point_controller.h"
+ #include "chrome/browser/ui/read_anything/read_anything_prefs.h"
+ #include "chrome/browser/ui/read_anything/read_anything_service.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/common/chrome_paths.h"
+ #include "chrome/common/chrome_switches.h"
++#include "chrome/common/webui_url_constants.h"
++#include "chrome/grit/generated_resources.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
+ #include "components/component_updater/component_updater_service.h"
+@@ -60,12 +68,17 @@
+ #include "components/update_client/persisted_data.h"
+ #include "components/update_client/update_client.h"
+ #include "components/update_client/update_client_errors.h"
++#include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_switches.h"
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
+ #include "content/public/test/test_utils.h"
+ #include "net/test/embedded_test_server/embedded_test_server.h"
+ #include "net/test/embedded_test_server/http_request.h"
++#include "net/test/embedded_test_server/http_response.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/window_open_disposition.h"
++#include "url/gurl.h"
+ 
+ namespace {
+ 
+@@ -95,6 +108,9 @@ constexpr const char* kComponents[] = {
+ // The WASM TTS Engine of reading mode.
+ constexpr const char* kSpeechEngine = "bjbcblmdcnggnibecjikpoljcgkbgphl";
+ 
++// Screen AI: the text in pictures, and the main part of a page.
++constexpr const char* kPictureReader = "mfhmdacoffpmifoibamicehhklffanao";
++
+ // The names in `dict`, in order.
+ std::string Names(const base::DictValue& dict) {
+   std::string names;
+@@ -104,6 +120,27 @@ std::string Names(const base::DictValue& dict) {
+   return names;
+ }
+ 
++void LetPass(base::TimeDelta time) {
++  base::RunLoop pause;
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, pause.QuitClosure(), time);
++  pause.Run();
++}
++
++// Asks `done` again and again until it says yes, for one that runs a loop of
++// its own, which base::test::RunUntil does not allow.
++bool Poll(base::FunctionRef<bool()> done) {
++  const base::TimeTicks end =
++      base::TimeTicks::Now() + TestTimeouts::action_max_timeout();
++  while (!done()) {
++    if (base::TimeTicks::Now() > end) {
++      return false;
++    }
++    LetPass(base::Milliseconds(50));
++  }
++  return true;
++}
++
+ // What a copy kept up to 0.7.11 of one component or extension.
+ base::DictValue KeptUpTo0711() {
+   return base::DictValue()
+@@ -207,8 +244,9 @@ class ComponentUpdatesTest : public InProcessBrowserTest {
+   std::vector<std::string> sent_;
+ 
+  protected:
+-  // Last, as its thread uses the members above.
+-  net::EmbeddedTestServer server_;
++  // Last, as its thread uses the members above. HTTPS, without which the
++  // updater does not ask for the reader of text in pictures at all.
++  net::EmbeddedTestServer server_{net::EmbeddedTestServer::TYPE_HTTPS};
+ };
+ 
+ // Q36: a component that a new Chromium brings fails this until someone has
+@@ -250,6 +288,212 @@ IN_PROC_BROWSER_TEST_F(ComponentUpdatesTest, AStartKeepsReadingModesVoices) {
+   EXPECT_TRUE(base::test::RunUntil([&]() { return HasSpeechEngine(); }));
+ }
+ 
++// Q40: opening reading mode on a page it can read brings nothing but the
++// speech engine; the reader of text in pictures, whose other model finds the
++// text of a page, is fetched for a page where none was found.
++class ReadingModeTest : public ComponentUpdatesTest {
++ protected:
++  void SetUpOnMainThread() override {
++    ComponentUpdatesTest::SetUpOnMainThread();
++    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
++        [](const net::test_server::HttpRequest& request)
++            -> std::unique_ptr<net::test_server::HttpResponse> {
++          auto response =
++              std::make_unique<net::test_server::BasicHttpResponse>();
++          response->set_content_type("text/html");
++          if (request.relative_url == "/nothing") {
++            response->set_content("<!doctype html><title>Nothing</title>");
++            return response;
++          }
++          // No article, as the finder leaves out a dialog, but the simple rules
++          // find its text. A heading alone would be nothing to both.
++          if (request.relative_url == "/dialog") {
++            response->set_content(
++                "<!doctype html><title>Garden</title><main>"
++                "<div role=dialog aria-modal=true>"
++                "<p>The garden is closed today.</p></div></main>");
++            return response;
++          }
++          if (request.relative_url != "/article") {
++            return nullptr;
++          }
++          std::string text;
++          for (int sentence = 0; sentence < 5; ++sentence) {
++            text +=
++                "The gardener plants the beans after the last frost and waters "
++                "them in the morning, before the sun is high. ";
++          }
++          std::string page =
++              "<!doctype html><html lang=en><title>Garden</title>"
++              "<article><h1>A garden in spring</h1>";
++          for (int paragraph = 0; paragraph < 8; ++paragraph) {
++            page += "<p>" + text + "</p>";
++          }
++          response->set_content(page + "</article>");
++          return response;
++        }));
++    ASSERT_TRUE(embedded_test_server()->Start());
++  }
++
++  bool HasPictureReader() {
++    return std::ranges::contains(updater()->GetComponentIDs(), kPictureReader);
++  }
++
++  // What `expression` is in the page reading mode shows itself in, beside the
++  // tab's page or over it: `app` is its app. False while there is none.
++  bool IsTrueInReadingMode(const std::string& expression) {
++    for (content::WebContents* const contents : content::GetAllWebContents()) {
++      if (contents->GetLastCommittedURL().host() ==
++              chrome::kChromeUIUntrustedReadAnythingSidePanelHost &&
++          !contents->IsLoading() &&
++          content::EvalJs(
++              contents,
++              "(() => {"
++              "  const app = "
++              "      document.querySelector('read-anything-app')?.shadowRoot;"
++              "  return !!app && !!(" +
++                  expression + "); })()")
++              .ExtractBool()) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  bool ShowsArticle() {
++    return IsTrueInReadingMode(
++        "app.querySelector('#container')?.textContent"
++        ".includes('plants the beans')");
++  }
++
++  // Whether it says "Getting ready", or else that it found nothing.
++  bool ShowsGettingReady() { return ShowsHeading("=== $1"); }
++  bool ShowsNothingFound() { return ShowsHeading("!== $1"); }
++  bool ShowsHeading(const std::string& compared) {
++    return IsTrueInReadingMode(content::JsReplace(
++        "!app.querySelector('#empty-state-container').hidden &&"
++        "app.querySelector('sp-empty-state').heading &&"
++        "app.querySelector('sp-empty-state').heading " +
++            compared,
++        l10n_util::GetStringUTF8(IDS_READ_ANYTHING_LOADING)));
++  }
++
++  void ToggleReadingMode() {
++    chrome::ExecuteCommand(browser(), IDC_SHOW_READING_MODE_KEYBOARD);
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(ReadingModeTest, AnArticleBringsNoPictureReader) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/article")));
++  ToggleReadingMode();
++  EXPECT_TRUE(Poll([&]() { return ShowsArticle(); }));
++  content::RunAllTasksUntilIdle();
++  EXPECT_FALSE(HasPictureReader());
++}
++
++// It is asked for at once, not with the next check for components. The test's
++// server has none to give, and reading mode then says that nothing was found.
++IN_PROC_BROWSER_TEST_F(ReadingModeTest, APageWithNoTextFoundAsksForIt) {
++  if (!screen_ai::ScreenAIInstallState::IsDeviceCompatible()) {
++    GTEST_SKIP() << "the model is not made for this processor";
++  }
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/nothing")));
++  EXPECT_FALSE(HasPictureReader());
++  ToggleReadingMode();
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return !ChecksOf(kPictureReader).empty();
++  })) << "the model was not asked for at once";
++  EXPECT_TRUE(HasPictureReader());
++  EXPECT_TRUE(Poll([&]() { return ShowsNothingFound(); }));
++}
++
++// Closed, reading mode goes on following its tab, and brings nothing until it
++// is opened again. It starts on a page of the browser's own, which has no text
++// to find.
++IN_PROC_BROWSER_TEST_F(ReadingModeTest, ClosedItAsksForNothing) {
++  if (!screen_ai::ScreenAIInstallState::IsDeviceCompatible()) {
++    GTEST_SKIP() << "the model is not made for this processor";
++  }
++  using EntryPoint = read_anything::ReadAnythingEntryPointController;
++  ToggleReadingMode();
++  ASSERT_TRUE(Poll([&]() {
++    return EntryPoint::IsUIShowing(browser()) && ShowsNothingFound();
++  }));
++  ToggleReadingMode();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&]() { return !EntryPoint::IsUIShowing(browser()); }));
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/dialog")));
++  // Time for the search for an article to end: nothing announces it.
++  LetPass(base::Seconds(3));
++  EXPECT_FALSE(HasPictureReader()) << "a closed reading mode asked";
++
++  ToggleReadingMode();
++  EXPECT_TRUE(base::test::RunUntil([&]() { return HasPictureReader(); }))
++      << "the page's need was forgotten";
++}
++
++// Nor does it ask beside a tab in the background, until that tab is in front.
++// By then the page is read by the simple rules, and only what was remembered
++// says that no article was found.
++IN_PROC_BROWSER_TEST_F(ReadingModeTest, InTheBackgroundItWaits) {
++  if (!screen_ai::ScreenAIInstallState::IsDeviceCompatible()) {
++    GTEST_SKIP() << "the model is not made for this processor";
++  }
++  ToggleReadingMode();
++  ASSERT_TRUE(Poll([&]() { return ShowsNothingFound(); }));
++  TabStripModel* const tabs = browser()->tab_strip_model();
++  content::WebContents* const page = tabs->GetActiveWebContents();
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), GURL("about:blank"), WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  ASSERT_NE(page, tabs->GetActiveWebContents());
++
++  ASSERT_TRUE(content::NavigateToURL(
++      page, embedded_test_server()->GetURL("/dialog")));
++  LetPass(base::Seconds(3));
++  EXPECT_FALSE(HasPictureReader()) << "asked for a page in the background";
++
++  tabs->ActivateTabAt(tabs->GetIndexOfWebContents(page));
++  EXPECT_TRUE(base::test::RunUntil([&]() { return HasPictureReader(); }))
++      << "the page's need was forgotten";
++  // So it did not say a second time that it found nothing, which would ask too.
++  EXPECT_TRUE(Poll([&]() {
++    return IsTrueInReadingMode(
++        "app.querySelector('#container')?.textContent"
++        ".includes('closed today')");
++  }));
++}
++
++// The server takes the request for the model and never answers.
++class ReadingModeWaitingTest : public ReadingModeTest {
++ protected:
++  void SetUpOnMainThread() override {
++    server_.RegisterRequestHandler(base::BindRepeating(
++        [](const net::test_server::HttpRequest& request)
++            -> std::unique_ptr<net::test_server::HttpResponse> {
++          return std::make_unique<net::test_server::HungResponse>();
++        }));
++    ReadingModeTest::SetUpOnMainThread();
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(ReadingModeWaitingTest, ItSaysThatItIsGettingReady) {
++  if (!screen_ai::ScreenAIInstallState::IsDeviceCompatible()) {
++    GTEST_SKIP() << "the model is not made for this processor";
++  }
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/nothing")));
++  ToggleReadingMode();
++  ASSERT_TRUE(base::test::RunUntil([&]() { return HasPictureReader(); }));
++  // It would say within moments that it found nothing.
++  LetPass(base::Seconds(3));
++  EXPECT_TRUE(ShowsGettingReady());
++}
++
+ // Q35: each name in a check for an update. A new one needs a look: could it
+ // tell one copy from another?
+ IN_PROC_BROWSER_TEST_F(ComponentUpdatesTest, ACheckTellsNoCopyFromAnother) {
+@@ -393,17 +637,8 @@ IN_PROC_BROWSER_TEST_F(HistoryGroupsTest, LinkedPagesMakeAGroup) {
+ 
+   // A visit goes to the database and back before its group is written, which
+   // nothing announces.
+-  const base::TimeTicks end =
+-      base::TimeTicks::Now() + TestTimeouts::action_timeout();
+-  size_t largest = LargestGroup();
+-  while (largest < 2 && base::TimeTicks::Now() < end) {
+-    base::RunLoop pause;
+-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+-        FROM_HERE, pause.QuitClosure(), base::Milliseconds(50));
+-    pause.Run();
+-    largest = LargestGroup();
+-  }
+-  EXPECT_EQ(2u, largest);
++  EXPECT_TRUE(Poll([&]() { return LargestGroup() == 2u; }))
++      << LargestGroup() << " pages in the largest group";
+ }
+ 
+ }  // namespace

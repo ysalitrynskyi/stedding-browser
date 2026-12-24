@@ -62,9 +62,9 @@ Removable when: never; part of Stedding's own sync.
  .../browser/ui/spaces/sidebar_sync_service.h  |  162 ++-
  .../ui/spaces/sidebar_sync_service_factory.cc |    4 +
  .../spaces/sidebar_sync_settings_unittest.cc  |  425 ++++++
- .../browser/ui/spaces/sidebar_sync_state.cc   |  293 +++-
- chrome/browser/ui/spaces/sidebar_sync_state.h |   38 +
- .../ui/spaces/sidebar_sync_unittest.cc        |  293 ++++
+ .../browser/ui/spaces/sidebar_sync_state.cc   |  330 ++++-
+ chrome/browser/ui/spaces/sidebar_sync_state.h |   50 +-
+ .../ui/spaces/sidebar_sync_unittest.cc        |  399 ++++++
  chrome/browser/ui/stedding/BUILD.gn           |   20 +
  chrome/browser/ui/stedding/stedding_prefs.cc  |    5 +
  chrome/browser/ui/stedding/stedding_prefs.h   |   11 +
@@ -85,7 +85,7 @@ Removable when: never; part of Stedding's own sync.
  components/infobars/core/infobar_delegate.h   |    3 +
  .../browser/api/management/management_api.cc  |   36 +
  .../browser/api/management/management_api.h   |    9 +
- 41 files changed, 7284 insertions(+), 140 deletions(-)
+ 41 files changed, 7436 insertions(+), 143 deletions(-)
  create mode 100644 chrome/browser/ui/spaces/sidebar_sync_extensions.cc
  create mode 100644 chrome/browser/ui/spaces/sidebar_sync_extensions.h
  create mode 100644 chrome/browser/ui/spaces/sidebar_sync_extensions_unittest.cc
@@ -5041,7 +5041,7 @@ index 0000000000000..a47e9d53a39cd
 +
 +}  // namespace spaces::sidebar_sync
 diff --git a/chrome/browser/ui/spaces/sidebar_sync_state.cc b/chrome/browser/ui/spaces/sidebar_sync_state.cc
-index aff8ba28fd516..9cc3ca0dccc39 100644
+index aff8ba28fd516..fcb70b92d3b32 100644
 --- a/chrome/browser/ui/spaces/sidebar_sync_state.cc
 +++ b/chrome/browser/ui/spaces/sidebar_sync_state.cc
 @@ -21,6 +21,8 @@
@@ -5131,15 +5131,66 @@ index aff8ba28fd516..9cc3ca0dccc39 100644
      }
    }
    return changed;
-@@ -1037,6 +1081,239 @@ bool PruneTombstones(State& state,
+@@ -1021,14 +1065,38 @@ std::map<std::string, std::string> AliasesFor(
+   return aliases;
+ }
+ 
++std::set<std::string> RemovedButStoodIn(const State& state) {
++  std::set<std::string> stood_in;
++  for (const auto& [id, record] : state.records) {
++    if (!record.Alive()) {
++      continue;
++    }
++    // Up from what is there, through what is removed. A folder that is there
++    // ends the walk: it has one of its own.
++    std::string up = record.Get(kFieldParent);
++    while (!up.empty()) {
++      const std::string space = SpaceOfList(up);
++      const std::string container = space.empty() ? up : space;
++      const auto it = state.records.find(container);
++      if (it == state.records.end() || it->second.Alive() ||
++          !stood_in.insert(container).second) {
++        break;
++      }
++      up = it->second.Get(kFieldParent);
++    }
++  }
++  return stood_in;
++}
++
+ bool PruneTombstones(State& state,
+                      const std::map<std::string, int64_t>& received,
+                      int64_t now_ms,
+                      const std::set<std::string>& held) {
+   const size_t before = state.records.size();
++  const std::set<std::string> stood_in = RemovedButStoodIn(state);
+   std::erase_if(state.records, [&](const auto& entry) {
+     const auto& [id, record] = entry;
+-    if (record.Alive() || held.contains(id)) {
++    if (record.Alive() || held.contains(id) || stood_in.contains(id)) {
+       return false;
+     }
+     const auto when = received.find(id);
+@@ -1037,6 +1105,250 @@ bool PruneTombstones(State& state,
    return state.records.size() != before;
  }
  
 +void DropOldRemovals(State& peer, const State& ours, int64_t now_ms) {
-+  std::erase_if(peer.records, [&](const auto& entry) {
++  const auto old = [&](const auto& entry) {
 +    const auto& [id, record] = entry;
 +    return !record.Alive() && !ours.records.contains(id) &&
 +           now_ms - record.del->t > kTombstoneKeepMs;
++  };
++  if (std::ranges::none_of(peer.records, old)) {
++    return;
++  }
++  // Of the two together: a pin only one of them has, or has removed, counts
++  // as it will after the merge.
++  State both = ours;
++  MergeState(both, peer);
++  const std::set<std::string> stood_in = RemovedButStoodIn(both);
++  std::erase_if(peer.records, [&](const auto& entry) {
++    return old(entry) && !stood_in.contains(entry.first);
 +  });
 +}
 +
@@ -5371,7 +5422,7 @@ index aff8ba28fd516..9cc3ca0dccc39 100644
  bool MoveEssentialsPastTheCap(State& state, const Stamp& stamp) {
    const std::vector<std::string> row = state.ChildrenOf(kEssentialsList);
    if (row.size() <= kEssentialsCap) {
-@@ -1167,7 +1444,7 @@ std::optional<State> StateFromValue(const base::DictValue& value) {
+@@ -1167,7 +1479,7 @@ std::optional<State> StateFromValue(const base::DictValue& value) {
          continue;
        }
        std::string json;
@@ -5381,10 +5432,27 @@ index aff8ba28fd516..9cc3ca0dccc39 100644
        }
      }
 diff --git a/chrome/browser/ui/spaces/sidebar_sync_state.h b/chrome/browser/ui/spaces/sidebar_sync_state.h
-index 4db982ed2becc..b01acf13fc69f 100644
+index 4db982ed2becc..99a9fad7ba5c7 100644
 --- a/chrome/browser/ui/spaces/sidebar_sync_state.h
 +++ b/chrome/browser/ui/spaces/sidebar_sync_state.h
-@@ -337,10 +337,48 @@ bool PruneTombstones(State& state,
+@@ -329,18 +329,64 @@ std::vector<Pair> ProposePairs(const State& local, const State& peers);
+ // The aliases `accepted` makes: the larger id to the smaller.
+ std::map<std::string, std::string> AliasesFor(const std::vector<Pair>& accepted);
+ 
++// Sf26 (BACKLOG S-688): the removed folders and Spaces that something alive
++// still stands in, by itself or through other removed folders. A tab that
++// outlives its folder keeps naming it, and only the folder's record says
++// where that is: without it the pin was in no backup, and a computer that
++// joined later waited for the folder for good.
++std::set<std::string> RemovedButStoodIn(const State& state);
++
+ // Sf26: drops the tombstones received more than 180 days before `now_ms`,
+-// never one in `held`. `received` maps an id to when its tombstone arrived
+-// here. True when something was dropped.
++// never one in `held`, nor one something alive stands in. `received` maps an
++// id to when its tombstone arrived here. True when something was dropped.
+ bool PruneTombstones(State& state,
+                      const std::map<std::string, int64_t>& received,
                       int64_t now_ms,
                       const std::set<std::string>& held);
  
@@ -5392,7 +5460,8 @@ index 4db982ed2becc..b01acf13fc69f 100644
 +// removal older than 180 days of an item `ours` does not have: there is
 +// nothing here for it to remove. Taken in as new, a removal this computer had
 +// dropped was kept another 180 days and handed back to the computer it came
-+// from once that one had dropped it, so no removal ever went.
++// from once that one had dropped it, so no removal ever went. One that
++// something alive in either stands in is taken, however old.
 +void DropOldRemovals(State& peer, const State& ours, int64_t now_ms);
 +
 +// Sf20 (BACKLOG S-708): each of `ids` that stands in a deleted Space, by
@@ -5434,10 +5503,18 @@ index 4db982ed2becc..b01acf13fc69f 100644
  base::DictValue StateToValue(const State& state);
  // Nullopt for a block that is not well formed (Sf33).
 diff --git a/chrome/browser/ui/spaces/sidebar_sync_unittest.cc b/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
-index fb1d8bcd308e7..97b7b328adc8a 100644
+index fb1d8bcd308e7..0dd1ced060613 100644
 --- a/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
 +++ b/chrome/browser/ui/spaces/sidebar_sync_unittest.cc
-@@ -517,6 +517,97 @@ TEST(SidebarSyncMergeTest, TombstonesPruneByReceiptTime) {
+@@ -45,6 +45,7 @@ constexpr char kPinA[] = "tab:11111111-1111-4111-8111-111111111111";
+ constexpr char kPinB[] = "tab:22222222-2222-4222-8222-222222222222";
+ constexpr char kPinC[] = "tab:33333333-3333-4333-8333-333333333333";
+ constexpr char kFolder[] = "folder:AAAAAAAAAAAAAAAABBBBBBBBBBBBBBBB";
++constexpr char kInnerFolder[] = "folder:CCCCCCCCCCCCCCCCDDDDDDDDDDDDDDDD";
+ 
+ constexpr char kOffice[] = "aaaaaaaaaaaaaaaa";
+ constexpr char kLaptop[] = "bbbbbbbbbbbbbbbb";
+@@ -517,6 +518,202 @@ TEST(SidebarSyncMergeTest, TombstonesPruneByReceiptTime) {
    EXPECT_FALSE(state.records.contains(kPinA));
  }
  
@@ -5461,6 +5538,111 @@ index fb1d8bcd308e7..97b7b328adc8a 100644
 +  State both = peer;
 +  DropOldRemovals(both, StateOf(WorkView(), now - 300 * day, kOffice), now);
 +  EXPECT_EQ(peer, both);
++}
++
++// Work with pin A in a folder inside another, both removed on the laptop
++// `removed_ms` into the state's life, and pin B in the Space itself.
++State PinInRemovedFolders(int64_t removed_ms) {
++  const auto folder = [](const std::string& title, const std::string& parent) {
++    LocalItem item;
++    item.kind = Kind::kFolder;
++    item.fields[kFieldTitle] = title;
++    item.fields[kFieldParent] = parent;
++    return item;
++  };
++  LocalView view = WorkView();
++  view.items[kFolder] = folder("Outer", PinsListOf(kWork));
++  view.items[kInnerFolder] = folder("Inner", kFolder);
++  view.items[kPinA] = PinItem("https://a.example/", kInnerFolder);
++  view.lists[PinsListOf(kWork)] = {kFolder, kPinB};
++  view.lists[kFolder] = {kInnerFolder};
++  view.lists[kInnerFolder] = {kPinA};
++  State state = StateOf(view, 100, kOffice);
++  state.records[kFolder].del = Stamp{removed_ms, kLaptop};
++  state.records[kInnerFolder].del = Stamp{removed_ms, kLaptop};
++  return state;
++}
++
++// The ids in the first Space's pinned run of a backup of `state`.
++std::vector<std::string> PinnedInBackup(const State& state) {
++  std::vector<std::string> ids;
++  const ArcImportPlan plan = LedgerToPlan(state);
++  if (!plan.spaces.empty()) {
++    for (const ArcImportPlan::Node& node : plan.spaces[0].pinned) {
++      ids.push_back(node.arc_id);
++    }
++  }
++  return ids;
++}
++
++// Sf26 (BACKLOG S-688): a removed folder a pin still stands in is kept past
++// its 180 days, with the removed folder around it, and so is a removed Space:
++// only their records say where the pin is. Once the pin is gone, they go.
++TEST(SidebarSyncMergeTest, ARemovedFolderAPinStandsInIsKept) {
++  const int64_t day = base::Days(1).InMilliseconds();
++  State state = PinInRemovedFolders(200);
++  std::map<std::string, int64_t> received{{kFolder, 0}, {kInnerFolder, 0}};
++  EXPECT_FALSE(PruneTombstones(state, received, 400 * day, {}));
++  EXPECT_EQ((std::vector<std::string>{kPinA, kPinB}), PinnedInBackup(state))
++      << "a pin that is there is in no backup";
++
++  state.records[kPinA].del = Stamp{300, kOffice};
++  received[kPinA] = 399 * day;
++  EXPECT_TRUE(PruneTombstones(state, received, 400 * day, {}));
++  EXPECT_FALSE(state.records.contains(kFolder));
++  EXPECT_FALSE(state.records.contains(kInnerFolder));
++  EXPECT_TRUE(state.records.contains(kPinA));
++
++  // The Space, with a pin another computer put there before it knew (Sf20).
++  State space = StateOf(WorkView(), 100, kOffice);
++  space.records[kWork].del = Stamp{200, kLaptop};
++  EXPECT_FALSE(PruneTombstones(space, {{kWork, 0}}, 400 * day, {}));
++  EXPECT_TRUE(space.records.contains(kWork));
++}
++
++// Sf26 (BACKLOG S-688): a computer that joins, or that dropped the removal
++// first, takes an old removal of a folder a pin still stands in, and finds
++// the pin's place. Once the pin is removed everywhere, neither computer hands
++// the folder back to the other, whichever drops it first.
++TEST(SidebarSyncMergeTest, AnOldRemovalOfAFolderAPinStandsInIsTaken) {
++  const int64_t day = base::Days(1).InMilliseconds();
++  const int64_t now = 1000 * day;
++  const State office = PinInRemovedFolders(now - 200 * day);
++
++  State joining = office;
++  DropOldRemovals(joining, State(), now);
++  EXPECT_EQ(office, joining);
++  EXPECT_EQ((std::vector<std::string>{kPinA, kPinB}), PinnedInBackup(joining));
++
++  // The laptop dropped the folders; only the office's file says where the pin
++  // they both have is.
++  State laptop = office;
++  laptop.records.erase(kFolder);
++  laptop.records.erase(kInnerFolder);
++  State theirs = office;
++  theirs.records.erase(kPinA);
++  DropOldRemovals(theirs, laptop, now);
++  MergeState(laptop, theirs);
++  EXPECT_EQ((std::vector<std::string>{kPinA, kPinB}), PinnedInBackup(laptop));
++
++  // The laptop removes the pin and drops the folders first. The office's
++  // file, written before it heard, does not bring them back; the office drops
++  // them at its next launch after the merge.
++  laptop.records[kPinA].del = Stamp{now, kLaptop};
++  const std::map<std::string, int64_t> received{{kFolder, now - 199 * day},
++                                                {kInnerFolder, now - 199 * day},
++                                                {kPinA, now}};
++  EXPECT_TRUE(PruneTombstones(laptop, received, now, {}));
++  theirs = office;
++  DropOldRemovals(theirs, laptop, now);
++  MergeState(laptop, theirs);
++  EXPECT_FALSE(laptop.records.contains(kFolder)) << "handed back";
++  EXPECT_FALSE(laptop.records.contains(kInnerFolder)) << "handed back";
++  State late = office;
++  MergeState(late, laptop);
++  EXPECT_TRUE(PruneTombstones(late, received, now, {}));
++  EXPECT_FALSE(late.records.contains(kFolder));
++  EXPECT_FALSE(late.records.contains(kInnerFolder));
 +}
 +
 +// Sf20 (BACKLOG S-708): a pin another computer put in a Space it did not know
@@ -5535,7 +5717,7 @@ index fb1d8bcd308e7..97b7b328adc8a 100644
  TEST(SidebarSyncMergeTest, AHeldTombstoneIsNotPruned) {
    State state = StateOf(WorkView(), 100, kOffice);
    state.records[kPinA].del = Stamp{200, kLaptop};
-@@ -1046,6 +1137,159 @@ TEST(SidebarSyncFileTest, ACycleIsRefused) {
+@@ -1046,6 +1243,159 @@ TEST(SidebarSyncFileTest, ACycleIsRefused) {
              ParseSyncFile(SerializeSyncFile(state, Meta(kOffice))).status);
  }
  
@@ -5695,7 +5877,7 @@ index fb1d8bcd308e7..97b7b328adc8a 100644
  TEST(SidebarSyncFileTest, AJavascriptHomeIsDropped) {
    State state = StateOf(WorkView(), 100, kOffice);
    state.records[kPinA].f[kFieldHome] =
-@@ -1155,6 +1399,55 @@ TEST(SidebarSyncFileTest, NoSecretTravels) {
+@@ -1155,6 +1505,55 @@ TEST(SidebarSyncFileTest, NoSecretTravels) {
    }
    EXPECT_EQ(std::string::npos, json.find("profile_id"));
    EXPECT_EQ(std::string::npos, json.find("partition"));

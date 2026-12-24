@@ -17,9 +17,9 @@ ADR 0047 is about services that refuse a build without Google's key. These answe
 
 ## Consequences
 
-- A first start downloads about half as much as before, by the sizes measured; the new build itself is not measured yet.
+- A first start downloads about half as much as before: on Linux ten components, 11.1 MB, where it was eighteen, 21.2 MB (network logs of 2026-12-24).
 - Google still sees the address a check comes from, what is installed, the language and the kind of system. For extensions the list itself can be rare. Only a mirror of our own changes that (BACKLOG S-241).
 - The server chooses a rollout group at each check anew, so a version given to a part of the people first, an extension's too, may reach a copy earlier than its maker meant. By reading the protocol; not measured.
 - History's "By group" and the offer of a saved IBAN used lists of sites to leave out that came with Optimization Hints. They leave out no site now.
-- Reading aloud in Reading mode waits the first time for a 4.6 MB download and a voice.
+- The first opening of Reading mode downloads the engine that reads aloud (4.6 MB) and the voices of the language (27 MB for English). The reader of text in pictures (65 MB) comes only when the page in front, a PDF or a screen reader needs it (privacy Q40).
 - Several of Chromium's own tests of the update client's requests do not hold in this series. No suite of Stedding's runs them.

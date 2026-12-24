@@ -475,10 +475,11 @@ checks of downloads and sign-ins, voice input, enhanced spell check, image descr
 location service need a key Stedding does not carry, so nothing is sent to them.
 Installing an extension talks to the Web Store, and while one is installed Google is asked
 at each start and about every five hours whether it has an update. Reading mode takes its
-fonts from Google when you open it. As for the project: the update check on the Mac and
-Windows reads its releases on GitHub, and stedding.dev’s thank-you page opens once when the
-welcome flow ends and once after each update, as a plain page request. Settings → Stedding →
-Updates → **Show a thank-you page after an update** turns the second off.
+fonts from Google when you open it, and the first time the voices it reads aloud with. As for
+the project: the update check on the Mac and Windows reads its releases on GitHub, and
+stedding.dev’s thank-you page opens once when the welcome flow ends and once after each
+update, as a plain page request. Settings → Stedding → Updates → **Show a thank-you page
+after an update** turns the second off.
 [PRIVACY.md](PRIVACY.md) lists every connection; anything else is a bug.
 
 **What is on by default?**

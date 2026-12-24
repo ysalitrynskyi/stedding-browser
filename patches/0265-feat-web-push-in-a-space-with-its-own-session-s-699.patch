@@ -29,7 +29,11 @@ Removable when: Chromium's push messaging tells storage partitions apart
  .../push_messaging_service_impl.cc            |  69 +++-
  .../push_messaging_service_impl.h             |   9 +-
  chrome/test/stedding/BUILD.gn                 |   8 +
+ .../background_sync_session_browsertest.cc    | 242 ++++++++++++
  .../test/stedding/push_session_browsertest.cc | 354 ++++++++++++++++++
+ .../background_sync_controller_impl.cc        |  46 ++-
+ .../background_sync_controller_impl.h         |   5 +
+ .../background_sync_manager.cc                |   4 +
  .../protocol/service_worker_handler.cc        |   6 +-
  .../push_messaging/push_messaging_context.cc  |  19 +-
  .../push_messaging/push_messaging_manager.cc  |  23 +-
@@ -37,7 +41,8 @@ Removable when: Chromium's push messaging tells storage partitions apart
  .../push_messaging/push_messaging_router.cc   |  20 +-
  .../public/browser/push_messaging_service.cc  | 164 ++++++--
  .../public/browser/push_messaging_service.h   |  38 ++
- 12 files changed, 699 insertions(+), 80 deletions(-)
+ 16 files changed, 982 insertions(+), 94 deletions(-)
+ create mode 100644 chrome/test/stedding/background_sync_session_browsertest.cc
  create mode 100644 chrome/test/stedding/push_session_browsertest.cc
 
 diff --git a/chrome/browser/push_messaging/push_messaging_notification_manager.cc b/chrome/browser/push_messaging/push_messaging_notification_manager.cc
@@ -383,6 +388,254 @@ index 2533824c3675c..b2b2ba443561a 100644
      # S-402: the serial chooser's context, given a fake port manager.
      "//chrome/browser/serial",
      # BACKLOG S-236, S-237: the launched defaults, and the certificate checks
+diff --git a/chrome/test/stedding/background_sync_session_browsertest.cc b/chrome/test/stedding/background_sync_session_browsertest.cc
+new file mode 100644
+index 0000000000000..6ac3cb0749b6a
+--- /dev/null
++++ b/chrome/test/stedding/background_sync_session_browsertest.cc
+@@ -0,0 +1,242 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Periodic background sync in a Space with its own session
++// (docs/features/sessions.md S57, BACKLOG S-748). A site registers a sync in
++// each session it is used in, and the permission is the profile's: taken back,
++// it ends the site's sync in every session, one whose storage opens only later
++// included, and for good. It had ended in the profile's own storage alone, and
++// until the next start.
++
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/hash/hash.h"
++#include "base/test/run_until.h"
++#include "base/values.h"
++#include "build/build_config.h"
++#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/spaces/space.h"
++#include "chrome/browser/ui/spaces/space_id.h"
++#include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/tabs/tab_enums.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "components/content_settings/core/browser/host_content_settings_map.h"
++#include "components/content_settings/core/common/content_settings.h"
++#include "components/content_settings/core/common/content_settings_types.h"
++#include "content/public/browser/storage_partition_config.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "content/public/test/test_devtools_protocol_client.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/window_open_disposition.h"
++#include "url/gurl.h"
++
++namespace {
++
++class BackgroundSyncSessionTest : public InProcessBrowserTest {
++ protected:
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    // The same port after a restart: a site is its address, port included.
++    ASSERT_TRUE(embedded_test_server()->Start(Port()));
++  }
++
++  Profile* profile() { return browser()->GetProfile(); }
++  spaces::SpaceModel* model() { return spaces::SpaceModel::From(browser()); }
++  TabStripModel* tabs() { return browser()->GetTabStripModel(); }
++
++  // localhost: a secure context, where a page may have a service worker.
++  GURL Url() {
++    return embedded_test_server()->GetURL(
++        "localhost", "/push_messaging/test_no_manifest.html");
++  }
++
++  // The user's choice for the site under Background sync.
++  void Set(ContentSetting setting) {
++    HostContentSettingsMapFactory::GetForProfile(profile())
++        ->SetContentSettingDefaultScope(
++            Url(), Url(), ContentSettingsType::BACKGROUND_SYNC, setting);
++  }
++
++  spaces::SpaceId AddWork() {
++    const spaces::SpaceId work = model()->AddSpace("Work", SK_ColorBLUE)->id();
++    model()->SetSpaceIsolated(work, true);
++    return work;
++  }
++
++  // The Space AddWork made before the restart.
++  std::optional<spaces::SpaceId> Work() {
++    for (const auto& space : model()->spaces()) {
++      if (space->name() == "Work") {
++        return space->id();
++      }
++    }
++    return std::nullopt;
++  }
++
++  // The site in a new tab of `space`.
++  content::WebContents* Open(const spaces::SpaceId& space) {
++    EXPECT_TRUE(model()->SetActiveSpace(space));
++    EXPECT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++        browser(), Url(), WindowOpenDisposition::kNewForegroundTab,
++        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++    return tabs()->GetActiveWebContents();
++  }
++
++  // Has the site register a periodic sync in `page`'s session. Chromium grants
++  // that to installed apps; here DevTools does, while it is attached.
++  void Register(content::WebContents* page) {
++    content::TestDevToolsProtocolClient devtools;
++    devtools.AttachToBrowserTarget();
++    // No answer after an error.
++    ASSERT_TRUE(devtools.SendCommandSync(
++        "Browser.grantPermissions",
++        base::DictValue()
++            .Set("origin", Url().DeprecatedGetOriginAsURL().spec())
++            .Set("permissions",
++                 base::ListValue().Append("periodicBackgroundSync"))));
++    ASSERT_EQ("ok - service worker registered",
++              content::EvalJs(page, "registerServiceWorker()"));
++    // Loaded again, the page is the worker's own.
++    ASSERT_TRUE(content::NavigateToURL(page, Url()));
++    ASSERT_EQ("registered", content::EvalJs(page, R"(
++        navigator.serviceWorker.ready
++            .then(worker => worker.periodicSync.register(
++                'news', {minInterval: 24 * 60 * 60 * 1000}))
++            .then(() => 'registered', error => String(error));)"));
++    devtools.DetachProtocolClient();
++    ASSERT_EQ("news", Syncs(page));
++  }
++
++  // The periodic syncs the site has in `page`'s session; none without a worker.
++  std::string Syncs(content::WebContents* page) {
++    return content::EvalJs(page, R"(
++        navigator.serviceWorker.getRegistration()
++            .then(worker => worker ? worker.periodicSync.getTags() : [])
++            .then(tags => tags.join(' '), error => String(error));)")
++        .ExtractString();
++  }
++
++  bool EndsSoon(content::WebContents* page) {
++    return base::test::RunUntil([&]() { return Syncs(page).empty(); });
++  }
++
++  // Leaves no tab of `space` for the next start to open.
++  void CloseTabsOf(const spaces::SpaceId& space, const spaces::SpaceId& to) {
++    ASSERT_TRUE(model()->SetActiveSpace(to));
++    for (int i = tabs()->count() - 1; i >= 0; --i) {
++      if (model()->SpaceForTab(tabs()->GetTabAtIndex(i)) == space) {
++        tabs()->CloseWebContentsAt(i, TabCloseTypes::CLOSE_NONE);
++      }
++    }
++    ASSERT_GT(tabs()->count(), 0);
++  }
++
++ private:
++  // One for each test, and the same in its PRE_ step; below the range the
++  // system hands out itself on Linux (docs/HANDOFF.md, trap 154).
++  static int Port() {
++    std::string_view name =
++        ::testing::UnitTest::GetInstance()->current_test_info()->name();
++    while (name.starts_with("PRE_")) {
++      name.remove_prefix(4);
++    }
++#if BUILDFLAG(IS_LINUX)
++    constexpr int kFirst = 29010;
++#else
++    constexpr int kFirst = 49010;
++#endif
++    return kFirst + static_cast<int>(base::PersistentHash(name) % 100);
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(BackgroundSyncSessionTest,
++                       TakenBackItEndsInEverySession) {
++  content::WebContents* const home_page = Open(model()->active_id());
++  ASSERT_NO_FATAL_FAILURE(Register(home_page));
++  content::WebContents* const work_page = Open(AddWork());
++  ASSERT_TRUE(spaces::IsSpaceStoragePartition(
++      spaces::StoragePartitionConfigForWebContents(work_page)));
++  ASSERT_EQ("", Syncs(work_page)) << "Home's sync shows in Work";
++  ASSERT_NO_FATAL_FAILURE(Register(work_page));
++
++  Set(CONTENT_SETTING_BLOCK);
++  EXPECT_TRUE(EndsSoon(home_page));
++  EXPECT_TRUE(EndsSoon(work_page)) << "Work's sync goes on";
++}
++
++// The site ends its own sync in Home. The browser forgot the site with that,
++// and Work's went on once the permission was taken back.
++IN_PROC_BROWSER_TEST_F(BackgroundSyncSessionTest,
++                       EndedByTheSiteInHomeItCanBeTakenBackInWork) {
++  content::WebContents* const home_page = Open(model()->active_id());
++  ASSERT_NO_FATAL_FAILURE(Register(home_page));
++  content::WebContents* const work_page = Open(AddWork());
++  ASSERT_NO_FATAL_FAILURE(Register(work_page));
++  ASSERT_EQ("ended", content::EvalJs(home_page, R"(
++      navigator.serviceWorker.ready
++          .then(worker => worker.periodicSync.unregister('news'))
++          .then(() => 'ended', error => String(error));)"));
++  ASSERT_EQ("", Syncs(home_page));
++  ASSERT_EQ("news", Syncs(work_page));
++
++  Set(CONTENT_SETTING_BLOCK);
++  EXPECT_TRUE(EndsSoon(work_page)) << "Work's sync goes on";
++}
++
++// Taken back, and given again after a restart: the sync that ended is not
++// there. It had been kept in the storage as it was.
++IN_PROC_BROWSER_TEST_F(BackgroundSyncSessionTest,
++                       PRE_WhatWasTakenBackIsGoneAfterARestart) {
++  const spaces::SpaceId home = model()->active_id();
++  const spaces::SpaceId work = AddWork();
++  content::WebContents* const page = Open(work);
++  ASSERT_NO_FATAL_FAILURE(Register(page));
++  Set(CONTENT_SETTING_BLOCK);
++  ASSERT_TRUE(EndsSoon(page));
++  ASSERT_NO_FATAL_FAILURE(CloseTabsOf(work, home));
++}
++
++IN_PROC_BROWSER_TEST_F(BackgroundSyncSessionTest,
++                       WhatWasTakenBackIsGoneAfterARestart) {
++  const std::optional<spaces::SpaceId> work = Work();
++  ASSERT_TRUE(work);
++  Set(CONTENT_SETTING_DEFAULT);
++  EXPECT_EQ("", Syncs(Open(*work))) << "the sync came back with the restart";
++}
++
++// Taken back while no page has opened Work's storage since the start.
++IN_PROC_BROWSER_TEST_F(BackgroundSyncSessionTest,
++                       PRE_TakenBackItEndsInASessionOpenedLater) {
++  const spaces::SpaceId home = model()->active_id();
++  const spaces::SpaceId work = AddWork();
++  ASSERT_NO_FATAL_FAILURE(Register(Open(work)));
++  ASSERT_NO_FATAL_FAILURE(CloseTabsOf(work, home));
++}
++
++IN_PROC_BROWSER_TEST_F(BackgroundSyncSessionTest,
++                       TakenBackItEndsInASessionOpenedLater) {
++  const std::optional<spaces::SpaceId> work = Work();
++  ASSERT_TRUE(work);
++  const std::optional<content::StoragePartitionConfig> jar =
++      spaces::StoragePartitionConfigForSpace(profile(), model()->registry(),
++                                             *work);
++  ASSERT_TRUE(jar);
++  ASSERT_FALSE(profile()->GetStoragePartition(*jar, /*can_create=*/false))
++      << "Work's storage is open already, so this says nothing";
++  Set(CONTENT_SETTING_BLOCK);
++  EXPECT_TRUE(EndsSoon(Open(*work))) << "Work's sync goes on";
++}
++
++}  // namespace
 diff --git a/chrome/test/stedding/push_session_browsertest.cc b/chrome/test/stedding/push_session_browsertest.cc
 new file mode 100644
 index 0000000000000..20440e3f9216b
@@ -743,6 +996,114 @@ index 0000000000000..20440e3f9216b
 +}
 +
 +}  // namespace
+diff --git a/components/background_sync/background_sync_controller_impl.cc b/components/background_sync/background_sync_controller_impl.cc
+index 57403ab75cfcf..623e42a04bf57 100644
+--- a/components/background_sync/background_sync_controller_impl.cc
++++ b/components/background_sync/background_sync_controller_impl.cc
+@@ -80,18 +80,9 @@ void BackgroundSyncControllerImpl::OnContentSettingChanged(
+     if (!IsContentSettingBlocked(origin))
+       continue;
+ 
+-    auto* storage_partition = browser_context_->GetStoragePartitionForUrl(
+-        origin.GetURL(), /* can_create= */ false);
+-    if (!storage_partition)
+-      continue;
+-
+-    auto* background_sync_context =
+-        storage_partition->GetBackgroundSyncContext();
+-    if (!background_sync_context)
+-      continue;
+-
+-    background_sync_context->UnregisterPeriodicSyncForOrigin(origin);
+-    affected_origins.push_back(origin);
++    if (UnregisterPeriodicSyncInEveryPartition(origin)) {
++      affected_origins.push_back(origin);
++    }
+   }
+ 
+   // Stop tracking affected origins.
+@@ -100,6 +91,20 @@ void BackgroundSyncControllerImpl::OnContentSettingChanged(
+   }
+ }
+ 
++bool BackgroundSyncControllerImpl::UnregisterPeriodicSyncInEveryPartition(
++    const url::Origin& origin) {
++  bool unregistered = false;
++  browser_context_->ForEachLoadedStoragePartition(
++      [&](content::StoragePartition* storage_partition) {
++        if (auto* background_sync_context =
++                storage_partition->GetBackgroundSyncContext()) {
++          background_sync_context->UnregisterPeriodicSyncForOrigin(origin);
++          unregistered = true;
++        }
++      });
++  return unregistered;
++}
++
+ void BackgroundSyncControllerImpl::GetParameterOverrides(
+     content::BackgroundSyncParameters* parameters) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+@@ -384,8 +389,15 @@ void BackgroundSyncControllerImpl::NoteRegisteredPeriodicSyncOrigins(
+     std::set<url::Origin> registered_origins) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
+-  for (auto& origin : registered_origins)
+-    periodic_sync_origins_.insert(std::move(origin));
++  for (auto& origin : registered_origins) {
++    // Stedding (sessions S57, BACKLOG S-748): a session's storage opens with
++    // its first page, which can be long after the permission was taken back.
++    if (IsContentSettingBlocked(origin)) {
++      UnregisterPeriodicSyncInEveryPartition(origin);
++      continue;
++    }
++    periodic_sync_origins_.insert(origin);
++  }
+ }
+ 
+ void BackgroundSyncControllerImpl::AddToTrackedOrigins(
+@@ -399,5 +411,11 @@ void BackgroundSyncControllerImpl::RemoveFromTrackedOrigins(
+     const url::Origin& origin) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
++  // Stedding (sessions S57, BACKLOG S-748): the site ended its sync in one
++  // session and may have one in another, which only that session's storage
++  // knows. Asked to end a sync it has not, a storage does nothing.
++  if (browser_context_->GetLoadedStoragePartitionCount() > 1) {
++    return;
++  }
+   periodic_sync_origins_.erase(origin);
+ }
+diff --git a/components/background_sync/background_sync_controller_impl.h b/components/background_sync/background_sync_controller_impl.h
+index 6307202e74d5b..ac695b108f63d 100644
+--- a/components/background_sync/background_sync_controller_impl.h
++++ b/components/background_sync/background_sync_controller_impl.h
+@@ -124,6 +124,11 @@ class BackgroundSyncControllerImpl : public content::BackgroundSyncController,
+ 
+   bool IsContentSettingBlocked(const url::Origin& origin);
+ 
++  // Stedding (sessions S57, BACKLOG S-748): ends `origin`'s periodic sync in
++  // every storage partition that is loaded: a site has its own in each Space
++  // with a session of its own. False when no partition could be asked.
++  bool UnregisterPeriodicSyncInEveryPartition(const url::Origin& origin);
++
+   // KeyedService implementation.
+   void Shutdown() override;
+ 
+diff --git a/content/browser/background_sync/background_sync_manager.cc b/content/browser/background_sync/background_sync_manager.cc
+index 24742f2797aad..e591d423951e6 100644
+--- a/content/browser/background_sync/background_sync_manager.cc
++++ b/content/browser/background_sync/background_sync_manager.cc
+@@ -508,6 +508,10 @@ void BackgroundSyncManager::UnregisterForOriginImpl(
+ 
+   for (int64_t service_worker_registration_id :
+        service_worker_registrations_affected) {
++    // Stedding (sessions S57, BACKLOG S-748): gone from what is stored too.
++    // Stored as they were, they came back with the next start.
++    active_registrations_[service_worker_registration_id]
++        .registration_map.clear();
+     StoreRegistrations(
+         service_worker_registration_id,
+         base::BindOnce(&BackgroundSyncManager::UnregisterForOriginDidStore,
 diff --git a/content/browser/devtools/protocol/service_worker_handler.cc b/content/browser/devtools/protocol/service_worker_handler.cc
 index 7ae634fc08259..bda569c6b7263 100644
 --- a/content/browser/devtools/protocol/service_worker_handler.cc

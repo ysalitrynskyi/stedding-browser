@@ -1,8 +1,8 @@
 # Feature: Splits
 
-Status: **J1–J19 and J31 built; J20–J30 (BACKLOG S-632) built, not yet run.**
+Status: **J1–J19, J31 and J32 built; J20–J30 (BACKLOG S-632) built, not yet run.**
 
-Owner docs: `docs/PRODUCT.md` §4. Rows land with the patches that implement them: `0075` for J10–J15, `0076` for J16, the patch of GitHub issue 131 for J17 and J18, and the patch of BACKLOG S-632 for J20–J31.
+Owner docs: `docs/PRODUCT.md` §4. Rows land with the patches that implement them: `0075` for J10–J15, `0076` for J16, the patch of GitHub issue 131 for J17 and J18, the patch of BACKLOG S-632 for J20–J31, and a patch of its own at the series' end for J32.
 
 A split is one row and one unit for every sidebar verb, on the model of Chromium's split view.
 
@@ -41,6 +41,7 @@ A split is one row and one unit for every sidebar verb, on the model of Chromium
 | J29 | Right to left, the split runs from the right: its first pane is the rightmost, and a pane's left half is after it for a drop (J21). The handles and the address row's parts follow the panes as drawn. | `SplitPaneRulesTest.TheHalfOfThePaneUnderThePointerSaysWhere`; browser: `SplitPanesWindowRtlTest.TheSplitRunsFromTheRight` | built · not yet run |
 | J30 | In the horizontal tab strip every pane of the split on screen is drawn as the active tab is, at the active tab's width, whichever pane is on screen. | browser: `SplitPanesWindowTest.EveryPaneIsActiveInTheHorizontalStrip` | built · not yet run |
 | J31 | A page in a pane that takes full screen of its own, as a video's button does, has the whole screen, also in a window already in full screen. When it leaves, or another pane is chosen, every pane shows its page again, at its size. A peek or a dialog over another pane goes with that pane and comes back with it, the keyboard staying with the active pane. A tab being captured keeps its full screen inside its pane, as in Chromium (BACKLOG S-703). | browser: `SplitPanesWindowTest.APanesOwnFullScreenHasTheScreenAndTheSplitComesBack`, `SplitPanesWindowTest.APeekOverAnotherPaneGoesWithIt` | built |
+| J32 | Settings in a pane narrower than its cards' 550 px draws them as wide as the pane, so the controls at their ends stay in sight, down to a pane of about 340 px; under that the page scrolls sideways (BACKLOG S-757). | browser: `SettingsSpacesTest.TheCardsFitANarrowPane` | built |
 
 "built" means the behaviour is in the patch series and a test named here covers it; "partial", that something the row names is still missing; "planned", that it is not built.
 

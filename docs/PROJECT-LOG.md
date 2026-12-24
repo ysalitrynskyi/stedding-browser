@@ -7,6 +7,43 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-24 -- 0.8.0: the third wave
+
+Not released. What the second wave had left, what the pictures of the final build and of 0.7.12 on GNOME showed, and one
+thing found on the wire.
+
+- **AI Mode is off.** With Google as the search engine the browser asked Google at each start, with Google's cookies,
+  whether the person may have AI Mode; a yes put a button into the address row. A log of 0.7.11 on Linux shows it. An
+  earlier measurement had missed it, because its profile searched with DuckDuckGo: a start is measured with Google as
+  the engine too from now on (privacy Q39, ADR 0020). Google Lens, which sends a picture of the page, is not
+  offered without a key (Q38, S-750).
+- **Reading mode downloads less.** The reader of text in pictures, 65 MB, came with the first opening on any page. It comes
+  when a page needs it, and at once then (Q40). The voices still come at the opening (S-756).
+- **Spaces with their own session.** A file, a stopped page or an address for another app no longer empties or closes a
+  tab that left a browser page for it, a page's source typed there shows the source, and `chrome://newtab` leaves the
+  keyboard in the address field (S-751, sessions S20, S21). Background sync taken back ends in every session, and stays
+  ended after a restart, which it had not even in the shared one (S-748, S57).
+- **Import and sync.** Cookies a site has renewed for over a year come in; they had been counted and then called
+  unreadable (S-684, import I51). A removed folder's record is kept while a pin still stands in it (S-688, sidebar-file
+  Sf26).
+- **Peeks.** The page's Find bar goes while a peek covers the page and comes back with its words and its match (S-754).
+- **Looks.** On GNOME a GTK theme's window buttons take the row's colour, Settings fits a narrow pane, and a new profile's
+  first window holds the welcome (S-757). A finished download says its time, a tooltip is as dark as its window, the Dark
+  Pages row has its moon, the sound card and the agents' tray end where the rows do, and an app from a page gets its
+  launcher on a Linux without `xdg-utils` (S-755). In dark a grey tab group no longer looks like the selected tab, and
+  a pale Space icon keeps its drawing.
+
+The first run on Linux found faults in the new code that reading had not: an app reinstalled on a full disk lost the
+launcher the fix was there to keep, because the old one was deleted first; with an administrator's address for new tabs a
+new tab's page loaded in the shared session, which was older than this wave; after Back from a new tab page nothing had the
+keyboard; and two of Chromium's own unit tests crashed, one of them showing a narrow moment as a window closes in which
+Reading mode had no frame to read. The rest were the tests' own: a file that waits for a question, a server without
+encryption that the updater rightly does not ask.
+
+Tests. On Linux (`linux-release`) every new test passes, and so do the suites round the changes; the whole sweep of the
+final code is still to come, and so are Windows and the Mac. Of the 60 new tests 53 were seen to fail without their fixes.
+Six guard what was right before, and one runs only on Windows and the Mac, where its red run is owed; the commit names them.
+
 ## 2026-12-24 -- 0.8.0: the second wave
 
 Not released. Reviews of what 0.8.0 had so far, looks at real builds on Windows 11 and on GNOME, and a second look at
@@ -47,11 +84,13 @@ what failed was fixed, and those tests, the new ones and the suites around them 
 five tests written or changed last (`QuietPromptsTest.*`, `RestoreTest.WindowsComeBackWithNameAndPlace`,
 `SharedTabsExtensionTest.APageJustMovedOutOutlivesItsWindow`), which have run on Linux only.
 `MotionFramesTest.TheSlideNeverStopsWhereTheSpaceChanges` failed, alone too, while the machine was building: it is owed
-a run on a quiet one. On Linux (`linux-release`) the new tests pass; the whole sweep of the final code is still to
-come, and so are `win-checks` and everything on the Mac. The new tests were seen to fail without their fixes, but for
+a run on a quiet one. On Linux (`linux-release`) all 2,139 browser tests and 2,308 unit tests
+pass on the final code; 60 browser tests failed beside a Windows build on the same machine and passed alone. Still to come:
+`win-checks` and everything on the Mac. The new tests were seen to fail without their fixes, but for
 the few the commit names. 39 of Chromium's own tests of sessions and of permission prompts failed with our defaults
 alone (one list in every window, quiet questions, tabs that sleep after a restart, a sidebar that sets the least width
-of a window); none showed a fault, and they set the defaults they need now. A new profile's downloads have not been measured on the new build.
+of a window); none showed a fault, and they set the defaults they need now. A network log of a new profile on
+this code (Linux) shows ten component downloads, 11.1 MB, where it was eighteen, 21.2 MB, and no report after them.
 
 ## 2026-12-24 -- 0.8.0: Windows' own material behind the window, and four small faults
 

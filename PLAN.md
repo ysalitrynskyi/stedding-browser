@@ -352,6 +352,10 @@ still open is a BACKLOG row naming its id.
 58. Decided on 2026-12-24: 0.7.12 stays as it is. A rarer crash found the same day waits for
     0.8.0, where it is fixed (BACKLOG S-751): a Space's session changed while a split is on screen
     and the pane that is not active asks before opening a page without a secure connection.
+59. Decided on 2026-12-24: once 0.7.12 is out, the open GitHub issues are gone through. One that a
+    published release answers gets decision 36's note and is closed; one that is new and can be
+    built goes into 0.8.0. Issue 173 is met by S-659's switch, built for 0.8.0; issue 172 is
+    S-760.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

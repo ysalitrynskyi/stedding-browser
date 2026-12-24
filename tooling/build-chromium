@@ -147,16 +147,38 @@ main() {
     trap "rm -rf '$LOCK'" EXIT
     build_pid=""
     tick_pid=""
-    stop_build() {
-      [ -z "$tick_pid" ] || kill "$tick_pid" 2>/dev/null || true
-      [ -n "$build_pid" ] || return 0
-      kill "$build_pid" 2>/dev/null || true
-      pkill -f "siso ninja .* -C $OUT_DIR" 2>/dev/null || true
-      wait "$build_pid" 2>/dev/null || true
-      build_pid=""
+    # The siso of this checkout and output. Its command line names only out/<config>, so where
+    # Linux says which folder it runs in, another checkout's is not taken for it: siso starts
+    # in src and goes into its output folder at once.
+    build_sisos() {
+      local pid
+      for pid in $(pgrep -f "siso ninja (.* )?-C $OUT_DIR( |\$)" 2>/dev/null || true); do
+        if [ ! -e "/proc/$pid/cwd" ] || [ "/proc/$pid/cwd" -ef "$ABS_OUT" ] ||
+          [ "/proc/$pid/cwd" -ef "$CHROMIUM_SRC" ]; then echo "$pid"; fi
+      done
     }
-    trap 'trap - INT TERM; warn "interrupted: stopping the build"; stop_build; exit 130' INT
-    trap 'trap - INT TERM; warn "terminated: stopping the build"; stop_build; exit 143' TERM
+    # Stops the build and returns once its siso has gone, by force after a minute: until then
+    # the output is taken, and the lock stays. Nothing to do when nothing was started.
+    stop_build() {
+      local pid left waited=0
+      [ -z "$tick_pid" ] || kill "$tick_pid" 2>/dev/null || true
+      [ "$started" -eq 1 ] || return 0
+      [ -z "$build_pid" ] || kill "$build_pid" 2>/dev/null || true
+      for pid in $(build_sisos); do kill "$pid" 2>/dev/null || true; done
+      [ -z "$build_pid" ] || wait "$build_pid" 2>/dev/null || true
+      build_pid=""
+      while left="$(build_sisos)" && [ -n "$left" ]; do
+        waited=$((waited + 1))
+        [ "$waited" -lt 90 ] || { warn "siso still runs in $OUT_DIR: $left"; return 1; }
+        if [ "$waited" -eq 60 ]; then
+          for pid in $left; do kill -9 "$pid" 2>/dev/null || true; done
+        fi
+        sleep 1
+      done
+    }
+    started=0
+    trap 'trap - INT TERM; warn "interrupted: stopping the build"; stop_build || true; exit 130' INT
+    trap 'trap - INT TERM; warn "terminated: stopping the build"; stop_build || true; exit 143' TERM
 
     # BACKLOG S-72 on Linux too (linux X4): chrome/VERSION carries the product's version,
     # <milestone>.<100 x major + minor>.<patch>.<beta n, 999 for a release>, so each
@@ -261,24 +283,35 @@ main() {
     # compiler (measured 2026-12-01: 32 jobs peaked at 26 GB), between 4 and the processor
     # count. In WSL that is no more than what Windows has left plus the page cache the VM
     # already holds: on 2026-12-22 WSL counted 38 GB with 10 left on the PC.
-    # STEDDING_LINUX_JOBS sets it.
-    jobs_args=()
+    # The number then follows the memory while the build runs, by the rules of the Windows
+    # build: when memory has all but run out for two minutes, or there has been room for half
+    # as many jobs again for three, the build stops and goes on at once with the count that
+    # fits (siso keeps what it built). After memory ran out it stays a fifth under the count
+    # that took it, so that it does not go up and down between the two. STEDDING_LINUX_JOBS
+    # sets the number, and it stays.
+    local jobs="" sized=0 run_minutes=0 low_minutes=0 high_minutes=0
     if is_linux; then
-      local jobs avail_gb
+      local avail_gb pressure fits most
+      most="$(nproc)"
       avail_gb="$(linux_memory_gb)"
+      [ -n "${STEDDING_LINUX_JOBS:-}" ] || sized=1
       jobs="${STEDDING_LINUX_JOBS:-$avail_gb}"
       case "$jobs" in ''|*[!0-9]*) die "STEDDING_LINUX_JOBS takes a whole number, got '$jobs'" ;; esac
-      [ "$jobs" -le "$(nproc)" ] || jobs="$(nproc)"
-      [ "$jobs" -ge 4 ] || jobs=4
-      jobs_args=(-j "$jobs")
+      jobs="$(linux_jobs "$jobs" "$most")"
       log "jobs:    $jobs (${avail_gb} GB available)"
     fi
-    if [ "${KEEP_GOING:-0}" -eq 1 ]; then
-      autoninja -C "$OUT_DIR" ${jobs_args[@]+"${jobs_args[@]}"} -k 0 "${TARGETS[@]}" &
-    else
-      autoninja -C "$OUT_DIR" ${jobs_args[@]+"${jobs_args[@]}"} "${TARGETS[@]}" &
-    fi
-    build_pid=$!
+    start_build() {
+      local options=()
+      [ -z "$jobs" ] || options+=(-j "$jobs")
+      [ "${KEEP_GOING:-0}" -ne 1 ] || options+=(-k 0)
+      autoninja -C "$OUT_DIR" ${options[@]+"${options[@]}"} "${TARGETS[@]}" &
+      build_pid=$!
+      started=1
+      run_minutes=0
+      low_minutes=0
+      high_minutes=0
+    }
+    start_build
     build_status=""
     first_objects=""
     # Steps finished this run, counted as object files written since it began.
@@ -308,12 +341,25 @@ main() {
       [ -n "$first_objects" ] || first_objects="$objects"
       if [ "$BUDGET_MIN" -gt 0 ] && [ "$elapsed" -ge $((BUDGET_MIN * 60)) ]; then
         warn "build budget of $BUDGET_MIN min exceeded at $objects steps; stopping it."
-        stop_build
+        stop_build || true
         if [ "$objects" != "$first_objects" ] || [ "$compilers" != "0" ]; then
           die "stopped by the budget while still making progress; a rerun resumes where it stopped. Ask the operator, then rerun with --budget <minutes> (0 = unlimited)."
         fi
         die "stopped by the budget with no step count moving and no compiler running: treat as stuck, not slow. Look at $OUT_DIR/siso.INFO before rerunning."
       fi
+      [ "$sized" -eq 1 ] || continue
+      run_minutes=$((run_minutes + 1))
+      read -r pressure fits <<<"$(linux_job_pressure "$jobs" "$compilers" "$most" "$(linux_build_gb "$ABS_OUT")")"
+      if [ "$pressure" = low ]; then low_minutes=$((low_minutes + 1)); else low_minutes=0; fi
+      if [ "$pressure" = high ]; then high_minutes=$((high_minutes + 1)); else high_minutes=0; fi
+      if [ "$low_minutes" -lt 2 ] && { [ "$high_minutes" -lt 3 ] || [ "$run_minutes" -lt 10 ]; }; then
+        continue
+      fi
+      log "jobs:    $jobs -> $fits (memory $pressure)"
+      stop_build || die "the build could not be stopped to change its job count"
+      [ "$pressure" != low ] || most=$((jobs * 4 / 5))
+      jobs="$fits"
+      start_build
     done
     wait "$build_pid" || build_status=$?
     build_pid=""

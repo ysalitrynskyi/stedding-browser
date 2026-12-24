@@ -340,19 +340,59 @@ windows_free_gb() {
 }
 
 # The gigabytes a Linux build may take. WSL's own count is of its cap, not of the PC's memory:
-# with a Windows build running it is no more than what Windows has free, less 4 kept for it,
-# and the page cache the VM already holds. The argument is /proc/meminfo, or a test's copy.
+# with a Windows build running it is no more than what Windows has free, less 4 kept for it
+# (or the second argument), and the page cache the VM already holds. The first argument is
+# /proc/meminfo, or a test's copy.
 linux_memory_gb() {
   local avail cache windows
   read -r avail cache <<<"$(awk '/^MemAvailable:/ { a = $2 } /^MemFree:/ { f = $2 }
     END { c = a - f; printf "%d %d", a / 1048576, (c > 0 ? c : 0) / 1048576 }' "${1:-/proc/meminfo}")"
   windows="$(windows_free_gb)"
   if [ -n "$windows" ]; then
-    windows=$((windows - 4 + cache))
+    windows=$((windows - ${2:-4} + cache))
     [ "$windows" -ge 0 ] || windows=0
     [ "$windows" -ge "$avail" ] || avail="$windows"
   fi
   echo "$avail"
+}
+
+# How many jobs this many gigabytes carry on this many processors: one each, and no fewer than 4.
+linux_jobs() {
+  local jobs="$1"
+  [ "$jobs" -le "$2" ] || jobs="$2"
+  [ "$jobs" -ge 4 ] || jobs=4
+  echo "$jobs"
+}
+
+# The gigabytes the processes of the build in this output folder hold, which stopping it gives
+# back. siso and all it starts run in that folder; another build's do not.
+linux_build_gb() {
+  local pid rss name sum=0
+  while read -r pid rss name; do
+    case "$name" in clang|clang++|ld.lld|lld|siso) ;; *) continue ;; esac
+    if [ "/proc/$pid/cwd" -ef "$1" ]; then sum=$((sum + rss)); fi
+  done < <(ps -eo pid=,rss=,comm=)
+  echo $((sum / 1048576))
+}
+
+# What a minute of a running Linux build says about its job count, with the count that fits, as
+# tooling/win/build.ps1's Get-JobPressure does: "low N" when memory has all but run out, "high N"
+# when there is room for half as many jobs again (and four more), nothing otherwise. A build with
+# few compilers left has only its links to do: neither more jobs nor fewer would help it, and a
+# stop loses the links. The arguments: the jobs, the compilers running, the most jobs there may
+# be, linux_build_gb, and /proc/meminfo or a test's copy.
+linux_job_pressure() {
+  local jobs="$1" compilers="$2" most="$3" own="$4" meminfo="${5:-/proc/meminfo}" fits
+  fits="$(linux_jobs "$(($(linux_memory_gb "$meminfo") + own))" "$most")"
+  if [ "$jobs" -gt 4 ] && [ $((2 * compilers)) -gt "$jobs" ] &&
+    [ "$(linux_memory_gb "$meminfo" 0)" -lt 2 ]; then
+    [ "$fits" -le $((jobs / 2)) ] || fits=$((jobs / 2))
+    [ "$fits" -ge 4 ] || fits=4
+    echo "low $fits"
+  elif [ $((4 * compilers)) -ge $((3 * jobs)) ] && [ $((2 * fits)) -ge $((3 * jobs)) ] &&
+    [ $((fits - jobs)) -ge 4 ]; then
+    echo "high $fits"
+  fi
 }
 
 # The hosts whose checkout is shallow, with no git cache: one commit of the pinned tag,

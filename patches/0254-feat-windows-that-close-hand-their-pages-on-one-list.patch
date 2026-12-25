@@ -121,10 +121,14 @@ Seen red: SharedTabsTest.AWindowBroughtForwardOnAPictureFocusesShowHere: no focu
  chrome/browser/ui/stedding/page_stand_in.h    |   27 +
  chrome/browser/ui/stedding/tab_parents.cc     |   19 +
  chrome/browser/ui/stedding/tab_parents.h      |   10 +
+ .../ui/tabs/public/tab_dialog_manager.h       |    4 +
+ chrome/browser/ui/tabs/tab_dialog_manager.cc  |    4 +
  chrome/browser/ui/unload_controller.cc        |   62 +
  chrome/browser/ui/unload_controller.h         |   28 +
- chrome/browser/ui/views/frame/browser_view.cc |  129 +-
+ chrome/browser/ui/views/frame/browser_view.cc |  179 +-
  .../ui/views/frame/scrim_view_controller.cc   |    4 +-
+ chrome/browser/ui/views/media_router/BUILD.gn |    1 +
+ .../media_router_dialog_controller_views.cc   |   33 +-
  chrome/browser/ui/views/spaces/BUILD.gn       |    2 +
  .../ui/views/spaces/stand_in_picture_view.cc  |  207 +-
  .../ui/views/spaces/stand_in_picture_view.h   |   28 +-
@@ -134,12 +138,12 @@ Seen red: SharedTabsTest.AWindowBroughtForwardOnAPictureFocusesShowHere: no focu
  chrome/browser/win/jumplist.cc                |    6 +
  chrome/test/stedding/app_jar_browsertest.cc   |   38 +
  chrome/test/stedding/audit_b06_browsertest.cc |   65 +
- .../stedding/peek_over_page_browsertest.cc    |  212 +-
+ .../stedding/peek_over_page_browsertest.cc    |  467 ++-
  chrome/test/stedding/restore_browsertest.cc   |   50 +
  .../test/stedding/shared_tabs_browsertest.cc  | 3206 ++++++++++++++++-
  components/sessions/core/live_tab_context.h   |    4 +
  .../core/tab_restore_service_helper.cc        |   35 +
- 46 files changed, 6361 insertions(+), 228 deletions(-)
+ 50 files changed, 6686 insertions(+), 250 deletions(-)
 
 diff --git a/chrome/browser/extensions/api/sessions/sessions_api.cc b/chrome/browser/extensions/api/sessions/sessions_api.cc
 index daab83ffc4ff2..b74eed092025a 100644
@@ -3679,6 +3683,36 @@ index e784f4557cae3..1aeb8e7dc2ad0 100644
  // R56: the tab a tab inserted into `model` at `index` is a child of, or null:
  // the page whose own window.open made it, or the tab a link was opened from
  // in a new tab; not for a new tab, a bookmark, a duplicate or a drop, and
+diff --git a/chrome/browser/ui/tabs/public/tab_dialog_manager.h b/chrome/browser/ui/tabs/public/tab_dialog_manager.h
+index d04ec057fa007..36fbafd6c5a4f 100644
+--- a/chrome/browser/ui/tabs/public/tab_dialog_manager.h
++++ b/chrome/browser/ui/tabs/public/tab_dialog_manager.h
+@@ -168,6 +168,10 @@ class TabDialogManager : public content::WebContentsObserver,
+   // Returns whether this given dialog is already under management or not.
+   bool IsDialogManaged(views::Widget* widget);
+ 
++  // Stedding (docs/features/peek.md P20, BACKLOG S-764): whether a dialog is on
++  // screen over the tab's page.
++  bool ShowsDialog() const;
++
+   // Overridden from gfx::AnimationDelegate:
+   void AnimationProgressed(const gfx::Animation* animation) override;
+   void AnimationEnded(const gfx::Animation* animation) override;
+diff --git a/chrome/browser/ui/tabs/tab_dialog_manager.cc b/chrome/browser/ui/tabs/tab_dialog_manager.cc
+index 7ea093037cf81..089191bcb21c9 100644
+--- a/chrome/browser/ui/tabs/tab_dialog_manager.cc
++++ b/chrome/browser/ui/tabs/tab_dialog_manager.cc
+@@ -535,6 +535,10 @@ bool TabDialogManager::IsDialogManaged(views::Widget* widget) {
+   return widget_ && widget == widget_.get();
+ }
+ 
++bool TabDialogManager::ShowsDialog() const {
++  return widget_ && widget_->IsVisible();
++}
++
+ void TabDialogManager::DidFinishNavigation(
+     content::NavigationHandle* navigation_handle) {
+   if (!widget_) {
 diff --git a/chrome/browser/ui/unload_controller.cc b/chrome/browser/ui/unload_controller.cc
 index 5a7061a01f067..04d009dbbb2c0 100644
 --- a/chrome/browser/ui/unload_controller.cc
@@ -3876,7 +3910,7 @@ index d28b2af06830f..1c317ba484baa 100644
  
    // For custom confirmation callbacks, which must stay valid when
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index 7823695297026..2643e6b235d94 100644
+index 7823695297026..42d55ccf04121 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
 @@ -385,6 +385,7 @@
@@ -3887,7 +3921,40 @@ index 7823695297026..2643e6b235d94 100644
  #include "ui/views/view_utils.h"
  #include "ui/views/views_features.h"
  #include "ui/views/widget/native_widget.h"
-@@ -2147,6 +2148,21 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+@@ -688,6 +689,32 @@ bool ConvertedHitTest(views::View* src, views::View* dst, gfx::Point* point) {
+   return dst->HitTestPoint(*point);
+ }
+ 
++// Stedding (docs/features/peek.md P20, BACKLOG S-764): a page that comes back
++// with its tab and is asked to take the keyboard took it from the dialog over
++// it, a peek for one: a page behind a dialog hears no key, so none did anything
++// until a click. (On the Mac it does not ask for a dialog, crbug.com/430291260;
++// elsewhere the window, made the active one again, gives it to the page.)
++// The dialogs of `contents`, shown in `page_view`, when one on screen blocks the
++// page and stands where the page had the keyboard; else null: a dialog that
++// leaves the page usable, as a site's sign-in bubble does, leaves it the
++// keyboard too, and what else in the window had it as the tab was left has it
++// back.
++tabs::TabDialogManager* DialogInPlaceOfPage(content::WebContents* contents,
++                                            const views::View* page_view) {
++  tabs::TabInterface* const tab =
++      contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
++  if (!tab || !tab->IsBlocked()) {
++    return nullptr;
++  }
++  ChromeWebContentsViewFocusHelper* const helper =
++      ChromeWebContentsViewFocusHelper::FromWebContents(contents);
++  const views::View* const stored = helper ? helper->GetStoredFocus() : nullptr;
++  if (stored && stored != page_view) {
++    return nullptr;
++  }
++  return tabs::TabDialogManager::From(tab);
++}
++
+ }  // namespace
+ 
+ // Implements the exclusive access context and bubble context.
+@@ -2147,6 +2174,21 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
  #else
    will_restore_focus &= GetWidget()->IsActive();
  #endif
@@ -3909,7 +3976,7 @@ index 7823695297026..2643e6b235d94 100644
    // Update various elements that are interested in knowing the current
    // WebContents.
  
-@@ -2258,7 +2274,30 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+@@ -2258,7 +2300,39 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
      // stand-in's focus goes to its picture's Show Here.
      if (!multi_contents_view_->GetActiveContentsContainerView()
               ->FocusSteddingStandIn()) {
@@ -3917,7 +3984,16 @@ index 7823695297026..2643e6b235d94 100644
 +      if (typed_in.view()) {
 +        typed_in.view()->RequestFocus();
 +      }
-+      if (!typed_in.view() || !typed_in.view()->HasFocus()) {
++      const bool words_have_it = typed_in.view() && typed_in.view()->HasFocus();
++      tabs::TabDialogManager* const dialogs =
++          words_have_it
++              ? nullptr
++              : DialogInPlaceOfPage(new_contents, active_contents_view);
++      if (dialogs && dialogs->MaybeActivateDialog()) {
++        // The page has it back with the window.
++        GetFocusManager()->SetStoredFocusView(nullptr);
++        restore_focus_on_activation_ = true;
++      } else if (!words_have_it) {
 +        new_contents->RestoreFocus();
 +        // Contents that load their page again only now have no view yet to take
 +        // the keyboard, and nobody had it. Their place in the window keeps it
@@ -3941,7 +4017,7 @@ index 7823695297026..2643e6b235d94 100644
      }
    } else if (!GetWidget()->IsActive()) {
      // When the window is inactive during tab switch, restore focus for the
-@@ -2395,6 +2434,13 @@ bool BrowserView::IsFullscreen() const {
+@@ -2395,6 +2469,13 @@ bool BrowserView::IsFullscreen() const {
  }
  
  void BrowserView::RestoreFocus() {
@@ -3955,7 +4031,7 @@ index 7823695297026..2643e6b235d94 100644
    WebContents* selected_web_contents = GetActiveWebContents();
    if (selected_web_contents) {
      selected_web_contents->RestoreFocus();
-@@ -2878,32 +2924,39 @@ void BrowserView::ReleaseSteddingPageHold() {
+@@ -2878,32 +2959,39 @@ void BrowserView::ReleaseSteddingPageHold() {
    if (model) {
      model->HoldRecency(false);
    }
@@ -4016,7 +4092,7 @@ index 7823695297026..2643e6b235d94 100644
  }
  
  #if BUILDFLAG(IS_CHROMEOS)
-@@ -3255,6 +3308,18 @@ void BrowserView::FocusAppMenu() {
+@@ -3255,6 +3343,18 @@ void BrowserView::FocusAppMenu() {
    } else {
      CHECK(!ImmersiveModeController::From(browser())->IsEnabled(),
            base::NotFatalUntil::M162);
@@ -4035,7 +4111,7 @@ index 7823695297026..2643e6b235d94 100644
      toolbar_->SetPaneFocusAndFocusAppMenu();
    }
  }
-@@ -4258,6 +4323,21 @@ void BrowserView::OnTabStripModelChanged(
+@@ -4258,6 +4358,21 @@ void BrowserView::OnTabStripModelChanged(
      }
    }
  
@@ -4057,7 +4133,29 @@ index 7823695297026..2643e6b235d94 100644
    if (change.type() != TabStripModelChange::kInserted) {
      return;
    }
-@@ -6181,6 +6261,11 @@ void BrowserView::OnThemeChanged() {
+@@ -4923,7 +5038,20 @@ void BrowserView::OnWidgetActivationChanged(views::Widget* widget,
+         // Set initial focus change on the first activation if there is no
+         // modal dialog.
+         if (!WidgetHasChildModalDialog(GetWidget())) {
+-          RestoreFocus();
++          // Stedding (docs/features/peek.md P20, BACKLOG S-764): asked to take
++          // the keyboard, a page hands it to a dialog over it, a peek for one,
++          // and the window was active no more: a click in its address field
++          // went to the peek. The page has the window's focus without that, as
++          // when a window comes back to the front.
++          const tabs::TabDialogManager* const dialogs = DialogInPlaceOfPage(
++              GetActiveWebContents(), GetActiveContentsWebView());
++          if (dialogs && dialogs->ShowsDialog()) {
++            GetFocusManager()->SetFocusedViewWithReason(
++                GetActiveContentsWebView(),
++                views::FocusManager::FocusChangeReason::kFocusRestore);
++          } else {
++            RestoreFocus();
++          }
+         }
+       }
+     }
+@@ -6181,6 +6309,11 @@ void BrowserView::OnThemeChanged() {
      return;
    }
  
@@ -4085,6 +4183,111 @@ index be3a12a9a8aa0..e376cbd304967 100644
        contents_container_view->contents_scrim_view()->SetVisible(
            tab->IsBlocked());
      }
+diff --git a/chrome/browser/ui/views/media_router/BUILD.gn b/chrome/browser/ui/views/media_router/BUILD.gn
+index 7235ef28cfce0..4f39a4bc94bfe 100644
+--- a/chrome/browser/ui/views/media_router/BUILD.gn
++++ b/chrome/browser/ui/views/media_router/BUILD.gn
+@@ -92,6 +92,7 @@ source_set("impl") {
+     "//chrome/browser/ui/media_router",
+     "//chrome/browser/ui/passwords",
+     "//chrome/browser/ui/search",
++    "//chrome/browser/ui/stedding:extension_visible_page",
+     "//chrome/browser/ui/toolbar/cast",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+     "//chrome/browser/ui/views/frame:top_container_view",
+diff --git a/chrome/browser/ui/views/media_router/media_router_dialog_controller_views.cc b/chrome/browser/ui/views/media_router/media_router_dialog_controller_views.cc
+index dbb8001ffbf1b..a56a083b647fd 100644
+--- a/chrome/browser/ui/views/media_router/media_router_dialog_controller_views.cc
++++ b/chrome/browser/ui/views/media_router/media_router_dialog_controller_views.cc
+@@ -18,6 +18,7 @@
+ #include "chrome/browser/ui/global_media_controls/media_toolbar_button_controller.h"
+ #include "chrome/browser/ui/interaction/browser_elements.h"
+ #include "chrome/browser/ui/media_router/media_router_ui.h"
++#include "chrome/browser/ui/stedding/extension_visible_page.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/views/global_media_controls/media_dialog_view.h"
+@@ -26,7 +27,6 @@
+ #include "chrome/browser/ui/views/media_router/cast_dialog_view.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "components/media_router/browser/presentation/start_presentation_context.h"
+-#include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_delegate.h"
+@@ -46,6 +46,20 @@ MediaRouterUIService* GetMediaRouterUIService(WebContents* web_contents) {
+   return MediaRouterUIService::Get(profile);
+ }
+ 
++// The window `page` is in, or null. Stedding (docs/features/peek.md P20,
++// BACKLOG S-765): a peek's page is in no tab; its window is the one of the tab
++// under it. With none, a list over a peek belonged to no window.
++BrowserWindowInterface* FindWindowOf(WebContents* page) {
++  GlobalBrowserCollection* const windows =
++      GlobalBrowserCollection::GetInstance();
++  if (BrowserWindowInterface* const window =
++          windows->FindBrowserWithTab(page)) {
++    return window;
++  }
++  WebContents* const under = stedding::ExtensionVisiblePage::PageUnder(*page);
++  return under ? windows->FindBrowserWithTab(under) : nullptr;
++}
++
+ }  // namespace
+ 
+ MediaRouterDialogControllerViews::~MediaRouterDialogControllerViews() {
+@@ -92,8 +106,7 @@ void MediaRouterDialogControllerViews::CreateMediaRouterDialog(
+       Profile::FromBrowserContext(initiator()->GetBrowserContext());
+ 
+   InitializeMediaRouterUI();
+-  BrowserWindowInterface* browser =
+-      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(initiator());
++  BrowserWindowInterface* browser = FindWindowOf(initiator());
+ 
+   // Block tab fullscreen. There is no toolbar to anchor the cast dialog to in
+   // tab fullscreen mode. It is unsafe to show the dialog entirely within the
+@@ -113,8 +126,7 @@ void MediaRouterDialogControllerViews::CreateMediaRouterDialog(
+                      weak_ptr_factory_.GetWeakPtr(), activation_location);
+ 
+   // Fail gracefully if dropping fullscreen closed the browser window.
+-  BrowserWindowInterface* browser_after_drop =
+-      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(initiator());
++  BrowserWindowInterface* browser_after_drop = FindWindowOf(initiator());
+   if (browser && !browser_after_drop) {
+     std::move(callback).Run(ShowCastDialogStatus::kWindowClosed);
+     return;
+@@ -308,10 +320,7 @@ void MediaRouterDialogControllerViews::ShowGlobalMediaControlsDialog() {
+   views::Widget* widget = nullptr;
+   // If there exists a media button, anchor the dialog to this media button.
+   if (media_button) {
+-    tabs::TabInterface* const tab =
+-        tabs::TabInterface::MaybeGetFromContents(initiator());
+-    BrowserWindowInterface* const browser =
+-        tab ? tab->GetBrowserWindowInterface() : nullptr;
++    BrowserWindowInterface* const browser = FindWindowOf(initiator());
+     BrowserElements* const elements =
+         browser ? BrowserElements::From(browser) : nullptr;
+     if (elements && !elements->GetElement(kToolbarMediaButtonElementId)) {
+@@ -328,8 +337,7 @@ void MediaRouterDialogControllerViews::ShowGlobalMediaControlsDialog() {
+         service, profile, initiator(),
+         global_media_controls::GlobalMediaControlsEntryPoint::kPresentation);
+   } else {
+-    BrowserWindowInterface* const browser =
+-        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(initiator());
++    BrowserWindowInterface* const browser = FindWindowOf(initiator());
+     BrowserView* const browser_view =
+         browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
+     // If there exists a browser_view, anchor the dialog to the top center of
+@@ -371,8 +379,7 @@ MediaToolbarButton* MediaRouterDialogControllerViews::GetMediaButton() {
+   if (hide_media_button_for_testing_) {
+     return nullptr;
+   }
+-  BrowserWindowInterface* const browser =
+-      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(initiator());
++  BrowserWindowInterface* const browser = FindWindowOf(initiator());
+   BrowserView* const browser_view =
+       browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
+   ToolbarView* const toolbar_view =
 diff --git a/chrome/browser/ui/views/spaces/BUILD.gn b/chrome/browser/ui/views/spaces/BUILD.gn
 index faa1462905cc6..8a43a4df5840f 100644
 --- a/chrome/browser/ui/views/spaces/BUILD.gn
@@ -4703,7 +4906,7 @@ index fb624b8f6b3f6..f14e6b69ced80 100644
 +
  }  // namespace
 diff --git a/chrome/test/stedding/peek_over_page_browsertest.cc b/chrome/test/stedding/peek_over_page_browsertest.cc
-index 50383cb94f817..46c2f3b51b5d1 100644
+index 50383cb94f817..a64b1993cfc8b 100644
 --- a/chrome/test/stedding/peek_over_page_browsertest.cc
 +++ b/chrome/test/stedding/peek_over_page_browsertest.cc
 @@ -11,6 +11,7 @@
@@ -4722,7 +4925,7 @@ index 50383cb94f817..46c2f3b51b5d1 100644
  #include "base/memory/raw_ptr.h"
  #include "base/run_loop.h"
  #include "base/scoped_observation.h"
-@@ -65,6 +67,7 @@
+@@ -65,9 +67,11 @@
  #include "chrome/browser/ui/stedding/extension_visible_page.h"
  #include "chrome/browser/ui/stedding/little_window.h"
  #include "chrome/browser/ui/stedding/peek.h"
@@ -4730,7 +4933,30 @@ index 50383cb94f817..46c2f3b51b5d1 100644
  #include "chrome/browser/ui/stedding/screenshot/screenshot_capture.h"
  #include "chrome/browser/ui/stedding/stedding_command_ids.h"
  #include "chrome/browser/ui/stedding/stedding_prefs.h"
-@@ -138,7 +141,10 @@
++#include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
+@@ -76,6 +80,9 @@
+ #include "chrome/browser/ui/views/find_bar_host.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/contents_container_view.h"
++#include "chrome/browser/ui/views/global_media_controls/media_dialog_view.h"
++#include "chrome/browser/ui/views/media_router/cast_dialog_coordinator.h"
++#include "chrome/browser/ui/views/media_router/media_router_dialog_controller_views.h"
+ #include "chrome/browser/ui/views/peek/peek_find.h"
+ #include "chrome/browser/ui/views/peek/peek_overlay.h"
+ #include "chrome/browser/ui/views/peek/peek_press.h"
+@@ -106,6 +113,8 @@
+ #include "components/javascript_dialogs/app_modal_dialog_queue.h"
+ #include "components/javascript_dialogs/app_modal_dialog_view.h"
+ #include "components/media_router/browser/media_router_dialog_controller.h"
++#include "components/media_router/browser/presentation/start_presentation_context.h"
++#include "components/media_router/common/mojom/media_router.mojom.h"
+ #include "components/permissions/fake_bluetooth_chooser_controller.h"
+ #include "components/permissions/permission_request_manager.h"
+ #include "components/permissions/test/permission_request_observer.h"
+@@ -138,7 +147,10 @@
  #include "extensions/common/extension.h"
  #include "extensions/test/test_extension_dir.h"
  #include "net/dns/mock_host_resolver.h"
@@ -4741,7 +4967,24 @@ index 50383cb94f817..46c2f3b51b5d1 100644
  #include "third_party/blink/public/common/input/web_input_event.h"
  #include "third_party/blink/public/common/web_preferences/web_preferences.h"
  #include "third_party/skia/include/core/SkBitmap.h"
-@@ -276,11 +282,11 @@ class PeekOverPageTest : public InProcessBrowserTest {
+@@ -147,6 +159,8 @@
+ #include "ui/base/clipboard/clipboard.h"
+ #include "ui/base/clipboard/scoped_clipboard_writer.h"
+ #include "ui/base/clipboard/test/test_clipboard.h"
++#include "ui/base/models/dialog_model.h"
++#include "ui/base/mojom/ui_base_types.mojom-shared.h"
+ #include "ui/events/event.h"
+ #include "ui/events/event_constants.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+@@ -165,6 +179,7 @@
+ #include "ui/shell_dialogs/select_file_dialog.h"
+ #include "ui/shell_dialogs/select_file_dialog_factory.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/bubble/bubble_dialog_model_host.h"
+ #include "ui/views/controls/button/image_button.h"
+ #include "ui/views/controls/label.h"
+ #include "ui/views/controls/native/native_view_host.h"
+@@ -276,11 +291,11 @@ class PeekOverPageTest : public InProcessBrowserTest {
      return embedded_test_server()->GetURL(host, path);
    }
  
@@ -4757,7 +5000,142 @@ index 50383cb94f817..46c2f3b51b5d1 100644
          WindowOpenDisposition::kNewForegroundTab,
          ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
      ASSERT_TRUE(content::ExecJs(
-@@ -4131,6 +4137,204 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, AReleaseThePageTookIsStillATap) {
+@@ -368,6 +383,13 @@ class PeekOverPageTest : public InProcessBrowserTest {
+     }
+ #else
+     aura::Window* const window = widget->GetNativeWindow();
++#if BUILDFLAG(IS_WIN)
++    // An arrow without this flag is the number pad's, and a text field keeps
++    // Alt with one of those: it types a character by its number.
++    if (key >= ui::VKEY_LEFT && key <= ui::VKEY_DOWN) {
++      flags |= ui::EF_IS_EXTENDED_KEY;
++    }
++#endif
+     ui::KeyEvent event(type, key, flags);
+     const ui::EventDispatchDetails details =
+         window->GetHost()->dispatcher()->DispatchEvent(window, &event);
+@@ -1790,7 +1812,9 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, TheOtherPanesFindStays) {
+ 
+ // P20 (BACKLOG S-741): Cast, from the window's menu or its toolbar button,
+ // takes the peek's page while it is open. It offered to cast the pinned page
+-// under it.
++// under it. BACKLOG S-765: its list is the window's, as over a tab. It was
++// made for no window: it could lie behind the window it belongs to, and a build
++// with checks ended there.
+ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, CastTakesThePeek) {
+   ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
+   tabs::TabInterface* const pin = tab();
+@@ -1798,8 +1822,9 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, CastTakesThePeek) {
+   stedding::PeekOverlay* const peek = WaitForPeek(pin);
+   ASSERT_TRUE(peek);
+   const auto dialog_of = [](content::WebContents* page) {
+-    return media_router::MediaRouterDialogController::
+-        GetOrCreateForWebContents(page);
++    return static_cast<media_router::MediaRouterDialogControllerViews*>(
++        media_router::MediaRouterDialogController::GetOrCreateForWebContents(
++            page));
+   };
+   ASSERT_TRUE(chrome::CanRouteMedia(browser()));
+ 
+@@ -1807,9 +1832,42 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, CastTakesThePeek) {
+   EXPECT_TRUE(dialog_of(peek->page())->IsShowingMediaRouterDialog());
+   EXPECT_FALSE(dialog_of(pin->GetContents())->IsShowingMediaRouterDialog())
+       << "the pin under the peek is offered";
++  views::Widget* const list = dialog_of(peek->page())
++                                  ->GetCastDialogCoordinatorForTesting()
++                                  .GetCastDialogWidget();
++  ASSERT_TRUE(list);
++  EXPECT_EQ(BrowserView::GetBrowserViewForBrowser(browser())->GetWidget(),
++            list->parent())
++      << "the list is not the window's";
+   dialog_of(peek->page())->HideMediaRouterDialog();
+ }
+ 
++// P20 (BACKLOG S-765): the same for the list a site's own Cast button opens, in
++// a page in a peek.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ASitesCastButtonAsksInThePeeksWindow) {
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  content::RenderFrameHost* const frame = peek->page()->GetPrimaryMainFrame();
++
++  media_router::MediaRouterDialogController::GetOrCreateForWebContents(
++      peek->page())
++      ->ShowMediaRouterDialogForPresentation(
++          std::make_unique<media_router::StartPresentationContext>(
++              content::PresentationRequest(frame->GetGlobalId(),
++                                           {GURL("https://cast.test/receiver")},
++                                           frame->GetLastCommittedOrigin()),
++              base::DoNothing(), base::DoNothing()));
++  ASSERT_TRUE(base::test::RunUntil(
++      []() { return MediaDialogView::GetDialogViewForTesting(); }));
++  EXPECT_EQ(BrowserView::GetBrowserViewForBrowser(browser())->GetWidget(),
++            MediaDialogView::GetDialogViewForTesting()->GetWidget()->parent())
++      << "the list is not the window's";
++  MediaDialogView::HideDialog();
++}
++
+ // P20 (BACKLOG S-741): "Manage addresses" under a field in a peek opens the
+ // settings in a tab of the window, as from a tab. It looked for the window
+ // whose tab the page is, found none, and did nothing.
+@@ -2102,18 +2160,28 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ThePeekGoesWhereItsPageGoes) {
+     return view->GetContentsContainerViewFor(pin->GetContents())
+         ->GetBoundsInScreen();
+   };
++  // At a display scale such as 150% a window's edges lie on whole pixels, up to
++  // a DIP outside the page's.
++  const auto over_page = [&](stedding::PeekOverlay* peek) {
++    const gfx::Rect at = peek->widget()->GetWindowBoundsInScreen();
++    return page().ApproximatelyEqual(at, /*tolerance=*/1)
++               ? testing::AssertionSuccess()
++               : testing::AssertionFailure() << "the peek is at "
++                                             << at.ToString() << ", the page at "
++                                             << page().ToString();
++  };
+   {
+     ClickLink();
+     stedding::PeekOverlay* const peek = WaitForPeek(pin);
+     ASSERT_TRUE(peek);
+-    ASSERT_EQ(page(), peek->widget()->GetWindowBoundsInScreen());
++    ASSERT_TRUE(over_page(peek));
+     PrefService* const prefs = browser()->GetProfile()->GetPrefs();
+     for (const bool full_screen : {false, true}) {
+       SCOPED_TRACE(full_screen ? "in full screen" : "in a window");
+       if (full_screen) {
+         ui_test_utils::ToggleFullscreenModeAndWait(browser());
+         views::test::RunScheduledLayout(view->GetWidget());
+-        EXPECT_EQ(page(), peek->widget()->GetWindowBoundsInScreen());
++        EXPECT_TRUE(over_page(peek));
+       }
+       for (const bool on_right : {true, false}) {
+         SCOPED_TRACE(on_right ? "to the right" : "back to the left");
+@@ -2124,7 +2192,7 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ThePeekGoesWhereItsPageGoes) {
+         if (full_screen) {
+           EXPECT_EQ(before.size(), page().size());
+         }
+-        EXPECT_EQ(page(), peek->widget()->GetWindowBoundsInScreen());
++        EXPECT_TRUE(over_page(peek));
+       }
+     }
+     ui_test_utils::ToggleFullscreenModeAndWait(browser());
+@@ -2142,12 +2210,12 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ThePeekGoesWhereItsPageGoes) {
+   ClickLink();
+   stedding::PeekOverlay* const peek = WaitForPeek(pin);
+   ASSERT_TRUE(peek);
+-  ASSERT_EQ(page(), peek->widget()->GetWindowBoundsInScreen());
++  ASSERT_TRUE(over_page(peek));
+   const gfx::Rect before = page();
+   tabs().ReverseTabsInSplit(split);
+   EXPECT_TRUE(base::test::RunUntil([&]() { return page() != before; }));
+   views::test::RunScheduledLayout(view->GetWidget());
+-  EXPECT_EQ(page(), peek->widget()->GetWindowBoundsInScreen());
++  EXPECT_TRUE(over_page(peek));
+ }
+ 
+ // P20: the peek is the pinned tab's: another tab on screen hides it, and it
+@@ -4131,6 +4199,208 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, AReleaseThePageTookIsStillATap) {
    EXPECT_FALSE(peek->view()->close_button()->holding());
  }
  
@@ -4888,7 +5266,9 @@ index 50383cb94f817..46c2f3b51b5d1 100644
 +    ASSERT_EQ(page, peek->page());
 +    EXPECT_EQ("words", content::EvalJs(page, "window.typed"));
 +    EXPECT_TRUE(peek->widget()->IsVisible());
-+    EXPECT_TRUE(peek->widget()->IsActive());
++    // The Mac says who has the keyboard a turn later.
++    EXPECT_TRUE(
++        base::test::RunUntil([&]() { return peek->widget()->IsActive(); }));
 +    EXPECT_TRUE(pin->IsBlocked());
 +    EXPECT_TRUE(pin->GetContents()->ShouldIgnoreInputEventsForTesting())
 +        << "the page under the peek takes input";
@@ -4948,8 +5328,10 @@ index 50383cb94f817..46c2f3b51b5d1 100644
 +    ASSERT_TRUE(
 +        base::test::RunUntil([&]() { return pin->GetContents() != before; }));
 +    ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
-+    EXPECT_TRUE(peek->widget()->IsActive())
-+        << "the keyboard is with the page behind the peek";
++    // The Mac says who has the keyboard a turn later.
++    EXPECT_TRUE(base::test::RunUntil([&]() {
++      return peek->widget()->IsActive();
++    })) << "the keyboard is with the page behind the peek";
 +    EXPECT_TRUE(pin->GetContents()->ShouldIgnoreInputEventsForTesting())
 +        << "the page under the peek takes input";
 +
@@ -4962,6 +5344,186 @@ index 50383cb94f817..46c2f3b51b5d1 100644
  #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
  // P28 with the activation emulated (views::test::MockActivationController):
  // the window, its peek and another window take it as the test gives it,
+@@ -4413,6 +4683,179 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageActivationTest,
+   }
+ }
+ 
++// P20 (BACKLOG S-764): a peek that comes back on screen with its tab has the
++// keyboard. The page under it took it, and what was typed went nowhere. The
++// window can still take it, as for its address field, and the page has it once
++// the peek is closed.
++IN_PROC_BROWSER_TEST_F(PeekOverPageActivationTest,
++                       ThePeekHasTheKeyboardAsItsTabComesBack) {
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  ASSERT_TRUE(ActivatePeek(peek));
++  const auto window_is_active = [&]() {
++    return base::test::RunUntil([&]() { return window()->IsActive(); });
++  };
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), Url("c.test", "/title1.html"),
++      WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  ASSERT_TRUE(
++      base::test::RunUntil([&]() { return !peek->widget()->IsVisible(); }));
++  ASSERT_TRUE(window_is_active());
++
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(pin));
++  ASSERT_TRUE(
++      base::test::RunUntil([&]() { return peek->widget()->IsVisible(); }));
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return peek->widget()->IsActive();
++  })) << "the page under the peek has the keyboard";
++  base::RunLoop().RunUntilIdle();
++  EXPECT_TRUE(peek->widget()->IsActive()) << "it lost the keyboard again";
++
++  window()->Activate();
++  ASSERT_TRUE(window_is_active());
++  base::RunLoop().RunUntilIdle();
++  EXPECT_TRUE(window()->IsActive()) << "the peek took it from the window";
++
++  ASSERT_TRUE(ActivatePeek(peek));
++  peek->Close();
++  ASSERT_TRUE(WaitForNoPeek(pin));
++#if BUILDFLAG(IS_WIN)
++  // Windows makes the owner of a closed window the active one; the emulation
++  // knows no owner.
++  window()->Activate();
++#endif
++  EXPECT_TRUE(window_is_active());
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return contents()->GetRenderWidgetHostView()->HasFocus();
++  })) << "nobody has the keyboard";
++}
++
++// P20 (BACKLOG S-764): a dialog that leaves the page usable, as a site's
++// sign-in bubble does, does not take the keyboard from it as the tab comes
++// back: only one that blocks the page, like a peek, stands in for it.
++IN_PROC_BROWSER_TEST_F(PeekOverPageActivationTest,
++                       ABubbleBesideThePageLeavesItTheKeyboard) {
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  auto host = views::BubbleDialogModelHost::CreateModal(
++      ui::DialogModel::Builder()
++          .AddParagraph(ui::DialogModelLabel(u"Sign in"))
++          .Build(),
++      ui::mojom::ModalType::kChild);
++  host->SetOwnershipOfNewWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++  auto params = std::make_unique<tabs::TabDialogManager::Params>();
++  params->disable_input = false;
++  params->should_show_inactive = true;
++  std::unique_ptr<views::Widget> bubble =
++      tabs::TabDialogManager::From(pin)->CreateAndShowDialog(
++          host.release(), std::move(params));
++  ASSERT_TRUE(bubble->IsVisible());
++  ASSERT_FALSE(pin->IsBlocked());
++  window()->Activate();
++  ASSERT_TRUE(
++      base::test::RunUntil([&]() { return window()->IsActive(); }));
++  // As a click in the page does: asked for otherwise, the page would hand it on.
++  window()->GetFocusManager()->SetFocusedViewWithReason(
++      BrowserView::GetBrowserViewForBrowser(browser())
++          ->GetActiveContentsWebView(),
++      views::FocusManager::FocusChangeReason::kFocusRestore);
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), Url("c.test", "/title1.html"),
++      WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  ASSERT_TRUE(base::test::RunUntil([&]() { return !bubble->IsVisible(); }));
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(pin));
++  ASSERT_TRUE(base::test::RunUntil([&]() { return bubble->IsVisible(); }));
++  base::RunLoop().RunUntilIdle();
++  EXPECT_FALSE(bubble->IsActive()) << "the bubble took the keyboard";
++  EXPECT_TRUE(window()->IsActive());
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return pin->GetContents()->GetRenderWidgetHostView()->HasFocus();
++  })) << "the page has no keyboard";
++}
++
++// P20 (BACKLOG S-741): the same keys as the keyboard sends them, with the focus
++// on a button of the peek's bar and then in its Find bar. On the Mac each goes
++// through the application, whose menu has these keys too. Back takes the peek's
++// page back though the pinned page under it has nowhere to go, where the menu's
++// Back is grey; a key for the pinned tab does nothing.
++IN_PROC_BROWSER_TEST_F(PeekOverPageActivationTest,
++                       TheKeyboardInTheBarsIsThePeeks) {
++#if BUILDFLAG(IS_MAC)
++  const ui::Accelerator back(ui::VKEY_OEM_4, ui::EF_COMMAND_DOWN);
++#else
++  const ui::Accelerator back(ui::VKEY_LEFT, ui::EF_ALT_DOWN);
++#endif
++  const ui::Accelerator pin_in_space(ui::VKEY_D, ui::EF_PLATFORM_ACCELERATOR);
++  const auto no_animation = FindBarHost::SetEnableAnimationsForTesting(false);
++  ASSERT_NO_FATAL_FAILURE(
++      OpenPin(Url("b.test", "/title3.html"), /*in_space=*/true));
++  tabs::TabInterface* const pin = tab();
++  // Nowhere to go back to, so the window's own Back is off.
++  contents()->GetController().PruneAllButLastCommitted();
++  ASSERT_FALSE(contents()->GetController().CanGoBack());
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  content::WebContents* const page = peek->page();
++  const base::WeakPtr<content::WebContents> alive = page->GetWeakPtr();
++  // Two pages on in the peek, so it can go back twice.
++  ASSERT_TRUE(
++      content::NavigateToURLFromRenderer(page, Url("b.test", "/title2.html")));
++  ASSERT_TRUE(
++      content::NavigateToURLFromRenderer(page, Url("b.test", "/title1.html")));
++  const auto peek_is_at = [&](int entry) {
++    return base::test::RunUntil([&]() {
++      return !alive ||
++             (alive->GetController().GetLastCommittedEntryIndex() == entry &&
++              !alive->IsLoading());
++    });
++  };
++  ASSERT_TRUE(peek_is_at(2));
++  const spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  ASSERT_TRUE(model->IsSpacePinned(pin));
++  const auto press = [&](const ui::Accelerator& key) {
++    KeyInPeek(peek, ui::EventType::kKeyPressed, key.key_code(),
++              key.modifiers());
++    KeyInPeek(peek, ui::EventType::kKeyReleased, key.key_code(),
++              key.modifiers());
++  };
++
++  {
++    SCOPED_TRACE("the bar");
++    ASSERT_TRUE(ActivatePeek(peek));
++    peek->view()->close_button()->SetFocusBehavior(
++        views::View::FocusBehavior::ALWAYS);
++    peek->view()->close_button()->RequestFocus();
++    ASSERT_TRUE(peek->view()->close_button()->HasFocus());
++    press(pin_in_space);
++    EXPECT_TRUE(model->IsSpacePinned(pin)) << "the pin under the peek is none";
++    press(back);
++    EXPECT_TRUE(peek_is_at(1)) << "the peek's page did not go back";
++    ASSERT_TRUE(alive) << "the peek closed, and its page went with it";
++  }
++  ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
++  {
++    SCOPED_TRACE("the Find bar");
++    ASSERT_TRUE(ActivatePeek(peek));
++    chrome::ExecuteCommand(browser(), IDC_FIND);
++    ASSERT_TRUE(peek->find_for_testing());
++    ASSERT_TRUE(peek->find_for_testing()->find_bar()->HasFocus());
++    press(pin_in_space);
++    EXPECT_TRUE(model->IsSpacePinned(pin)) << "the pin under the peek is none";
++    press(back);
++    EXPECT_TRUE(peek_is_at(0)) << "the peek's page did not go back";
++    ASSERT_TRUE(alive) << "the peek closed, and its page went with it";
++  }
++  EXPECT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
++}
++
+ // P20 (BACKLOG S-754): a tab that comes to the front with a search on its page,
+ // under a peek, leaves the keyboard with the peek. With the bar on screen the
+ // window gives it the keyboard, or, where it cannot take it, the view that had
 diff --git a/chrome/test/stedding/restore_browsertest.cc b/chrome/test/stedding/restore_browsertest.cc
 index 4165277d3d4cb..9d1b7a1c96d8c 100644
 --- a/chrome/test/stedding/restore_browsertest.cc

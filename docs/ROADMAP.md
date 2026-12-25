@@ -87,13 +87,9 @@ order, alongside M8 and M9. Built-in AI stays out (ADR 0020). Released: `docs/VI
 - Blocking's later slices: element hiding, the blocked-page card, optional lists, a count
   (S-88, Bk20–Bk23); lists fetched at run time, never built in. ADR 0030 waits on the
   owner's acceptance.
-- A web app binding the same chord gets the first press, Stedding the second (S-90).
-- A window whose pinned run holds a split does not follow another window's order
-  (windows G13); the Mac's checks are owed (S-94).
+- A web app binding the same chord gets the first press, Stedding the second: built, checks
+  owed (S-90).
 - A Space's two-colour gradient; the command bar's selected row in the Space's colour.
-- Dia's sidebar (S-101, I33).
-- Three conveniences (S-125): an empty essentials row as a drop target; each Space's stored
-  size in Settings; "Open in the system viewer" on the PDF toolbar.
 
 Acceptance criteria:
 

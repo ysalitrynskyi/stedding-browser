@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-The shortcuts Stedding adds or changes, on macOS, Windows and Linux. Linux uses the Windows keys throughout. The tables are the keys the browser ships with.
+The shortcuts Stedding adds or changes, on macOS, Windows and Linux. Linux uses the Windows keys throughout. The tables are the keys the browser ships with. What says "from 0.8.0" is not in 0.7.12, the newest release.
 
 **Settings → Stedding → Shortcuts** lists every command, read from the keyboard tables, so the keys match the version you are running. Add records a new chord, the switch turns a command's keys off, Reset puts one command back and Reset all puts every command back. What you set applies to every window on this computer. A row marked Fixed cannot be changed.
 
@@ -25,8 +25,8 @@ Keys: ⌘ Command, ⌥ Option, ⇧ Shift, ⌃ Control, ⇥ Tab.
 | New Blank Window: a window with Spaces of its own | ⌥⇧⌘N | Ctrl+Alt+Shift+N |
 | In a little window or a peek: move the page into your window as a tab, as Open in Stedding or Open as Tab does. A new window opens when none is open | ⌘O | Ctrl+O |
 | In a little window or a peek: send the page into a split of your window (the page's menu, and on the Mac the File menu: Open in Split View). The page opens as its own tab when the tab it would join is an essential, already in a split, or outside the active Space, or when that window has no tab yet. On Windows and Linux the key is the bookmark manager's, which does this in a little window or over a peek, so Settings → Stedding → Shortcuts lists it on Open the bookmark manager | ⇧⌘O | Ctrl+Shift+O |
-| In a little window or a peek: close it. The page gets Escape first when it uses that key. With Settings › Stedding › Peek and little windows › Hold Esc to close a peek on, a peek over the page closes only on Esc held for a second; a quick press lights its close button. An open Find bar in a peek over the page closes first. ⌘W / Ctrl+W closes a peek too, and leaves the tab under it | Esc | Esc |
-| In a peek over the page: find in its page. Back, Forward and the zoom keys act on its page too | ⌘F | Ctrl+F |
+| In a little window or a peek: close it. The page gets Escape first when it uses that key. With Settings › Stedding › Peek and little windows › Hold Esc to close a peek on, a peek over the page closes only on Esc held for a second; a quick press lights its close button. From 0.8.0 an open Find bar in a peek over the page closes first. ⌘W / Ctrl+W closes a peek too, and leaves the tab under it | Esc | Esc |
+| In a peek over the page: find in its page (from 0.8.0). Back, Forward and the zoom keys act on its page too | ⌘F | Ctrl+F |
 | Open a link in a peek, from any tab (Settings › Stedding › Peek and little windows › Shift-click a link to peek at it) | ⇧-click | Shift+click |
 | Open a link in split view beside the page (Settings › Stedding › Peek and little windows › Option-click a link to open it in split view, off at first; on Windows and Linux the row is "Alt-click a link to open it in split view"). The split comes half a second after the click. With the setting off, this downloads the link, as in Chromium | ⌥-click | Alt+click |
 | Open a link in split view beside the page, with no setting: Chromium's own. A middle click with ⌥ / Alt does it too | ⌘⌥-click | Ctrl+Alt+click |
@@ -63,7 +63,7 @@ Over the sidebar or its icons, scroll sideways. With a wheel, right is the next 
 | Most recent tab of the Space. Hold ⌃ / Ctrl to see the five most recent. With Settings → Stedding → Tabs → "⌃⇥ cycles the most recently used tabs" off (on at first; on Windows and Linux the row is "Ctrl+Tab cycles the most recently used tabs"), this key and the next row's go down and up the sidebar in order, as in Chromium | ⌃⇥ | Ctrl+Tab |
 | Most recent tabs, the other way round | ⌃⇧⇥ | Ctrl+Shift+Tab |
 | Move the row down / up. A folder beside it is one row | ⌥⇧⌘↓ / ⌥⇧⌘↑ | Ctrl+Alt+Shift+↓ / ↑, or Ctrl+Shift+PgDn / Ctrl+Shift+PgUp |
-| With the keyboard on a folder's header: move the folder past the row above or below it, with Shift past them all | ⌘↑ / ⌘↓ | Ctrl+↑ / Ctrl+↓ |
+| With the keyboard on a folder's header, from 0.8.0: move the folder past the row above or below it, with Shift past them all | ⌘↑ / ⌘↓ | Ctrl+↑ / Ctrl+↓ |
 | Collapse the Space's folders, or expand them all when none is open | ⇧⌘E | Ctrl+Shift+E |
 | Split the current tab with a new one. ⌥⌘N does it too, unless Arc is running. On a split of fewer than four panes, a new pane after the one on screen | ⌃⌘N | Alt+Shift+N |
 | Split with the page on screen: drag a tab onto the page's left or right half, and let go when that half lights. Over a split of fewer than four panes, the half of a pane lights, and the tab goes before or after that pane | drag | drag |
@@ -129,10 +129,10 @@ The tab-group chords are not bound, and their rows are absent from the short tab
 
 ## Notes
 
-- **A site or an installed app that uses one of Stedding's keys** gets the first press, as Chromium gives it in a tab and in an app's window. If the page keeps that press, press the same keys again within a second and Stedding runs its command; the page never sees the second press. The first time a site or an app keeps one, a message says **Press again for Stedding**. This holds only for the keys Stedding binds itself (the sidebar's ⌘S and Ctrl+S, Copy Link, and every command Stedding adds); Chromium's own keys, Find among them, stay the page's. A page in full screen of its own, or one that has locked the keyboard, gets both presses.
+- **A site or an installed app that uses one of Stedding's keys** gets the first press, as Chromium gives it in a tab and in an app's window. If the page keeps that press, press the same keys again within a second and Stedding runs its command; the page never sees the second press. The first time a site or an app keeps one, a message says **Press again for Stedding**. This holds only for the keys Stedding binds itself (the sidebar's ⌘S and Ctrl+S, Copy Link, and every command Stedding adds); Chromium's own keys, Find among them, stay the page's. From 0.8.0 a page in full screen of its own, or one that has locked the keyboard, gets both presses.
 - **macOS:** Once a second desktop exists, ⌃1–⌃9 are Mission Control's Switch to Desktop, and macOS takes them first. Turn them off under System Settings → Keyboard → Keyboard Shortcuts → Mission Control, or choose other number keys under Jump to Space. The Spaces menu in the menu bar keeps the commands reachable.
 - **macOS:** Muting a tab is ⌃M. ⌘M still minimizes the window.
-- **macOS:** With the keyboard on a folder's header or a Space's chip, ⌃Return opens its menu.
+- **macOS:** From 0.8.0, with the keyboard on a folder's header or a Space's chip, ⌃Return opens its menu.
 - **macOS:** ⌘Q quits once it is held, as in Chrome. Turning off Settings → Stedding → Pages and menus → **Hold ⌘Q to quit** makes it quit at once. The Stedding menu's **Warn Before Quitting (⌘Q)** is the same switch.
 - **macOS:** A clipboard manager that owns ⇧⌘C system-wide takes it before the browser does. The File menu row still copies the link.
 - **macOS:** While Arc is running it takes ⌥⌘N from every app for its Little Arc window, so that chord opens Arc. ⌃⌘N, the menu's chord, still splits, and so does **Add Tab to New Split View** on the current tab's right-click menu.

@@ -4,8 +4,8 @@
 and goes past it where newer Arc-style browsers showed what people want (`ROADMAP.md` M10,
 `decisions/0021-ideas-from-nook-and-aura.md`). This is the inventory, in Arc's terms, with
 Stedding's names where they differ: Favorites are **essentials**, Air Traffic Control is
-**routing**, Little Arc is the **little window**. Arc is a fixed target, to be sunset
-(`VISION.md`, "Competitors").
+**routing**, Little Arc is the **little window**. Arc is a fixed target: it stopped on
+2026-12-22 (`VISION.md`, "Competitors").
 
 Each item names its tier and its home: a spec under `features/` (**the detailed truth**,
 with tests and build state), a `BACKLOG.md` id, or the decision that deferred or cut it.
@@ -169,8 +169,8 @@ The sidebar's layout is in "UI spec" below (`features/sidebar.md` Y44).
 
 ## 6. Boosts — [basic part built; the rest deferred]
 
-Zap and a site's own CSS are built (`features/boosts.md`; `PLAN.md` decision 47, BACKLOG
-S-633), kept on this computer, with no scripts. The rest stays deferred by
+Zap and a site's own CSS are built (`features/boosts.md`; `PLAN.md` decision 47), with no
+scripts; sync carries them. The rest stays deferred by
 `decisions/0012-defer-boosts-and-easels.md`, amended 2026-12-09; why, and what brings it
 back: `ROADMAP.md` ("Deferred, with the intent to return").
 
@@ -220,8 +220,9 @@ local heuristic (no spec row yet).
   every window but a Blank Window (ADR 0016, ADR 0035; `features/windows.md`).
 - **Arc Sync** **[1.0, without a service]** — no account or server (`ROADMAP.md`). Off by
   default, the sidebar syncs through the user's own synced folder (ADR 0029) or WebDAV or
-  S3 storage (ADR 0032), settings and the extension list optionally (ADR 0037); open tabs, history
-  and passwords never (`features/sidebar-file.md`; what each sends, `PRIVACY.md`).
+  S3 storage (ADR 0032), and with it, each by its own box, open tabs, Boosts, settings and the
+  extension list (ADR 0037); history and passwords never (`features/sidebar-file.md`; what each
+  sends, `PRIVACY.md`).
 - **Recovery Card**, **Arc account and sign-in** **[not applicable]** — no account.
 
 ## 11. Archive, history, search
@@ -267,16 +268,16 @@ What Arc never had, rebuilt from written descriptions of Nook and Aura, never co
 - **Clean links on every page opened** — tracking parameters removed, known redirect pages
   skipped; off by default (`PLAN.md` decision 20;
   `features/clean-links.md`).
-- **Web apps keep their own keys** — not built: the first press to the page, a second to
-  Stedding (`S-90`).
+- **Web apps keep their own keys** — the first press goes to the page, a second within a
+  second to Stedding (`features/shortcuts.md` Z31; checks owed, `S-90`).
 - **Dark mode for web pages**, on Chromium's own — off by default
   (`features/dark-pages.md`).
 - **Smaller things.** Built: clear a site's cookies and reload (`features/commandbar.md`
   K24), folder verbs (`features/folders.md` F30–F33), a pin's home edited by hand
   (`features/pins.md` H15), Close Duplicate Tabs (K26), the page flush against the window
   (`features/sidebar.md` Y23), a middle click on empty sidebar opening the command bar
-  (Y24), a switch for the hover link address (`features/page.md` U9). Not built: three
-  conveniences (`S-125`).
+  (Y24), a switch for the hover link address (`features/page.md` U9), a PDF opened in the
+  system's viewer (`features/toolbar.md` T65).
 
 ---
 

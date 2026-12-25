@@ -56,10 +56,11 @@ Homebrew: `brew install --cask ysalitrynskyi/stedding/stedding` · [Install guid
 
 ## Moving from Arc
 
-The Browser Company says Arc stops working on December 22, 2026. With Arc installed, the first
-start offers **Move everything from Arc**: Spaces, essentials, pinned tabs, folders, open tabs,
-history and passwords, on the Mac and on Windows. It reads Arc's files on your disk, sends
-nothing anywhere, and duplicates nothing when run again.
+By The Browser Company's notice, Arc stopped working on December 22, 2026. Its files stay on your
+computer, and while they are there the first start offers **Move everything from Arc**: Spaces,
+essentials, pinned tabs, folders, open tabs, history and passwords, on the Mac and on Windows. It
+reads those files without opening Arc, sends nothing anywhere, and duplicates nothing when run
+again. Keep Arc installed until you have moved: on Windows, uninstalling it deletes them.
 
 Everything is where you expect it, sometimes under another name:
 
@@ -187,7 +188,7 @@ The ones you will use most, as shipped. Settings → Stedding → Shortcuts chan
 **Number keys for the rows and the Spaces** can put Spaces on ⌘1–⌘9 (Ctrl+1–Ctrl+9) or on
 ⌃⌘1–⌃⌘9 (Alt+Shift+1–Alt+Shift+9). The full list: [docs/SHORTCUTS.md](docs/SHORTCUTS.md).
 
-| Action | macOS | Windows |
+| Action | macOS | Windows and Linux |
 |---|---|---|
 | Command bar: search, a URL, any tab | ⌘T | Ctrl+T |
 | Every command, with its key | ⇧⌘P | Ctrl+Shift+P |

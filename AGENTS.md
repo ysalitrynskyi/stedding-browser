@@ -61,12 +61,12 @@ Details: `docs/ARCHITECTURE.md`.
   The pin lives in `tooling/chromium-version`. A stable cut may be merged before that
   milestone is on stable for users; `tooling/check-pin` says whether the pin is current,
   behind or ahead (ADR 0007).
-- Platforms: **macOS, Windows and Linux** (x86_64), all three in every release from
-  2026-12-01 (`PLAN.md` decision 33, ADR 0039, amending ADR 0006). The Mac builds the macOS
-  image and holds the Mac-only checks, signing and notarization (`BACKLOG.md` names which
-  rows wait on it). The Windows PC builds and tests Windows, and Linux in WSL2 with a Hyper-V
-  VM for its real screen (`docs/HANDOFF.md`, "The Windows build", "The Linux build"). What
-  builds where and when: `docs/PLATFORMS.md`.
+- Platforms: **macOS (Apple silicon), Windows and Linux** (x64, and ARM64 from 0.7.8, ADR
+  0041), all three in every release from 2026-12-01 (`PLAN.md` decision 33, ADR 0039,
+  amending ADR 0006). The Mac builds the macOS image and holds the Mac-only checks, signing
+  and notarization (`BACKLOG.md` names which rows wait on it). The Windows PC builds and
+  tests Windows, and Linux in WSL2 with a Hyper-V VM for its real screen (`docs/HANDOFF.md`,
+  "The Windows build", "The Linux build"). What builds where and when: `docs/PLATFORMS.md`.
 - Updates: every platform updates from GitHub. Sparkle on the Mac (`updates/appcast.xml`,
   ADR 0022); Stedding's own updater on Windows (`updates/appcast-windows.xml`, ADR 0023); on
   Linux the package system, from a signed apt repository (the `linux-apt` release) and dnf

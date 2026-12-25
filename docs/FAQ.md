@@ -27,10 +27,10 @@ requests. Both lists are in the README:
 No. Arc is closed source, so nothing of it can be reused. Stedding is written on
 Chromium’s open-source code.
 
-**Why does it exist when Arc still runs?**
-Arc runs until 22 December 2026, when The Browser Company said it will stop. Since May
-2025 it has had only security and Chromium updates, and in September 2025 Atlassian
-announced it was acquiring Arc’s maker. Stedding’s core is BSD-licensed and forkable,
+**Why does it exist?**
+By The Browser Company’s notice, Arc stopped working on 22 December 2026. From May 2025 it
+had only security and Chromium updates, and in September 2025 Atlassian announced it was
+acquiring Arc’s maker. Stedding’s core is BSD-licensed and forkable,
 so no pivot or acquisition can take it away
 ([the comparison](VISION.md#competitors)).
 
@@ -177,7 +177,7 @@ tab. **Open links from pinned tabs in a peek**, a switch further up, stops links
 pinned tabs and essentials from peeking. Shift-click on a link opens a peek from any
 tab; **Shift-click a link to peek at it** turns that off. While a peek is open, ⇧⌘C
 (Ctrl+Shift+C) and the link button on its bar copy the peek's page, not the pinned
-tab's, and ⌘F (Ctrl+F) finds in it.
+tab's. From 0.8.0, which is not out yet, ⌘F (Ctrl+F) finds in it.
 
 **Can ⌘Q quit at once?**
 Yes. By default a tap of ⌘Q shows a reminder and holding the keys quits, as in Chrome.
@@ -440,6 +440,7 @@ Stedding when Arc is not running. ⌃⌘N splits either way, and so does the tab
 Settings → Stedding → Pages and menus → turn off **Short context menus**.
 
 **Can I keep a Chromium command-line switch on?**
+From 0.8.0, which is not out yet; up to 0.7.12 a switch has to be given at each start.
 Settings → Stedding → **Command-line switches**: one to a line, as you would type them in a
 terminal (`--disable-smooth-scrolling`). They apply from the next start, and the card offers
 the relaunch. A switch that can make Stedding less safe or less stable, such as
@@ -472,7 +473,9 @@ network time. The Safe Browsing list requests carry no API key and are refused, 
 Browsing’s warning pages are not active yet (`S-75`). On Linux, and for some languages on
 Windows, it also downloads spell check’s dictionaries from Google (`S-669`). Google’s
 checks of downloads and sign-ins, voice input, enhanced spell check, image descriptions and
-location service need a key Stedding does not carry, so nothing is sent to them.
+location service need a key Stedding does not carry. From 0.8.0, which is not out yet, nothing
+is sent to them; up to 0.7.12 they are asked, and refuse
+([what else those versions send](PRIVACY.md#what-0712-and-earlier-also-send)).
 Installing an extension talks to the Web Store, and while one is installed Google is asked
 at each start and about every five hours whether it has an update. Reading mode takes its
 fonts from Google when you open it, and the first time the voices it reads aloud with. As for

@@ -246,7 +246,7 @@ browsers named after the summary table on 2026-10-22; the other rows were last c
 spaces, split view, a command bar, an opinionated macOS-first design — and showed demand for
 tab management as a product problem. It is closed source: security and Chromium updates only
 from May 2025 as the team moved to Dia; Atlassian announced buying the company in September
-2025. On 2026-10-22 users were told Arc will be sunset on December 22, 2026: basic updates
+2025. On 2026-10-22 users were told that Arc would be sunset on December 22, 2026: basic updates
 until then; that day the app stops working on the Mac and Windows, accounts close, and
 account data is deleted within 30 days (the notice, read again on 2026-10-23).
 stedding.dev/arc/ is the page for people moving. Stedding's core is BSD and forkable, so no
@@ -304,7 +304,7 @@ licence.
 
 | Browser | Engine | Arc-style workflow | Open source | Licence | Chrome extensions | Status |
 |---|---|---|---|---|---|---|
-| Arc | Chromium | Yes (defined it) | No | — | Yes | Sunset 22 December 2026; basic updates until then |
+| Arc | Chromium | Yes (defined it) | No | — | Yes | Ended on 22 December 2026, by its maker's notice |
 | Dia | Chromium | No (AI-first) | No | — | Partial | Active (Atlassian) |
 | Zen | Gecko | Yes | Yes | MPL-2.0 | No (Firefox add-ons) | Active |
 | Helium | Chromium | Partial (tabs, split) | Yes | GPL-3.0 | Yes | Beta, active |

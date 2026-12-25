@@ -15,6 +15,9 @@ Stedding comes as is, without warranty, under its BSD-3-Clause licence
 pick, and services such as GitHub, Google's update servers, or a sync tool or storage you
 choose are run by others, under their own terms. Using them is your choice.
 
+**This page is written for 0.8.0, which is not out yet.** 0.7.12 and earlier send more than
+it says: [What 0.7.12 and earlier also send](#what-0712-and-earlier-also-send).
+
 ## Principles
 
 1. **No telemetry by default.** The browser sends no usage metrics, analytics, experiment
@@ -203,9 +206,62 @@ to Q28, Q34 and Q38):
   through, and Settings does not offer "Extended preloading";
 - **Google Lens:** no picture of a page is sent.
 
-Up to 0.7.11 the first seven were sent to Google and refused. Someone who gives the browser
-a key of their own, in the `GOOGLE_API_KEY` environment variable, gets these services as
-Chromium has them.
+Someone who gives the browser a key of their own, in the `GOOGLE_API_KEY` environment
+variable, gets these services as Chromium has them.
+
+## What 0.7.12 and earlier also send
+
+The rest of this page is true of 0.8.0. Up to 0.7.12 Stedding is as Chromium is in these
+places, and each request goes to Google unless its line says otherwise.
+
+Sent, and then refused because Stedding has no key:
+
+- for a program you download, its address and hash;
+- at every sign-in, whether or not you save the password, a short hash of the name and an
+  encrypted copy of the name and password;
+- when you type a password saved for one site on another, that page's address and the way to it;
+- for a page's voice input, the sound: the microphone opens before the page is told that the
+  service failed;
+- once you have switched them on, what you type for the enhanced spell check, and a page's
+  pictures for the image descriptions;
+- for a location you allow where the system gives none (always on Linux; on the Mac with Wi-Fi
+  off), the Wi-Fi networks around;
+- when you choose Google Lens, which is offered with Google as the search engine, a picture of
+  the page.
+
+Sent, and whether Google refuses it was not measured:
+
+- once you have chosen Enhanced protection, which Settings and the warning pages still offer,
+  the addresses of the pages you open and some of their content;
+- where a page asks for a link to be fetched ahead through Google's proxy, that request, and
+  a question whether your network lets the proxy through.
+
+Sent and answered:
+
+- at each start with Google as the search engine, a question whether you may have AI Mode, with
+  Google's cookies. Where Google says yes, an AI Mode button stands in the address field (seen
+  in 0.7.11 on Linux);
+- at the first letter you type with Google as the search engine, a request for Google's empty
+  search page;
+- a report of each component's and extension's download, a random number kept for each
+  component, and the day of the last check. A new profile on Linux downloads 18 components, 21
+  MB, not ten;
+- with **Reset settings**, unless you untick its box, the start pages, the search engine and
+  the names of the extensions it changed;
+- with **Send feedback**, what its dialog lists: your words, the page's address, a picture and
+  the system's logs;
+- a yes to **Make searches and browsing better** in Settings' Privacy Guide, which lets the
+  addresses of pages go with some of these requests;
+- a request for a sharper picture, when you choose a picture for a profile;
+- the first time you open Reading mode, a request for its reader of text in pictures (65 MB);
+  and, where a page asks for speech recognition on the computer and you click, one for that
+  engine (about 210 MB for English).
+
+To others than Google: the Passwords page asks each site it lists for its icon, and Settings
+asks each search engine.
+
+There is no **Report a Problem** up to 0.7.12. The copy of a PDF opened in the system viewer
+stays until the system clears its temporary folder.
 
 ## Snapshots an early build left on disk
 
@@ -261,7 +317,7 @@ cannot read the lists.
 
 ## Boosts
 
-**Boosts** (`features/boosts.md`; BACKLOG S-633) makes no network request of its own and
+**Boosts** (`features/boosts.md`) makes no network request of its own and
 sends nothing. A zapped element's rule (a CSS selector) and a site's own CSS are kept in the
 profile's `Preferences` file on this computer, by site, as bookmarks name sites. With sync on,
 its Boosts box, ticked by default, carries each site's rules and switch, and Boosts' own switch,

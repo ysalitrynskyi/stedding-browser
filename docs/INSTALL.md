@@ -68,7 +68,7 @@ Move Stedding from Applications to the Trash. To remove your data as well, delet
 `~/Library/Application Support/Stedding` and the "Stedding Safe Storage" item in
 Keychain Access.
 
-## Windows (x64)
+## Windows (x64 and ARM64)
 
 Windows 10 or 11, 64-bit. From 0.7.8 a computer with an ARM processor (a Snapdragon
 laptop, for one) has an installer of its own, `Stedding-<version>-win-arm64.exe`; it
@@ -191,7 +191,7 @@ number lower.
 
 Each choice can be changed later in Settings.
 
-## Linux (x86_64)
+## Linux (x86_64 and ARM64)
 
 Each release has five ways to install Stedding on a 64-bit Intel or AMD computer: a
 `.deb` and an `.rpm` that the system then updates (from 0.7.5), and a tarball, an

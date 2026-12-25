@@ -32,7 +32,7 @@ tooling/mac-vm/vm.sh stop
 
 Measured on 2026-12-22 with 0.7.11: the browser suite's 2,591 tests took 71 minutes, three at a time, a
 test 1.6 times as long as on the Mac itself; the guest used 2.3 of the Mac's processors on average and
-13 GB at most. Its failures were those of the tests themselves (BACKLOG S-728, S-733), two that passed
+13 GB at most. Its failures were those of the tests themselves (S-728, S-733, both fixed since), two that passed
 alone, and three for what the guest lacked: `make` and `tests` have given it that since. Every part of
 the acceptance scripts runs there too.
 

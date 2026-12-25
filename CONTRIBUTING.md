@@ -1,12 +1,12 @@
 # Contributing to Stedding Browser
 
-Stedding ships pre-1.0 releases for macOS (Apple silicon), Windows (x64) and Linux (x86_64),
-all three in every release, on the
+Stedding ships pre-1.0 releases for macOS (Apple silicon), Windows and Linux (both x64 and
+ARM64), all three in every release, on the
 [Releases page](https://github.com/ysalitrynskyi/stedding-browser/releases). The Mac image is
 signed and notarized. The Windows installer is not code-signed ([BACKLOG.md](BACKLOG.md)
-S-56). Linux comes as a signed `.deb` and `.rpm` from apt and dnf repositories. The Mac and
-Windows copies update themselves; on Linux the system's package updates bring each new
-version.
+S-56). Linux comes as a signed `.deb` and `.rpm` from apt and dnf repositories, a tarball, an
+AppImage and a Flatpak. The Mac and Windows copies update themselves; on Linux the system's
+package updates bring each new version, and `flatpak update` the Flatpak's.
 
 The browser is a patch series on the Chromium release named in `tooling/chromium-version`
 ([ADR 0007](docs/decisions/0007-chromium-version-pin.md)). `main` can be ahead of the latest

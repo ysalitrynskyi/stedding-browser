@@ -6,7 +6,7 @@ Everything under `docs/`, grouped by reader.
 
 | Document | Contents |
 |---|---|
-| [INSTALL.md](INSTALL.md) | Installing on macOS (Apple silicon), Windows (x64) and Linux (x86_64, `.deb` and `.rpm`): the checksum, updating, uninstalling, and where your data lives |
+| [INSTALL.md](INSTALL.md) | Installing on macOS (Apple silicon), Windows and Linux (x64 and ARM64; on Linux a `.deb`, an `.rpm`, a tarball, an AppImage and a Flatpak): the checksum, updating, uninstalling, and where your data lives |
 | [SHORTCUTS.md](SHORTCUTS.md) | Every shortcut Stedding adds or changes, on macOS, Windows and Linux, and where it differs from Chromium |
 | [FAQ.md](FAQ.md) | The project, installing and updating, using it (including what Stedding has that Arc did not, and the reverse), privacy, contributing |
 | [PRIVACY.md](PRIVACY.md) | The privacy principles, and every network connection the browser makes |

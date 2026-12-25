@@ -1,6 +1,6 @@
 # 0042 — Flexible releases: one platform, a phased rollout, a beta channel, a pause
 
-Status: Accepted (2026-12-06). Amends `PLAN.md` decision 35 (every release on all three platforms together), ADR 0022 and ADR 0023 (what the feeds carry and how a copy reads them), ADR 0031 (main and side releases) and ADR 0039 (Linux's repositories). Not built yet: BACKLOG S-610 to S-613.
+Status: Accepted (2026-12-06). Amends `PLAN.md` decision 35 (every release on all three platforms together), ADR 0022 and ADR 0023 (what the feeds carry and how a copy reads them), ADR 0031 (main and side releases) and ADR 0039 (Linux's repositories). Built: a release for one platform (BACKLOG S-610); the phased rollout, the beta channel and the pause are built with checks still owed (S-611 to S-613).
 Date: 2026-12-06
 
 ## Context

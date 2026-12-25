@@ -85,6 +85,21 @@ unset warn_pending_local
 
 # Put depot_tools first on PATH. Chromium's build requires its bundled python,
 # ninja, gn and git wrappers to shadow any system copies.
+# Makes a draft release public: publish_draft REPO TAG [flag of `gh release edit`]... The edit
+# can arrive while its answer is lost, so GitHub is asked how the release stands, and the edit is
+# sent again only while it is a draft (BACKLOG S-766).
+publish_draft() {
+  local repo="$1" tag="$2" try
+  shift 2
+  for try in 1 2 3 4 5; do
+    [ "$try" -eq 1 ] || sleep "$((${STEDDING_UPLOAD_WAIT_S:-5} * (try - 1)))"
+    gh release edit "$tag" --repo "$repo" --draft=false "$@" >/dev/null && return 0
+    [ "$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft 2>/dev/null)" != false ] || return 0
+    warn "$tag is not public yet: try $try of 5 failed"
+  done
+  return 1
+}
+
 add_depot_tools_to_path() {
   [ -d "$DEPOT_TOOLS_DIR" ] || die "depot_tools not found at $DEPOT_TOOLS_DIR — run tooling/bootstrap-depot-tools"
   case ":$PATH:" in

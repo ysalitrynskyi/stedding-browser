@@ -61,8 +61,8 @@ Found on the way, in 0.7.11 too: a window that opens behind another on Windows s
 to the front (S-758). Checksums are in the release notes.
 
 Out on 2026-12-24 on every platform. The Mac's, Windows' and Linux's files went into one draft at the same
-time, so the release held all of them within a minute of being public. On a line that carried 0.05 to 0.3 MB
-a second for one file, ten files at once made 3 MB a second (S-759). The Mac's image was downloaded and
+time, so the release held all of them within a minute of being public. On a lossy line ten files at once
+went up about ten times as fast as one (S-759). The Mac's image was downloaded and
 passes `syspolicy_check distribution`. Then an installed 0.7.11 took 0.7.12 from the live feeds: on a Mac (the
 virtual machine) and on Windows by the sidebar's button, both with their tabs back, in Fedora 45 by dnf, on
 Ubuntu 24.04 by apt, and as a Flatpak. The site's downloads, its page after an update and the Homebrew cask

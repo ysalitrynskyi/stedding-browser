@@ -51,7 +51,7 @@ The build follows these. ADR 0025 is decision 2.
 7. "Manage Apps" is a command-bar row. There is no Settings list of apps.
 8. The menu still says "Create shortcut…" (Wa21).
 9. The command bar matches extra words from a word's start (commandbar K10, Wa1).
-10. Launchers made before the move into "Stedding Apps" are not rebuilt there (BACKLOG S-171). Not done.
+10. Launchers made before the move into "Stedding Apps" are not moved there.
 11. The dialog says "Opens with the session of “Work”." (Wa5).
 12. A Mac tile goes right after the last browser tile, newest first (Wa7).
 13. "Open in Stedding" for a shared-jar page, when every Space keeps its own session and no Blank Window is open, opens a new Blank Window (Wa14).

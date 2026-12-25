@@ -2,8 +2,10 @@
 # `gh release create` with files sends them over one connection, crawling on a line that loses
 # packets, and takes the whole release back when one fails (S-759). tooling/upload-assets sends
 # each file on its own and tries it again until GitHub holds it whole; tooling/publish-release
-# and tooling/publish-side make a draft, fill it, publish it last, and leave nothing behind when
-# a file cannot go up. tooling/publish-side takes no .sha256 it is given for a file: with those
+# and tooling/publish-side make a draft, fill it and publish it last. When a file cannot go up
+# a side release leaves nothing behind; a release keeps its draft, which may hold the other
+# machines' files by then, and the next run goes on with it (S-766: it deleted them all). A
+# publishing whose answer was lost is found done. tooling/publish-side takes no .sha256 it is given for a file: with those
 # of an earlier run each went up twice under one name, which ended the release.
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=./lib.sh
@@ -29,7 +31,8 @@ printf '%s  %s\n' "$(sum "$image")" "$(basename "$image")" > "$image.sha256"
 
 # A GitHub with one release: $WORK/gh/state (none, draft, published) and the files it holds,
 # each with its digest. $WORK/gh/lost names files whose first upload arrives while its answer
-# does not; $WORK/gh/broken, files that never arrive.
+# does not; $WORK/gh/broken, files that never arrive; $WORK/gh/target is the draft's commit.
+# $WORK/gh/edit says how making it public goes: "lost" (done, its answer lost) or "refused".
 mkdir -p "$WORK/gh/files"
 export GH_DIR="$WORK/gh"
 stub gh <<'GH'
@@ -44,7 +47,9 @@ case "$1 $2" in
     [ "$state" != none ] || exit 1
     case "$*" in
       *digest*) for f in "$GH_DIR"/files/*; do [ -f "$f" ] && echo "$(basename "$f") sha256:$(cat "$f")"; done ;;
-      *isDraft*) [ "$state" = draft ] && echo "true false" || echo "false false" ;;
+      *targetCommitish*) cat "$GH_DIR/target" ;;
+      *isDraft*isPrerelease*) [ "$state" = draft ] && echo "true false" || echo "false false" ;;
+      *isDraft*) [ "$state" = draft ] && echo true || echo false ;;
       *url*) echo https://example.com/release ;;
     esac
     exit 0 ;;
@@ -53,7 +58,9 @@ case "$1 $2" in
     case " $* " in *" --draft "*) echo draft > "$GH_DIR/state" ;; *) echo published > "$GH_DIR/state" ;; esac ;;
   "release edit")
     echo "$*" >> "$GH_DIR/calls"
-    case "$*" in *--draft=false*) echo published > "$GH_DIR/state" ;; esac ;;
+    case "$*" in *--draft=false*) how="$(cat "$GH_DIR/edit" 2>/dev/null || true)" ;; *) exit 0 ;; esac
+    [ "$how" = refused ] || echo published > "$GH_DIR/state"
+    [ -z "$how" ] || { echo "connection reset" >&2; exit 1; } ;;
   "release delete")
     echo "$*" >> "$GH_DIR/calls"; rm -f "$GH_DIR"/files/*; echo none > "$GH_DIR/state" ;;
   "release upload")
@@ -75,18 +82,24 @@ github() { # github STATE: as new, its release in this state.
 sent() { grep -cxF "$1" "$GH_DIR/uploads" || true; }
 
 # One file whose answer is lost, one that is up already, one with another build under its name.
-for f in one two three "with space"; do echo "$f" > "$WORK/$f"; done
+for f in one two three four "with space"; do echo "$f" > "$WORK/$f"; done
 github published
 echo one > "$GH_DIR/lost"
 sum "$WORK/two" > "$GH_DIR/files/two"
 echo another > "$GH_DIR/files/three"
-capture "$WORK/some.out" "$repo/tooling/upload-assets" test/stedding v0.9.1 "$WORK/one" "$WORK/two" "$WORK/three" "$WORK/with space"
+capture "$WORK/some.out" "$repo/tooling/upload-assets" test/stedding v0.9.1 "$WORK/one" "$WORK/two" "$WORK/three" "$WORK/four"
 [ "$RC" -eq 0 ] || fail "a lost answer ends the upload: $(tail -2 "$WORK/some.out" | tr '\n' ' ')"
-for f in one two three "with space"; do
+for f in one two three four; do
   [ "$(cat "$GH_DIR/files/$f" 2>/dev/null)" = "$(sum "$WORK/$f")" ] || fail "$f is not up whole"
 done
 [ "$(sent one)" -eq 1 ] || fail "a file that arrived is sent again ($(sent one) times)"
 [ "$(sent two)" -eq 0 ] || fail "a file that is up is sent again"
+
+# A name GitHub would change could never be found as sent: nothing goes up.
+github published
+capture "$WORK/name.out" "$repo/tooling/upload-assets" test/stedding v0.9.1 "$WORK/one" "$WORK/with space"
+[ "$RC" -ne 0 ] || fail "a name GitHub would change is taken"
+[ ! -s "$GH_DIR/uploads" ] || fail "a name GitHub would change is refused after files went up"
 
 # One that cannot go up: said, and the others go up all the same.
 github published
@@ -128,8 +141,31 @@ release main "$repo/tooling/publish-release"
 made_whole main "$dmg"
 tail -1 "$GH_DIR/calls" | matches -e ' --latest' || fail "the main release is not made the latest: $(tail -1 "$GH_DIR/calls")"
 github none; echo "$dmg" > "$GH_DIR/broken"
+echo other > "$GH_DIR/files/Stedding-0.9.1-win-x64.exe"
+git -C "$repo" rev-parse HEAD > "$GH_DIR/target"
 release main-broken "$repo/tooling/publish-release"
-taken_back main-broken
+[ "$RC" -ne 0 ] || fail "main-broken: a file did not go up and it says published"
+[ "$(cat "$GH_DIR/state")" = draft ] || fail "main-broken: the release is $(cat "$GH_DIR/state"), not a draft"
+[ -f "$GH_DIR/files/Stedding-0.9.1-win-x64.exe" ] || fail "main-broken: another machine's file is gone"
+# Run again, it goes on with that draft and sends only what is missing.
+rm "$GH_DIR/broken"; : > "$GH_DIR/uploads"
+release main-again "$repo/tooling/publish-release"
+made_whole main-again "$dmg"
+[ "$(sent "$dmg.sha256")" -eq 0 ] || fail "main-again: a file that is up is sent again"
+[ "$(grep -c '^release create' "$GH_DIR/calls")" -eq 1 ] || fail "main-again: it makes a second release"
+# A draft of another commit is not taken for this one.
+github draft; echo 1111111111111111111111111111111111111111 > "$GH_DIR/target"
+release main-other "$repo/tooling/publish-release"
+[ "$RC" -ne 0 ] || fail "main-other: a draft of another commit is taken for this one"
+[ "$(cat "$GH_DIR/state")" = draft ] || fail "main-other: a draft of another commit is published"
+# Made public with its answer lost: published. Refused: a draft, and it says so.
+github none; echo lost > "$GH_DIR/edit"
+release main-lost "$repo/tooling/publish-release"
+made_whole main-lost "$dmg"
+github none; echo refused > "$GH_DIR/edit"
+release main-refused "$repo/tooling/publish-release"
+[ "$RC" -ne 0 ] || fail "main-refused: a draft is taken for published"
+has "$WORK/main-refused.out" 'still a draft' || fail "main-refused: it does not say the release is a draft"
 
 echo "for a tester" > "$WORK/side.md"
 side="$WORK/Stedding-side-try-0.9.1-arm64.dmg"
@@ -143,4 +179,7 @@ tail -1 "$GH_DIR/calls" | matches -e '--prerelease --latest=false' || fail "a si
 github none; basename "$side" > "$GH_DIR/broken"
 release side-broken "$repo/tooling/publish-side" try 0.9.1 --notes "$WORK/side.md" "$side"
 taken_back side-broken
+github none; echo lost > "$GH_DIR/edit"
+release side-lost "$repo/tooling/publish-side" try 0.9.1 --notes "$WORK/side.md" "$side"
+made_whole side-lost "$(basename "$side")"
 finish

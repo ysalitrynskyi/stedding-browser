@@ -434,7 +434,20 @@ main() {
       flags="$(gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease \
                --jq '"\(.isDraft) \(.isPrerelease)"' 2>/dev/null || echo "unknown")"
       expected="false false"; [ "$BETA" -eq 1 ] && expected="false true"
-      if [ "$flags" != "$expected" ]; then
+      if [ "$flags" = "true ${expected#* }" ] && [ "$LINUX_ONLY" -eq 0 ]; then
+        # A draft an earlier run left: its files stay, other machines' among them, and this run
+        # sends what is missing and publishes it (BACKLOG S-766). It is of this commit, or its
+        # files are another series'.
+        target="$(gh release view "$tag" --repo "$repo" --json targetCommitish \
+                  --jq .targetCommitish 2>/dev/null || true)"
+        if [ "$target" = "$(git -C "$STEDDING_ROOT" rev-parse HEAD)" ]; then
+          mode=resume
+          report "tag" "$tag is a draft of this commit; what it lacks would be added and it would be published"
+        else
+          report "tag" "REFUSED: $tag is a draft of another commit (${target:-unread}); publish from that one, or delete the draft"
+          missing=1
+        fi
+      elif [ "$flags" != "$expected" ]; then
         report "tag" "REFUSED: $tag exists as draft/pre-release $flags; expected $expected (ADR 0031, ADR 0042)"
         missing=1
       elif [ "$LINUX_ONLY" -eq 1 ]; then
@@ -459,8 +472,9 @@ main() {
         if [ "$other" -eq 1 ]; then
           mode=create; missing=1
         elif [ "$there" -gt 0 ] && [ "$there" -eq "$wanted" ]; then
-          report "tag" "$tag ALREADY RELEASED with this machine's images"
-          mode=create; missing=1
+          # Sent ahead into the draft, or by a run whose last step failed: the notes and the
+          # site are still to do.
+          report "tag" "$tag ALREADY RELEASED with this machine's images; its notes and the site would be brought up to date"
         elif [ "$there" -gt 0 ]; then
           report "tag" "$tag has $there of this machine's $wanted files; the rest would be added"
         fi
@@ -531,8 +545,10 @@ main() {
     done
     if [ "$mode" = upload ]; then
       log "adding $names to $tag"
-      "$STEDDING_ROOT/tooling/upload-assets" "$repo" "$tag" "${files[@]}" \
-        || die "not every file went up; run this again"
+      if [ "${#files[@]}" -gt 0 ]; then
+        "$STEDDING_ROOT/tooling/upload-assets" "$repo" "$tag" "${files[@]}" \
+          || die "not every file went up; run this again"
+      fi
       gh release edit "$tag" --repo "$repo" --notes-file "$notes" \
         || die "gh release edit failed"
       log "added: $(gh release view "$tag" --repo "$repo" --json url -q .url)"
@@ -561,20 +577,24 @@ main() {
     else
       release_kind=(--latest)
     fi
-    # A draft until it holds every file, and taken back if it cannot.
-    gh release create "$tag" \
-      --repo "$repo" \
-      --target "$head" \
-      --draft \
-      "${release_kind[@]}" \
-      --title "$title" \
-      --notes-file "$notes" || die "gh release create failed"
-    if ! "$STEDDING_ROOT/tooling/upload-assets" "$repo" "$tag" "${files[@]}"; then
-      gh release delete "$tag" --repo "$repo" --yes || warn "the draft of $tag is still there; delete it"
-      die "the files of $tag did not go up; nothing is published"
+    # A draft until it holds every file. One that cannot be filled stays for the next run: other
+    # machines may have sent theirs into it by then.
+    if [ "$mode" = resume ]; then
+      gh release edit "$tag" --repo "$repo" --title "$title" --notes-file "$notes" >/dev/null \
+        || die "gh release edit failed"
+    else
+      gh release create "$tag" \
+        --repo "$repo" \
+        --target "$head" \
+        --draft \
+        "${release_kind[@]}" \
+        --title "$title" \
+        --notes-file "$notes" || die "gh release create failed"
     fi
-    gh release edit "$tag" --repo "$repo" --draft=false "${release_kind[@]}" >/dev/null \
-      || die "$tag holds its files and is still a draft; publish it on GitHub or delete it"
+    "$STEDDING_ROOT/tooling/upload-assets" "$repo" "$tag" "${files[@]}" \
+      || die "not every file of $tag went up; nothing is published, and its draft keeps what did: run this again"
+    publish_draft "$repo" "$tag" "${release_kind[@]}" \
+      || die "$tag holds its files and is still a draft; run this again"
     # Take the tag gh made rather than making a second one locally: they are the same
     # commit by --target, and fetching says so instead of assuming it.
     git -C "$STEDDING_ROOT" fetch --quiet origin "refs/tags/$tag:refs/tags/$tag" \

@@ -1,6 +1,6 @@
 # Feature: Windows, and the Space registry
 
-Status: **G0–G22 built; G23–G57 (one list of loose tabs in every window, steps 1 to 6 of S-572) built with the setting `stedding.windows.same_tabs`, off by default in 0.7.9 and on since 0.7.10 for everyone who never touched it (`PLAN.md` decision 51), with its Settings row (G54, ADR 0046); G2 and G13–G22 (pins and essentials in every window, ADR 0035) checked on Windows, the Mac owed (S-94). N1–N7 and N10–N14 built. N8 and N9 partial (S-129). N15 on by default; the live checks in S-234 are open.** Windows ships; still open on that port: signing and SmartScreen, CI (S-56, S-49), and the finger-following Space swipe (WIN-12).
+Status: **G0–G22 built; G23–G57 (one list of loose tabs in every window, steps 1 to 6 of S-572) built with the setting `stedding.windows.same_tabs`, off by default in 0.7.9 and on since 0.7.10 for everyone who never touched it (`PLAN.md` decision 51), with its Settings row (G54, ADR 0046); G2 and G13–G22 (pins and essentials in every window, ADR 0035) checked on Windows (S-94). N1–N7 and N10–N14 built. N8 and N9 partial (S-129). N15 on by default; the live checks in S-234 are open.** Windows ships; still open on that port: signing and SmartScreen, CI (S-56, S-49), and the finger-following Space swipe (WIN-12).
 
 Owner docs: `docs/decisions/0016-space-registry.md`, `docs/PRODUCT.md` §10.
 

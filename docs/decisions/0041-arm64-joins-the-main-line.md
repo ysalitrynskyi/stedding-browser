@@ -1,6 +1,6 @@
 # 0041 — ARM64 joins the main line and updates itself
 
-Status: Accepted (2026-12-06). Amends ADR 0031 (point 5 and its amendment of 2026-12-04: the ARM test builds), ADR 0023 (the Windows feed's items), ADR 0039 and ADR 0040 (what each Linux release carries). Not built yet: BACKLOG S-604.
+Status: Accepted (2026-12-06). Amends ADR 0031 (point 5 and its amendment of 2026-12-04: the ARM test builds), ADR 0023 (the Windows feed's items), ADR 0039 and ADR 0040 (what each Linux release carries). Built and shipped in 0.7.8 (BACKLOG S-604).
 Date: 2026-12-06
 
 ## Context

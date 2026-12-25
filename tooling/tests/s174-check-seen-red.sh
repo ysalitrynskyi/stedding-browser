@@ -80,6 +80,7 @@ check named "$base..HEAD"
 [ "$RC" -eq 0 ] || fail "tests named on Seen red lines were refused: $(head -2 "$WORK/named.out")"
 
 # A tooling test named by its file's path, as by its bare name.
+mkdir -p "$repo/tooling/tests"
 printf 'echo\n' > "$repo/tooling/tests/s998-by-path.sh"
 commit_at 2026-12-12 "$(printf 'a tooling test\n\nSeen red: tooling/tests/s998-by-path.sh: the script before the fix')"
 check by-path "HEAD~1..HEAD"

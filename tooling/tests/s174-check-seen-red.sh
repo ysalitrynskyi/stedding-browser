@@ -79,6 +79,12 @@ commit_at 2026-12-12 "$(printf 'two tests\n\nSeen red: FooTest.Bar: the fix take
 check named "$base..HEAD"
 [ "$RC" -eq 0 ] || fail "tests named on Seen red lines were refused: $(head -2 "$WORK/named.out")"
 
+# A tooling test named by its file's path, as by its bare name.
+printf 'echo\n' > "$repo/tooling/tests/s998-by-path.sh"
+commit_at 2026-12-12 "$(printf 'a tooling test\n\nSeen red: tooling/tests/s998-by-path.sh: the script before the fix')"
+check by-path "HEAD~1..HEAD"
+[ "$RC" -eq 0 ] || fail "a tooling test named by its path was refused: $(head -2 "$WORK/by-path.out")"
+
 # A footer naming another test does not cover this one.
 patch_with 0002-b.patch 'TEST_F(OldTest, Stays) {' '}' 'TEST_F(FooTest, Bar) {' '}' \
   'IN_PROC_BROWSER_TEST_F(ShotTest, TheCaptureMatches) {' 'TEST_F(FooTest, Qux) {'

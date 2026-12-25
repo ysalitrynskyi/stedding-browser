@@ -32,9 +32,10 @@ page's top edge (toolbar T31).
  .../views/frame/stedding_window_background.h  |   4 +-
  .../toolbar/stedding_lit_toolbar_button.cc    |  16 +-
  .../toolbar/stedding_lit_toolbar_button.h     |   4 +-
+ chrome/test/stedding/BUILD.gn                 |   2 +
  .../test/stedding/address_band_browsertest.cc | 590 ++++++++++++++++--
- .../test/stedding/camera_row_browsertest.mm   | 113 +++-
- 11 files changed, 1299 insertions(+), 186 deletions(-)
+ .../test/stedding/camera_row_browsertest.mm   | 295 ++++++++-
+ 12 files changed, 1483 insertions(+), 186 deletions(-)
 
 diff --git a/chrome/browser/ui/stedding/address_row.cc b/chrome/browser/ui/stedding/address_row.cc
 index 0951fa7d9b9df..320b5c00517a8 100644
@@ -1277,6 +1278,19 @@ index fd3c67b3088ef..e771e28cf7c48 100644
    SkColor GetLitCircleColor() const;
  
   protected:
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 4c5e4fd4465df..f7c476aa06415 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -428,6 +428,8 @@ test("stedding_browser_tests") {
+     deps += [
+       "//chrome/browser:app_controller_mac",
+       "//chrome/browser:global_keyboard_shortcuts_mac",
++      # toolbar T55 (BACKLOG S-760): a window whose Space is out of sight.
++      "//chrome/browser/ui/views/omnibox:native_widget_mac_test_util",
+       "//chrome/browser/shortcuts",
+       # web apps Wa7: the Dock's stand-in.
+       "//chrome/browser/ui/stedding:app_dock",
 diff --git a/chrome/test/stedding/address_band_browsertest.cc b/chrome/test/stedding/address_band_browsertest.cc
 index c87e8f7b3acd2..0558902203603 100644
 --- a/chrome/test/stedding/address_band_browsertest.cc
@@ -2073,37 +2087,52 @@ index c87e8f7b3acd2..0558902203603 100644
 +
  }  // namespace
 diff --git a/chrome/test/stedding/camera_row_browsertest.mm b/chrome/test/stedding/camera_row_browsertest.mm
-index e8f3fabc7ae93..13107b9bf7b23 100644
+index e8f3fabc7ae93..ba1f7b0f60eb1 100644
 --- a/chrome/test/stedding/camera_row_browsertest.mm
 +++ b/chrome/test/stedding/camera_row_browsertest.mm
-@@ -14,16 +14,20 @@
+@@ -14,21 +14,32 @@
  #include <algorithm>
  #include <optional>
  #include <string>
 +#include <utility>
  
++#include "base/callback_list.h"
  #include "base/command_line.h"
++#include "base/functional/function_ref.h"
++#include "base/test/bind.h"
  #include "base/test/run_until.h"
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_commands.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 +#include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
++#include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
  #include "chrome/browser/ui/stedding/address_row.h"
  #include "chrome/browser/ui/stedding/stedding_prefs.h"
  #include "chrome/browser/ui/stedding/theme/page_theme_color_controller.h"
 +#include "chrome/browser/ui/stedding/theme/page_top_color.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
 +#include "chrome/browser/ui/views/frame/contents_container_view.h"
  #include "chrome/browser/ui/views/frame/multi_contents_view.h"
  #import "chrome/browser/ui/views/frame/stedding_camera_row_mac.h"
  #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
-@@ -36,17 +40,27 @@
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
++#include "chrome/browser/ui/views/omnibox/omnibox_popup_native_widget_mac_test_util.h"
+ #include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
+ #include "chrome/browser/ui/views/toolbar/reload_button.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
+@@ -36,17 +47,30 @@
  #include "chrome/common/chrome_switches.h"
  #include "chrome/test/base/in_process_browser_test.h"
  #include "chrome/test/base/ui_test_utils.h"
 +#include "chrome/test/stedding/sidebar_test_util.h"
  #include "components/prefs/pref_service.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_delegate.h"
  #include "content/public/test/browser_test.h"
++#include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
 +#include "third_party/skia/include/core/SkBitmap.h"
 +#include "third_party/skia/include/core/SkColor.h"
  #include "ui/base/mojom/window_show_state.mojom.h"
@@ -2125,8 +2154,189 @@ index e8f3fabc7ae93..13107b9bf7b23 100644
  
  namespace {
  
-@@ -154,8 +168,9 @@ IN_PROC_BROWSER_TEST_F(CameraRowTest, WithTheSwitchOffFullScreenIsMacOSs) {
+@@ -84,6 +108,31 @@ class CameraRowTest
+         stedding::prefs::kCameraRowFullscreen, on);
+   }
+   void Layout() { views::test::RunScheduledLayout(browser_view()->GetWidget()); }
++  FullscreenController* fullscreen_controller() {
++    return ExclusiveAccessManager::From(browser())->fullscreen_controller();
++  }
++  // The window as wide as its screen, or half as wide. macOS's full screen
++  // has the first, or the second for a window beside another app's; the
++  // tests' stand-in for it leaves the window at 1024 by 768.
++  void CoverTheScreen(double share = 1) {
++    NSRect frame = window().screen.frame;
++    frame.size.width *= share;
++    [window() setFrame:frame display:YES animate:NO];
++  }
++  // Makes `change` to the full screen and waits until the controller has told
++  // of it, so that what follows is not that notice's doing.
++  [[nodiscard]] bool ChangeFullScreen(base::FunctionRef<void()> change) {
++    bool told = false;
++    const base::CallbackListSubscription subscription =
++        fullscreen_controller()->RegisterOnFullscreenStateChanged(
++            base::BindLambdaForTesting([&] { told = true; }));
++    change();
++    return base::test::RunUntil([&] { return told; });
++  }
++  [[nodiscard]] bool EnterMacOSFullScreen() {
++    return ChangeFullScreen([&] { chrome::ToggleFullscreenMode(browser()); }) &&
++           browser_view()->GetWidget()->IsFullscreen() && !camera_row();
++  }
+   // `view`'s bounds in the window's own coordinates.
+   gfx::Rect InWindow(views::View* view) {
+     return view->ConvertRectToWidget(view->GetLocalBounds());
+@@ -152,10 +201,158 @@ IN_PROC_BROWSER_TEST_F(CameraRowTest, WithTheSwitchOffFullScreenIsMacOSs) {
+   }
+ }
  
++// T55 (BACKLOG S-760): the switch turned on while the window is in macOS's
++// full screen changes it over there and then, and leaving puts back the frame
++// from before macOS's. It had done nothing until the person left full screen
++// and entered it again.
++IN_PROC_BROWSER_TEST_F(CameraRowTest, TurningTheSwitchOnChangesMacOSsOver) {
++  ui::test::ScopedFakeNSWindowFullscreen fake_fullscreen;
++  NSWindow* const ns_window = window();
++  const NSRect before = ns_window.frame;
++  views::Widget* const widget = browser_view()->GetWidget();
++  ASSERT_TRUE(EnterMacOSFullScreen());
++  CoverTheScreen();
++
++  SetSwitch(true);
++  ASSERT_TRUE(base::test::RunUntil([&] { return camera_row().has_value(); }))
++      << "the window stayed in macOS's full screen";
++  EXPECT_FALSE(widget->IsFullscreen());
++  EXPECT_EQ(0u, ns_window.styleMask & NSWindowStyleMaskTitled);
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    return NSEqualRects(ns_window.frame, ns_window.screen.frame);
++  })) << "beside the camera, the window does not cover its screen: "
++      << NSStringFromRect(ns_window.frame).UTF8String;
++  EXPECT_EQ(gfx::ScreenRectFromNSRect(before), widget->GetRestoredBounds());
++
++  chrome::ToggleFullscreenMode(browser());
++  EXPECT_FALSE(camera_row());
++  EXPECT_FALSE(widget->IsFullscreen());
++  EXPECT_TRUE(NSEqualRects(ns_window.frame, before));
++  EXPECT_NE(0u, ns_window.styleMask & NSWindowStyleMaskTitled);
++}
++
++// T55 (BACKLOG S-760): a window that macOS puts in full screen itself, as it
++// does one restored from a session that ended in full screen, takes the row
++// beside the camera with the switch on. Nothing asks for the toggle then, and
++// the window had kept macOS's full screen at every start.
++IN_PROC_BROWSER_TEST_F(CameraRowTest, AWindowRestoredIntoFullScreenTakesIt) {
++  ui::test::ScopedFakeNSWindowFullscreen fake_fullscreen;
++  SetSwitch(true);
++  NSWindow* const ns_window = window();
++  const NSRect before = ns_window.frame;
++  views::Widget* const widget = browser_view()->GetWidget();
++  widget->SetFullscreen(true);
++  ASSERT_TRUE(widget->IsFullscreen());
++  ASSERT_FALSE(camera_row());
++  CoverTheScreen();
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    // Should the stand-in set its own frame late: again, with the notice
++    // macOS gives as a Space comes on screen.
++    if (!camera_row() &&
++        NSWidth(ns_window.frame) < NSWidth(ns_window.screen.frame)) {
++      CoverTheScreen();
++      NotifyActiveSpaceChangedForTesting();
++    }
++    return camera_row().has_value();
++  })) << "the window stayed in macOS's full screen";
++  EXPECT_FALSE(widget->IsFullscreen());
++  EXPECT_EQ(gfx::ScreenRectFromNSRect(before), widget->GetRestoredBounds());
++
++  chrome::ToggleFullscreenMode(browser());
++  EXPECT_FALSE(camera_row());
++  EXPECT_TRUE(NSEqualRects(ns_window.frame, before));
++}
++
++// T55 (BACKLOG S-760): a window in macOS's full screen that is not in front of
++// the person, its Space being out of sight, changes over when they come to it.
++IN_PROC_BROWSER_TEST_F(CameraRowTest,
++                       AWindowInAnotherSpaceChangesOverWhenSeen) {
++  ui::test::ScopedFakeNSWindowFullscreen fake_fullscreen;
++  views::Widget* const widget = browser_view()->GetWidget();
++  ASSERT_TRUE(EnterMacOSFullScreen());
++  {
++    ScopedSimulateInactiveSpace out_of_sight(widget);
++    CoverTheScreen();
++    SetSwitch(true);
++    EXPECT_FALSE(camera_row());
++    EXPECT_TRUE(widget->IsFullscreen());
++    // Its end is the notice that the Space is on screen.
++  }
++  EXPECT_TRUE(base::test::RunUntil([&] { return camera_row().has_value(); }))
++      << "the window stayed in macOS's full screen";
++}
++
++// T55 (BACKLOG S-760): a window that shares macOS's full screen with another
++// app's window stays beside it, until it has the screen to itself.
++IN_PROC_BROWSER_TEST_F(CameraRowTest, AWindowBesideAnotherAppsStays) {
++  ui::test::ScopedFakeNSWindowFullscreen fake_fullscreen;
++  views::Widget* const widget = browser_view()->GetWidget();
++  ASSERT_TRUE(EnterMacOSFullScreen());
++  CoverTheScreen(0.5);
++  SetSwitch(true);
++  EXPECT_FALSE(camera_row());
++  EXPECT_TRUE(widget->IsFullscreen());
++
++  CoverTheScreen();
++  NotifyActiveSpaceChangedForTesting();
++  EXPECT_TRUE(base::test::RunUntil([&] { return camera_row().has_value(); }))
++      << "the window stayed in macOS's full screen";
++}
++
++// T55, T58 (BACKLOG S-760): a page's own full screen over the person's is left
++// alone when the switch is turned on, and the window changes over once the page
++// has left it.
++IN_PROC_BROWSER_TEST_F(CameraRowTest, APagesFullScreenChangesOverOnceItEnds) {
++  ui::test::ScopedFakeNSWindowFullscreen fake_fullscreen;
++  views::Widget* const widget = browser_view()->GetWidget();
++  ASSERT_TRUE(EnterMacOSFullScreen());
++  content::WebContents* const contents =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  ASSERT_TRUE(ChangeFullScreen([&] {
++    contents->GetDelegate()->EnterFullscreenModeForTab(
++        contents->GetPrimaryMainFrame(), {});
++  }));
++  ASSERT_TRUE(fullscreen_controller()->IsTabFullscreen());
++  CoverTheScreen();
++  SetSwitch(true);
++  NotifyActiveSpaceChangedForTesting();
++  EXPECT_FALSE(camera_row()) << "the page lost its full screen";
++  EXPECT_TRUE(widget->IsFullscreen());
++  EXPECT_TRUE(fullscreen_controller()->IsTabFullscreen());
++
++  contents->GetDelegate()->ExitFullscreenModeForTab(contents);
++  ASSERT_FALSE(fullscreen_controller()->IsTabFullscreen());
++  EXPECT_TRUE(base::test::RunUntil([&] { return camera_row().has_value(); }))
++      << "the window stayed in macOS's full screen after the page left it";
++}
++
++// T55 (BACKLOG S-760): full screen an extension asked for is macOS's, and
++// stays so when the switch is turned on.
++IN_PROC_BROWSER_TEST_F(CameraRowTest, AnExtensionsFullScreenStaysMacOSs) {
++  ui::test::ScopedFakeNSWindowFullscreen fake_fullscreen;
++  views::Widget* const widget = browser_view()->GetWidget();
++  ASSERT_TRUE(ChangeFullScreen([&] {
++    fullscreen_controller()->ToggleBrowserFullscreenModeWithExtension(
++        GURL("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"));
++  }));
++  ASSERT_TRUE(widget->IsFullscreen());
++  CoverTheScreen();
++  SetSwitch(true);
++  NotifyActiveSpaceChangedForTesting();
++  EXPECT_FALSE(camera_row());
++  EXPECT_TRUE(widget->IsFullscreen());
++
++  // Left, it is an ordinary window, not the row beside the camera.
++  widget->SetFullscreen(false);
++  ASSERT_TRUE(base::test::RunUntil([&] { return !widget->IsFullscreen(); }));
++  EXPECT_FALSE(camera_row());
++}
++
  // T56: the row is the row beside the camera: the safe area's height at the
  // window's top, Back, Forward and Reload left of the housing, the field from
 -// just past it, nothing of the row under it, on the window's colour, and the
@@ -2137,7 +2347,7 @@ index e8f3fabc7ae93..13107b9bf7b23 100644
  IN_PROC_BROWSER_TEST_F(CameraRowTest, TheRowSitsBesideTheCamera) {
    SetSwitch(true);
    chrome::ToggleFullscreenMode(browser());
-@@ -195,17 +210,101 @@ IN_PROC_BROWSER_TEST_F(CameraRowTest, TheRowSitsBesideTheCamera) {
+@@ -195,17 +392,101 @@ IN_PROC_BROWSER_TEST_F(CameraRowTest, TheRowSitsBesideTheCamera) {
          << " is under the housing";
    }
    const gfx::Rect card = InWindow(browser_view()->multi_contents_view());

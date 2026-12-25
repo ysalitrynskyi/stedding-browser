@@ -238,11 +238,12 @@ always shows its own note.
 **Can full screen use the row beside the camera?**
 On a Mac whose screen has a camera housing, yes: turn on Settings → Stedding → Pages and
 menus → **Use the row beside the camera in full screen**. Full screen then puts the
-address row beside the camera, and the page gets that row’s height. The window stays on
-its desktop instead of taking a Space of its own, so there is no swipe to it and no
+address row beside the camera, and the page gets that row’s height. A window that is in full
+screen when you turn it on changes over. The window stays on its desktop instead of taking a Space of its own, so there is no swipe to it and no
 tiling; the menu bar and the Dock come in when the pointer reaches the screen’s edge.
 ⌃⌘F, the green button or View → Exit Full Screen leave it; holding Esc does not. A
-video’s own full screen is still macOS’s.
+video’s own full screen is still macOS’s. If nothing changes, look at System Settings →
+Displays: a resolution that leaves out the strip beside the camera has no row to use.
 
 **Can a tab sit indented under the page it came from?**
 Yes. A link you open in a new tab (a middle click, or ⌘-click (Ctrl+click on Windows))

@@ -467,9 +467,10 @@ one.
 ## Privacy
 
 **Does it send anything to Google, or to you?**
-No telemetry, crash reports, experiments or identifiers, and no Google sign-in.
+No telemetry, crash reports or experiments, and no Google sign-in.
 Chromium itself still contacts Google for component updates, Safe Browsing lists and
-network time. The Safe Browsing list requests carry no API key and are refused, so Safe
+network time. Up to 0.7.12 a component's update check carries a random number kept for that
+component; from 0.8.0, which is not out yet, nothing in it counts your copy. The Safe Browsing list requests carry no API key and are refused, so Safe
 Browsing’s warning pages are not active yet (`S-75`). On Linux, and for some languages on
 Windows, it also downloads spell check’s dictionaries from Google (`S-669`). Google’s
 checks of downloads and sign-ins, voice input, enhanced spell check, image descriptions and

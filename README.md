@@ -203,8 +203,8 @@ The ones you will use most, as shipped. Settings → Stedding → Shortcuts chan
 
 ## Privacy
 
-- **No telemetry, no experiments, no account.** No usage metrics, crash reports or
-  identifiers. The new tab page makes no requests.
+- **No telemetry, no experiments, no account.** No usage metrics and no crash reports. The new
+  tab page makes no requests.
 - **Protective defaults**: third-party cookies blocked, HTTPS-First, Global Privacy Control,
   quiet prompts for notifications and location, search suggestions off, DuckDuckGo until you
   choose an engine.

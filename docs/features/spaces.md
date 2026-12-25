@@ -1,6 +1,6 @@
 # Feature: Spaces
 
-Status: **B1–B10, B12–B14, B16–B24 and B26–B52 built.** B51 and B52 are tested on Linux only so far (BACKLOG S-598). **B11 partial** (no test of the switcher layout, a lone window's tint or the default glyph). **B25 partial** (BACKLOG S-129). **B15** is the Mac's finger-following swipe; Windows and Linux step with the wheel (B39). Linux is not shipped. A Windows touchpad is not tried (WIN-12). VoiceOver has not read Clear (B17, S-141).
+Status: **B1–B10, B12–B14, B16–B24 and B26–B52 built.** **B11 partial** (no test of the switcher layout, a lone window's tint or the default glyph). **B25 partial** (BACKLOG S-129). **B15** is the Mac's finger-following swipe; Windows and Linux step with the wheel (B39). A Windows touchpad is not tried (WIN-12). VoiceOver has not read Clear (B17, S-141).
 
 Owner docs: `docs/decisions/0015-spaces-filter-one-tab-strip.md`, `docs/PRODUCT.md#ui-spec`. Patches: `0004`, `0021`, `0025`, `0052`, and later patches in `patches/README.md`.
 

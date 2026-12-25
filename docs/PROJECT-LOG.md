@@ -22,8 +22,43 @@ are the tab's, and the load begins there. A tab moved to such a Space before its
 the same wrong order, and stayed marked asleep with its page loaded; both are mended. Three browser
 tests, in `space_jar_browsertest.cc`.
 
-Gates. Windows: TBD. Linux: TBD. macOS: TBD. By hand, Settings typed in such a tab and in an agent's
-tab with a session of its own: TBD. Checksums are in the release notes.
+Gates, all on this tree. Everywhere one browser test fails alone for a known fault of its own,
+`CommandBarActionsTest.EveryRowRuns` (S-728).
+
+On Windows, `win-release`: 2,240 unit tests pass, and of the 2,588 browser tests only that one fails.
+The installer took an installed 0.7.11 to 0.7.12 and kept its pins; uninstalled and installed again it
+starts. `win-checks` (DCHECKs, the dangling-pointer detector): neither found anything. Seven unit tests
+ran out of time beside another build and pass alone. Two browser tests more failed alone beside it:
+`MotionFramesTest.TheSlideNeverStopsWhereTheSpaceChanges` passes three times of three on a quiet PC, and
+`FindWordsTest.ArcsWordsFindTheRoutes` needs 40 seconds in that build, past its limit, and passes with more
+time. `win-asan`: 2,240 unit tests pass, and
+AddressSanitizer reported nothing in them or in the 2,588 browser tests. Seven of those failed: `EveryRowRuns`,
+`BoostsTest.ATapsTouchesStopAtThePicker` at its own premise, alone too, as before (S-734; it passes on
+`win-release`), and five of `ScreenshotCaptureTest` that ran out of time one after the other; the five pass
+alone, and all 13 of `ScreenshotCaptureTest` pass twice, run two at a time as in the sweep.
+
+On Linux, `linux-release`: the whole browser suite passes but for that one. The x86_64 programs were built
+twice from nothing: 824 files and 47,802 objects compared, none differ. Of the ARM64 build the 1,966 objects
+compiled that day and every program were built again: none differ. The signed `.deb`, apt's upgrade of an
+installed 0.7.11 from the repository's files, the tarball, the AppImage's refusal and the Flatpak's update
+were tried in a GNOME VM. GitHub's own ARM machines installed 0.7.11 on
+Windows and Linux, took it to 0.7.12 by its own updater and by apt, and opened a page in it; the `.rpm` in
+Fedora, the tarball, the AppImage and the Flatpak start there.
+
+On the Mac, `release`: 2,252 unit tests pass, and in the Mac's own VM 2,594 browser tests, but for that one,
+`PageColourRowTest.AColourOfTheSameLevelsPaintsTheRowAlone` (S-733) and two that time frames,
+`MotionFramesTest.ASpaceSwitchAfterTheSidebarsMotionsSlides` and `TheSlideNeverStopsWhereTheSpaceChanges`
+(S-372). Beside other work on that Mac both pass in two repeats of three, and the first failed in the
+third; a repeat on a quiet Mac is still owed. Both pass on Windows and Linux.
+
+The crash itself: with the change of `DiscardWebContents` taken out, the three new tests fail on Windows
+and Linux, one by the crash. By hand the published 0.7.11 ended on all three systems when Settings was typed
+in such a tab; 0.7.12 opens it there, Back and Forward keep the Space's session, and a pinned tab, a named
+tab and a pane of a split stay what they were. The same in an agent's tab with a session of its own, on
+Windows and Linux. A profile of 0.7.11 comes over whole. One thing is as in 0.7.11 and waits for the next
+release: `chrome://newtab` typed over a web page in such a Space leaves the keyboard nowhere (S-751).
+Found on the way, in 0.7.11 too: a window that opens behind another on Windows shows no page when it comes
+to the front (S-758). Checksums are in the release notes.
 
 ## 2026-12-23 -- 0.7.12: a release's upload can be run again
 

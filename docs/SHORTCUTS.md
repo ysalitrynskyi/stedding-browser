@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-The shortcuts Stedding adds or changes, on macOS, Windows and Linux. Linux uses the Windows keys throughout. The tables are the keys the browser ships with. What says "from 0.8.0" is not in 0.7.12, the newest release.
+The shortcuts Stedding adds or changes, on macOS, Windows and Linux. Linux uses the Windows keys throughout. Menu rows and commands are named here as the Mac writes them; from 0.8.0 Windows and Linux write them in sentence case ("Pin to this Space"). The tables are the keys the browser ships with. What says "from 0.8.0" is not in 0.7.12, the newest release.
 
 **Settings → Stedding → Shortcuts** lists every command, read from the keyboard tables, so the keys match the version you are running. Add records a new chord, the switch turns a command's keys off, Reset puts one command back and Reset all puts every command back. What you set applies to every window on this computer. A row marked Fixed cannot be changed.
 

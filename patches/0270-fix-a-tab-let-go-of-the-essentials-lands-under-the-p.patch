@@ -1,0 +1,304 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Fri, 25 Dec 2026 12:38:35 -0500
+Subject: fix: a tab let go of the essentials lands under the pins (S-768)
+
+Remove from Essentials left the tab where the strip puts it, right after
+the essentials and so above the Space's pins. The sidebar draws every row
+after the first loose one under the Clear line, so all the pins and pinned
+folders left their place until that tab was closed. The tab now goes to
+the top of the rows under the line a turn later, as a link opened from an
+essential does, by the menu, the shortcut and an extension alike. Several
+at once keep their order, and a split of essentials goes whole. A tab a
+drag is still placing stays where the pointer has it.
+
+Why: the pins seemed to be gone.
+Test: SpaceWindowNoDragTest.AnEssentialLetGoLandsUnderTheSpacesPins,
+SpaceWindowNoDragTest.ASplitOfEssentialsLetGoLandsUnderTheSpacesPins,
+PinnedRunTest.AnEssentialLetGoLeavesThePinsAboveTheLine.
+Red without it: take the posted MoveLetGoEssentialUnderTheLine out of
+SpaceModel::OnTabPinnedStateChanged.
+Removable when: Spaces go.
+---
+ chrome/browser/ui/spaces/space_model.cc       | 61 +++++++++++-
+ chrome/browser/ui/spaces/space_model.h        |  8 ++
+ .../ui/spaces/space_model_window_unittest.cc  | 97 +++++++++++++++++++
+ .../test/stedding/pinned_run_browsertest.cc   | 31 ++++++
+ 4 files changed, 194 insertions(+), 3 deletions(-)
+
+diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
+index 4f44b3fe9cc65..a52c23013f85b 100644
+--- a/chrome/browser/ui/spaces/space_model.cc
++++ b/chrome/browser/ui/spaces/space_model.cc
+@@ -5388,6 +5388,18 @@ void SpaceModel::OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) {
+   NoteHomeTakenBeforeCommit(tab);
+   SaveTabToSession(tab, space);
+   MaybeRebindTabJar(tab);
++  // pins H14 (BACKLOG S-768): the strip leaves a tab let go of the essentials
++  // right after them, above the Space's pins. A loose row there put every pin
++  // under the Clear line until the tab was closed. It goes to the top of the
++  // rows under the line, a turn later, outside this notification.
++  if (!tab->IsPinned() && tab_strip_model_) {
++    if (let_go_essentials_.empty()) {
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&SpaceModel::MoveLetGoEssentials,
++                                    weak_factory_.GetWeakPtr()));
++    }
++    let_go_essentials_.push_back(tab->GetHandle());
++  }
+ }
+ 
+ namespace {
+@@ -6437,7 +6449,10 @@ int SpaceModel::EndOfSpacePinRun(const tabs::TabInterface* tab) const {
+   int end = first;
+   for (int i = first; i < tab_strip_model_->count(); ++i) {
+     const tabs::TabInterface* const each = tab_strip_model_->GetTabAtIndex(i);
+-    if (each == tab) {
++    // Nor do the tabs let go of the essentials with it, on their way under the
++    // line, end the run (BACKLOG S-768).
++    if (each == tab ||
++        std::ranges::contains(let_go_essentials_, each->GetHandle())) {
+       continue;
+     }
+     if (IsSpacePinned(each)) {
+@@ -6501,8 +6516,11 @@ bool SpaceModel::IsLooseTabInSpacePinRun(const tabs::TabInterface* tab) const {
+   for (int i = index + 1; i < tab_strip_model_->count(); ++i) {
+     const tabs::TabInterface* const next = tab_strip_model_->GetTabAtIndex(i);
+     // Another Space's loose tab is no row here, and the pins may go on after
+-    // it (pins H14, BACKLOG S-314).
+-    if (!IsSpacePinned(next) && FindSpaceForTab(next) != space) {
++    // it (pins H14, BACKLOG S-314); nor is one let go of the essentials with
++    // this one, on its way too (BACKLOG S-768).
++    if (!IsSpacePinned(next) &&
++        (FindSpaceForTab(next) != space ||
++         std::ranges::contains(let_go_essentials_, next->GetHandle()))) {
+       continue;
+     }
+     // The run may begin with a pinned folder, whose first tab is the pin
+@@ -6532,6 +6550,43 @@ void SpaceModel::MoveOutOfSpacePinRun(tabs::TabHandle handle) {
+   MoveToSpacePinBoundary(tab);
+ }
+ 
++void SpaceModel::MoveLetGoEssentials() {
++  // Several let go at once come last first, so the first of them lands on top.
++  // Those that have not moved yet count for nothing in where the run ends.
++  while (!let_go_essentials_.empty()) {
++    const tabs::TabHandle handle = let_go_essentials_.front();
++    MoveLetGoEssential(handle);
++    std::erase(let_go_essentials_, handle);
++  }
++}
++
++void SpaceModel::MoveLetGoEssential(tabs::TabHandle handle) {
++  tabs::TabInterface* const tab = handle.Get();
++  if (!tab || !tab_strip_model_ || !tab->IsSplit()) {
++    MoveOutOfSpacePinRun(handle);
++    return;
++  }
++  // A split of essentials, let go as one, is one row. One with a pin among
++  // its panes, or one a drag is placing, stays where it is.
++  if (tab->IsPinned() || !tab_strip_model_->delegate() ||
++      !tab_strip_model_->delegate()->IsTabStripEditable() ||
++      tab_strip_model_->GetIndexOfTab(tab) == TabStripModel::kNoTab) {
++    return;
++  }
++  const std::vector<tabs::TabInterface*> panes =
++      tab_strip_model_->GetSplitData(*tab->GetSplit())->ListTabs();
++  if (std::ranges::any_of(panes, [this](const tabs::TabInterface* pane) {
++        return IsSpacePinned(pane);
++      })) {
++    return;
++  }
++  // Each pane says so; after the first, the split is no longer above a pin.
++  if (tab_strip_model_->GetIndexOfTab(panes.front()) <
++      EndOfSpacePinRun(panes.front())) {
++    MoveSplitToSpacePinBoundary(panes.front());
++  }
++}
++
+ namespace {
+ // pins H32: the folder the row of `tab` -- the tab, or the split it is a pane
+ // of -- is right in, or null. The tabs hand their collections out read-only;
+diff --git a/chrome/browser/ui/spaces/space_model.h b/chrome/browser/ui/spaces/space_model.h
+index c63be8806fde6..638c86b6afa26 100644
+--- a/chrome/browser/ui/spaces/space_model.h
++++ b/chrome/browser/ui/spaces/space_model.h
+@@ -994,6 +994,11 @@ class SpaceModel : public TabStripModelObserver,
+   // still inside it and no drag is placing it. Posted from the insert, so it
+   // does not re-enter the strip mid-notification.
+   void MoveOutOfSpacePinRun(tabs::TabHandle handle);
++  // pins H14 (BACKLOG S-768): the same for the tabs just let go of the
++  // essentials, which the strip leaves above the run; a split of essentials
++  // goes whole.
++  void MoveLetGoEssentials();
++  void MoveLetGoEssential(tabs::TabHandle handle);
+   // folders F37 (BACKLOG S-139): `tab` sits in a folder that holds a tab of
+   // another Space -- a tab opened in a Space beside another Space's folder
+   // tab, or added at the end of the strip after another Space's folder, as
+@@ -1406,6 +1411,9 @@ class SpaceModel : public TabStripModelObserver,
+   // ScopedBulkFiling's depth.
+   int bulk_filing_ = 0;
+ 
++  // The tabs let go of the essentials in this turn, until MoveLetGoEssentials()
++  // has put them under the pins (pins H14).
++  std::vector<tabs::TabHandle> let_go_essentials_;
+ 
+   base::WeakPtrFactory<SpaceModel> weak_factory_{this};
+ };
+diff --git a/chrome/browser/ui/spaces/space_model_window_unittest.cc b/chrome/browser/ui/spaces/space_model_window_unittest.cc
+index 9f54753f81dd7..f76bb896778ac 100644
+--- a/chrome/browser/ui/spaces/space_model_window_unittest.cc
++++ b/chrome/browser/ui/spaces/space_model_window_unittest.cc
+@@ -59,6 +59,7 @@
+ #include "chrome/common/pref_names.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "chrome/test/base/browser_with_test_window_test.h"
++#include "chrome/test/base/test_browser_window.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+ #include "components/tabs/public/folder_tab_collection.h"
+@@ -1944,6 +1945,102 @@ TEST_F(SpaceWindowTest, CmdDTogglesSpacePin) {
+   EXPECT_FALSE(model().IsSpacePinned(first));
+ }
+ 
++// A window whose list may be changed. The test window says that it never may,
++// which is what a window says while a drag is placing its tabs, and what leaves
++// a tab where it is.
++class SpaceWindowNoDragTest : public SpaceWindowTest {
++ protected:
++  std::unique_ptr<BrowserWindow> CreateBrowserWindow() override {
++    class Window : public TestBrowserWindow {
++     public:
++      bool IsTabStripEditable() const override { return true; }
++    };
++    return std::make_unique<Window>();
++  }
++};
++
++// pins H14 (BACKLOG S-768): a tab let go of the essentials goes to the top of
++// the tabs under the Clear line, by the menu's own command, alone or several at
++// once, which keep their order. The strip left it above the Space's pins, and
++// the sidebar drew every pin under the line until that tab was closed.
++TEST_F(SpaceWindowNoDragTest, AnEssentialLetGoLandsUnderTheSpacesPins) {
++  tabs::TabInterface* const loose = OpenTab();
++  tabs::TabInterface* const second_pin = OpenTab();
++  tabs::TabInterface* const first_pin = OpenTab();
++  tabs::TabInterface* const c = OpenTab();
++  tabs::TabInterface* const b = OpenTab();
++  tabs::TabInterface* const a = OpenTab();
++  const auto order = [this] {
++    std::vector<tabs::TabInterface*> out;
++    for (int i = 0; i < tabs().count(); ++i) {
++      out.push_back(tabs().GetTabAtIndex(i));
++    }
++    return out;
++  };
++  model().SetSpacePinned(first_pin, true);
++  model().SetSpacePinned(second_pin, true);
++  for (tabs::TabInterface* const tab : {a, b, c}) {
++    tabs().SetTabPinned(tabs().GetIndexOfTab(tab), true);
++  }
++  base::RunLoop().RunUntilIdle();
++  ASSERT_EQ((std::vector<tabs::TabInterface*>{a, b, c, first_pin, second_pin,
++                                              loose}),
++            order());
++
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(b));
++  tabs().ExecuteContextMenuCommand(tabs().GetIndexOfTab(b),
++                                   TabStripModel::CommandTogglePinned);
++  base::RunLoop().RunUntilIdle();
++  EXPECT_FALSE(b->IsPinned());
++  EXPECT_FALSE(model().IsSpacePinned(b));
++  EXPECT_TRUE(model().IsSpacePinned(first_pin));
++  EXPECT_EQ((std::vector<tabs::TabInterface*>{a, c, first_pin, second_pin, b,
++                                              loose}),
++            order())
++      << "the tab let go is not the first one under the pins";
++
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(a));
++  tabs().ExtendSelectionTo(tabs().GetIndexOfTab(c));
++  tabs().ExecuteContextMenuCommand(tabs().GetIndexOfTab(a),
++                                   TabStripModel::CommandTogglePinned);
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ((std::vector<tabs::TabInterface*>{first_pin, second_pin, a, c, b,
++                                              loose}),
++            order())
++      << "two let go at once are not under the pins in their order";
++}
++
++// pins H14 (BACKLOG S-768): a split of essentials let go goes under the
++// Space's pins whole.
++TEST_F(SpaceWindowNoDragTest, ASplitOfEssentialsLetGoLandsUnderTheSpacesPins) {
++  tabs::TabInterface* const loose = OpenTab();
++  tabs::TabInterface* const pin = OpenTab();
++  tabs::TabInterface* const right = OpenTab();
++  tabs::TabInterface* const left = OpenTab();
++  model().SetSpacePinned(pin, true);
++  for (tabs::TabInterface* const tab : {left, right}) {
++    tabs().SetTabPinned(tabs().GetIndexOfTab(tab), true);
++  }
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(left));
++  tabs().AddToNewSplit({tabs().GetIndexOfTab(right)},
++                       split_tabs::SplitTabVisualData(),
++                       split_tabs::SplitTabCreatedSource::kTabContextMenu);
++  ASSERT_TRUE(left->IsSplit());
++  ASSERT_TRUE(left->IsPinned());
++
++  tabs().ExecuteContextMenuCommand(tabs().GetIndexOfTab(left),
++                                   TabStripModel::CommandTogglePinned);
++  base::RunLoop().RunUntilIdle();
++  EXPECT_FALSE(left->IsPinned());
++  EXPECT_FALSE(right->IsPinned());
++  EXPECT_TRUE(left->IsSplit());
++  EXPECT_EQ(left->GetSplit(), right->GetSplit());
++  EXPECT_EQ(0, tabs().GetIndexOfTab(pin)) << "the split stayed above the pin";
++  EXPECT_EQ(1, tabs().GetIndexOfTab(left));
++  EXPECT_EQ(2, tabs().GetIndexOfTab(right));
++  EXPECT_EQ(3, tabs().GetIndexOfTab(loose));
++}
++
+ // pins H14: a new pin joins the END of the pinned run, as in Arc, and an
+ // unpinned tab leaves the run for the top of the tabs under the Clear line,
+ // so the pins after it stay above the line. Until 2026-10-10 every pin went
+diff --git a/chrome/test/stedding/pinned_run_browsertest.cc b/chrome/test/stedding/pinned_run_browsertest.cc
+index de633b5d5fe76..53926c8f342e2 100644
+--- a/chrome/test/stedding/pinned_run_browsertest.cc
++++ b/chrome/test/stedding/pinned_run_browsertest.cc
+@@ -1095,6 +1095,37 @@ IN_PROC_BROWSER_TEST_F(PinnedRunTest, ATabOpenedFromAPinLandsUnderTheLine) {
+   }
+ }
+ 
++// pins H14 (BACKLOG S-768): Remove from Essentials leaves the pins and the
++// pinned folder above the Clear line, and draws the tab let go under it.
++IN_PROC_BROWSER_TEST_F(PinnedRunTest, AnEssentialLetGoLeavesThePinsAboveTheLine) {
++  tabs::TabInterface* const essential = tabs().GetActiveTab();
++  ASSERT_TRUE(essential);
++  tabs().SetTabPinned(tabs().GetIndexOfTab(essential), true);
++  tabs::TabInterface* const in_folder = AddBlankTab();
++  tabs::FolderTabCollection* const folder =
++      tabs().AddToNewFolder({tabs().GetIndexOfTab(in_folder)});
++  ASSERT_TRUE(folder);
++  model().SetFolderSpacePinned(folder, true);
++  tabs::TabInterface* const pin = AddBlankTab();
++  model().SetSpacePinned(pin, true);
++  tabs::TabInterface* const loose = AddBlankTab();
++  ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++  ASSERT_TRUE(IsAboveTheLine(in_folder));
++  ASSERT_TRUE(IsAboveTheLine(pin));
++
++  tabs().ExecuteContextMenuCommand(tabs().GetIndexOfTab(essential),
++                                   TabStripModel::CommandTogglePinned);
++  EXPECT_FALSE(essential->IsPinned());
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return tabs().GetIndexOfTab(essential) == tabs().GetIndexOfTab(pin) + 1;
++  })) << "the tab let go stayed above the pins";
++  ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++  EXPECT_TRUE(IsAboveTheLine(in_folder)) << "the folder went under the line";
++  EXPECT_TRUE(IsAboveTheLine(pin)) << "the pin went under the line";
++  EXPECT_FALSE(IsAboveTheLine(essential));
++  EXPECT_FALSE(IsAboveTheLine(loose));
++}
++
+ // pins H14 (GitHub issue 29): a link opened from an essential when the run
+ // begins with a pinned folder lands under the line, after the run, whether
+ // the run ends with a pin or with the folder. The check looked for a pin of

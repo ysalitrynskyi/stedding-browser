@@ -1,0 +1,971 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 23:31:02 -0500
+Subject: fix: Reading mode's voices come with the first Play (S-756)
+
+Opening Reading mode downloads no engine and no voice. They come when
+somebody presses Play, or turns a language on in the voice menu. Where the
+computer has a voice of its own, on the Mac and on Windows, Play starts at
+once in that voice and changes to the better one when it is there. On Linux,
+which has none, Play is no longer grey: pressed, it turns its circle, says
+"Getting a voice. Reading aloud starts when it's here.", and starts by itself.
+Pressed again it stops waiting. If no voice can be had, the notice that
+Chromium has for that is shown, and Play can be pressed again. A computer
+that already has the engine works as before, and Play now counts as the use
+that keeps the engine for 90 days.
+
+Why: 31.7 MB for everybody who only wants to read (BACKLOG S-756).
+
+Test: ComponentUpdatesTest.ReadingModeBringsItsVoices, and on Linux
+ReadingModeTest.PlayBringsTheVoices, in
+chrome/test/stedding/component_updates_browsertest.cc; two tests in
+speech_controller_test.ts for the wait. To see the first red, call
+SetupDesktopEngine for every opening in ReadAnythingService; the second,
+let canGetVoice give false.
+
+Removable when: Chromium waits for Play.
+---
+ chrome/app/stedding_strings.grdp              |   3 +
+ .../side_panel/read_anything/app/app.html.ts  |   1 +
+ .../side_panel/read_anything/app/app.ts       |   8 +-
+ .../app/read_anything_toolbar.ts              |   9 +-
+ .../read_aloud/audio_browser_proxy.ts         |   8 +
+ .../read_anything/read_aloud/language_menu.ts |   1 +
+ .../read_aloud/language_toast.ts              |   3 +
+ .../read_aloud/speech_controller.ts           |  89 +++++++++++-
+ .../read_aloud/voice_language_controller.ts   | 104 ++++++++++++-
+ .../read_aloud/voice_language_conversions.ts  |   2 +
+ .../read_aloud/voice_notification_manager.ts  |   6 +
+ .../ui/read_anything/read_anything_service.cc |  11 ++
+ .../ui/read_anything/read_anything_service.h  |   4 +
+ .../read_anything_untrusted_page_handler.cc   |  14 ++
+ .../read_anything_untrusted_ui.cc             |  13 ++
+ .../read_anything/speech_controller_test.ts   | 137 +++++++++++++++++-
+ .../read_anything/test_audio_browser_proxy.ts |   5 +
+ .../stedding/component_updates_browsertest.cc |  40 ++++-
+ 18 files changed, 445 insertions(+), 13 deletions(-)
+
+diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
+index 71aeb08b468b4..fa63cb975e33d 100644
+--- a/chrome/app/stedding_strings.grdp
++++ b/chrome/app/stedding_strings.grdp
+@@ -2314,6 +2314,9 @@
+   <message name="IDS_STEDDING_SETTINGS_SPELLCHECK_DOWNLOAD" desc="In Settings › Languages, Spell check: the button beside IDS_STEDDING_SETTINGS_SPELLCHECK_WAITS that downloads the language's word list.">
+     Download
+   </message>
++  <message name="IDS_STEDDING_READING_MODE_GETTING_VOICE" desc="A short message at the bottom of Reading mode after Play was pressed on a computer that has no voice for reading aloud: a voice is downloaded, and reading aloud starts by itself.">
++    Getting a voice. Reading aloud starts when it's here.
++  </message>
+   <message name="IDS_STEDDING_LAUNCH_FAILED_TITLE" desc="The title of the page shown in a tab whose process could not be started at all.">
+     Stedding can't open this page
+   </message>
+diff --git a/chrome/browser/resources/side_panel/read_anything/app/app.html.ts b/chrome/browser/resources/side_panel/read_anything/app/app.html.ts
+index ee1fc0e05f066..7eca7b7e6a183 100644
+--- a/chrome/browser/resources/side_panel/read_anything/app/app.html.ts
++++ b/chrome/browser/resources/side_panel/read_anything/app/app.html.ts
+@@ -22,6 +22,7 @@ export function getHtml(this: AppElement) {
+         .presentationState="${this.presentationState_}"
+         .isSpeechActive="${this.isSpeechActive_}"
+         .isAudioCurrentlyPlaying="${this.isAudioCurrentlyPlaying_}"
++        .isWaitingForVoice="${this.isWaitingForVoice_}"
+         .isReadAloudPlayable="${this.computeIsReadAloudPlayable()}"
+         .selectedVoice="${this.selectedVoice_}" .theme="${this.theme_}"
+         .lineSpacing="${this.lineSpacing_}"
+diff --git a/chrome/browser/resources/side_panel/read_anything/app/app.ts b/chrome/browser/resources/side_panel/read_anything/app/app.ts
+index 7a0cd7ba14637..38a45ecb28a65 100644
+--- a/chrome/browser/resources/side_panel/read_anything/app/app.ts
++++ b/chrome/browser/resources/side_panel/read_anything/app/app.ts
+@@ -100,6 +100,7 @@ export class AppElement extends AppElementBase implements SpeechListener,
+       localeToDisplayName_: {type: Object},
+       contentState_: {type: Object},
+       speechEngineLoaded_: {type: Boolean},
++      isWaitingForVoice_: {type: Boolean},
+       willDrawAgainSoon_: {type: Boolean},
+       pageLanguage_: {type: String},
+       presentationState_: {type: Number},
+@@ -133,6 +134,7 @@ export class AppElement extends AppElementBase implements SpeechListener,
+   // Read Aloud controls until the engine has loaded in order to provide
+   // visual feedback that a voice is about to be spoken.
+   private accessor speechEngineLoaded_: boolean = true;
++  protected accessor isWaitingForVoice_: boolean = false;
+ 
+   // Sometimes distillations are queued up while distillation is happening so
+   // when the current distillation finishes, we re-distill immediately. In that
+@@ -610,6 +612,7 @@ export class AppElement extends AppElementBase implements SpeechListener,
+ 
+   onIsSpeechActiveChange(): void {
+     this.isSpeechActive_ = this.speechController_.isSpeechActive();
++    this.isWaitingForVoice_ = this.speechController_.isWaitingForVoice();
+     if (this.visualBrowserProxy_.isLinksEnabled() &&
+         !this.speechController_.isTemporaryPause()) {
+       this.updateLinks_();
+@@ -642,6 +645,7 @@ export class AppElement extends AppElementBase implements SpeechListener,
+   onCurrentVoiceChange(): void {
+     this.selectedVoice_ = this.voiceLanguageController_.getCurrentVoice();
+     this.speechController_.onSpeechSettingsChange();
++    this.speechController_.onVoiceChange();
+   }
+ 
+   protected onNextGranularityClick_() {
+@@ -882,7 +886,9 @@ export class AppElement extends AppElementBase implements SpeechListener,
+ 
+   protected computeIsReadAloudPlayable(): boolean {
+     return (this.contentState_.type === ContentType.HAS_CONTENT) &&
+-        this.speechEngineLoaded_ && !!this.selectedVoice_ &&
++        this.speechEngineLoaded_ &&
++        (!!this.selectedVoice_ || this.isWaitingForVoice_ ||
++         this.voiceLanguageController_.canGetVoice()) &&
+         !this.willDrawAgainSoon_;
+   }
+ 
+diff --git a/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.ts b/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.ts
+index 711b6851668d9..f4e2a1253e075 100644
+--- a/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.ts
++++ b/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.ts
+@@ -105,6 +105,7 @@ export class ReadAnythingToolbarElement extends ReadAnythingToolbarElementBase {
+       isSpeechActive: {type: Boolean},
+       isAudioCurrentlyPlaying: {type: Boolean},
+       isReadAloudPlayable: {type: Boolean},
++      isWaitingForVoice: {type: Boolean},
+       selectedVoice: {type: Object},
+       availableVoices: {type: Array},
+       enabledLangs: {type: Array},
+@@ -150,6 +151,7 @@ export class ReadAnythingToolbarElement extends ReadAnythingToolbarElementBase {
+   // certain toolbar buttons like the play / pause button should be disabled.
+   // This is set from the parent element via one way data binding.
+   accessor isReadAloudPlayable: boolean = false;
++  accessor isWaitingForVoice: boolean = false;
+   accessor isReadAnythingPinned: boolean = false;
+   accessor localeToDisplayName: {[lang: string]: string} = {};
+   accessor previewVoicePlaying: SpeechSynthesisVoice|null = null;
+@@ -253,6 +255,10 @@ export class ReadAnythingToolbarElement extends ReadAnythingToolbarElementBase {
+           this.visualBrowserProxy_.getValidatedFontName(this.font);
+     }
+ 
++    if (changedProperties.has('isWaitingForVoice')) {
++      this.resetHideSpinnerDebouncer_();
++    }
++
+     if (changedProperties.has('isSpeechActive') ||
+         changedProperties.has('isAudioCurrentlyPlaying')) {
+       this.onSpeechPlayingStateChanged_();
+@@ -458,7 +464,8 @@ export class ReadAnythingToolbarElement extends ReadAnythingToolbarElementBase {
+       clearTimeout(this.spinnerDebouncerCallbackHandle_);
+     }
+     this.spinnerDebouncerCallbackHandle_ = setTimeout(() => {
+-      this.hideSpinner_ = !this.isSpeechActive || this.isAudioCurrentlyPlaying;
++      this.hideSpinner_ = !this.isWaitingForVoice &&
++          (!this.isSpeechActive || this.isAudioCurrentlyPlaying);
+       this.spinnerDebouncerCallbackHandle_ = undefined;
+     }, spinnerDebounceTimeout);
+   }
+diff --git a/chrome/browser/resources/side_panel/read_anything/read_aloud/audio_browser_proxy.ts b/chrome/browser/resources/side_panel/read_anything/read_aloud/audio_browser_proxy.ts
+index 81e7ec202d05e..3224812499178 100644
+--- a/chrome/browser/resources/side_panel/read_anything/read_aloud/audio_browser_proxy.ts
++++ b/chrome/browser/resources/side_panel/read_anything/read_aloud/audio_browser_proxy.ts
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++import {loadTimeData} from '//resources/js/load_time_data.js';
+ import type {ChromeEvent} from '/tools/typescript/definitions/chrome_event.js';
+ 
+ import {EventForwarder} from '../content/read_anything_types.js';
+@@ -48,6 +49,9 @@ export interface AudioBrowserProxy {
+   onHighlightGranularityChanged(granularity: number): void;
+   onVoiceChange(voice: string, lang: string): void;
+   onLanguagePrefChange(lang: string, enabled: boolean): void;
++  // Stedding (privacy Q36): whether this computer has the engine of the better
++  // voices. If not, a request for a voice brings it.
++  isSpeechEngineHere(): boolean;
+   sendGetVoicePackInfoRequest(lang: string): void;
+   sendInstallVoicePackRequest(lang: string): void;
+   sendUninstallVoiceRequest(lang: string): void;
+@@ -188,6 +192,10 @@ export class AudioBrowserProxyImpl implements AudioBrowserProxy {
+     chrome.readingMode.onLanguagePrefChange(lang, enabled);
+   }
+ 
++  isSpeechEngineHere(): boolean {
++    return loadTimeData.getBoolean('steddingSpeechEngineIsHere');
++  }
++
+   sendGetVoicePackInfoRequest(lang: string): void {
+     chrome.readingMode.sendGetVoicePackInfoRequest(lang);
+   }
+diff --git a/chrome/browser/resources/side_panel/read_anything/read_aloud/language_menu.ts b/chrome/browser/resources/side_panel/read_anything/read_aloud/language_menu.ts
+index ccfa89eadfcd5..7b87909260a71 100644
+--- a/chrome/browser/resources/side_panel/read_anything/read_aloud/language_menu.ts
++++ b/chrome/browser/resources/side_panel/read_anything/read_aloud/language_menu.ts
+@@ -244,6 +244,7 @@ export class LanguageMenuElement extends LanguageMenuElementBase implements
+       case NotificationType.DOWNLOADED:
+       case NotificationType.GOOGLE_VOICES_UNAVAILABLE:
+         // TODO (crbug.com/396436665) Show inline error message
++      case NotificationType.GETTING_VOICE:
+       case NotificationType.NONE:
+         return {isError: false};
+       default:
+diff --git a/chrome/browser/resources/side_panel/read_anything/read_aloud/language_toast.ts b/chrome/browser/resources/side_panel/read_anything/read_aloud/language_toast.ts
+index f2565dbbd6969..40cb8d028c4d4 100644
+--- a/chrome/browser/resources/side_panel/read_anything/read_aloud/language_toast.ts
++++ b/chrome/browser/resources/side_panel/read_anything/read_aloud/language_toast.ts
+@@ -75,6 +75,9 @@ export class LanguageToastElement extends LanguageToastElementBase implements
+       this.notifications_.set(language, type);
+     }
+     switch (type) {
++      case NotificationType.GETTING_VOICE:
++        this.setErrorTitle_('steddingGettingVoice');
++        break;
+       case NotificationType.GOOGLE_VOICES_UNAVAILABLE:
+         this.setErrorTitle_('readingModeLanguageMenuVoicesUnavailable');
+         break;
+diff --git a/chrome/browser/resources/side_panel/read_anything/read_aloud/speech_controller.ts b/chrome/browser/resources/side_panel/read_anything/read_aloud/speech_controller.ts
+index 95749b38bdeff..bd666190cb77b 100644
+--- a/chrome/browser/resources/side_panel/read_anything/read_aloud/speech_controller.ts
++++ b/chrome/browser/resources/side_panel/read_anything/read_aloud/speech_controller.ts
+@@ -26,6 +26,9 @@ import {PauseActionSource, SpeechEngineState, SpeechModel} from './speech_model.
+ import type {SpeechPlayingState} from './speech_model.js';
+ import {getCurrentSpeechRate, isInvalidHighlightForWordHighlighting} from './speech_presentation_rules.js';
+ import {VoiceLanguageController} from './voice_language_controller.js';
++import {NotificationType} from './voice_language_conversions.js';
++import type {VoiceNotificationListener} from './voice_notification_manager.js';
++import {VoiceNotificationManager} from './voice_notification_manager.js';
+ import {WordBoundaries} from './word_boundaries.js';
+ 
+ // The maximum speech length that should be used with remote voices
+@@ -52,7 +55,7 @@ export interface SpeechListener {
+   onWordBoundary(segments: Segment[]): void;
+ }
+ 
+-export class SpeechController {
++export class SpeechController implements VoiceNotificationListener {
+   private audioBrowserProxy_: AudioBrowserProxy =
+       AudioBrowserProxyImpl.getInstance();
+   private metricsBrowserProxy_: MetricsBrowserProxy =
+@@ -70,8 +73,15 @@ export class SpeechController {
+   private readAloudModel_: ReadAloudModel = getReadAloudModel();
+   private engineTimeoutId_: number|null = null;
+   private engineRecoveryTimeoutId_: number|null = null;
++  private notificationManager_: VoiceNotificationManager =
++      VoiceNotificationManager.getInstance();
++  // Stedding (privacy Q36): Play was pressed and speech starts when a voice of
++  // the page's language is here, or did not come.
++  private waitingForVoice_: boolean = false;
++  private waitingContext_: HTMLElement|null = null;
+ 
+   constructor() {
++    this.notificationManager_.addListener(this);
+     // Send over the initial state.
+     this.clearReadAloudState();
+     this.isSpeechActiveChanged_(this.isSpeechActive());
+@@ -85,6 +95,8 @@ export class SpeechController {
+ 
+   resetForNewContent() {
+     if (!this.model_.getSavedSpeechPlayingState()) {
++      // Another page: Play was not pressed for it.
++      this.setWaitingForVoice_(false);
+       this.logSpeechPlaybackSessionPerPage_();
+     }
+ 
+@@ -263,9 +275,69 @@ export class SpeechController {
+     }
+   }
+ 
++  isWaitingForVoice(): boolean {
++    return this.waitingForVoice_;
++  }
++
++  private setWaitingForVoice_(waiting: boolean) {
++    if (waiting !== this.waitingForVoice_) {
++      this.waitingForVoice_ = waiting;
++      this.listeners_.forEach(l => l.onIsSpeechActiveChange());
++    }
++  }
++
++  private waitForVoice_(context: HTMLElement|null) {
++    if (window.navigator.onLine) {
++      this.waitingContext_ = context;
++      this.setWaitingForVoice_(true);
++      this.notificationManager_.onGettingVoice();
++      this.voiceLanguageController_.onPlay();
++      return;
++    }
++    // None can come.
++    this.notificationManager_.onNoEngineConnection();
++    if (this.voiceLanguageController_.getCurrentVoice()) {
++      this.startSpeech_(context);
++    }
++  }
++
++  // The app's voice changed, or there is news of one: ends the wait if there
++  // is a voice to play in.
++  onVoiceChange() {
++    if (this.waitingForVoice_ &&
++        this.voiceLanguageController_.getCurrentVoice() &&
++        !this.voiceLanguageController_.playWaitsForVoice()) {
++      this.setWaitingForVoice_(false);
++      this.startSpeech_(this.waitingContext_);
++    }
++  }
++
++  // VoiceNotificationListener:
++  notify(type: NotificationType, language?: string) {
++    const didNotCome =
++        [NotificationType.GOOGLE_VOICES_UNAVAILABLE,
++         NotificationType.NO_INTERNET, NotificationType.NO_SPACE,
++         NotificationType.GENERIC_ERROR].includes(type) &&
++        (!language ||
++         this.voiceLanguageController_.isCurrentLanguage(language));
++    if (didNotCome) {
++      this.voiceLanguageController_.onVoiceDidNotCome();
++    }
++    const wasWaiting = this.waitingForVoice_;
++    this.onVoiceChange();
++    if (didNotCome && wasWaiting) {
++      this.setWaitingForVoice_(false);
++      // Chromium says this one in the voice menu alone.
++      if (type === NotificationType.GENERIC_ERROR) {
++        this.notificationManager_.onNoEngineConnection();
++      }
++    }
++  }
++
+   // When the view is hidden with Immersive Reading Mode enabled, we should
+   // stop speaking.
+   onReadingModeWillClose() {
++    this.setWaitingForVoice_(false);
+     // TODO: crbug.com/466967616 - Ensure Read Aloud resume honors word
+     // boundaries after ReadingModeWillClose is called.
+     // TODO: crbug.com/466967616 - Log when this is called when isSpeechActive
+@@ -329,13 +401,22 @@ export class SpeechController {
+   onPlayPauseToggle(context: HTMLElement|null) {
+     if (this.isSpeechActive()) {
+       this.stopSpeech_(PauseActionSource.BUTTON_CLICK);
++    } else if (this.waitingForVoice_) {
++      this.setWaitingForVoice_(false);
++    } else if (this.voiceLanguageController_.playWaitsForVoice()) {
++      this.waitForVoice_(context);
+     } else {
+-      this.resolvePendingLineFocusPosition_(context);
+-      this.playSpeech_(context);
+-      this.model_.setPlaySessionStartTime(Date.now());
++      this.voiceLanguageController_.onPlay();
++      this.startSpeech_(context);
+     }
+   }
+ 
++  private startSpeech_(context: HTMLElement|null) {
++    this.resolvePendingLineFocusPosition_(context);
++    this.playSpeech_(context);
++    this.model_.setPlaySessionStartTime(Date.now());
++  }
++
+   private resolvePendingLineFocusPosition_(context: HTMLElement|null) {
+     const position = this.model_.getCurrentContentPosition();
+     if (!(position instanceof PendingLineFocusPosition) || !context) {
+diff --git a/chrome/browser/resources/side_panel/read_anything/read_aloud/voice_language_controller.ts b/chrome/browser/resources/side_panel/read_anything/read_aloud/voice_language_controller.ts
+index ae74dca78ed80..62e303a9cdaf5 100644
+--- a/chrome/browser/resources/side_panel/read_anything/read_aloud/voice_language_controller.ts
++++ b/chrome/browser/resources/side_panel/read_anything/read_aloud/voice_language_controller.ts
+@@ -15,11 +15,15 @@ import {AudioBrowserProxyImpl} from './audio_browser_proxy.js';
+ import type {SpeechBrowserProxy} from './speech_browser_proxy.js';
+ import {SpeechBrowserProxyImpl} from './speech_browser_proxy.js';
+ import {getFilteredVoiceList} from './tts_voice_filtering.js';
+-import {areVoicesEqual, AVAILABLE_GOOGLE_TTS_LOCALES, convertLangOrLocaleForVoicePackManager, convertLangOrLocaleToExactVoicePackLocale, convertLangToAnAvailableLangIfPresent, createInitialListOfEnabledLanguages, EXTENSION_RESPONSE_TIMEOUT_MS, getNaturalVoiceOrDefault, getVoicePackConvertedLangIfExists, hasNaturalIdentifier, isLanguageLocallyAvailable, isVoicePackStatusError, isVoicePackStatusSuccess, mojoVoicePackStatusToVoicePackStatusEnum, VoiceClientSideStatusCode, VoicePackServerStatusErrorCode, VoicePackServerStatusSuccessCode} from './voice_language_conversions.js';
++import {areVoicesEqual, AVAILABLE_GOOGLE_TTS_LOCALES, convertLangOrLocaleForVoicePackManager, convertLangOrLocaleToExactVoicePackLocale, convertLangToAnAvailableLangIfPresent, createInitialListOfEnabledLanguages, EXTENSION_RESPONSE_TIMEOUT_MS, getNaturalVoiceOrDefault, getVoicePackConvertedLangIfExists, hasNaturalIdentifier, isLanguageLocallyAvailable, isVoicePackStatusError, isVoicePackStatusSuccess, isWaitingForInstallLocally, mojoVoicePackStatusToVoicePackStatusEnum, VoiceClientSideStatusCode, VoicePackServerStatusErrorCode, VoicePackServerStatusSuccessCode} from './voice_language_conversions.js';
+ import type {VoicePackStatus} from './voice_language_conversions.js';
+ import {VoiceLanguageModel} from './voice_language_model.js';
+ import {VoiceNotificationManager} from './voice_notification_manager.js';
+ 
++// How long the engine may take to come, 4.6 MB, before the user is told that
++// there are no voices.
++const ENGINE_DOWNLOAD_TIMEOUT_MS: number = 60 * 1000;
++
+ export interface VoiceLanguageListener {
+   onEnabledLangsChange(): void;
+   onAvailableVoicesChange(): void;
+@@ -45,6 +49,14 @@ export class VoiceLanguageController {
+   // if the extension does not respond in a timely manner.
+   private speechExtensionResponseCallbackHandle_?: number;
+ 
++  // Stedding (privacy Q36): the engine and its voices are downloaded once
++  // somebody presses Play or chooses a language, not because reading mode
++  // opens. Until then there are the system's voices.
++  private engineHere_: boolean = this.audioBrowserProxy_.isSpeechEngineHere();
++  private voicesWanted_: boolean = this.engineHere_;
++  // The language whose voice was asked for last and did not come.
++  private noVoiceFor_: string|null = null;
++
+   constructor() {
+     this.model_.setCurrentLanguage(
+         this.audioBrowserProxy_.getBaseLanguageForSpeech());
+@@ -112,6 +124,84 @@ export class VoiceLanguageController {
+         availableVoice => areVoicesEqual(availableVoice, voice));
+   }
+ 
++  // Stedding (privacy Q36): whether `language` is the one being read, in any of
++  // its locales.
++  isCurrentLanguage(language: string): boolean {
++    const toBase = (lang: string) => lang.toLowerCase().split('-')[0];
++    return toBase(language) === toBase(this.getCurrentLanguage());
++  }
++
++  private getCurrentPackLang_(): string|undefined {
++    return convertLangOrLocaleForVoicePackManager(
++        this.getCurrentLanguage(), this.getEnabledLangs(),
++        this.getAvailableLangs());
++  }
++
++  // Stedding (privacy Q36): whether no voice here speaks the page's language
++  // and one can be had, or is on its way.
++  canGetVoice(): boolean {
++    const packLang = this.getCurrentPackLang_();
++    const voice = this.getCurrentVoice();
++    if (!packLang || (voice && this.isCurrentLanguage(voice.lang)) ||
++        this.getAvailableVoices().some(v => this.isCurrentLanguage(v.lang))) {
++      return false;
++    }
++    // One that the user turned off in the voice menu stays away.
++    const status = this.getServerStatus(packLang);
++    return !status || !isVoicePackStatusSuccess(status) ||
++        status.code !== VoicePackServerStatusSuccessCode.NOT_INSTALLED ||
++        this.model_.hasLanguageForDownload(packLang);
++  }
++
++  // Whether Play waits for a voice of the page's language. Once that did not
++  // come, any voice there is will do.
++  playWaitsForVoice(): boolean {
++    const voice = this.getCurrentVoiceOrDefault();
++    return this.canGetVoice() &&
++        (!voice || this.noVoiceFor_ !== this.getCurrentLanguage());
++  }
++
++  // Asks for a voice of the page's language, once, and again after it did not
++  // come.
++  onPlay(): void {
++    const asked = this.voicesWanted_;
++    this.voicesWanted_ = true;
++    const lang = this.getCurrentLanguage();
++    const packLang = this.getCurrentPackLang_();
++    const status = packLang ? this.getLocalStatus(packLang) : null;
++    const failed = status === VoiceClientSideStatusCode.ERROR_INSTALLING ||
++        (this.noVoiceFor_ === lang &&
++         status !== VoiceClientSideStatusCode.AVAILABLE);
++    if (!packLang || (asked && !failed && !this.canGetVoice())) {
++      return;
++    }
++
++    const isOnItsWay = asked && !failed &&
++        (this.model_.hasPendingLanguageRequest(packLang) ||
++         isWaitingForInstallLocally(status ?? undefined) ||
++         status === VoiceClientSideStatusCode.INSTALLED_AND_UNAVAILABLE);
++    if (!isOnItsWay &&
++        !this.installLanguageIfPossible_(
++            lang, /* onlyInstallExactGoogleLocaleMatch=*/ false,
++            /* retryIfPreviousInstallFailed= */
++            !!this.getServerStatus(packLang))) {
++      this.autoSwitchVoice_(lang);
++    }
++
++    // So that a wait ends: only an engine that installs a voice is sure to
++    // answer.
++    const isInstalling = this.engineHere_ &&
++        isWaitingForInstallLocally(this.getLocalStatus(packLang) ?? undefined);
++    if (this.canGetVoice() && !isInstalling) {
++      this.setSpeechExtensionResponseTimeout_();
++    }
++  }
++
++  // The next Play asks again.
++  onVoiceDidNotCome(): void {
++    this.noVoiceFor_ = this.getCurrentLanguage();
++  }
++
+   // Depending on the timing, the engine might send an onvoiceschanged message
+   // before our connection is established, so request installation after the
+   // connection is established. In the other case, the connection may happen
+@@ -131,6 +221,8 @@ export class VoiceLanguageController {
+   }
+ 
+   onTtsEngineInstalled() {
++    this.engineHere_ = true;
++    this.voicesWanted_ = true;
+     this.onEngineMightBeReady_();
+     this.model_.setWaitingForNewEngine(true);
+   }
+@@ -259,6 +351,7 @@ export class VoiceLanguageController {
+       return;
+     }
+ 
++    this.voicesWanted_ = true;
+     const lowerTarget = targetLang.toLowerCase();
+ 
+     if (this.getPendingTargetLanguage() === lowerTarget) {
+@@ -425,6 +518,7 @@ export class VoiceLanguageController {
+     const currentlyEnabled = this.isLangEnabled(toggledLanguage);
+ 
+     if (!currentlyEnabled) {
++      this.voicesWanted_ = true;
+       if (!this.installLanguageIfPossible_(
+               toggledLanguage, /* onlyInstallExactGoogleLocaleMatch=*/ true,
+               /* retryIfPreviousInstallFailed= */ true)) {
+@@ -861,6 +955,10 @@ export class VoiceLanguageController {
+   // Returns true if this requested either an install or more info.
+   private requestInstall_(
+       language: string, retryIfPreviousInstallFailed: boolean): boolean {
++    if (!this.voicesWanted_) {
++      return false;
++    }
++
+     const serverStatus = this.getServerStatus(language);
+     if (!serverStatus) {
+       if (retryIfPreviousInstallFailed) {
+@@ -950,10 +1048,12 @@ export class VoiceLanguageController {
+     if (this.speechExtensionResponseCallbackHandle_ !== undefined) {
+       clearTimeout(this.speechExtensionResponseCallbackHandle_);
+     }
++    const timeout = this.engineHere_ ? EXTENSION_RESPONSE_TIMEOUT_MS :
++                                       ENGINE_DOWNLOAD_TIMEOUT_MS;
+     this.speechExtensionResponseCallbackHandle_ = setTimeout(() => {
+       this.stopWaitingForSpeechExtension();
+       this.notificationManager_.onNoEngineConnection();
+-    }, EXTENSION_RESPONSE_TIMEOUT_MS);
++    }, timeout);
+   }
+ 
+   private alignPreferencesWithEnabledLangs_(languagesInPref: string[]) {
+diff --git a/chrome/browser/resources/side_panel/read_anything/read_aloud/voice_language_conversions.ts b/chrome/browser/resources/side_panel/read_anything/read_aloud/voice_language_conversions.ts
+index dfa46bdf7a7e3..9da21ec1f5553 100644
+--- a/chrome/browser/resources/side_panel/read_anything/read_aloud/voice_language_conversions.ts
++++ b/chrome/browser/resources/side_panel/read_anything/read_aloud/voice_language_conversions.ts
+@@ -98,6 +98,7 @@ export enum NotificationType {
+   NO_SPACE,     // No available voices for this language due to no space.
+   NO_SPACE_HQ,  // No high-quality voices for this language due to no space.
+   GENERIC_ERROR,
++  GETTING_VOICE,  // Stedding: Play waits for the first voice.
+ }
+ 
+ // These strings are not localized and will be in English, even for non-English
+@@ -556,6 +557,7 @@ export function getNotificationFor(
+       return {isError: true, text: 'allocationError'};
+     case NotificationType.DOWNLOADED:
+     case NotificationType.GOOGLE_VOICES_UNAVAILABLE:
++    case NotificationType.GETTING_VOICE:
+     case NotificationType.NONE:
+       return {isError: false};
+     default:
+diff --git a/chrome/browser/resources/side_panel/read_anything/read_aloud/voice_notification_manager.ts b/chrome/browser/resources/side_panel/read_anything/read_aloud/voice_notification_manager.ts
+index a95a3480f0d58..480a909bf973a 100644
+--- a/chrome/browser/resources/side_panel/read_anything/read_aloud/voice_notification_manager.ts
++++ b/chrome/browser/resources/side_panel/read_anything/read_aloud/voice_notification_manager.ts
+@@ -58,6 +58,12 @@ export class VoiceNotificationManager {
+     }
+   }
+ 
++  // Stedding (privacy Q36): Play was pressed and there is no voice yet.
++  onGettingVoice() {
++    this.listeners_.forEach(
++        listener => listener.notify(NotificationType.GETTING_VOICE));
++  }
++
+   onNoEngineConnection() {
+     const type = window.navigator.onLine ?
+         NotificationType.GOOGLE_VOICES_UNAVAILABLE :
+diff --git a/chrome/browser/ui/read_anything/read_anything_service.cc b/chrome/browser/ui/read_anything/read_anything_service.cc
+index aff298940173f..ae8e971997cb5 100644
+--- a/chrome/browser/ui/read_anything/read_anything_service.cc
++++ b/chrome/browser/ui/read_anything/read_anything_service.cc
+@@ -38,6 +38,17 @@ ReadAnythingService* ReadAnythingService::Get(Profile* profile) {
+ void ReadAnythingService::OnReadAnythingShown() {
+ // The TTS download extension should only be installed on non-ChromeOS devices
+ // when the Read Aloud flag is enabled.
++#if !BUILDFLAG(IS_CHROMEOS)
++  // Stedding (privacy Q36): an engine that is on this computer is ready for
++  // Play. One that is not comes with OnVoiceWanted().
++  if (component_updater::WasmTtsEngineComponentInstallerPolicy::
++          IsWasmTTSEngineDirectorySet()) {
++    SetupDesktopEngine();
++  }
++#endif  // !BUILDFLAG(IS_CHROMEOS)
++}
++
++void ReadAnythingService::OnVoiceWanted() {
+ #if !BUILDFLAG(IS_CHROMEOS)
+   SetupDesktopEngine();
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
+diff --git a/chrome/browser/ui/read_anything/read_anything_service.h b/chrome/browser/ui/read_anything/read_anything_service.h
+index 940a77bbf8eee..d2c3a6bea4dcb 100644
+--- a/chrome/browser/ui/read_anything/read_anything_service.h
++++ b/chrome/browser/ui/read_anything/read_anything_service.h
+@@ -29,6 +29,10 @@ class ReadAnythingService : public KeyedService {
+   // Called by the per-tab ReadAnythingController.
+   virtual void OnReadAnythingShown();
+ 
++  // Stedding (privacy Q36): reading mode asks for one of the engine's voices,
++  // which it does once somebody presses Play or chooses a language.
++  virtual void OnVoiceWanted();
++
+  private:
+   void RemoveTtsDownloadExtension();
+   static void RecordEngineVersion(const base::FilePath& engine_version);
+diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
+index 91acb0b64364b..4c25eb0d38153 100644
+--- a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
++++ b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
+@@ -35,6 +35,7 @@
+ #include "chrome/browser/ui/read_anything/read_anything_controller.h"
+ #include "chrome/browser/ui/read_anything/read_anything_enums.h"
+ #include "chrome/browser/ui/read_anything/read_anything_prefs.h"
++#include "chrome/browser/ui/read_anything/read_anything_service.h"
+ #include "chrome/browser/ui/tabs/public/tab_features.h"
+ #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
+ #include "chrome/browser/ui/webui/side_panel/read_anything/read_anything_iph_controller.h"
+@@ -313,6 +314,17 @@ EngineInstallationState GetTtsEngineInstallationState(
+   }
+   return EngineInstallationState::kUnknown;
+ }
++
++// Stedding (privacy Q36): gets the engine for a voice that is asked for.
++void BringSpeechEngine(Profile* profile) {
++  if (GetTtsEngineInstallationState(extensions::ExtensionRegistry::Get(
++          profile)) == EngineInstallationState::kEnabled) {
++    return;
++  }
++  if (ReadAnythingService* const service = ReadAnythingService::Get(profile)) {
++    service->OnVoiceWanted();
++  }
++}
+ #endif
+ 
+ constexpr std::string_view kRendererLinkRequestHistogram =
+@@ -922,6 +934,7 @@ void ReadAnythingUntrustedPageHandler::GetVoicePackInfo(
+   request.type = LanguageRequestType::kInfo;
+   SendOrQueueLanguageRequest(request);
+ #else
++  BringSpeechEngine(profile_);
+   TtsController::GetInstance()->LanguageStatusRequest(
+       profile_, language, kReadingModeName,
+       static_cast<int>(tts_engine_events::TtsClientSource::CHROMEFEATURE));
+@@ -936,6 +949,7 @@ void ReadAnythingUntrustedPageHandler::InstallVoicePack(
+   request.type = LanguageRequestType::kInstall;
+   SendOrQueueLanguageRequest(request);
+ #else
++  BringSpeechEngine(profile_);
+   TtsController::GetInstance()->InstallLanguageRequest(
+       profile_, language, kReadingModeName,
+       static_cast<int>(tts_engine_events::TtsClientSource::CHROMEFEATURE));
+diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_ui.cc b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_ui.cc
+index 44ae72436defc..c216be48bc496 100644
+--- a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_ui.cc
++++ b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_ui.cc
+@@ -20,6 +20,10 @@
+ #include "chrome/grit/side_panel_read_anything_resources_map.h"
+ #include "chrome/grit/side_panel_shared_resources_map.h"
+ #include "ui/webui/tracked_element/tracked_element_handler_document_singleton.h"
++#if !BUILDFLAG(IS_CHROMEOS)
++#include "chrome/browser/component_updater/wasm_tts_engine_component_installer.h"
++#endif
++
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/global_keyboard_shortcuts_mac.h"
+ #endif
+@@ -57,6 +61,7 @@ ReadAnythingUntrustedUI::ReadAnythingUntrustedUI(content::WebUI* web_ui)
+       {"emptyStateSubheader", IDS_READING_MODE_EMPTY_STATE_SUBHEADER},
+       {"readAnythingLoadingMessage", IDS_READ_ANYTHING_LOADING},
+       {"lineSpacingTitle", IDS_READING_MODE_LINE_SPACING_COMBOBOX_LABEL},
++      {"steddingGettingVoice", IDS_STEDDING_READING_MODE_GETTING_VOICE},
+       {"fontNameTitle", IDS_READING_MODE_FONT_NAME_COMBOBOX_LABEL},
+       {"appearanceTitle", IDS_READING_MODE_APPEARANCE_LABEL},
+       {"audioTitle", IDS_READING_MODE_AUDIO_LABEL},
+@@ -279,6 +284,14 @@ ReadAnythingUntrustedUI::ReadAnythingUntrustedUI(content::WebUI* web_ui)
+       "polymer-template-event-attribute-policy;");
+   raw_ptr<Profile> profile = Profile::FromWebUI(web_ui);
+   source->AddBoolean("canShowFeedback", chrome::CanShowFeedback(profile));
++  // Stedding (privacy Q36).
++#if BUILDFLAG(IS_CHROMEOS)
++  source->AddBoolean("steddingSpeechEngineIsHere", true);
++#else
++  source->AddBoolean("steddingSpeechEngineIsHere",
++                     component_updater::WasmTtsEngineComponentInstallerPolicy::
++                         IsWasmTTSEngineDirectorySet());
++#endif
+ 
+   // If the ThemeSource isn't added here, since Read Anything is
+   // chrome-untrusted, it will be unable to load stylesheets until a new tab
+diff --git a/chrome/test/data/webui/side_panel/read_anything/speech_controller_test.ts b/chrome/test/data/webui/side_panel/read_anything/speech_controller_test.ts
+index 7d09970578445..25a805a22f76d 100644
+--- a/chrome/test/data/webui/side_panel/read_anything/speech_controller_test.ts
++++ b/chrome/test/data/webui/side_panel/read_anything/speech_controller_test.ts
+@@ -1,8 +1,8 @@
+ // Copyright 2025 The Chromium Authors
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+-import {ContentPositionSource, MAX_SPEECH_LENGTH, ReadAloudHighlighter, ReadAloudNode} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+-import type {NodeStore, Segment, SpeechController, VoiceLanguageController, WordBoundaries} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
++import {ContentPositionSource, MAX_SPEECH_LENGTH, NotificationType, ReadAloudHighlighter, ReadAloudNode, SpeechController, VoiceLanguageController, VoiceNotificationManager} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
++import type {NodeStore, Segment, WordBoundaries} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+ import {assertDeepEquals, assertEquals, assertFalse, assertGE, assertGT, assertNotEquals, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
+ import {MockTimer} from 'chrome-untrusted://webui-test/mock_timer.js';
+ 
+@@ -109,6 +109,129 @@ suite('SpeechController', () => {
+     audioBrowserProxy.reset();
+   });
+ 
++  // Stedding (privacy Q36): Play on a computer whose voices are `langs` and
++  // which has no engine yet, before a page in `pageLang`.
++  suite('voices come with the first play', () => {
++    const text = 'The garden is closed today.';
++    let notices: NotificationType[];
++
++    function setupVoices(pageLang: string, langs: string[]) {
++      audioBrowserProxy.speechEngineIsHere = false;
++      audioBrowserProxy.baseLanguageForSpeech = pageLang;
++      setVoices(langs);
++      const notificationManager = new VoiceNotificationManager();
++      VoiceNotificationManager.setInstance(notificationManager);
++      voiceLanguageController = new VoiceLanguageController();
++      VoiceLanguageController.setInstance(voiceLanguageController);
++      speechController = new SpeechController();
++      voiceLanguageController.addListener({
++        onEnabledLangsChange() {},
++        onAvailableVoicesChange() {},
++        onCurrentVoiceChange: () => speechController.onVoiceChange(),
++      });
++      voiceLanguageController.onPageLanguageChanged();
++      notices = [];
++      notificationManager.addListener({notify: type => notices.push(type)});
++    }
++
++    function setVoices(langs: string[]) {
++      speech.setVoices(langs.map(
++          lang => createSpeechSynthesisVoice(
++              {lang, name: `Google ${lang} (Natural)`})));
++    }
++
++    function assertSpeaksIn(lang: string) {
++      assertEquals(1, speech.getCallCount('speak'));
++      assertEquals(lang, voiceLanguageController.getCurrentVoice()?.lang);
++    }
++
++    test('without a voice it starts when one is here', () => {
++      setupVoices('en', []);
++      assertEquals(0, audioBrowserProxy.requestInfoLangs.length);
++      assertTrue(voiceLanguageController.canGetVoice());
++
++      onPlayPauseToggle(text);
++      assertTrue(speechController.isWaitingForVoice());
++      assertEquals(1, audioBrowserProxy.requestInfoLangs.length);
++      assertEquals(0, speech.getCallCount('speak'));
++
++      setVoices(['en-US']);
++      voiceLanguageController.onVoicesChanged();
++      assertFalse(speechController.isWaitingForVoice());
++      assertSpeaksIn('en-US');
++    });
++
++    test('it can be stopped and pressed again', () => {
++      setupVoices('en', []);
++      onPlayPauseToggle(text);
++      onPlayPauseToggle(text);
++      assertFalse(speechController.isWaitingForVoice());
++      assertTrue(voiceLanguageController.canGetVoice());
++
++      // The voice is still on its way: it is not asked for twice.
++      onPlayPauseToggle(text);
++      assertTrue(speechController.isWaitingForVoice());
++      assertEquals(1, audioBrowserProxy.requestInfoLangs.length);
++    });
++
++    test('it asks again after no voice came, also with nobody waiting', () => {
++      setupVoices('en', []);
++      onPlayPauseToggle(text);
++      onPlayPauseToggle(text);
++      VoiceNotificationManager.getInstance().onNoEngineConnection();
++      assertTrue(voiceLanguageController.canGetVoice());
++
++      onPlayPauseToggle(text);
++      assertTrue(speechController.isWaitingForVoice());
++      assertEquals(2, audioBrowserProxy.requestInfoLangs.length);
++      VoiceNotificationManager.getInstance().onNoEngineConnection();
++      assertFalse(speechController.isWaitingForVoice());
++      assertTrue(voiceLanguageController.canGetVoice());
++    });
++
++    test('it waits for a voice of the page\'s language', () => {
++      setupVoices('de', ['en-US']);
++      onPlayPauseToggle(text);
++      assertTrue(speechController.isWaitingForVoice());
++      assertEquals(0, speech.getCallCount('speak'));
++
++      setVoices(['en-US', 'de-DE']);
++      voiceLanguageController.onVoicesChanged();
++      assertFalse(speechController.isWaitingForVoice());
++      assertSpeaksIn('de-DE');
++    });
++
++    test('it plays in the voice there is after none came', () => {
++      setupVoices('de', ['en-US']);
++      onPlayPauseToggle(text);
++      VoiceNotificationManager.getInstance().onNoEngineConnection();
++      assertFalse(speechController.isWaitingForVoice());
++      assertSpeaksIn('en-US');
++
++      // Paused and played on, it does not wait a second time.
++      onPlayPauseToggle(text);
++      assertFalse(speechController.isSpeechActive());
++      onPlayPauseToggle(text);
++      assertFalse(speechController.isWaitingForVoice());
++      assertTrue(speechController.isSpeechActive());
++    });
++
++    test('it says so when a voice cannot be installed', () => {
++      setupVoices('de', []);
++      onPlayPauseToggle(text);
++      assertTrue(speechController.isWaitingForVoice());
++
++      // Another language's voice is not the one it waits for.
++      voiceLanguageController.updateLanguageStatus('fr', 'kOther');
++      assertTrue(speechController.isWaitingForVoice());
++      assertFalse(notices.includes(NotificationType.GOOGLE_VOICES_UNAVAILABLE));
++
++      voiceLanguageController.updateLanguageStatus('de', 'kOther');
++      assertFalse(speechController.isWaitingForVoice());
++      assertTrue(notices.includes(NotificationType.GOOGLE_VOICES_UNAVAILABLE));
++    });
++  });
++
+   test('isPausedFromButton', () => {
+     assertFalse(speechController.isPausedFromButton());
+ 
+@@ -486,6 +609,8 @@ suite('SpeechController', () => {
+     voiceLanguageController.setUserPreferredVoice(voice);
+     audioBrowserProxy.baseLanguageForSpeech = pageLanguage;
+     voiceLanguageController.onPageLanguageChanged();
++    // Stedding (privacy Q36): so that Play does not wait for a Spanish voice.
++    voiceLanguageController.onVoiceDidNotCome();
+ 
+     onPlayPauseToggle(textContent);
+     assertEquals(1, speech.getCallCount('speak'));
+@@ -516,6 +641,8 @@ suite('SpeechController', () => {
+     voiceLanguageController.setUserPreferredVoice(voice);
+     audioBrowserProxy.baseLanguageForSpeech = pageLanguage;
+     voiceLanguageController.onPageLanguageChanged();
++    // Stedding (privacy Q36): so that Play does not wait for a Spanish voice.
++    voiceLanguageController.onVoiceDidNotCome();
+ 
+     onPlayPauseToggle(textContent);
+     assertEquals(1, speech.getCallCount('speak'));
+@@ -546,6 +673,8 @@ suite('SpeechController', () => {
+     audioBrowserProxy.speechRate = 4;
+     audioBrowserProxy.baseLanguageForSpeech = pageLanguage;
+     voiceLanguageController.onPageLanguageChanged();
++    // Stedding (privacy Q36): so that Play does not wait for a Spanish voice.
++    voiceLanguageController.onVoiceDidNotCome();
+ 
+     onPlayPauseToggle(textContent);
+     assertEquals(1, speech.getCallCount('speak'));
+@@ -575,6 +704,8 @@ suite('SpeechController', () => {
+     audioBrowserProxy.speechRate = 4;
+     audioBrowserProxy.baseLanguageForSpeech = pageLanguage;
+     voiceLanguageController.onPageLanguageChanged();
++    // Stedding (privacy Q36): so that Play does not wait for a Spanish voice.
++    voiceLanguageController.onVoiceDidNotCome();
+ 
+     onPlayPauseToggle(textContent);
+     assertEquals(1, speech.getCallCount('speak'));
+@@ -606,6 +737,8 @@ suite('SpeechController', () => {
+     audioBrowserProxy.speechRate = 4;
+     audioBrowserProxy.baseLanguageForSpeech = pageLanguage;
+     voiceLanguageController.onPageLanguageChanged();
++    // Stedding (privacy Q36): so that Play does not wait for a Spanish voice.
++    voiceLanguageController.onVoiceDidNotCome();
+ 
+     onPlayPauseToggle(textContent);
+     assertEquals(1, speech.getCallCount('speak'));
+diff --git a/chrome/test/data/webui/side_panel/read_anything/test_audio_browser_proxy.ts b/chrome/test/data/webui/side_panel/read_anything/test_audio_browser_proxy.ts
+index 4cffb13f3b989..7df6ba211f703 100644
+--- a/chrome/test/data/webui/side_panel/read_anything/test_audio_browser_proxy.ts
++++ b/chrome/test/data/webui/side_panel/read_anything/test_audio_browser_proxy.ts
+@@ -32,6 +32,7 @@ export class TestAudioBrowserProxy extends TestBrowserProxy implements
+   installedLangs: string[] = [];
+   uninstalledLangs: string[] = [];
+   requestInfoLangs: string[] = [];
++  speechEngineIsHere: boolean = true;
+   keyboardShortcutStopSource: number = 0;
+   engineErrorStopSource: number = 1;
+   engineInterruptStopSource: number = 2;
+@@ -180,6 +181,10 @@ export class TestAudioBrowserProxy extends TestBrowserProxy implements
+     this.requestInfoLangs.push(lang);
+   }
+ 
++  isSpeechEngineHere(): boolean {
++    return this.speechEngineIsHere;
++  }
++
+   sendInstallVoicePackRequest(lang: string): void {
+     this.methodCalled('sendInstallVoicePackRequest', lang);
+     this.installedLangs.push(lang);
+diff --git a/chrome/test/stedding/component_updates_browsertest.cc b/chrome/test/stedding/component_updates_browsertest.cc
+index f6cc852e1f979..b68f7f0fc53bf 100644
+--- a/chrome/test/stedding/component_updates_browsertest.cc
++++ b/chrome/test/stedding/component_updates_browsertest.cc
+@@ -261,8 +261,9 @@ IN_PROC_BROWSER_TEST_F(ComponentUpdatesTest, TheseComponentsAndNoOthers) {
+   }
+ }
+ 
+-// Q36: the speech engine is not on the list. Opening reading mode registers it
+-// and asks for it at once.
++// Q36: the speech engine is not on the list, nor does opening reading mode
++// bring it. The first voice that is asked for registers it and asks for it at
++// once.
+ IN_PROC_BROWSER_TEST_F(ComponentUpdatesTest, ReadingModeBringsItsVoices) {
+   content::RunAllTasksUntilIdle();
+   EXPECT_FALSE(HasSpeechEngine()) << "reading mode was never opened";
+@@ -270,7 +271,12 @@ IN_PROC_BROWSER_TEST_F(ComponentUpdatesTest, ReadingModeBringsItsVoices) {
+     // In a test the opening leaves the engine alone.
+     base::test::ScopedCommandLine as_for_a_person;
+     as_for_a_person.GetProcessCommandLine()->RemoveSwitch(switches::kTestType);
+-    ReadAnythingService::Get(browser()->GetProfile())->OnReadAnythingShown();
++    ReadAnythingService* const service =
++        ReadAnythingService::Get(browser()->GetProfile());
++    service->OnReadAnythingShown();
++    content::RunAllTasksUntilIdle();
++    EXPECT_FALSE(HasSpeechEngine()) << "opening it brought the engine";
++    service->OnVoiceWanted();
+   }
+   EXPECT_TRUE(base::test::RunUntil([&]() {
+     return !ChecksOf(kSpeechEngine).empty();
+@@ -383,6 +389,34 @@ class ReadingModeTest : public ComponentUpdatesTest {
+   }
+ };
+ 
++#if BUILDFLAG(IS_LINUX)
++// Q36 (BACKLOG S-756): Play can be pressed on a computer without a voice, and
++// brings the engine. Not on the others, which would read aloud here.
++IN_PROC_BROWSER_TEST_F(ReadingModeTest, PlayBringsTheVoices) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/article")));
++  // In a test the engine is left alone.
++  base::test::ScopedCommandLine as_for_a_person;
++  as_for_a_person.GetProcessCommandLine()->RemoveSwitch(switches::kTestType);
++  ToggleReadingMode();
++  ASSERT_TRUE(Poll([&]() { return ShowsArticle(); }));
++  content::RunAllTasksUntilIdle();
++  EXPECT_FALSE(HasSpeechEngine());
++  ASSERT_TRUE(Poll([&]() {
++    return IsTrueInReadingMode(
++        "(() => {"
++        "  const play = app.querySelector('read-anything-toolbar')"
++        "      ?.shadowRoot.querySelector('#play-pause');"
++        "  if (!play || play.disabled) { return false; }"
++        "  play.click();"
++        "  return true;"
++        "})()");
++  })) << "Play is grey";
++  EXPECT_TRUE(Poll([&]() { return !ChecksOf(kSpeechEngine).empty(); }))
++      << "Play did not ask for the engine";
++}
++#endif  // BUILDFLAG(IS_LINUX)
++
+ // Q42 (BACKLOG S-749): it offers the computer's own fonts, and asks nobody for
+ // another.
+ IN_PROC_BROWSER_TEST_F(ReadingModeTest, ItsFontsAreTheComputersOwn) {

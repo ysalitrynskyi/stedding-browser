@@ -1,0 +1,1349 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 23:45:25 -0500
+Subject: fix: a command on a greyed row acts on its page (S-662, S-721)
+
+A greyed row stands in for a page that another window holds. Reload, Mute,
+Rename, Duplicate, Keep Awake and Sleep Tab on one acted on the placeholder,
+so nothing useful happened. They act on the page now, in the window that
+holds it; the copy Duplicate makes opens beside the row, with the page's
+history.
+
+What needs the page in this window brings it here first, into the row's
+place: a tab group, a pin, an essential, a pinned split, a move to a new or
+another window, and a drag into any of these. The list gave such a page a
+second row beside the placeholder, until the next click on it (S-721, S-704
+(6)). An address typed over a greyed page goes to the page, which comes here,
+in place of loading beside it.
+
+Commands that already hold for every window stay as they are: Close, Clear,
+folders, separators, Move to Space and the ones that copy the address.
+
+Why: the row looks like a tab, so a command on it has to do what it does on a
+tab.
+
+Removable when: Chromium shares one tab across windows itself.
+
+Tests: SharedTabsTest.ACommandOnAGreyedRowActsOnItsPage,
+AGreyedRowGroupedOrPinnedIsItsPage, AGreyedRowMovedToAWindowBringsItsPage and
+AnAddressTypedOverAPictureGoesToThePage, and
+SharedMixedSplitTest.PinnedTheGreyedPaneIsItsPage, which takes the place of
+AChosenRowIsNotThePinnedPane: that test held the second row in place. To see
+them red: let PageOfRow() return its contents (the first), drop the call of
+TakePagesOfRowsMoved() in TabListMirror::Publish() (the second, the drop in
+the third, and the fifth), pass `tab_indices` on in MoveTabsToNewWindow() (the
+third), and drop the stand-in branch in Navigate() (the fourth).
+---
+ chrome/browser/ui/BUILD.gn                    |   3 +
+ chrome/browser/ui/browser_commands.cc         |  61 +++-
+ chrome/browser/ui/navigator/BUILD.gn          |   3 +
+ .../browser/ui/navigator/browser_navigator.cc |  63 ++++
+ chrome/browser/ui/spaces/stand_ins.cc         |  20 ++
+ chrome/browser/ui/spaces/stand_ins.h          |  10 +
+ chrome/browser/ui/spaces/tab_list_mirror.cc   | 170 ++++++++-
+ chrome/browser/ui/spaces/tab_list_mirror.h    |  27 +-
+ chrome/browser/ui/stedding/BUILD.gn           |   4 +
+ chrome/browser/ui/stedding/page_stand_in.cc   |   6 +
+ chrome/browser/ui/stedding/page_stand_in.h    |   5 +
+ chrome/browser/ui/stedding/tab_menu_verbs.cc  |  35 +-
+ chrome/browser/ui/stedding/tab_names.cc       |  33 +-
+ chrome/browser/ui/tabs/BUILD.gn               |   2 +
+ chrome/browser/ui/tabs/tab_strip_model.cc     |   9 +-
+ chrome/browser/ui/tabs/tab_utils.cc           |   4 +-
+ .../test/stedding/shared_tabs_browsertest.cc  | 325 ++++++++++++++++--
+ 17 files changed, 734 insertions(+), 46 deletions(-)
+
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+index 5f1b69bc95d87..35d30ca917d90 100644
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -918,6 +918,9 @@ if (!is_android) {
+     sources = [ "browser_commands.cc" ]
+     public_deps = [ ":browser_commands" ]
+     deps = [
++      # windows G62 (BACKLOG S-662): a command on a greyed row.
++      "//chrome/browser/ui/spaces:stand_ins",
++      "//chrome/browser/ui/stedding:page_stand_in",
+       ":accelerator_utils_headers",
+       ":browser_command_controller",
+       ":browser_init_state",
+diff --git a/chrome/browser/ui/browser_commands.cc b/chrome/browser/ui/browser_commands.cc
+index ffb8f013cc62b..17357a081c38c 100644
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -12,6 +12,7 @@
+ #include <numeric>
+ #include <optional>
+ #include <ranges>
++#include <set>
+ #include <utility>
+ #include <variant>
+ #include <vector>
+@@ -116,6 +117,7 @@
+ #include "chrome/browser/ui/spaces/new_tab_space.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/spaces/stand_ins.h"
+ #include "chrome/browser/ui/spaces/tab_choice.h"
+ #include "chrome/browser/ui/spaces/tab_list_mirror.h"
+ #include "chrome/browser/ui/startup/startup_tab.h"
+@@ -125,6 +127,7 @@
+ #include "chrome/browser/ui/stedding/empty_space.h"
+ #include "chrome/browser/ui/stedding/pin_lifecycle.h"
+ #include "chrome/browser/ui/stedding/little_window.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/stedding/peek.h"
+ #include "chrome/browser/ui/stedding/tab_numbers.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
+@@ -409,8 +412,10 @@ content::WebContents* DuplicateTabAt(BrowserWindowInterface* browser,
+   if (!chrome::CanDuplicateTabAt(browser, index)) {
+     return nullptr;
+   }
++  // Stedding (docs/features/windows.md G62, BACKLOG S-662): the copy of a
++  // greyed row is one of its page, with its history, beside the row.
+   content::WebContents* contents =
+-      browser->GetTabStripModel()->GetWebContentsAt(index);
++      stedding::PageOfRow(browser->GetTabStripModel()->GetWebContentsAt(index));
+   CHECK(contents);
+   std::unique_ptr<content::WebContents> contents_dupe = contents->Clone();
+   content::WebContents* raw_contents_dupe = contents_dupe.get();
+@@ -514,6 +519,43 @@ void MoveGroupToWindowImpl(BrowserWindowInterface* source,
+   target->GetWindow()->Show();
+ }
+ 
++// Stedding (docs/features/windows.md G62, BACKLOG S-662): `indices` with the
++// page of each greyed row among them brought into `source` first: a row alone
++// would go, and its page stay in a third window.
++std::vector<int> WithTheirPagesHere(BrowserWindowInterface* source,
++                                    const std::vector<int>& indices) {
++  TabStripModel* const strip = source->GetTabStripModel();
++  std::vector<base::WeakPtr<content::WebContents>> rows;
++  for (const int index : indices) {
++    rows.push_back(strip->GetWebContentsAt(index)->GetWeakPtr());
++  }
++  std::vector<base::WeakPtr<content::WebContents>> pages;
++  for (const base::WeakPtr<content::WebContents>& row : rows) {
++    // A split's page brings the one beside it along: that row is gone then.
++    if (content::WebContents* const page = spaces::BringPageHere(row.get())) {
++      pages.push_back(page->GetWeakPtr());
++    }
++  }
++  std::set<int> here;
++  for (const base::WeakPtr<content::WebContents>& page : pages) {
++    const int index = strip->GetIndexOfWebContents(page.get());
++    if (index == TabStripModel::kNoTab) {
++      continue;
++    }
++    here.insert(index);
++    // Beside a page brought here, the page that came with it.
++    if (const std::optional<split_tabs::SplitTabId> split =
++            strip->GetTabAtIndex(index)->GetSplit();
++        split && pages.size() < rows.size()) {
++      for (tabs::TabInterface* const pane :
++           strip->GetSplitData(*split)->ListTabs()) {
++        here.insert(strip->GetIndexOfTab(pane));
++      }
++    }
++  }
++  return {here.begin(), here.end()};
++}
++
+ void MoveTabsToWindowImpl(BrowserWindowInterface* source,
+                           BrowserWindowInterface* target,
+                           const std::vector<int>& tab_indices) {
+@@ -689,7 +731,9 @@ tabs::TabInterface* GetTabAndRevertIfNecessaryHelper(
+     ui::mojom::WindowOpenDisposition disposition,
+     tabs::TabInterface* current_tab) {
+   CHECK(current_tab);
+-  WebContents* current_contents = current_tab->GetContents();
++  // Stedding (windows G62): a greyed row's page.
++  WebContents* current_contents =
++      stedding::PageOfRow(current_tab->GetContents());
+ 
+   switch (disposition) {
+     case ui::mojom::WindowOpenDisposition::kNewForegroundTab:
+@@ -790,12 +834,16 @@ void ReloadInternal(BrowserWindowInterface* browser,
+     tabs::TabInterface* const new_tab_interface =
+         GetTabAndRevertIfNecessaryHelper(browser, disposition, tab);
+     CHECK(new_tab_interface);
+-    WebContents* const new_tab = new_tab_interface->GetContents();
++    // Stedding (windows G62): a greyed row's page reloads, in the window that
++    // holds it, which keeps its focus.
++    WebContents* const new_tab =
++        stedding::PageOfRow(new_tab_interface->GetContents());
+     CHECK(new_tab);
+ 
+     // If the `tab` is the activated page, give the focus to it, as this is
+     // caused by a user action
+-    if (tab == active_tab && !new_tab->FocusLocationBarByDefault()) {
++    if (tab == active_tab && new_tab == new_tab_interface->GetContents() &&
++        !new_tab->FocusLocationBarByDefault()) {
+       new_tab->Focus();
+     }
+ 
+@@ -1813,7 +1861,8 @@ void MoveTabsToNewWindow(BrowserWindowInterface* browser,
+     new_browser = CreateNewBrowser(browser, true);
+   }
+ 
+-  MoveTabsToWindowImpl(browser, new_browser, tab_indices);
++  MoveTabsToWindowImpl(browser, new_browser,
++                       WithTheirPagesHere(browser, tab_indices));
+ }
+ 
+ std::string InitialSpaceForTabLeaving(BrowserWindowInterface* source,
+@@ -1900,7 +1949,7 @@ bool CanDuplicateTabAt(const BrowserWindowInterface* browser, int index) {
+ void MoveTabsToExistingWindow(BrowserWindowInterface* source,
+                               BrowserWindowInterface* target,
+                               const std::vector<int>& tab_indices) {
+-  MoveTabsToWindowImpl(source, target, tab_indices);
++  MoveTabsToWindowImpl(source, target, WithTheirPagesHere(source, tab_indices));
+ }
+ 
+ void MoveGroupToExistingWindow(BrowserWindowInterface* source,
+diff --git a/chrome/browser/ui/navigator/BUILD.gn b/chrome/browser/ui/navigator/BUILD.gn
+index c15dfffabaf56..091675b076ca0 100644
+--- a/chrome/browser/ui/navigator/BUILD.gn
++++ b/chrome/browser/ui/navigator/BUILD.gn
+@@ -104,7 +104,10 @@ source_set("impl") {
+       "//chrome/browser/ui/browser_window",
+       "//chrome/browser/ui/location_bar",
+       "//chrome/browser/ui/spaces",
++      # windows G62 (BACKLOG S-662): an address typed over a greyed page.
++      "//chrome/browser/ui/spaces:stand_ins",
+       "//chrome/browser/ui/spaces:tab_choice",
++      "//chrome/browser/ui/stedding:page_stand_in",
+       "//chrome/browser/ui/tabs:features",
+       "//chrome/browser/ui/tabs:tab_strip",
+       "//chrome/browser/ui/waap:window_creation",
+diff --git a/chrome/browser/ui/navigator/browser_navigator.cc b/chrome/browser/ui/navigator/browser_navigator.cc
+index f83fa8e82690d..f5c9b59b262ff 100644
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -47,8 +47,10 @@
+ #include "chrome/browser/ui/spaces/pin_store_factory.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
++#include "chrome/browser/ui/spaces/stand_ins.h"
+ #include "chrome/browser/ui/spaces/tab_choice.h"
+ #include "chrome/browser/ui/status_bubble.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -1498,7 +1500,68 @@ bool ShowTabOfAnotherWindow(BrowserWindowInterface* window,
+ 
+ }  // namespace stedding
+ 
++namespace {
++
++// Stedding (docs/features/windows.md G62, BACKLOG S-662): an address typed
++// over the picture of a page that is open in another window goes to the page,
++// once that page has come to this window. The stand-in itself loads nothing
++// (G26); it loads the address when its page cannot come.
++void GoInThePageOf(base::WeakPtr<WebContents> stand_in,
++                   std::unique_ptr<NavigateParams> params) {
++  WebContents* const page = spaces::BringPageHere(stand_in.get());
++  tabs::TabInterface* const tab =
++      page ? tabs::TabInterface::MaybeGetFromContents(page) : nullptr;
++  if (!tab) {
++    return;
++  }
++  params->browser = tab->GetBrowserWindowInterface();
++  params->source_contents = page;
++  // Not Navigate(), which would come back here with a stand-in whose page did
++  // not come.
++  AdditionalParams additional_params;
++  internal::NavigateImpl(params.get(), additional_params);
++}
++
++// What the navigation `params` ask for carries, for a turn later: neither the
++// window nor the contents, which may be gone by then.
++std::unique_ptr<NavigateParams> CopyForLater(const NavigateParams& params) {
++  auto later = std::make_unique<NavigateParams>(
++      static_cast<BrowserWindowInterface*>(nullptr), params.url,
++      params.transition);
++  later->disposition = params.disposition;
++  later->referrer = params.referrer;
++  later->initiator_origin = params.initiator_origin;
++  later->is_renderer_initiated = params.is_renderer_initiated;
++  later->trusted_source = params.trusted_source;
++  later->user_gesture = params.user_gesture;
++  later->post_data = params.post_data;
++  later->extra_headers = params.extra_headers;
++  later->input_start = params.input_start;
++  // Without these an address typed with no scheme has no way back from https
++  // to http, and one typed with http:// is taken to https.
++  later->is_using_https_as_default_scheme =
++      params.is_using_https_as_default_scheme;
++  later->url_typed_with_http_scheme = params.url_typed_with_http_scheme;
++  return later;
++}
++
++}  // namespace
++
+ base::WeakPtr<content::NavigationHandle> Navigate(NavigateParams* params) {
++  if (params->disposition == ui::mojom::WindowOpenDisposition::kCurrentTab) {
++    WebContents* source = params->source_contents;
++    if (!source && params->browser) {
++      source = params->browser->GetTabStripModel()->GetActiveWebContents();
++    }
++    if (stedding::IsPageStandIn(source)) {
++      // A turn later: the stand-in closes, and the address row it was typed
++      // in is still at work on it.
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&GoInThePageOf, source->GetWeakPtr(),
++                                    CopyForLater(*params)));
++      return nullptr;
++    }
++  }
+   // Stedding: a link from a pinned tab that wants a new tab peeks instead
+   // (docs/features/peek.md, P8).
+   if (stedding::MaybePeekInsteadOfNewTab(params)) {
+diff --git a/chrome/browser/ui/spaces/stand_ins.cc b/chrome/browser/ui/spaces/stand_ins.cc
+index 061f005d33da0..c16578dead2cf 100644
+--- a/chrome/browser/ui/spaces/stand_ins.cc
++++ b/chrome/browser/ui/spaces/stand_ins.cc
+@@ -60,6 +60,14 @@ base::RepeatingCallback<void(content::WebContents&)>& ShowHereForTesting() {
+   return *callback;
+ }
+ 
++base::RepeatingCallback<content::WebContents*(content::WebContents&)>&
++BringHere() {
++  static base::NoDestructor<
++      base::RepeatingCallback<content::WebContents*(content::WebContents&)>>
++      callback;
++  return *callback;
++}
++
+ // A frame copied before the page first painted is transparent through:
+ // it is no picture of the page. Nine points of it are enough to tell.
+ bool IsBlank(const SkBitmap& bitmap) {
+@@ -225,4 +233,16 @@ void SetShowStandInHereForTesting(
+   ShowHereForTesting() = std::move(callback);
+ }
+ 
++content::WebContents* BringPageHere(content::WebContents* contents) {
++  return stedding::IsPageStandIn(contents) && BringHere()
++             ? BringHere().Run(*contents)
++             : contents;
++}
++
++void SetBringPageHere(
++    base::RepeatingCallback<content::WebContents*(content::WebContents&)>
++        callback) {
++  BringHere() = std::move(callback);
++}
++
+ }  // namespace spaces
+diff --git a/chrome/browser/ui/spaces/stand_ins.h b/chrome/browser/ui/spaces/stand_ins.h
+index 9b85f0134200e..f111875ae7ea5 100644
+--- a/chrome/browser/ui/spaces/stand_ins.h
++++ b/chrome/browser/ui/spaces/stand_ins.h
+@@ -63,6 +63,16 @@ void SetShowStandInHere(
+ void SetShowStandInHereForTesting(
+     base::RepeatingCallback<void(content::WebContents&)> callback);
+ 
++// G62 (BACKLOG S-662, S-721): a command that needs the page of `contents` in
++// this window brings it here first, into its row's place, and gets it back.
++// `contents` themselves when they are no stand-in, or the page cannot come (a
++// drag under way, a window closing). A stand-in is gone when its page is
++// here. TabListMirror sets the callback.
++content::WebContents* BringPageHere(content::WebContents* contents);
++void SetBringPageHere(
++    base::RepeatingCallback<content::WebContents*(content::WebContents&)>
++        callback);
++
+ }  // namespace spaces
+ 
+ #endif  // CHROME_BROWSER_UI_SPACES_STAND_INS_H_
+diff --git a/chrome/browser/ui/spaces/tab_list_mirror.cc b/chrome/browser/ui/spaces/tab_list_mirror.cc
+index d7e9484044820..773fc0a76f1fa 100644
+--- a/chrome/browser/ui/spaces/tab_list_mirror.cc
++++ b/chrome/browser/ui/spaces/tab_list_mirror.cc
+@@ -596,6 +596,10 @@ TabListMirror::TabListMirror(BrowserWindowInterface& window, SpaceModel& model)
+       store_(TabListStore::ForContext(window.GetProfile())),
+       scoped_user_data_(window.GetUnownedUserDataHost(), *this) {
+   if (!store_ || !model_->follows_registry()) {
++    // G62: a greyed row can be dropped into a Blank Window.
++    if (store_) {
++      window_->GetTabStripModel()->AddObserver(this);
++    }
+     return;
+   }
+   model_->AddObserver(this);
+@@ -622,6 +626,8 @@ TabListMirror::TabListMirror(BrowserWindowInterface& window, SpaceModel& model)
+   // G36, G40: a row chosen, and the picture's Show Here, take the page.
+   SetTabChosenHandler(base::BindRepeating(&TabListMirror::TakeChosenPage));
+   SetShowStandInHere(base::BindRepeating(&TabListMirror::TakePageOf));
++  // G62: and so does a command that needs it here.
++  SetBringPageHere(base::BindRepeating(&TabListMirror::BringPageOf));
+   setting_.Init(window_->GetProfile()->GetPrefs());
+   setting_.Add(stedding::prefs::kEveryWindowSameTabs,
+                base::BindRepeating(&TabListMirror::OnSettingChanged,
+@@ -773,6 +779,10 @@ void TabListMirror::TakePage(tabs::TabInterface* stand_in) {
+ }
+ 
+ void TabListMirror::PostTake(tabs::TabInterface* stand_in, bool unseen) {
++  if (stand_in && model_ && !model_->follows_registry()) {
++    PostTakeIntoBlankWindow(stand_in);
++    return;
++  }
+   if (!stand_in || !Active() || OnItsWayOut(window_.get())) {
+     return;
+   }
+@@ -783,12 +793,105 @@ void TabListMirror::PostTake(tabs::TabInterface* stand_in, bool unseen) {
+   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+       FROM_HERE,
+       base::BindOnce(&TabListMirror::TakePageNow, weak_factory_.GetWeakPtr(),
+-                     stand_in->GetHandle(), unseen, shown));
++                     stand_in->GetHandle(), unseen, shown, /*show=*/true));
++}
++
++// static
++content::WebContents* TabListMirror::BringPageOf(
++    content::WebContents& stand_in) {
++  tabs::TabInterface* const tab =
++      tabs::TabInterface::MaybeGetFromContents(&stand_in);
++  BrowserWindowInterface* const window =
++      tab ? tab->GetBrowserWindowInterface() : nullptr;
++  TabListMirror* const mirror = From(window);
++  if (!mirror) {
++    return &stand_in;
++  }
++  const std::string id = stedding::TabToken(&stand_in);
++  const tabs::TabHandle handle = tab->GetHandle();
++  mirror->TakePageNow(handle, /*unseen=*/false, /*shown=*/false,
++                      /*show=*/false);
++  if (handle.Get()) {
++    return handle.Get()->GetContents();
++  }
++  tabs::TabInterface* const page = FindPage(window->GetProfile(), id);
++  return page ? page->GetContents() : nullptr;
++}
++
++void TabListMirror::TakePagesOfRowsMoved() {
++  std::vector<tabs::TabHandle> taking = std::exchange(dragged_in_, {});
++  // G37: a row dragged out and back is no choice of its page. One dropped on
++  // the page to make a split is.
++  std::erase_if(taking, [&](const tabs::TabHandle handle) {
++    if (!dragged_out_.erase(handle) || !handle.Get()) {
++      return false;
++    }
++    const TabListRecord* const record =
++        store_->Find(stedding::TabToken(handle.Get()->GetContents()));
++    return !handle.Get()->IsSplit() || (record && !record->split.empty());
++  });
++  for (tabs::TabInterface* const tab : *window_->GetTabStripModel()) {
++    if (stedding::IsPageStandIn(tab->GetContents()) &&
++        (tab->IsPinned() || tab->GetGroup() || model_->IsSpacePinned(tab))) {
++      taking.push_back(tab->GetHandle());
++    }
++  }
++  // One that is gone, or whose page cannot come now, is passed by.
++  for (const tabs::TabHandle handle : taking) {
++    TakePageNow(handle, /*unseen=*/false, /*shown=*/false, /*show=*/false);
++  }
++}
++
++void TabListMirror::PostTakeIntoBlankWindow(tabs::TabInterface* stand_in) {
++  dragged_in_.push_back(stand_in->GetHandle());
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&TabListMirror::TakePagesIntoBlankWindow,
++                                weak_factory_.GetWeakPtr()));
++}
++
++void TabListMirror::TakePagesIntoBlankWindow() {
++  Profile* const profile = window_->GetProfile();
++  TabStripModel* const strip = window_->GetTabStripModel();
++  if (!model_ || OnItsWayOut(window_.get())) {
++    return;
++  }
++  if (DragUnderWay() || !strip->delegate()->IsTabStripEditable()) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(&TabListMirror::TakePagesIntoBlankWindow,
++                       weak_factory_.GetWeakPtr()),
++        kDragRetry);
++    return;
++  }
++  for (const tabs::TabHandle handle : std::exchange(dragged_in_, {})) {
++    tabs::TabInterface* const row = handle.Get();
++    if (!row || strip->GetIndexOfTab(row) == TabStripModel::kNoTab) {
++      continue;
++    }
++    tabs::TabInterface* const page =
++        FindPage(profile, stedding::TabToken(row->GetContents()));
++    if (!page || OnItsWayOut(*page->GetBrowserWindowInterface()) ||
++        !stedding::KeepPeekPageAsTab(page)) {
++      continue;
++    }
++    base::AutoReset<bool> reconciling(&reconciling_, true);
++    SpaceModel::ScopedRoutingPause pause(model_.get());
++    const bool shown = row == strip->GetActiveTab();
++    // Its window hears it leave, as when it is dragged here itself, and keeps a
++    // tab on screen (spaces B4).
++    BringPages(*page->GetBrowserWindowInterface()->GetTabStripModel(), {page},
++               row, model_->FindSpaceForTab(row));
++    if (shown) {
++      strip->ActivateTabAt(strip->GetIndexOfTab(page));
++    }
++    CloseQuietly(row);
++  }
+ }
+ 
+ void TabListMirror::TakePageNow(tabs::TabHandle handle,
+                                 bool unseen,
+-                                bool shown) {
++                                bool shown,
++                                bool show) {
+   tabs::TabInterface* const stand_in = handle.Get();
+   TabStripModel* const strip = window_->GetTabStripModel();
+   if (!stand_in || !Active() || DragUnderWay() ||
+@@ -834,7 +937,9 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle,
+   if (const std::optional<split_tabs::SplitTabId> split = page->GetSplit()) {
+     pages = from->GetSplitData(*split)->ListTabs();
+   }
+-  const bool whole = GoesAsOneRow(*strip, pages);
++  // G62: into a pin, an essential or a group each goes on its own, and is
++  // made what its stand-in is (BringPages).
++  const bool whole = IsListed(stand_in) && GoesAsOneRow(*strip, pages);
+   // The stand-ins the pages leave follow this one.
+   tabs::TabInterface* last = pages.back();
+   std::erase_if(pages, [](tabs::TabInterface* pane) {
+@@ -854,6 +959,9 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle,
+   }
+   const bool shown_there = std::ranges::contains(pages, from->GetActiveTab());
+   const std::optional<SpaceId> space = model_->FindSpaceForTab(stand_in);
++  content::WebContents* const on_screen = strip->GetActiveWebContents();
++  show |= stedding::IsPageStandIn(on_screen) &&
++          ids.contains(stedding::TabToken(on_screen));
+ 
+   tabs::TabInterface* left = nullptr;
+   {
+@@ -924,7 +1032,7 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle,
+     // On screen first, so no other row is shown on the way; then its
+     // stand-ins here go, with no trace: the page is here now.
+     if (const int index = strip->GetIndexOfTab(page);
+-        index != TabStripModel::kNoTab) {
++        show && index != TabStripModel::kNoTab) {
+       strip->ActivateTabAt(index);
+     }
+     std::vector<tabs::TabHandle> gone;
+@@ -941,6 +1049,14 @@ void TabListMirror::TakePageNow(tabs::TabHandle handle,
+         CloseQuietly(closing);
+       }
+     }
++    // G29, G52: rows of this window from now on, not from the next publish: a
++    // command can send them on in this same turn (Move to New Window), and
++    // this window tells the list of its own rows' leaving alone.
++    for (tabs::TabInterface* const pane : pages) {
++      if (IsListed(pane)) {
++        rows_.insert(pane->GetHandle());
++      }
++    }
+   }
+   // The window it left shows the picture where it showed the page.
+   if (left && shown_there) {
+@@ -1037,13 +1153,23 @@ void TabListMirror::BringPages(TabStripModel& from,
+         from.DetachTabAtForInsertion(from.GetIndexOfTab(page));
+     strip->InsertDetachedTabAt(
+         stand_in ? strip->GetIndexOfTab(stand_in) : strip->count(),
+-        std::move(moved), AddTabTypes::ADD_NONE);
++        std::move(moved), AddTabTypes::ADD_NONE,
++        stand_in ? stand_in->GetGroup() : std::nullopt);
+     if (into && model_->FindSpaceForTab(page) != into) {
+       model_->SetSpaceForTab(page, *into);
+     }
+     if (!stand_in) {
+       continue;
+     }
++    // G62: an essential or a pin, as its stand-in is, in its place.
++    if (stand_in->IsPinned()) {
++      strip->SetTabPinned(strip->GetIndexOfTab(page), true);
++      strip->MoveWebContentsAt(strip->GetIndexOfTab(page),
++                               strip->GetIndexOfTab(stand_in),
++                               /*select_after_move=*/false);
++    } else if (model_->IsSpacePinned(stand_in)) {
++      model_->SetSpacePinnedInPlace(page, true);
++    }
+     PutInFolderBefore(*strip, {page}, stand_in);
+     for (UndoneSplit& split : undone) {
+       std::ranges::replace(split.panes, stand_in->GetHandle(),
+@@ -1824,6 +1950,7 @@ void TabListMirror::Publish() {
+     return;
+   }
+   publish_scheduled_ = false;
++  TakePagesOfRowsMoved();
+   // G42: a tab the session had marked as a stand-in that came pinned or in a
+   // group is no row, and nothing else would tell extensions of it.
+   for (tabs::TabInterface* const tab : *window_->GetTabStripModel()) {
+@@ -1993,6 +2120,15 @@ void TabListMirror::OnTabStripModelChanged(
+     TabStripModel* strip,
+     const TabStripModelChange& change,
+     const TabStripSelectionChange& selection) {
++  if (!observing_ && !reconciling_ && model_ && !model_->follows_registry() &&
++      change.type() == TabStripModelChange::kInserted) {
++    for (const TabStripModelChange::ContentsWithIndex& inserted :
++         change.GetInsert()->contents) {
++      if (stedding::IsPageStandIn(inserted.contents)) {
++        PostTakeIntoBlankWindow(inserted.tab);
++      }
++    }
++  }
+   if (!observing_ || reconciling_ || !store_) {
+     return;
+   }
+@@ -2017,6 +2153,11 @@ void TabListMirror::OnTabStripModelChanged(
+       std::vector<std::string> left;
+       for (const TabStripModelChange::RemovedTab& removed :
+            change.GetRemove()->contents) {
++        if (removed.tab && stedding::IsPageStandIn(removed.contents) &&
++            removed.remove_reason ==
++                TabRemovedReason::kInsertedIntoOtherTabStrip) {
++          dragged_out_.insert(removed.tab->GetHandle());
++        }
+         const std::string id = stedding::TabToken(removed.contents);
+         if (id.empty() || !store_->Find(id) || !removed.tab ||
+             !rows_.contains(removed.tab->GetHandle())) {
+@@ -2053,6 +2194,9 @@ void TabListMirror::OnTabStripModelChanged(
+     case TabStripModelChange::kInserted:
+       for (const TabStripModelChange::ContentsWithIndex& inserted :
+            change.GetInsert()->contents) {
++        if (stedding::IsPageStandIn(inserted.contents)) {
++          dragged_in_.push_back(inserted.tab->GetHandle());
++        }
+         if (IsListed(inserted.tab)) {
+           // A page dropped in from another window may meet this window's
+           // stand-in for it, which a turn later goes.
+@@ -2226,7 +2370,9 @@ void TabListMirror::Settle() {
+   }
+   // The window a tab drag tears off settles once the drag is over; a window
+   // with no tab yet waits for one.
+-  if (DragUnderWay() || window_->GetTabStripModel()->empty()) {
++  const bool dragging = DragUnderWay();
++  torn_off_ |= dragging;
++  if (dragging || window_->GetTabStripModel()->empty()) {
+     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+         FROM_HERE,
+         base::BindOnce(&TabListMirror::Settle, weak_factory_.GetWeakPtr()),
+@@ -2259,6 +2405,15 @@ void TabListMirror::Start() {
+   strip->AddObserver(this);
+   root_ = strip->Root();
+   root_->AddObserver(this);
++  // G62: a stand-in in a torn off window before it follows the list came by
++  // the drag.
++  if (std::exchange(torn_off_, false)) {
++    for (tabs::TabInterface* const tab : *strip) {
++      if (stedding::IsPageStandIn(tab->GetContents())) {
++        dragged_in_.push_back(tab->GetHandle());
++      }
++    }
++  }
+   // G28: this window takes every row the list has, and its own rows join
+   // after them (D10 of the plan); a window opened later brings its own new
+   // tab the same way.
+@@ -2275,6 +2430,9 @@ void TabListMirror::Start() {
+           std::exchange(chosen_early_, {}).Get()) {
+     TakePage(chosen);
+   }
++  if (!dragged_in_.empty()) {
++    SchedulePublish();
++  }
+ }
+ 
+ void TabListMirror::Stop() {
+diff --git a/chrome/browser/ui/spaces/tab_list_mirror.h b/chrome/browser/ui/spaces/tab_list_mirror.h
+index 30d5ffe55ec7c..00fd914e5fc48 100644
+--- a/chrome/browser/ui/spaces/tab_list_mirror.h
++++ b/chrome/browser/ui/spaces/tab_list_mirror.h
+@@ -228,8 +228,23 @@ class TabListMirror : public TabListStore::Observer,
+   // TakePage(), and TakePageIfUnseen()'s take when `unseen`, which goes only
+   // while what it saw still holds (BACKLOG S-661).
+   void PostTake(tabs::TabInterface* stand_in, bool unseen);
+-  // `shown`: the stand-in was on screen when its page was asked for.
+-  void TakePageNow(tabs::TabHandle stand_in, bool unseen, bool shown);
++  // `shown`: the stand-in was on screen when its page was asked for. The page
++  // comes on screen with `show`; without, only where its stand-in was.
++  void TakePageNow(tabs::TabHandle stand_in,
++                   bool unseen,
++                   bool shown,
++                   bool show = true);
++  // G62 (BACKLOG S-662): spaces::BringPageHere, for a command.
++  static content::WebContents* BringPageOf(content::WebContents& stand_in);
++  // G62 (BACKLOG S-721): brings the pages of the stand-ins the user made no
++  // row of the list, a pin, an essential or a tab of a group, which only the
++  // page itself can be, and of those a drag brought from another window.
++  void TakePagesOfRowsMoved();
++  // G52, G62: this Blank Window, which takes no part in the list, brings the
++  // pages of the stand-ins a drag left in it, once the drag is over. They leave
++  // the list, as any tab does that goes to a Blank Window.
++  void PostTakeIntoBlankWindow(tabs::TabInterface* stand_in);
++  void TakePagesIntoBlankWindow();
+   // G39: moves `row`, a tab of `from` or a split whole, in before `stand_in`,
+   // this window's row for it, into its folder and into `space`; at the end
+   // with none. The stand-ins stay, for the caller to close.
+@@ -343,6 +358,14 @@ class TabListMirror : public TabListStore::Observer,
+   base::OneShotTimer look_timer_;
+   // Ids removed here since the last publish.
+   std::set<std::string> removed_;
++  // G62: a tab drag tore this window off.
++  bool torn_off_ = false;
++  // G62: the stand-ins a drag brought here from another window, until their
++  // pages are taken.
++  std::vector<tabs::TabHandle> dragged_in_;
++  // G62: the stand-ins a drag took out of this window. One that comes back, or
++  // is put back as the drag is cancelled, takes no page.
++  std::set<tabs::TabHandle> dragged_out_;
+   // What this window held at its last reconcile or publish.
+   std::vector<TabListRecord> held_;
+   // The ids the store had at this window's last reconcile.
+diff --git a/chrome/browser/ui/stedding/BUILD.gn b/chrome/browser/ui/stedding/BUILD.gn
+index 13cad69e40952..501b0dcb5fd19 100644
+--- a/chrome/browser/ui/stedding/BUILD.gn
++++ b/chrome/browser/ui/stedding/BUILD.gn
+@@ -605,6 +605,8 @@ source_set("tab_names") {
+   deps = [
+     # agents Ag8 (BACKLOG S-665): the tabs an extension debugs.
+     ":agent_driving",
++    # windows G62: a greyed row's name is its page's.
++    ":page_stand_in",
+     # agents Ag21: the extensions marked "not an agent".
+     ":prefs",
+     "//base",
+@@ -1025,6 +1027,8 @@ source_set("tab_menu_verbs") {
+   deps = [
+     ":copy_link",
+     ":menu_rules",
++    # windows G62 (BACKLOG S-662): Sleep Tab and Keep Awake on a greyed row.
++    ":page_stand_in",
+     ":pin_home",
+     ":pin_home_dialog",
+     ":pin_lifecycle",
+diff --git a/chrome/browser/ui/stedding/page_stand_in.cc b/chrome/browser/ui/stedding/page_stand_in.cc
+index 3caf75a5dcc75..fcb2812bf6578 100644
+--- a/chrome/browser/ui/stedding/page_stand_in.cc
++++ b/chrome/browser/ui/stedding/page_stand_in.cc
+@@ -97,6 +97,12 @@ bool IsPageStandIn(const content::WebContents* contents) {
+   return contents && PageStandIn::FromWebContents(contents);
+ }
+ 
++content::WebContents* PageOfRow(content::WebContents* contents) {
++  const PageStandIn* const mark =
++      contents ? PageStandIn::FromWebContents(contents) : nullptr;
++  return mark && mark->page() ? mark->page() : contents;
++}
++
+ void RestoreStandInMarkFromExtraData(
+     content::WebContents* contents,
+     const std::map<std::string, std::string>& extra_data,
+diff --git a/chrome/browser/ui/stedding/page_stand_in.h b/chrome/browser/ui/stedding/page_stand_in.h
+index a124882c22238..cd1f603acad33 100644
+--- a/chrome/browser/ui/stedding/page_stand_in.h
++++ b/chrome/browser/ui/stedding/page_stand_in.h
+@@ -72,6 +72,11 @@ class PageStandIn : public content::WebContentsUserData<PageStandIn> {
+ // for null.
+ bool IsPageStandIn(const content::WebContents* contents);
+ 
++// windows G62 (BACKLOG S-662): the page a command given to the row of
++// `contents` acts on: the page they stand in for, in the window that holds it,
++// or `contents` themselves when they are no stand-in or their page has closed.
++content::WebContents* PageOfRow(content::WebContents* contents);
++
+ // windows G49 (BACKLOG S-572, step 5): the session's mark on a stand-in's
+ // tab, written as extra data ("1"). A tab restored without it is a page, so
+ // a mark that was never written loses no tab.
+diff --git a/chrome/browser/ui/stedding/tab_menu_verbs.cc b/chrome/browser/ui/stedding/tab_menu_verbs.cc
+index 89a7a2feb2af8..624a983cf87c2 100644
+--- a/chrome/browser/ui/stedding/tab_menu_verbs.cc
++++ b/chrome/browser/ui/stedding/tab_menu_verbs.cc
+@@ -19,6 +19,7 @@
+ #include "chrome/browser/ui/spaces/space_router.h"
+ #include "chrome/browser/ui/stedding/copy_link.h"
+ #include "chrome/browser/ui/stedding/menu_rules.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/stedding/pin_home.h"
+ #include "chrome/browser/ui/stedding/pin_home_dialog.h"
+ #include "chrome/browser/ui/stedding/pin_lifecycle.h"
+@@ -58,6 +59,27 @@ bool RowTakesSeparator(const tabs::TabInterface* tab) {
+          parent->GetIndexOfTab(tab).value_or(0) > 0;
+ }
+ 
++// docs/features/windows.md G62 (BACKLOG S-662): the tab of a greyed row's
++// page, in the window that holds it, or `tab` itself.
++tabs::TabInterface* PageTabOf(tabs::TabInterface* tab) {
++  tabs::TabInterface* const page =
++      tabs::TabInterface::MaybeGetFromContents(PageOfRow(tab->GetContents()));
++  return page ? page : tab;
++}
++
++// The pages of the greyed rows among those a verb on the row at `index` takes.
++std::vector<tabs::TabInterface*> PagesOfGreyedRows(const TabStripModel& tabs,
++                                                   int index) {
++  std::vector<tabs::TabInterface*> pages;
++  for (tabs::TabInterface* const row :
++       tabs.GetTabsForContextMenuCommand(index)) {
++    if (tabs::TabInterface* const page = PageTabOf(row); page != row) {
++      pages.push_back(page);
++    }
++  }
++  return pages;
++}
++
+ constexpr int kMoveFirst = TabStripModel::CommandSteddingMoveToSpaceFirst;
+ constexpr int kMoveLast = TabStripModel::CommandSteddingMoveToSpaceLast;
+ constexpr int kRouteFirst = TabStripModel::CommandSteddingRouteToSpaceFirst;
+@@ -189,7 +211,8 @@ bool IsTabMenuVerbEnabled(const TabStripModel& tabs,
+       // tabs R60.
+       return space_model && HasChildTabs(tabs, tab);
+     case TabStripModel::CommandSteddingSleepTab:
+-      return !TabsToSleep(WindowOf(tabs), tab, SleepScope::kThisTab).empty();
++      return !TabsToSleep(WindowOf(tabs), tab, SleepScope::kThisTab).empty() ||
++             !ChosenTabsToSleep(PagesOfGreyedRows(tabs, index)).empty();
+     case TabStripModel::CommandSteddingSleepOthersInSpace:
+       return !TabsToSleep(WindowOf(tabs), tab, SleepScope::kOthersInSpace)
+                   .empty();
+@@ -285,9 +308,14 @@ void ExecuteTabMenuVerb(TabStripModel& tabs, int index, int command_id) {
+       }
+       return;
+     }
+-    case TabStripModel::CommandSteddingSleepTab:
++    case TabStripModel::CommandSteddingSleepTab: {
++      const std::vector<tabs::TabInterface*> pages =
++          PagesOfGreyedRows(tabs, index);
+       SleepTabs(window, tab, SleepScope::kThisTab);
++      // windows G62: each where it is.
++      SleepChosenTabs(pages);
+       return;
++    }
+     case TabStripModel::CommandSteddingSleepOthersInSpace:
+       SleepTabs(window, tab, SleepScope::kOthersInSpace);
+       return;
+@@ -335,7 +363,8 @@ void ExecuteTabMenuVerb(TabStripModel& tabs, int index, int command_id) {
+ std::vector<tabs::TabInterface*> KeepAwakeTargets(const TabStripModel& tabs,
+                                                   int index) {
+   std::vector<tabs::TabInterface*> out;
+-  const auto add = [&out](tabs::TabInterface* tab) {
++  const auto add = [&out](tabs::TabInterface* row) {
++    tabs::TabInterface* const tab = PageTabOf(row);
+     content::WebContents* const contents = tab->GetContents();
+     if (contents && !contents->WasDiscarded() &&
+         !std::ranges::contains(out, tab)) {
+diff --git a/chrome/browser/ui/stedding/tab_names.cc b/chrome/browser/ui/stedding/tab_names.cc
+index 1008f0373146f..abf0ee90ee76a 100644
+--- a/chrome/browser/ui/stedding/tab_names.cc
++++ b/chrome/browser/ui/stedding/tab_names.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/browser/sessions/session_service_factory.h"
+ #include "chrome/browser/sessions/stedding_session_rebuild.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/tabs/tab_change_type.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "components/sessions/content/session_tab_helper.h"
+@@ -93,11 +94,26 @@ void SetTabName(BrowserWindowInterface* browser,
+   SessionService* const session_service =
+       browser ? SessionServiceFactory::GetForProfile(browser->GetProfile())
+               : nullptr;
+-  for (tabs::TabInterface* const each : peers) {
++  std::vector<std::pair<BrowserWindowInterface*, tabs::TabHandle>> named;
++  for (tabs::TabInterface* each : peers) {
++    // windows G62 (BACKLOG S-662): a greyed row shows its page's name, so the
++    // name given there is the page's, and every window's row has it (G28). A
++    // greyed pane of a split (G31) is named the same way.
++    BrowserWindowInterface* window = browser;
++    if (each && IsPageStandIn(each->GetContents())) {
++      if (tabs::TabInterface* const page =
++              tabs::TabInterface::MaybeGetFromContents(
++                  PageOfRow(each->GetContents()));
++          page && page != each) {
++        each = page;
++        window = page->GetBrowserWindowInterface();
++      }
++    }
+     content::WebContents* const contents = each ? each->GetContents() : nullptr;
+     if (!contents) {
+       continue;
+     }
++    named.emplace_back(window, each->GetHandle());
+     TabNameData* const data = TabNameData::FromWebContents(contents);
+     if (name.empty()) {
+       if (data) {
+@@ -109,17 +125,22 @@ void SetTabName(BrowserWindowInterface* browser,
+       TabNameData::CreateForWebContents(contents, name);
+     }
+     const SessionID tab_id = sessions::SessionTabHelper::IdForTab(contents);
+-    if (session_service && tab_id.is_valid()) {
+-      session_service->AddTabExtraData(browser->GetSessionID(), tab_id,
++    if (session_service && window && tab_id.is_valid()) {
++      session_service->AddTabExtraData(window->GetSessionID(), tab_id,
+                                        kSessionTabNameKey,
+                                        base::UTF16ToUTF8(name));
+     }
+   }
+   // windows G13: the row is drawn again, and a pin's name reaches the
+   // profile's other windows (PinMirror), as a separator's does.
+-  if (browser && tab && browser->GetTabStripModel()->GetIndexOfTab(tab) !=
+-                            TabStripModel::kNoTab) {
+-    browser->GetTabStripModel()->NotifyTabChanged(tab, TabChangeType::kAll);
++  // Every pane's, as each may have its row in another window.
++  for (const auto& [window, handle] : named) {
++    tabs::TabInterface* const each = handle.Get();
++    if (window && each &&
++        window->GetTabStripModel()->GetIndexOfTab(each) !=
++            TabStripModel::kNoTab) {
++      window->GetTabStripModel()->NotifyTabChanged(each, TabChangeType::kAll);
++    }
+   }
+ }
+ 
+diff --git a/chrome/browser/ui/tabs/BUILD.gn b/chrome/browser/ui/tabs/BUILD.gn
+index f4530588568b4..95607c4cf02a1 100644
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -421,6 +421,8 @@ if (!is_android) {
+       "//chrome/browser/ui/browser_window",
+       "//chrome/browser/ui/commerce",
+       "//chrome/browser/ui/send_tab_to_self",
++      # windows G62 (BACKLOG S-662): a command acts on a greyed row's page.
++      "//chrome/browser/ui/stedding:page_stand_in",
+       "//chrome/browser/ui/stedding:tab_menu_verbs",
+       "//chrome/browser/ui/tabs/alert:tab_alert",
+       "//chrome/browser/ui/thumbnails",
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
+index 690fdfe8ff56b..7457d6b8387a1 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -64,6 +64,7 @@
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/ui/send_tab_to_self/send_tab_to_self_bubble.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/stedding/tab_menu_verbs.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
+ #include "chrome/browser/ui/tab_ui_helper.h"
+@@ -3443,7 +3444,9 @@ void TabStripModel::ExecuteContextMenuCommand(tabs::TabHandle context_tab,
+       for (tabs::TabHandle tab : tabs) {
+         tabs::TabInterface* tab_ptr = tab.Get();
+         if (tab_ptr) {
+-          WebContents* contents = tab_ptr->GetContents();
++          // Stedding (docs/features/windows.md G62, BACKLOG S-662): a greyed
++          // row's page reloads, in the window that holds it.
++          WebContents* contents = stedding::PageOfRow(tab_ptr->GetContents());
+           if (contents) {
+             contents->GetController().Reload(content::ReloadType::NORMAL, true);
+           }
+@@ -7185,7 +7188,9 @@ void TabStripModel::SetSitesMuted(const std::vector<tabs::TabHandle>& tabs,
+     if (!tab || static_cast<tabs::TabModel*>(tab)->owning_model() != this) {
+       continue;
+     }
+-    content::WebContents* web_contents = tab->GetContents();
++    // Stedding (docs/features/windows.md G62): a greyed row's page.
++    content::WebContents* web_contents =
++        stedding::PageOfRow(tab->GetContents());
+     CHECK(web_contents);
+     GURL url = web_contents->GetLastCommittedURL();
+ 
+diff --git a/chrome/browser/ui/tabs/tab_utils.cc b/chrome/browser/ui/tabs/tab_utils.cc
+index fb9cc8b3e0c12..746fb0cd60799 100644
+--- a/chrome/browser/ui/tabs/tab_utils.cc
++++ b/chrome/browser/ui/tabs/tab_utils.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/stedding/page_stand_in.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_muted_utils.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+@@ -18,7 +19,8 @@ bool IsSiteMuted(tabs::TabHandle tab_handle) {
+   if (!tab) {
+     return false;
+   }
+-  content::WebContents* web_contents = tab->GetContents();
++  // Stedding (docs/features/windows.md G62): a greyed row's page.
++  content::WebContents* web_contents = stedding::PageOfRow(tab->GetContents());
+ 
+   // Prevent crashes with null WebContents (https://crbug.com/41362347).
+   if (!web_contents) {
+diff --git a/chrome/test/stedding/shared_tabs_browsertest.cc b/chrome/test/stedding/shared_tabs_browsertest.cc
+index 6a52cae56a2c7..270320429dce5 100644
+--- a/chrome/test/stedding/shared_tabs_browsertest.cc
++++ b/chrome/test/stedding/shared_tabs_browsertest.cc
+@@ -58,6 +58,7 @@
+ #include "chrome/browser/performance_manager/mechanisms/page_loader.h"
+ #include "chrome/browser/prefs/session_startup_pref.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/renderer_host/chrome_navigation_ui_data.h"
+ #include "chrome/browser/resource_coordinator/resource_coordinator_parts.h"
+ #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_source.h"
+ #include "chrome/browser/sessions/session_restore.h"
+@@ -72,6 +73,7 @@
+ #include "chrome/browser/ui/archive/tab_archiver.h"
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/browser_init_state.h"
+ #include "chrome/browser/ui/browser_live_tab_context.h"
+ #include "chrome/browser/ui/browser_tabrestore.h"
+ #include "chrome/browser/ui/browser_tabstrip.h"
+@@ -108,6 +110,8 @@
+ #include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/startup_load.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/stedding/tab_menu_verbs.h"
++#include "chrome/browser/ui/stedding/tab_names.h"
+ #include "chrome/browser/ui/stedding/tab_parents.h"
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_data.h"
+@@ -157,6 +161,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
++#include "content/public/test/test_navigation_observer.h"
+ #include "content/public/test/test_utils.h"
+ #include "extensions/browser/background_script_executor.h"
+ #include "extensions/browser/event_router.h"
+@@ -2066,6 +2071,280 @@ IN_PROC_BROWSER_TEST_F(SharedTabsTest,
+   EXPECT_EQ(before, second_model->active_id());
+ }
+ 
++// windows G62 (BACKLOG S-662): Reload, Rename, Duplicate, Keep Awake and Sleep
++// Tab on a greyed row act on its page, which stays in the window that holds it.
++// Each acted on the stand-in, which has nothing to reload, copy or put to
++// sleep, and whose own name no row shows.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, ACommandOnAGreyedRowActsOnItsPage) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = OpenIn(browser(), Page("/title2.html"));
++  ASSERT_TRUE(content::NavigateToURL(page, Page("/title3.html")));
++  ASSERT_EQ(2, page->GetController().GetEntryCount());
++  Activate(browser(), browser()->GetTabStripModel()->GetWebContentsAt(0));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++  TabStripModel* const theirs = second->GetTabStripModel();
++  content::WebContents* const stand_in = StandInFor(second, page);
++  const auto run = [&](TabStripModel::ContextMenuCommand command) {
++    const int row = theirs->GetIndexOfWebContents(stand_in);
++    ASSERT_TRUE(theirs->IsContextMenuCommandEnabled(row, command));
++    theirs->ExecuteContextMenuCommand(row, command);
++  };
++
++  content::TestNavigationObserver reloaded(page);
++  run(TabStripModel::CommandReload);
++  reloaded.Wait();
++  EXPECT_TRUE(reloaded.last_navigation_succeeded());
++  ExpectNothingLoaded(stand_in);
++
++  tabs::TabInterface* const tab = TabOf(page);
++  stedding::SetTabName(second, TabOf(stand_in), u"My name");
++  EXPECT_EQ(u"My name", stedding::TabName(page));
++  EXPECT_EQ((std::vector<tabs::TabInterface*>{tab}),
++            stedding::KeepAwakeTargets(
++                *theirs, theirs->GetIndexOfWebContents(stand_in)));
++
++  run(TabStripModel::CommandDuplicate);
++  content::WebContents* const copy = ActiveContents(second);
++  ASSERT_NE(stand_in, copy);
++  EXPECT_FALSE(stedding::IsPageStandIn(copy));
++  EXPECT_EQ(2, copy->GetController().GetEntryCount())
++      << "a copy of the stand-in, with no history";
++  EXPECT_EQ(browser(), tab->GetBrowserWindowInterface()) << "the page moved";
++
++  run(TabStripModel::CommandSteddingSleepTab);
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    return tab->GetContents()->WasDiscarded();
++  })) << "the page is awake";
++  EXPECT_EQ(browser(), tab->GetBrowserWindowInterface());
++}
++
++// windows G62 (BACKLOG S-721): a greyed row put in a group, pinned or made an
++// essential brings its page, which is that from then on, and leaves the list.
++// The stand-in stayed one, and the list made the page a second row beside it.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, AGreyedRowGroupedOrPinnedIsItsPage) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const grouped = OpenIn(browser(), Page("/title2.html"));
++  content::WebContents* const pinned = OpenIn(browser(), Page("/title3.html"));
++  content::WebContents* const essential =
++      OpenIn(browser(), Page("/simple.html"));
++  Activate(browser(), browser()->GetTabStripModel()->GetWebContentsAt(0));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 5u));
++  content::WebContents* const shown = ActiveContents(second);
++  TabStripModel* const theirs = second->GetTabStripModel();
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(second);
++  const auto comes = [&](content::WebContents* page) {
++    return base::test::RunUntil([&] {
++      return TabOf(page)->GetBrowserWindowInterface() == second &&
++             !HasStandInFor(second, page) && !HasStandInFor(browser(), page);
++    });
++  };
++
++  const std::optional<tab_groups::TabGroupId> group = theirs->AddToNewGroup(
++      {theirs->GetIndexOfWebContents(StandInFor(second, grouped))});
++  ASSERT_TRUE(group);
++  EXPECT_TRUE(comes(grouped)) << Describe(second);
++  EXPECT_EQ(group, TabOf(grouped)->GetGroup());
++
++  model->SetSpacePinned(TabOf(StandInFor(second, pinned)), true);
++  EXPECT_TRUE(comes(pinned)) << Describe(second);
++  EXPECT_TRUE(model->IsSpacePinned(TabOf(pinned)));
++
++  theirs->SetTabPinned(
++      theirs->GetIndexOfWebContents(StandInFor(second, essential)), true);
++  EXPECT_TRUE(comes(essential)) << Describe(second);
++  EXPECT_TRUE(TabOf(essential)->IsPinned());
++
++  LetItRun();
++  EXPECT_EQ(shown, ActiveContents(second)) << "another tab came on screen";
++  EXPECT_TRUE(WaitForTheSameRows(browser(), second, 2u));
++  // The pin and the essential are each window's own; the group's tab is not.
++  EXPECT_EQ(1, Copies("/title2.html"));
++  EXPECT_EQ(2, Copies("/title3.html"));
++  EXPECT_EQ(2, Copies("/simple.html"));
++}
++
++// windows G62 (BACKLOG S-662, S-721): a greyed row sent to a new window, or
++// dropped in another one, brings its page there from the window that holds it.
++// The new window is a Blank Window (G52), so the page leaves the list; dropped
++// in a window of the list, it stays on it.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, AGreyedRowMovedToAWindowBringsItsPage) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const sent = OpenIn(browser(), Page("/title2.html"));
++  content::WebContents* const dropped = OpenIn(browser(), Page("/title3.html"));
++  Activate(browser(), browser()->GetTabStripModel()->GetWebContentsAt(0));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 4u));
++  TabStripModel* const theirs = second->GetTabStripModel();
++
++  ui_test_utils::BrowserCreatedObserver opened;
++  theirs->ExecuteContextMenuCommand(
++      theirs->GetIndexOfWebContents(StandInFor(second, sent)),
++      TabStripModel::CommandMoveTabsToNewWindow);
++  BrowserWindowInterface* const third = opened.Wait();
++  ASSERT_TRUE(third);
++  EXPECT_EQ(third, TabOf(sent)->GetBrowserWindowInterface());
++  EXPECT_EQ(sent, ActiveContents(third));
++  EXPECT_FALSE(spaces::SpaceModel::From(third)->follows_registry());
++  EXPECT_EQ(1, third->GetTabStripModel()->count()) << Describe(third);
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++
++  BrowserWindowInterface* const fourth = OpenWindowWithANewTab();
++  // Three windows of the list: a page of one of them is a stand-in in both the
++  // others, so WaitForTheSameRows, which wants the page in one of its two,
++  // cannot say it.
++  const auto all_list = [&](size_t count) {
++    return base::test::RunUntil([&] {
++      const std::vector<content::WebContents*> rows = Rows(browser());
++      return rows.size() == count && !std::ranges::contains(rows, nullptr) &&
++             rows == Rows(second) && rows == Rows(fourth);
++    });
++  };
++  ASSERT_TRUE(all_list(4u)) << Describe(browser()) << Describe(second)
++                            << Describe(fourth);
++  std::unique_ptr<tabs::TabModel> row = theirs->DetachTabAtForInsertion(
++      theirs->GetIndexOfWebContents(StandInFor(second, dropped)));
++  fourth->GetTabStripModel()->InsertDetachedTabAt(0, std::move(row),
++                                                  AddTabTypes::ADD_ACTIVE);
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    return TabOf(dropped)->GetBrowserWindowInterface() == fourth;
++  })) << Describe(fourth);
++  EXPECT_EQ(dropped, ActiveContents(fourth));
++  EXPECT_TRUE(all_list(4u)) << Describe(browser()) << Describe(second)
++                            << Describe(fourth);
++}
++
++// windows G52, G62: a greyed row dragged out to a window of its own, or dropped
++// in a Blank Window that is open, brings its page too, and the page leaves the
++// list. The picture stood there alone, and its Show Here did nothing.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest,
++                       AGreyedRowDraggedToABlankWindowBringsItsPage) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const torn = OpenIn(browser(), Page("/title2.html"));
++  content::WebContents* const dropped = OpenIn(browser(), Page("/title3.html"));
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  TabStripModel* const theirs = second->GetTabStripModel();
++  const auto drag_to = [&](content::WebContents* page,
++                           BrowserWindowInterface* window) {
++    std::unique_ptr<tabs::TabModel> row = theirs->DetachTabAtForInsertion(
++        theirs->GetIndexOfWebContents(StandInFor(second, page)));
++    window->GetTabStripModel()->InsertDetachedTabAt(0, std::move(row),
++                                                    AddTabTypes::ADD_ACTIVE);
++  };
++  size_t rows = 4u;
++  for (content::WebContents* const page : {torn, dropped}) {
++    SCOPED_TRACE(page == torn ? "dragged out" : "dropped in an open one");
++    ASSERT_TRUE(WaitForTheSameRows(browser(), second, rows));
++    BrowserWindowInterface* blank = nullptr;
++    if (page == torn) {
++      // As TabDragController::CreateBrowserForDrag makes the window; the drag's
++      // own move loop waits for a real pointer, which a test does not have.
++      BrowserWindowCreateParams params = BrowserInitState::From(second)
++                                             ->browser_window_create_params()
++                                             .Clone();
++      params.stedding_initial_space =
++          spaces::SpaceModel::InitialSpaceForWindowFrom(second);
++      blank = CreateBrowserWindow(std::move(params));
++      drag_to(page, blank);
++      blank->GetWindow()->Show();
++    } else {
++      ui_test_utils::BrowserCreatedObserver opened;
++      spaces::OpenBlankWindow(browser()->GetProfile());
++      blank = opened.Wait();
++      LetItRun();
++      drag_to(page, blank);
++    }
++    ASSERT_FALSE(spaces::SpaceModel::From(blank)->follows_registry());
++    EXPECT_TRUE(base::test::RunUntil([&] {
++      return TabOf(page)->GetBrowserWindowInterface() == blank;
++    })) << Describe(blank);
++    EXPECT_EQ(page, ActiveContents(blank));
++    EXPECT_EQ(0, StandIns(blank)) << Describe(blank);
++    --rows;
++    EXPECT_TRUE(WaitForTheSameRows(browser(), second, rows))
++        << Describe(browser()) << Describe(second);
++    EXPECT_FALSE(HasStandInFor(browser(), page)) << Describe(browser());
++    EXPECT_FALSE(HasStandInFor(second, page)) << Describe(second);
++  }
++}
++
++// windows G37, G62: a greyed row dragged out and back, as a cancelled drag puts
++// it back, takes no page from the window that shows it. One dropped on the page
++// on screen to make a split brings its page into the split.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest, AGreyedRowDraggedBackTakesNoPage) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = ActiveContents(browser());
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  content::WebContents* const theirs = OpenIn(second, Page("/title2.html"));
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++  TabStripModel* const strip = second->GetTabStripModel();
++  const int at = strip->GetIndexOfWebContents(StandInFor(second, page));
++  strip->InsertDetachedTabAt(at, strip->DetachTabAtForInsertion(at),
++                             AddTabTypes::ADD_NONE);
++  LetItRun();
++  EXPECT_EQ(browser(), TabOf(page)->GetBrowserWindowInterface())
++      << "a row put back took the page";
++  EXPECT_EQ(page, ActiveContents(browser()));
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++
++  // As MultiContentsViewDelegateImpl::HandleTabDrop makes the split.
++  Activate(second, theirs);
++  std::unique_ptr<tabs::TabModel> row = strip->DetachTabAtForInsertion(
++      strip->GetIndexOfWebContents(StandInFor(second, page)));
++  const int pane = strip->InsertDetachedTabAt(
++      strip->active_index() + 1, std::move(row), AddTabTypes::ADD_NONE);
++  strip->AddToNewSplit({pane}, split_tabs::SplitTabVisualData(),
++                       split_tabs::SplitTabCreatedSource::kDragAndDropTab);
++  strip->ActivateTabAt(pane);
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    return TabOf(page)->GetBrowserWindowInterface() == second;
++  })) << Describe(second);
++  LetItRun();
++  EXPECT_EQ(page, ActiveContents(second));
++  ASSERT_TRUE(TabOf(page)->GetSplit()) << Describe(second);
++  EXPECT_EQ(TabOf(theirs)->GetSplit(), TabOf(page)->GetSplit());
++  EXPECT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++}
++
++// windows G26, G62 (BACKLOG S-662): an address typed over the picture of a page
++// open in another window goes to the page, which comes here with its history.
++// It loaded in the stand-in, beside the page. What was typed goes with it: that
++// it had http:// or no scheme, and the headers its search engine asked for.
++IN_PROC_BROWSER_TEST_F(SharedTabsTest,
++                       AnAddressTypedOverAPictureGoesToThePage) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const page = ActiveContents(browser());
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 2u));
++  Activate(second, StandInFor(second, page));
++  LetItRun();
++  ASSERT_EQ(browser(), TabOf(page)->GetBrowserWindowInterface());
++  const int entries = page->GetController().GetEntryCount();
++
++  const GURL url = Page("/echoheader?X-Typed");
++  NavigateParams typed(second, url, ui::PAGE_TRANSITION_TYPED);
++  typed.disposition = WindowOpenDisposition::kCurrentTab;
++  typed.extra_headers = "X-Typed: yes";
++  typed.url_typed_with_http_scheme = true;
++  content::TestNavigationManager navigation(page, url);
++  Navigate(&typed);
++  ASSERT_TRUE(navigation.WaitForRequestStart());
++  const auto* const data = static_cast<const ChromeNavigationUIData*>(
++      navigation.GetNavigationHandle()->GetNavigationUIData());
++  ASSERT_TRUE(data);
++  EXPECT_TRUE(data->force_no_https_upgrade())
++      << "typed with http://, it would be taken to https";
++  ASSERT_TRUE(navigation.WaitForNavigationFinished());
++  ASSERT_TRUE(content::WaitForLoadStop(page));
++  EXPECT_EQ(url, page->GetLastCommittedURL());
++  EXPECT_EQ("yes", content::EvalJs(page, "document.body.innerText"));
++  EXPECT_EQ(second, TabOf(page)->GetBrowserWindowInterface());
++  EXPECT_EQ(page, ActiveContents(second));
++  EXPECT_EQ(entries + 1, page->GetController().GetEntryCount());
++  EXPECT_TRUE(WaitForTheSameRows(browser(), second, 2u));
++}
++
+ // windows G28 (BACKLOG S-742): a page dropped into another window's list joins
+ // the Space that window shows, at the place it was dropped, in every window.
+ // It went back to the Space it came from: the window it was dropped in showed
+@@ -3310,10 +3589,10 @@ IN_PROC_BROWSER_TEST_F(SharedMixedSplitTest, ShowHereKeepsTheSplit) {
+   ExpectNothingLoaded(StandInFor(browser(), one));
+ }
+ 
+-// windows G36, G39: such a split pinned in one window is no row of the list
+-// there any more, and the page of its greyed pane gets a row of its own. That
+-// row brings the page into its own place, not into the pinned split.
+-IN_PROC_BROWSER_TEST_F(SharedMixedSplitTest, AChosenRowIsNotThePinnedPane) {
++// windows G62, splits J5 (BACKLOG S-704): such a split pinned in one window has
++// the greyed pane's page brought into the pin, pinned too. It stayed a picture
++// there, and its page got a second row of its own.
++IN_PROC_BROWSER_TEST_F(SharedMixedSplitTest, PinnedTheGreyedPaneIsItsPage) {
+   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
+   content::WebContents* const one = ActiveContents(browser());
+   BrowserWindowInterface* const second = OpenWindowWithANewTab();
+@@ -3322,26 +3601,32 @@ IN_PROC_BROWSER_TEST_F(SharedMixedSplitTest, AChosenRowIsNotThePinnedPane) {
+   SplitRows(second, {two, one}, {browser(), second});
+   spaces::SpaceModel* const model = spaces::SpaceModel::From(second);
+   model->SetSpacePinned(TabOf(two), true);
+-  TabStripModel* const strip = second->GetTabStripModel();
+-  tabs::TabInterface* row = nullptr;
+-  ASSERT_TRUE(base::test::RunUntil([&] {
+-    for (int i = 0; i < strip->count(); ++i) {
+-      tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
+-      if (tab->GetContents() != one && PageOf(tab->GetContents()) == one &&
+-          !model->IsSpacePinned(tab) && !tab->GetSplit()) {
+-        row = tab;
+-        return true;
+-      }
+-    }
+-    return false;
+-  })) << Describe(second);
+ 
+-  spaces::ShowStandInHere(*row->GetContents());
+   ASSERT_TRUE(WaitUntilIn(second, one)) << Describe(second);
+   LetItRun();
+-  EXPECT_FALSE(model->IsSpacePinned(TabOf(one))) << Describe(second);
+-  EXPECT_FALSE(TabOf(one)->GetSplit()) << Describe(second);
++  EXPECT_TRUE(model->IsSpacePinned(TabOf(one))) << Describe(second);
+   EXPECT_TRUE(model->IsSpacePinned(TabOf(two))) << Describe(second);
++  ASSERT_TRUE(TabOf(one)->GetSplit()) << Describe(second);
++  EXPECT_EQ(TabOf(two)->GetSplit(), TabOf(one)->GetSplit());
++  EXPECT_FALSE(HasStandInFor(second, one)) << Describe(second);
++}
++
++// windows G31, G62 (BACKLOG S-662): a name given to such a split from either
++// pane is both pages', wherever each is open. One of the two kept its own.
++IN_PROC_BROWSER_TEST_F(SharedMixedSplitTest, ANameIsBothPages) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("/title1.html")));
++  content::WebContents* const one = ActiveContents(browser());
++  BrowserWindowInterface* const second = OpenWindowWithANewTab();
++  content::WebContents* const two = OpenIn(second, Page("/title2.html"));
++  ASSERT_TRUE(WaitForTheSameRows(browser(), second, 3u));
++  SplitRows(second, {two, one}, {browser(), second});
++
++  stedding::SetTabName(second, TabOf(StandInFor(second, one)), u"Greyed");
++  EXPECT_EQ(u"Greyed", stedding::TabName(one));
++  EXPECT_EQ(u"Greyed", stedding::TabName(two));
++  stedding::SetTabName(second, TabOf(two), u"Open here");
++  EXPECT_EQ(u"Open here", stedding::TabName(one));
++  EXPECT_EQ(u"Open here", stedding::TabName(two));
+ }
+ 
+ // windows G39: of three panes, the one whose page is elsewhere brings it into

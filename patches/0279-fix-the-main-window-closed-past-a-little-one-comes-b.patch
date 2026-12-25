@@ -1,0 +1,540 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 23:04:49 -0500
+Subject: fix: the main window closed past a little one comes back (S-700)
+
+A link from another app opens a little window. With one open, closing the
+main window was final, so the next start opened without its tabs. A little
+window no longer counts: the main window is then the last one closed, and
+the next start, or the profile's next normal window, brings it back.
+
+- The little window still open is not opened a second time.
+- A little window or a popup closed after the main window stays closed.
+- A popup or another little window opened meanwhile leaves the main window
+  waiting. It neither brings it back nor makes its close final.
+- The archive marks the main window's tabs as open again (archive A13).
+
+A plain popup left open still makes the main window's close final.
+
+Why: the next start opened without the tabs of the window the person closed
+last.
+
+Removable when: never; little windows are Stedding's own.
+
+Test: LittleWindowRestoreTest.TheMainWindowComesBackPastALittleOne and
+.TheNextLaunchBringsTheMainWindowBack. To see them red, drop the
+IsLittleWindow() check in SessionService::HasOpenTrackableBrowsers().
+
+little E14, archive A13, BACKLOG S-700.
+---
+ chrome/browser/sessions/session_service.cc    |  74 +++++-
+ chrome/browser/sessions/session_service.h     |  18 ++
+ .../browser/sessions/session_service_base.cc  |  11 +-
+ chrome/browser/ui/archive/archived_tabs.cc    |  13 +-
+ .../stedding/little_window_browsertest.cc     | 214 ++++++++++++++++++
+ 5 files changed, 318 insertions(+), 12 deletions(-)
+
+diff --git a/chrome/browser/sessions/session_service.cc b/chrome/browser/sessions/session_service.cc
+index cb0b0f74c56b9..39292ce9f2d7c 100644
+--- a/chrome/browser/sessions/session_service.cc
++++ b/chrome/browser/sessions/session_service.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <stddef.h>
+ 
++#include <algorithm>
+ #include <memory>
+ #include <set>
+ #include <string>
+@@ -47,6 +48,7 @@
+ #include "chrome/browser/ui/startup/profile_launch_observer.h"
+ #include "chrome/browser/ui/startup/startup_browser_creator.h"
+ #include "chrome/browser/ui/startup/startup_tab.h"
++#include "chrome/browser/ui/stedding/little_window.h"
+ #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/ui_features.h"
+@@ -249,6 +251,13 @@ bool SessionService::RestoreIfNecessary(const StartupTabs& startup_tabs,
+ 
+ void SessionService::MoveCurrentSessionToLastSession() {
+   CHECK(is_saving_enabled(), base::NotFatalUntil::M163);
++  // Stedding (little E14): a rebuild held back while a closed window waits
++  // would be made by the save below, from the windows open, and the session
++  // about to come back would lack the one that waited. The new session is
++  // written from those windows all the same, after it.
++  if (!pending_window_close_ids_.empty()) {
++    set_rebuild_on_next_save(false);
++  }
+   pending_tab_close_ids_.clear();
+   window_closing_ids_.clear();
+   pending_window_close_ids_.clear();
+@@ -421,8 +430,17 @@ void SessionService::WindowOpened(BrowserWindowInterface* browser) {
+     return;
+   }
+ 
+-  RestoreIfNecessary(StartupTabs(), browser, /* restore_apps */ false);
+-  SetWindowType(browser->GetSessionID(), browser->GetType());
++  // Stedding (docs/features/little.md E14, BACKLOG S-700): a sign-in popup a
++  // little window's page opens, or the next link's little window, is tracked
++  // and no more: the closed window neither comes back over it nor is lost.
++  if (LeavesWaitingCloses(browser)) {
++    windows_tracking()->insert(browser->GetSessionID());
++    ScheduleCommand(CreateSetWindowTypeCommand(
++        browser->GetSessionID(), WindowTypeForBrowserType(browser->GetType())));
++  } else {
++    RestoreIfNecessary(StartupTabs(), browser, /* restore_apps */ false);
++    SetWindowType(browser->GetSessionID(), browser->GetType());
++  }
+   SetWindowAppName(browser->GetSessionID(),
+                    BrowserInitState::From(browser)->create_params().app_name);
+   SetWindowUserTitle(browser->GetSessionID(),
+@@ -458,7 +476,11 @@ void SessionService::WindowClosing(SessionID window_id) {
+     // false to true, so only update it if already true.
+     has_open_trackable_browsers_ = HasOpenTrackableBrowsers(window_id);
+   }
+-  bool use_pending_close = !has_open_trackable_browsers_;
++  // Stedding (little E14): a little window, or a popup, closed while a normal
++  // window's close waits is closed for good: the next launch brings back the
++  // normal window.
++  bool use_pending_close =
++      !has_open_trackable_browsers_ && !AnotherCloseWaits(window_id);
+   if (!use_pending_close) {
+     // Somewhat outside of "normal behavior" is profile locking.  In this case
+     // (when IsSiginRequired has already been set True), we're closing all
+@@ -497,7 +519,7 @@ void SessionService::WindowClosed(SessionID window_id) {
+   } else if (!pending_window_close_ids_.contains(window_id)) {
+     // We'll hit this if user closed the last tab in a window.
+     has_open_trackable_browsers_ = HasOpenTrackableBrowsers(window_id);
+-    if (!has_open_trackable_browsers_) {
++    if (!has_open_trackable_browsers_ && !AnotherCloseWaits(window_id)) {
+       LogExitEvent();
+       pending_window_close_ids_.insert(window_id);
+     } else {
+@@ -598,6 +620,14 @@ bool SessionService::RestoreIfNecessary(const StartupTabs& startup_tabs,
+     // We're going from no tabbed browsers to a tabbed browser (and not in
+     // process startup), restore the last session.
+     if (move_on_new_browser_ && is_saving_enabled()) {
++      // Stedding (little E14): a little window still open is not part of the
++      // session that comes back, which would open it a second time. The new
++      // session is written from the windows open, so it is in that one.
++      for (const SessionID id : *windows_tracking()) {
++        if (!pending_window_close_ids_.contains(id)) {
++          ScheduleCommand(sessions::CreateWindowClosedCommand(id));
++        }
++      }
+       // Make the current session the last.
+       MoveCurrentSessionToLastSession();
+       move_on_new_browser_ = false;
+@@ -755,19 +785,45 @@ bool SessionService::HasOpenTrackableBrowsers(SessionID window_id) const {
+     return has_open_trackable_browser_for_test_;
+   }
+ 
++  // Stedding (little E14, BACKLOG S-700): the main window closed with a little
++  // window open is the last window closed, and comes back. A little window, or
++  // a popup, closed with a little one open is closed for good.
+   bool has_open_trackable = false;
++  bool has_open_little = false;
++  bool closes_a_normal_window = true;
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+-      [this, window_id, &has_open_trackable](BrowserWindowInterface* browser) {
++      [&](BrowserWindowInterface* browser) {
+         const SessionID browser_id = browser->GetSessionID();
+-        if (browser_id != window_id &&
+-            !window_closing_ids_.contains(browser_id)) {
+-          if (ShouldTrackBrowser(browser)) {
++        if (browser_id == window_id) {
++          closes_a_normal_window =
++              browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL;
++        } else if (!window_closing_ids_.contains(browser_id) &&
++                   ShouldTrackBrowser(browser)) {
++          if (stedding::IsLittleWindow(browser)) {
++            has_open_little = true;
++          } else {
+             has_open_trackable = true;
+           }
+         }
+         return !has_open_trackable;
+       });
+-  return has_open_trackable;
++  return has_open_trackable || (has_open_little && !closes_a_normal_window);
++}
++
++bool SessionService::AnotherCloseWaits(SessionID window_id) const {
++  return std::ranges::any_of(
++      pending_window_close_ids_,
++      [window_id](SessionID id) { return id != window_id; });
++}
++
++bool SessionService::LeavesWaitingCloses(BrowserWindowInterface* browser) {
++  // A window whose close waits is tracked until it is gone; it is not open.
++  return browser->GetType() == BrowserWindowInterface::Type::TYPE_POPUP &&
++         !pending_window_close_ids_.empty() &&
++         std::ranges::any_of(*windows_tracking(), [this](SessionID id) {
++           return !pending_window_close_ids_.contains(id) &&
++                  !window_closing_ids_.contains(id);
++         });
+ }
+ 
+ void SessionService::RebuildCommandsIfRequired() {
+diff --git a/chrome/browser/sessions/session_service.h b/chrome/browser/sessions/session_service.h
+index 16c753c26e8b2..e17eab1ab8546 100644
+--- a/chrome/browser/sessions/session_service.h
++++ b/chrome/browser/sessions/session_service.h
+@@ -88,6 +88,12 @@ class SessionService : public SessionServiceBase {
+   // browsers are running.
+   void MoveCurrentSessionToLastSession();
+ 
++  // Stedding (docs/features/little.md E14, archive A13): whether a window's
++  // close still waits for the profile's next normal window.
++  bool HasWaitingWindowCloses() const {
++    return !pending_window_close_ids_.empty();
++  }
++
+   // Deletes the last session.
+   void DeleteLastSession();
+ 
+@@ -227,8 +233,20 @@ class SessionService : public SessionServiceBase {
+   // match |window_id| with our profile. A trackable window is a window from
+   // which |ShouldRestoreWindowOfType| returns true. See
+   // |ShouldRestoreWindowOfType| for details.
++  // Stedding (docs/features/little.md E14, BACKLOG S-700): a little window
++  // is not counted as a normal window closes.
+   bool HasOpenTrackableBrowsers(SessionID window_id) const;
+ 
++  // Stedding (little E14): whether the close of a window other than
++  // `window_id` waits for the profile's next normal window.
++  bool AnotherCloseWaits(SessionID window_id) const;
++
++  // Stedding (little E14): whether `browser`, just made, is a popup or a
++  // little window opened while a normal window's close waits and another
++  // window is open. It neither brings the closed window back nor makes its
++  // close final.
++  bool LeavesWaitingCloses(BrowserWindowInterface* browser);
++
+   // Will rebuild session commands if rebuild_on_next_save_ is true.
+   void RebuildCommandsIfRequired() override;
+ 
+diff --git a/chrome/browser/sessions/session_service_base.cc b/chrome/browser/sessions/session_service_base.cc
+index 7825f19a41fc4..be4b054db8bce 100644
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -467,8 +467,15 @@ void SessionServiceBase::SetSelectedNavigationIndex(SessionID window_id,
+     if (index < range.first || index > range.second) {
+       // The new index is outside the range of what we've archived, schedule
+       // a reset.
+-      ResetFromCurrentBrowsers();
+-      return;
++      // Stedding (little E14): through the check that leaves the session alone
++      // while a closed window waits to come back. It is in no window now, and
++      // a reset would lose it. The entry is then written as any other, and
++      // the reset follows once nothing waits.
++      rebuild_on_next_save_ = true;
++      RebuildCommandsIfRequired();
++      if (!rebuild_on_next_save_) {
++        return;
++      }
+     }
+   }
+   ScheduleCommand(
+diff --git a/chrome/browser/ui/archive/archived_tabs.cc b/chrome/browser/ui/archive/archived_tabs.cc
+index 6436e1a76eb34..838f5780d8b61 100644
+--- a/chrome/browser/ui/archive/archived_tabs.cc
++++ b/chrome/browser/ui/archive/archived_tabs.cc
+@@ -25,6 +25,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/exit_type_service.h"
+ #include "chrome/browser/sessions/session_restore.h"
++#include "chrome/browser/sessions/session_service.h"
+ #include "chrome/browser/sessions/session_service_factory.h"
+ #include "chrome/browser/sessions/tab_restore_service_factory.h"
+ #include "chrome/browser/ui/archive/archive_mark.h"
+@@ -682,7 +683,8 @@ NextLaunch NextLaunchReopens(BrowserWindowInterface* closing) {
+     return NextLaunch::kReopensIt;
+   }
+   // With another window the session tracks still open, a normal one or a
+-  // popup, the close is final. A window closing all its tabs is closing,
++  // popup, the close is final. A little window does not count (little E14,
++  // BACKLOG S-700). A window closing all its tabs is closing,
+   // though its tabs may still run their unload handlers: the session counts
+   // it among its closing windows, and so does this.
+   bool another = false;
+@@ -692,6 +694,7 @@ NextLaunch NextLaunchReopens(BrowserWindowInterface* closing) {
+         another = browser != closing && browser->GetProfile() == profile &&
+                   (type == BrowserWindowInterface::Type::TYPE_NORMAL ||
+                    type == BrowserWindowInterface::Type::TYPE_POPUP) &&
++                  !browser->GetFeatures().little_window() &&
+                   !BrowserInitState::From(browser)
+                        ->omit_from_session_restore() &&
+                   !browser->IsDeleteScheduled() &&
+@@ -744,6 +747,14 @@ void SettleLastWindowCloses(BrowserWindowInterface* opened) {
+   if (!service) {
+     return;
+   }
++  // little E14: a popup or a little window opened over a little window left
++  // the session's waiting closes alone (SessionService::WindowOpened runs
++  // first), so the window still waits.
++  if (const SessionService* const session =
++          SessionServiceFactory::GetForProfileIfExisting(profile);
++      session && session->HasWaitingWindowCloses()) {
++    return;
++  }
+   // The session started restoring its last session as `opened` was made
+   // (SessionService::WindowOpened runs first), or `opened` is a window that
+   // restore makes: the closed window's tabs are coming back.
+diff --git a/chrome/test/stedding/little_window_browsertest.cc b/chrome/test/stedding/little_window_browsertest.cc
+index 569d07448a5e1..5530cf3986ae7 100644
+--- a/chrome/test/stedding/little_window_browsertest.cc
++++ b/chrome/test/stedding/little_window_browsertest.cc
+@@ -24,6 +24,7 @@
+ #include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/synchronization/lock.h"
+ #include "base/test/bind.h"
+@@ -35,10 +36,14 @@
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/prefs/session_startup_pref.h"
++#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
++#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
+ #include "chrome/browser/sessions/session_restore.h"
+ #include "chrome/browser/sessions/session_restore_test_helper.h"
++#include "chrome/browser/sessions/session_service.h"
++#include "chrome/browser/sessions/session_service_factory.h"
+ #include "chrome/browser/sessions/tab_restore_service_factory.h"
+ #include "chrome/browser/ui/archive/archived_tabs.h"
+ #include "chrome/browser/ui/browser_commands.h"
+@@ -63,6 +68,8 @@
+ #include "components/download/public/common/download_item.h"
+ #include "components/javascript_dialogs/app_modal_dialog_controller.h"
+ #include "components/javascript_dialogs/app_modal_dialog_view.h"
++#include "components/keep_alive_registry/keep_alive_types.h"
++#include "components/keep_alive_registry/scoped_keep_alive.h"
+ #include "components/policy/core/common/policy_pref_names.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/sessions/core/session_id.h"
+@@ -852,6 +859,23 @@ class LittleWindowRestoreTest : public InProcessBrowserTest {
+         browser()->GetProfile(), SessionStartupPref(SessionStartupPref::LAST));
+   }
+ 
++  // The tabs in every window on `url`'s host and path, whatever its port.
++  static int TabsAt(const GURL& url) {
++    int count = 0;
++    for (BrowserWindowInterface* const window :
++         GetAllBrowserWindowInterfaces()) {
++      TabStripModel* const tabs = window->GetTabStripModel();
++      for (int i = 0; i < tabs->count(); ++i) {
++        const GURL shown =
++            tabs->GetTabAtIndex(i)->GetContents()->GetVisibleURL();
++        if (shown.host() == url.host() && shown.path() == url.path()) {
++          ++count;
++        }
++      }
++    }
++    return count;
++  }
++
+   void ExpectALittleWindowCameBack() {
+     BrowserWindowInterface* popup = nullptr;
+     ASSERT_TRUE(base::test::RunUntil([&]() {
+@@ -1015,6 +1039,196 @@ IN_PROC_BROWSER_TEST_F(LittleWindowRestoreTest, ALittleWindowComesBackLittle) {
+   ExpectALittleWindowCameBack();
+ }
+ 
++// little E14 (BACKLOG S-700): the main window closed while a little window is
++// open is the last window closed. In the same run, the profile's next normal
++// window brings its tabs back, and the little window still open is not opened a
++// second time; closed after the main window, by hand, it does not come back.
++IN_PROC_BROWSER_TEST_F(LittleWindowRestoreTest,
++                       TheMainWindowComesBackPastALittleOne) {
++  Profile* const profile = browser()->GetProfile();
++  const GURL page = embedded_test_server()->GetURL("/title2.html");
++  const GURL link = embedded_test_server()->GetURL("/title1.html");
++  for (const bool close_the_little_one : {false, true}) {
++    SCOPED_TRACE(close_the_little_one ? "both closed" : "the little one open");
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), page));
++    const int pages = TabsAt(page);
++    BrowserWindowInterface* const little = stedding::OpenLittleWindow(
++        profile, link, browser(), /*untrusted_launch=*/false);
++    ASSERT_TRUE(little);
++    ASSERT_TRUE(content::WaitForLoadStop(
++        little->GetTabStripModel()->GetActiveWebContents()));
++    {
++      // The run goes on with no window, as the Mac's does.
++      const ScopedKeepAlive browser_keep_alive(
++          KeepAliveOrigin::SESSION_RESTORE, KeepAliveRestartOption::DISABLED);
++      const ScopedProfileKeepAlive profile_keep_alive(
++          profile, ProfileKeepAliveOrigin::kBrowserWindow);
++      CloseBrowserSynchronously(browser());
++      if (close_the_little_one) {
++        CloseBrowserSynchronously(little);
++      } else {
++        // The next link's little window, over the first: it brings nothing
++        // back, and the main window still waits.
++        BrowserWindowInterface* const second = stedding::OpenLittleWindow(
++            profile, link, little, /*untrusted_launch=*/false);
++        ASSERT_TRUE(second);
++        EXPECT_FALSE(SessionRestore::IsRestoring(profile))
++            << "a link brought the main window back";
++        CloseBrowserSynchronously(second);
++      }
++      ui_test_utils::BrowserCreatedObserver opened;
++      chrome::NewEmptyWindow(profile);
++      BrowserWindowInterface* const next = opened.Wait();
++      ASSERT_TRUE(next);
++      SetBrowser(next);
++    }
++    EXPECT_TRUE(base::test::RunUntil([&]() { return TabsAt(page) == pages; }))
++        << "the main window's tabs did not come back";
++    ASSERT_TRUE(base::test::RunUntil(
++        [&]() { return !SessionRestore::IsRestoring(profile); }));
++    EXPECT_EQ(close_the_little_one ? 0 : 1, TabsAt(link))
++        << "the little window came back beside itself, or after its close";
++    if (!close_the_little_one) {
++      CloseBrowserSynchronously(little);
++    }
++  }
++}
++
++// little E14: a little window or a popup closed by hand while another little
++// window is open, with no normal window, is closed for good. Counted as the
++// last window, it came back with the next normal one.
++IN_PROC_BROWSER_TEST_F(LittleWindowRestoreTest,
++                       ALittleWindowClosedByHandStaysClosed) {
++  Profile* const profile = browser()->GetProfile();
++  const GURL link = embedded_test_server()->GetURL("/title1.html");
++  const GURL other = embedded_test_server()->GetURL("/title2.html");
++  const GURL sign_in = embedded_test_server()->GetURL("/title3.html");
++  for (const bool close_a_little_one : {false, true}) {
++    SCOPED_TRACE(close_a_little_one ? "a little one closed" : "a popup closed");
++    // Closed with a popup open, the main window is closed for good.
++    BrowserWindowInterface* const popup = CreateBrowserForPopup(profile);
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(popup, sign_in));
++    const ScopedKeepAlive browser_keep_alive(KeepAliveOrigin::SESSION_RESTORE,
++                                             KeepAliveRestartOption::DISABLED);
++    const ScopedProfileKeepAlive profile_keep_alive(
++        profile, ProfileKeepAliveOrigin::kBrowserWindow);
++    CloseBrowserSynchronously(browser());
++    BrowserWindowInterface* const first = stedding::OpenLittleWindow(
++        profile, link, popup, /*untrusted_launch=*/false);
++    ASSERT_TRUE(first);
++    ASSERT_TRUE(content::WaitForLoadStop(
++        first->GetTabStripModel()->GetActiveWebContents()));
++    BrowserWindowInterface* const second = stedding::OpenLittleWindow(
++        profile, other, first, /*untrusted_launch=*/false);
++    ASSERT_TRUE(second);
++    ASSERT_TRUE(content::WaitForLoadStop(
++        second->GetTabStripModel()->GetActiveWebContents()));
++    CloseBrowserSynchronously(popup);
++    if (close_a_little_one) {
++      // As in a run that a link started, where no other window was closed.
++      SessionServiceFactory::GetForProfile(profile)
++          ->MoveCurrentSessionToLastSession();
++      CloseBrowserSynchronously(first);
++    }
++
++    ui_test_utils::BrowserCreatedObserver opened;
++    chrome::NewEmptyWindow(profile);
++    BrowserWindowInterface* const next = opened.Wait();
++    ASSERT_TRUE(next);
++    SetBrowser(next);
++    ASSERT_TRUE(base::test::RunUntil(
++        [&]() { return !SessionRestore::IsRestoring(profile); }));
++    EXPECT_EQ(0, TabsAt(sign_in)) << "the popup came back";
++    EXPECT_EQ(close_a_little_one ? 0 : 1, TabsAt(link))
++        << "the little window came back, or the one open is gone";
++    EXPECT_EQ(1, TabsAt(other));
++    CloseBrowserSynchronously(second);
++    if (!close_a_little_one) {
++      CloseBrowserSynchronously(first);
++    }
++  }
++}
++
++// little E14: going back in a little window past what the session has of it
++// writes the session again. Not while the main window's close waits: it is in
++// no window then, and it was lost.
++IN_PROC_BROWSER_TEST_F(LittleWindowRestoreTest,
++                       ALongWayBackKeepsTheMainWindowWaiting) {
++  Profile* const profile = browser()->GetProfile();
++  const GURL page = embedded_test_server()->GetURL("/title2.html");
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), page));
++  BrowserWindowInterface* const little = stedding::OpenLittleWindow(
++      profile, embedded_test_server()->GetURL("/title1.html"), browser(),
++      /*untrusted_launch=*/false);
++  ASSERT_TRUE(little);
++  content::WebContents* const contents =
++      little->GetTabStripModel()->GetActiveWebContents();
++  ASSERT_TRUE(content::WaitForLoadStop(contents));
++  // The session keeps six entries on each side of the one shown.
++  for (int i = 1; i <= 8; ++i) {
++    ASSERT_TRUE(content::NavigateToURL(
++        contents, embedded_test_server()->GetURL(base::StrCat(
++                      {"/title1.html?", base::NumberToString(i)}))));
++  }
++  ASSERT_EQ(9, contents->GetController().GetEntryCount());
++  SessionServiceFactory::GetForProfile(profile)->ResetFromCurrentBrowsers();
++
++  const ScopedKeepAlive browser_keep_alive(KeepAliveOrigin::SESSION_RESTORE,
++                                           KeepAliveRestartOption::DISABLED);
++  const ScopedProfileKeepAlive profile_keep_alive(
++      profile, ProfileKeepAliveOrigin::kBrowserWindow);
++  CloseBrowserSynchronously(browser());
++  contents->GetController().GoToIndex(0);
++  ASSERT_TRUE(content::WaitForLoadStop(contents));
++  ASSERT_EQ(0, contents->GetController().GetLastCommittedEntryIndex());
++
++  ui_test_utils::BrowserCreatedObserver opened;
++  chrome::NewEmptyWindow(profile);
++  BrowserWindowInterface* const next = opened.Wait();
++  ASSERT_TRUE(next);
++  SetBrowser(next);
++  EXPECT_TRUE(base::test::RunUntil([&]() { return TabsAt(page) == 1; }))
++      << "the main window's tab did not come back";
++}
++
++// little E14, archive A13: the same past a quit with the little window open:
++// both come back, and the main window's tabs are no rows of the archive.
++IN_PROC_BROWSER_TEST_F(LittleWindowRestoreTest,
++                       PRE_TheNextLaunchBringsTheMainWindowBack) {
++  Profile* const profile = browser()->GetProfile();
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/title2.html")));
++  BrowserWindowInterface* const little = stedding::OpenLittleWindow(
++      profile, embedded_test_server()->GetURL("/title1.html"), browser(),
++      /*untrusted_launch=*/false);
++  ASSERT_TRUE(little);
++  ASSERT_TRUE(content::WaitForLoadStop(
++      little->GetTabStripModel()->GetActiveWebContents()));
++  CloseBrowserSynchronously(browser());
++  SetBrowser(little);
++}
++
++IN_PROC_BROWSER_TEST_F(LittleWindowRestoreTest,
++                       TheNextLaunchBringsTheMainWindowBack) {
++  Profile* const profile = browser()->GetProfile();
++  // The server's port is another one in each run.
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return TabsAt(GURL("http://127.0.0.1/title2.html")) == 1;
++  })) << "the main window did not come back";
++  EXPECT_EQ(1, TabsAt(GURL("http://127.0.0.1/title1.html")))
++      << "the little window open at the quit did not come back";
++  sessions::TabRestoreService* const list =
++      TabRestoreServiceFactory::GetForProfile(profile);
++  ASSERT_TRUE(list);
++  list->LoadTabsFromLastSession();
++  ASSERT_TRUE(base::test::RunUntil([&]() { return list->IsLoaded(); }));
++  for (const stedding::ArchivedTab& row : stedding::ListArchivedTabs(
++           list->entries(), base::Time::Now(), base::Days(30))) {
++    EXPECT_NE("/title2.html", row.url.path())
++        << "a tab open again is listed as closed";
++  }
++}
++
+ // little E1: a link from another app that is a file, not a page. The file is
+ // downloaded, and the little window opened for it, left with nothing to show,
+ // closes, as a tab opened for one does.

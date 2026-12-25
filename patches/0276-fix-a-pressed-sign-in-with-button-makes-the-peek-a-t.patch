@@ -1,0 +1,341 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 23:20:20 -0500
+Subject: fix: a pressed "Sign in with" button makes the peek a tab (S-696)
+
+A site's "Sign in with" button asks the browser to show the identity
+provider's box. The box hangs from a tab, and the page of a peek over the
+page is in none, so the request was dismissed with nothing shown. Pressed
+in such a peek, the button now moves the page into a tab first, as Open
+as Tab does, and the box shows there. The page is not loaded again.
+
+Only a press does it (the API's active mode, which needs one), and only
+while the peek's tab is on screen. A box a page asks for by itself moves
+nothing and is dismissed as before, so a page cannot leave its peek
+unasked.
+
+Why: the button did nothing.
+Test: PeekOverPageTest.APressedSignInMakesThePeekATab.
+Red without it: take the MakePeekPageATab call out of
+IdentityDialogController::ShowLoadingDialog.
+Removable when: the box can show over a page that is in no tab.
+---
+ chrome/browser/ui/stedding/peek.cc            |   7 +
+ chrome/browser/ui/stedding/peek.h             |  10 ++
+ chrome/browser/ui/views/peek/peek_overlay.cc  |   5 +
+ .../ui/webid/identity_dialog_controller.cc    |  16 ++
+ chrome/test/stedding/BUILD.gn                 |   2 +
+ .../stedding/peek_over_page_browsertest.cc    | 147 ++++++++++++++++++
+ 6 files changed, 187 insertions(+)
+
+diff --git a/chrome/browser/ui/stedding/peek.cc b/chrome/browser/ui/stedding/peek.cc
+index 01fd56d276148..2f0759062e725 100644
+--- a/chrome/browser/ui/stedding/peek.cc
++++ b/chrome/browser/ui/stedding/peek.cc
+@@ -630,6 +630,13 @@ bool KeepPeekPageAsTab(tabs::TabInterface* source) {
+   return !host->PageOver(source);
+ }
+ 
++void MakePeekPageATab(content::WebContents* page) {
++  tabs::TabInterface* const source = PeekOverPageSourceOf(page);
++  if (source && source->IsVisible() && !OverPageHost()->IsClosing(source)) {
++    OverPageHost()->Promote(source, /*split=*/false);
++  }
++}
++
+ bool PeekPageStaysBehind(content::WebContents* page) {
+   const PeekPage* const peek_page =
+       page ? PeekPage::FromWebContents(page) : nullptr;
+diff --git a/chrome/browser/ui/stedding/peek.h b/chrome/browser/ui/stedding/peek.h
+index 76eaf5a6db488..36bcf96277534 100644
+--- a/chrome/browser/ui/stedding/peek.h
++++ b/chrome/browser/ui/stedding/peek.h
+@@ -136,6 +136,9 @@ class PeekOverPageHost {
+   // Closes the peek over `source`'s page. Its page may ask "Leave site?"
+   // first, and stays if the user stays.
+   virtual void Close(tabs::TabInterface* source) = 0;
++  // Whether the peek over `source`'s page is closing: Close asked its page, and
++  // waits for the answer.
++  virtual bool IsClosing(const tabs::TabInterface* source) = 0;
+   // P7, P9: sends the page of the peek over `source` into a tab, or a split
+   // beside `source`.
+   virtual bool Promote(tabs::TabInterface* source, bool split) = 0;
+@@ -203,6 +206,13 @@ void HidePeeksUnderStrip(BrowserWindowInterface* window, bool hidden);
+ // asked whether it may be left (P13), and it becomes the tab once it answers.
+ bool KeepPeekPageAsTab(tabs::TabInterface* source);
+ 
++// P20 (BACKLOG S-696): the page of a peek on screen, over the active tab or
++// another pane of its split, becomes a tab, as Open as Tab makes it, for
++// something a press in it asked for that shows only in a tab. Nothing happens
++// when `page` is not such a page, or its peek is closing: a page could keep
++// itself open by asking as it is left. `page` may be gone after.
++void MakePeekPageATab(content::WebContents* page);
++
+ // Whether `page`, a peek's page, is being kept that way (PromotePeekPage).
+ bool PeekPageStaysBehind(content::WebContents* page);
+ 
+diff --git a/chrome/browser/ui/views/peek/peek_overlay.cc b/chrome/browser/ui/views/peek/peek_overlay.cc
+index 4c5b37063d8cb..117ecaecd30c1 100644
+--- a/chrome/browser/ui/views/peek/peek_overlay.cc
++++ b/chrome/browser/ui/views/peek/peek_overlay.cc
+@@ -643,6 +643,11 @@ class PeekOverPage : public PeekOverPageHost {
+     }
+   }
+ 
++  bool IsClosing(const tabs::TabInterface* source) override {
++    const PeekOverlay* const overlay = PeekOverlay::ForSource(source);
++    return overlay && overlay->closing_;
++  }
++
+   bool Promote(tabs::TabInterface* source, bool split) override {
+     PeekOverlay* const overlay = PeekOverlay::ForSource(source);
+     return overlay && overlay->Promote(split);
+diff --git a/chrome/browser/ui/webid/identity_dialog_controller.cc b/chrome/browser/ui/webid/identity_dialog_controller.cc
+index ece749dbe7f1a..4ba3f93917273 100644
+--- a/chrome/browser/ui/webid/identity_dialog_controller.cc
++++ b/chrome/browser/ui/webid/identity_dialog_controller.cc
+@@ -47,6 +47,7 @@
+ // dependency checks.
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"  // nogncheck
++#include "chrome/browser/ui/stedding/peek.h"  // nogncheck
+ #include "chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.h"  // nogncheck
+ #include "components/tabs/public/tab_interface.h"  // nogncheck
+ #endif
+@@ -492,6 +493,21 @@ bool IdentityDialogController::ShowLoadingDialog(
+     return true;
+   }
+ 
++#if !BUILDFLAG(IS_ANDROID)
++  // Stedding (peek P20, BACKLOG S-696): this is the first a pressed "Sign in
++  // with" button shows, and the box hangs from a tab. The page of a peek over
++  // the page is in none: it becomes one first, as Open as Tab makes it. A box a
++  // page asks for by itself, with no press, moves nothing.
++  if (!account_view_ && rp_mode == blink::mojom::RpMode::kActive) {
++    base::WeakPtr<IdentityDialogController> weak_this =
++        weak_ptr_factory_.GetWeakPtr();
++    stedding::MakePeekPageATab(rp_web_contents_);
++    if (!weak_this) {
++      return false;
++    }
++  }
++#endif
++
+   if (!TrySetAccountView()) {
+     NotifyEmbedderOfResult(FederatedLoginResult::kFrameNotActive);
+     OnDismiss(DismissReason::kOther);
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index b961c90c798e4..5e3fcd395dd7e 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -711,6 +711,8 @@ test("stedding_browser_tests") {
+     # peek P20 (BACKLOG S-696): a peek's page is saved and printed.
+     "//chrome/browser/download",
+     "//chrome/browser/printing",
++    # peek P20 (BACKLOG S-696): an identity provider's box in a peek.
++    "//chrome/browser/ui/webid",
+     # peek P20: a sign-in in a peek asks for saved passwords.
+     "//chrome/browser/webauthn",
+     "//chrome/browser/ui/views/stedding:sidebar_resize_handle",
+diff --git a/chrome/test/stedding/peek_over_page_browsertest.cc b/chrome/test/stedding/peek_over_page_browsertest.cc
+index 9d10178be9946..8689145c50e86 100644
+--- a/chrome/test/stedding/peek_over_page_browsertest.cc
++++ b/chrome/test/stedding/peek_over_page_browsertest.cc
+@@ -92,6 +92,7 @@
+ #include "chrome/browser/ui/views/switcher/recent_tabs_switcher_view.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_action_view.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++#include "chrome/browser/ui/webid/identity_dialog_controller.h"
+ #include "chrome/browser/webauthn/password_credential_fetcher.h"
+ #include "chrome/common/pref_names.h"
+ #include "chrome/common/webui_url_constants.h"
+@@ -143,6 +144,7 @@
+ #include "content/public/browser/visibility.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_delegate.h"
++#include "content/public/browser/webid/identity_request_dialog_controller.h"
+ #include "content/public/common/content_switches.h"
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
+@@ -159,6 +161,7 @@
+ #include "net/test/embedded_test_server/embedded_test_server.h"
+ #include "net/test/embedded_test_server/http_request.h"
+ #include "net/test/embedded_test_server/http_response.h"
++#include "testing/gmock/include/gmock/gmock.h"
+ #include "third_party/blink/public/common/input/web_input_event.h"
+ #include "third_party/blink/public/common/web_preferences/web_preferences.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+@@ -216,6 +219,7 @@
+ #include "ui/aura/window_event_dispatcher.h"
+ #include "ui/aura/window_observer.h"
+ #include "ui/aura/window_tree_host.h"
++#include "ui/compositor/layer.h"
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -1126,8 +1130,28 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ThePeekIsOutOfSightUnderTheStrip) {
+     ASSERT_TRUE(strip->GetVisible());
+   };
+ 
++#if defined(USE_AURA)
++  // What the windows themselves are drawn with: the card's, and the Find bar's
++  // over it. On the Mac no test can ask a window for it from here.
++  const auto drawn = [&]() {
++    std::vector<float> each = {
++        peek->widget()->GetNativeWindow()->layer()->opacity()};
++    views::Widget::ForEachOwnedWidget(
++        peek->widget()->GetNativeView(), [&each](views::Widget* over_card) {
++          each.push_back(over_card->GetNativeWindow()->layer()->opacity());
++        });
++    return each;
++  };
++  const std::vector<float> all_drawn = drawn();
++  ASSERT_LE(2u, all_drawn.size()) << "the Find bar is no window of its own";
++  EXPECT_THAT(all_drawn, testing::Each(1.0f));
++#endif
++
+   ASSERT_NO_FATAL_FAILURE(show_strip());
+   EXPECT_EQ(0.0f, peek->opacity_for_testing()) << "the card covers the strip";
++#if defined(USE_AURA)
++  EXPECT_THAT(drawn(), testing::Each(0.0f)) << "something covers the strip";
++#endif
+   EXPECT_TRUE(peek->widget()->IsVisible()) << "the page would hear of it";
+   EXPECT_EQ(content::Visibility::VISIBLE, peek->page()->GetVisibility());
+   stedding::RecentTabsSwitcherView::GetOpenForTesting(browser())
+@@ -1135,6 +1159,9 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ThePeekIsOutOfSightUnderTheStrip) {
+           ui::EventType::kKeyPressed, ui::VKEY_ESCAPE, ui::EF_CONTROL_DOWN));
+   EXPECT_EQ(pin, tab());
+   EXPECT_EQ(1.0f, peek->opacity_for_testing()) << "the peek stayed away";
++#if defined(USE_AURA)
++  EXPECT_THAT(drawn(), testing::Each(1.0f)) << "the peek stayed away";
++#endif
+   EXPECT_TRUE(peek->find_for_testing()->IsOpen());
+ 
+   ASSERT_NO_FATAL_FAILURE(show_strip());
+@@ -2662,6 +2689,126 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ASignInInAPeekFindsNoPasswords) {
+   EXPECT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
+ }
+ 
++// P20 (BACKLOG S-696): a pressed "Sign in with" button in a peek makes its page
++// a tab, and the identity provider's box shows over it. The box hangs from a
++// tab, and in a peek the request was dismissed with nothing shown. A box the
++// page asks for with no press moves nothing, and is dismissed as before.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, APressedSignInMakesThePeekATab) {
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  content::WebContents* const page = peek->page();
++  const content::RelyingPartyData site(u"b.test", u"");
++
++  {
++    SCOPED_TRACE("asked for by the page itself");
++    IdentityDialogController sign_in(page, /*service=*/nullptr,
++                                     /*decider=*/nullptr);
++    base::test::TestFuture<
++        content::IdentityRequestDialogController::DismissReason>
++        dismissed;
++    EXPECT_FALSE(sign_in.ShowLoadingDialog(
++        site, "idp.test", blink::mojom::RpContext::kSignIn,
++        blink::mojom::RpMode::kPassive, dismissed.GetCallback()));
++    EXPECT_TRUE(dismissed.IsReady());
++    ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
++  }
++
++  {
++    SCOPED_TRACE("a pressed button");
++    IdentityDialogController sign_in(page, /*service=*/nullptr,
++                                     /*decider=*/nullptr);
++    base::test::TestFuture<
++        content::IdentityRequestDialogController::DismissReason>
++        dismissed;
++    EXPECT_TRUE(sign_in.ShowLoadingDialog(
++        site, "idp.test", blink::mojom::RpContext::kSignIn,
++        blink::mojom::RpMode::kActive, dismissed.GetCallback()));
++    EXPECT_FALSE(dismissed.IsReady()) << "the site was told no";
++    EXPECT_FALSE(stedding::PeekOverlay::ForSource(pin));
++    ASSERT_EQ(page, contents()) << "the page is not the tab on screen";
++    EXPECT_NE(pin, tab());
++  }
++}
++
++// P20, P13 (BACKLOG S-696): a page that asks to sign in as its peek closes goes
++// with its peek. The box made it a tab, whatever it was answered, so a page
++// could keep itself open by asking as it was left.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest,
++                       ASignInAskedForAsAPeekClosesMovesNothing) {
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  content::WebContents* const page = peek->page();
++  const int tabs_before = tabs().count();
++  ASSERT_TRUE(content::ExecJs(
++      page, "window.onbeforeunload = (e) => { e.preventDefault(); "
++            "e.returnValue = ''; };"));
++  content::PrepContentsForBeforeUnloadTest(page);
++  Press(peek->view()->close_button());
++  javascript_dialogs::AppModalDialogController* const dialog =
++      ui_test_utils::WaitForAppModalDialog();
++  ASSERT_TRUE(dialog);
++  ASSERT_TRUE(dialog->is_before_unload_dialog());
++
++  {
++    IdentityDialogController sign_in(page, /*service=*/nullptr,
++                                     /*decider=*/nullptr);
++    base::test::TestFuture<
++        content::IdentityRequestDialogController::DismissReason>
++        dismissed;
++    EXPECT_FALSE(sign_in.ShowLoadingDialog(
++        content::RelyingPartyData(u"b.test", u""), "idp.test",
++        blink::mojom::RpContext::kSignIn, blink::mojom::RpMode::kActive,
++        dismissed.GetCallback()));
++    EXPECT_TRUE(dismissed.IsReady());
++  }
++  dialog->view()->AcceptAppModalDialog();  // Leave.
++  EXPECT_TRUE(WaitForNoPeek(pin));
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(tabs_before, tabs().count()) << "the page came back as a tab";
++  EXPECT_EQ(pin, tab());
++}
++
++// P20 (BACKLOG S-696): in a split, the button works in a peek over the pane
++// that is not the active one too. A press in a peek makes its pane no more
++// active than it was, and the request was dismissed with nothing shown.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest,
++                       APressedSignInOverTheOtherPaneMakesATab) {
++  ASSERT_NO_FATAL_FAILURE(
++      OpenPin(Url("b.test", "/title3.html"), /*in_space=*/true));
++  tabs::TabInterface* const pin = tab();
++  tabs::TabInterface* const other =
++      tabs().GetTabAtIndex(tabs().GetIndexOfTab(pin) == 0 ? 1 : 0);
++  tabs().AddToNewSplit({tabs().GetIndexOfTab(other)},
++                       split_tabs::SplitTabVisualData(),
++                       split_tabs::SplitTabCreatedSource::kTabContextMenu);
++  ASSERT_TRUE(pin->IsSplit());
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  content::WebContents* const page = peek->page();
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(other));
++  ASSERT_FALSE(pin->IsActivated());
++  ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
++
++  IdentityDialogController sign_in(page, /*service=*/nullptr,
++                                   /*decider=*/nullptr);
++  base::test::TestFuture<content::IdentityRequestDialogController::DismissReason>
++      dismissed;
++  EXPECT_TRUE(sign_in.ShowLoadingDialog(
++      content::RelyingPartyData(u"b.test", u""), "idp.test",
++      blink::mojom::RpContext::kSignIn, blink::mojom::RpMode::kActive,
++      dismissed.GetCallback()));
++  EXPECT_FALSE(dismissed.IsReady()) << "the site was told no";
++  EXPECT_FALSE(stedding::PeekOverlay::ForSource(pin));
++  EXPECT_EQ(page, contents()) << "the page is not the tab on screen";
++}
++
+ // P20: a page in a peek that asks to be installed as an app
+ // (navigator.install, a site's own Install button) is refused, as when the
+ // person says no. An install needs a tab, and asking for one ended the browser.

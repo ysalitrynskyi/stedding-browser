@@ -1,0 +1,865 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 23:21:37 -0500
+Subject: fix: an open tab nobody touches leaves the lists after 30 days
+ (S-708)
+
+A computer that starts with the New Tab page left the tabs open at its
+last quit in the other computers' lists for good. Now 30 days after a
+computer last opened, moved, navigated or showed a tab, the copies that
+sync made and nobody ever had on screen go, into Recently Closed, a
+computer that joins gets none, and the entry leaves the file. No tab
+closes for it: no close is written, a tab that was once on screen on a
+computer stays there, and so does one in a folder. Touched again, the
+tab arrives again.
+
+Looking at a tab counts as touching it once its last touch is 15 days
+old, so that choosing a tab does not write the file each time.
+
+The copies that arrived before this version cannot be told from tabs
+used here, and stay.
+
+Why: the lists of the other computers only ever grew.
+
+Removable when: never; sidebar sync is Stedding's own.
+
+Tests: SidebarSyncPartsTest.ATabNobodyTouchesLeavesTheLists; the unit
+tests SidebarSyncSettingsTest.OnlyWellFormedTabsAreRead and
+SidebarSyncLedgerTest.TheTabsRoundTrip. To see the first red, pass 0 as
+untouched_before_ms in SidebarSyncService::ApplyTabs().
+
+sidebar-file Sf85 (new), Sf81, Sf84, BACKLOG S-708.
+---
+ .../browser/ui/spaces/sidebar_sync_apply.cc   |  41 ++-
+ chrome/browser/ui/spaces/sidebar_sync_apply.h |   8 +-
+ .../browser/ui/spaces/sidebar_sync_ledger.cc  |   2 +
+ .../browser/ui/spaces/sidebar_sync_ledger.h   |   3 +
+ .../browser/ui/spaces/sidebar_sync_parts.cc   |  10 +
+ chrome/browser/ui/spaces/sidebar_sync_parts.h |  12 +
+ .../browser/ui/spaces/sidebar_sync_service.cc |  95 ++++-
+ .../browser/ui/spaces/sidebar_sync_service.h  |  16 +
+ .../spaces/sidebar_sync_settings_unittest.cc  |  14 +
+ .../sidebar_sync_settings_browsertest.cc      | 342 ++++++++++++++++++
+ 10 files changed, 529 insertions(+), 14 deletions(-)
+
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_apply.cc b/chrome/browser/ui/spaces/sidebar_sync_apply.cc
+index bc2aef4afe173..47e0f7dcafb32 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_apply.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_apply.cc
+@@ -1315,6 +1315,17 @@ size_t BringSyncedItemsHere(Profile* profile,
+ 
+ namespace {
+ 
++// Whether `tab` is in a folder, at any depth.
++bool IsInAFolder(const tabs::TabInterface* tab) {
++  for (const tabs::TabCollection* up = tab->GetParentCollection(); up;
++       up = up->GetParentCollection()) {
++    if (up->type() == tabs::TabCollection::Type::FOLDER) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ // Sf78: a tab of the open list: not pinned, not an essential, not in the
+ // pinned run or a pinned folder. Nor an agent's (agents Ag21, BACKLOG S-664):
+ // it is the work of an extension on this computer.
+@@ -1439,7 +1450,9 @@ OpenTabsOutcome::~OpenTabsOutcome() = default;
+ 
+ OpenTabsOutcome ApplyOpenTabs(Profile* profile,
+                               Ledger& ledger,
+-                              const Resolved& resolved) {
++                              const Resolved& resolved,
++                              int64_t untouched_before_ms,
++                              bool untouched_go) {
+   OpenTabsOutcome out;
+   const SpaceRegistry* const registry =
+       SpaceRegistryFactory::GetForProfile(profile);
+@@ -1530,6 +1543,31 @@ OpenTabsOutcome ApplyOpenTabs(Profile* profile,
+       ++out.applied;
+       continue;
+     }
++    // Sf85: no computer has touched it for so long: it is not made here. Only
++    // a copy sync made here that nobody has had on screen goes: anything else
++    // is a tab in use here.
++    const bool untouched = field.s.t < untouched_before_ms;
++    if (untouched && here == index.end()) {
++      continue;
++    }
++    if (untouched && untouched_go && here->second.open && !here->second.shown &&
++        ledger.tabs_unopened.contains(id) && !IsInAFolder(here->second.tab) &&
++        !here->second.tab->GetContents()
++             ->GetPrimaryMainFrame()
++             ->IsRenderFrameLive()) {
++      TabStripModel* const strip = here->second.window->GetTabStripModel();
++      const int at = strip->GetIndexOfTab(here->second.tab);
++      index.erase(here);
++      if (at == TabStripModel::kNoTab) {
++        continue;
++      }
++      strip->CloseWebContentsAt(at, TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
++      // Touched again on another computer, it arrives again.
++      ledger.tabs_here.erase(id);
++      ledger.tabs_unopened.erase(id);
++      ++out.applied;
++      continue;
++    }
+     const std::optional<OpenTab> entry = ParseOpenTab(field.json);
+     if (!entry) {
+       continue;
+@@ -1634,6 +1672,7 @@ OpenTabsOutcome ApplyOpenTabs(Profile* profile,
+     // windows G44: nobody opened it in this window.
+     stedding::NoteOpenedElsewhere(tab->GetContents());
+     ledger.tabs_here.insert(id);
++    ledger.tabs_unopened.insert(id);
+     addresses.emplace(shared_space, entry->url);
+     ++out.applied;
+   }
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_apply.h b/chrome/browser/ui/spaces/sidebar_sync_apply.h
+index 9649ceb967e85..2b7ef98b0cb7b 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_apply.h
++++ b/chrome/browser/ui/spaces/sidebar_sync_apply.h
+@@ -139,11 +139,15 @@ struct OpenTabsOutcome {
+ 
+ // Sf79-Sf82: the ledger's open tabs applied to the windows: a tab another
+ // computer opened arrives asleep, one it closed closes into Recently Closed,
+-// one it moved to another Space moves.
++// one it moved to another Space moves. Sf85: a tab whose entry was stamped
++// before `untouched_before_ms` is not made here, and with `untouched_go` one
++// sync made that nobody has had on screen here goes, into Recently Closed.
+ OpenTabsOutcome ApplyOpenTabs(
+     Profile* profile,
+     Ledger& ledger,
+-    const std::map<std::string, std::string>& resolved);
++    const std::map<std::string, std::string>& resolved,
++    int64_t untouched_before_ms = 0,
++    bool untouched_go = false);
+ 
+ }  // namespace spaces::sidebar_sync
+ 
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_ledger.cc b/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
+index b759804926c43..47ca691ce591c 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_ledger.cc
+@@ -327,6 +327,7 @@ base::DictValue LedgerToValue(const Ledger& ledger) {
+   local.Set("tabs_started", ledger.tabs_started);
+   local.Set("tabs_notice_due", ledger.tabs_notice_due);
+   local.Set("tabs_here", StringsToList(ledger.tabs_here));
++  local.Set("tabs_unopened", StringsToList(ledger.tabs_unopened));
+   base::ListValue journal;
+   for (const JournalEntry& entry : ledger.journal) {
+     journal.Append(JournalToValue(entry));
+@@ -437,6 +438,7 @@ std::optional<Ledger> LedgerFromValue(const base::DictValue& value) {
+   ledger.tabs_started = local->FindBool("tabs_started").value_or(false);
+   ledger.tabs_notice_due = local->FindBool("tabs_notice_due").value_or(false);
+   ledger.tabs_here = StringsFrom(*local, "tabs_here");
++  ledger.tabs_unopened = StringsFrom(*local, "tabs_unopened");
+   if (const base::ListValue* const journal = local->FindList("journal")) {
+     for (const base::Value& entry : *journal) {
+       if (const base::DictValue* const dict = entry.GetIfDict()) {
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_ledger.h b/chrome/browser/ui/spaces/sidebar_sync_ledger.h
+index f77191b2e7a04..83da414d591c3 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_ledger.h
++++ b/chrome/browser/ui/spaces/sidebar_sync_ledger.h
+@@ -181,6 +181,9 @@ struct Ledger {
+   // Sf79: the tabs that have been here, made by sync or open here, so a tab
+   // that left without being closed (its window closed) is not made again.
+   std::set<std::string> tabs_here;
++  // Sf85: of those, the ones sync made here that nobody has had on screen on
++  // this computer.
++  std::set<std::string> tabs_unopened;
+   std::vector<JournalEntry> journal;
+ 
+   // Records `write` and keeps the last kRecentWrites.
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_parts.cc b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+index c400eb0037071..8979619d358ae 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_parts.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+@@ -890,6 +890,16 @@ bool PruneClosedTabs(Settings& tabs, int64_t now_ms) {
+   return tabs.size() != before;
+ }
+ 
++bool DropUntouchedTabs(Settings& tabs,
++                       const std::set<std::string>& kept,
++                       int64_t now_ms) {
++  return std::erase_if(tabs, [&](const auto& entry) {
++           return entry.second.json != "null" &&
++                  entry.second.s.t < now_ms - kOpenTabKeptMs &&
++                  !kept.contains(entry.first);
++         }) > 0;
++}
++
+ void ForgetTabsHereWithNoEntry(const Settings& tabs,
+                                std::set<std::string>& here) {
+   std::erase_if(here,
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_parts.h b/chrome/browser/ui/spaces/sidebar_sync_parts.h
+index 49f27c382b35d..fe5cebc804c04 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_parts.h
++++ b/chrome/browser/ui/spaces/sidebar_sync_parts.h
+@@ -276,6 +276,12 @@ inline constexpr size_t kMaxTabsEntries = 5000;
+ inline constexpr size_t kMaxOpenTabs = 500;
+ inline constexpr int kMaxTabPlace = 5000;
+ inline constexpr int64_t kTabRemovalKeptMs = 180LL * 24 * 60 * 60 * 1000;
++// Sf85 (BACKLOG S-708): how long an open tab stays in the other computers'
++// lists with no computer touching it, and how old its last touch is before
++// looking at it counts as another: a write for each would be one for every tab
++// chosen.
++inline constexpr int64_t kOpenTabKeptMs = 30LL * 24 * 60 * 60 * 1000;
++inline constexpr int64_t kOpenTabTouchMs = kOpenTabKeptMs / 2;
+ 
+ // Sf78: one open tab as it travels.
+ struct OpenTab {
+@@ -303,6 +309,12 @@ std::optional<Settings> TabsFromValue(const base::Value& value);
+ // `now_ms` go, and then the oldest closed ones while the part holds more
+ // than kMaxTabsEntries. True when anything went.
+ bool PruneClosedTabs(Settings& tabs, int64_t now_ms);
++// Sf85: open tabs' entries stamped more than kOpenTabKeptMs before `now_ms`
++// go, but for those whose id is in `kept`. Not as closed ones: no computer
++// closes a tab for it. True when anything went.
++bool DropUntouchedTabs(Settings& tabs,
++                       const std::set<std::string>& kept,
++                       int64_t now_ms);
+ // Sf79: forgets, of the tabs that have been here, each one with no entry in
+ // `tabs` any more (pruned by PruneClosedTabs), so the list does not grow for
+ // good.
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_service.cc b/chrome/browser/ui/spaces/sidebar_sync_service.cc
+index 69d8bedc50ba9..9de1485cd5cfa 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_service.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_service.cc
+@@ -40,6 +40,7 @@
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/net/system_network_context_manager.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/sessions/exit_type_service.h"
+ #include "chrome/browser/sessions/session_restore.h"
+ #include "chrome/browser/tab_list/tab_removed_reason.h"
+ #include "chrome/browser/ui/archive/archive_mark.h"
+@@ -787,6 +788,7 @@ void SidebarSyncService::StopObserving() {
+   put_back_.clear();
+   tab_intents_.clear();
+   tabs_seen_.clear();
++  tabs_looked_at_.clear();
+   tabs_timer_.Stop();
+   tabs_deferred_ = 0;
+   tabs_closing_.clear();
+@@ -1233,6 +1235,14 @@ void SidebarSyncService::OnActiveTabChanged(tabs::TabInterface* tab) {
+   } else if (!id.empty() && ledger_->inserted_unopened.contains(id)) {
+     ledger_->shown_unopened.insert(id);
+   }
++  // Sf85: an open tab looked at here is in use here. Saved at once: with the
++  // mark still there at the next launch, it could leave the list.
++  if (!id.empty() && !applying_ && !applying_tabs_ && tabs_on()) {
++    tabs_looked_at_[id] = NowMs();
++    if (ledger_->tabs_unopened.erase(id) > 0) {
++      SaveLedger();
++    }
++  }
+   // Sf21, Sf25: what waited for the user to leave a tab applies now -- a
+   // turn later, once the tab strip has told every observer of the change.
+   // The strip refuses to be changed from inside that notice, and removing or
+@@ -1249,6 +1259,33 @@ void SidebarSyncService::OnActiveTabChanged(tabs::TabInterface* tab) {
+   }
+ }
+ 
++bool SidebarSyncService::TouchOpenTab(const std::string& id,
++                                      int64_t looked_at_ms) {
++  const auto it = ledger_->tabs.find(id);
++  if (it == ledger_->tabs.end() || it->second.json == "null" ||
++      it->second.s.t >= looked_at_ms - sidebar_sync::kOpenTabTouchMs) {
++    return false;
++  }
++  // Under the name of the computer that wrote it: looking at a tab edits
++  // nothing, and the archive goes by who edited it last (Sf81).
++  it->second.s.t = looked_at_ms;
++  ledger_->hlc = std::max(ledger_->hlc, it->second.s.t);
++  ledger_->folder_behind = true;
++  return true;
++}
++
++bool SidebarSyncService::OldTabsMayGo() const {
++  if (!folder_just_read_ || closing_all_browsers_ ||
++      browser_shutdown::HasShutdownStarted() ||
++      SessionRestore::IsRestoring(profile_)) {
++    return false;
++  }
++  // After a crash the tabs come back when the person asks for them.
++  const ExitTypeService* const exit_type =
++      ExitTypeService::GetInstanceForProfile(profile_);
++  return !exit_type || !exit_type->waiting_for_user_to_ack_crash();
++}
++
+ void SidebarSyncService::OnSidebarMaybeChanged() {
+   OnTabsMaybeChanged();
+   OnPinsMaybeChanged();
+@@ -1595,8 +1632,14 @@ void SidebarSyncService::OnScanned(base::OnceClosure done, ScanResult result) {
+   // Sf64: a notice once for each set of new offers.
+   MaybeShowExtensionsNotice();
+   // Sf79-Sf82: each Space's open tabs, after the sidebar, so their Spaces
+-  // are here.
+-  ApplyTabs();
++  // are here. Sf85: their ages count once every other computer's file has been
++  // read; one the cloud has not downloaded yet is read when it is here.
++  {
++    base::AutoReset<bool> just_read(
++        &folder_just_read_, result.reachable && result.listed &&
++                                result.stubs == 0 && waiting_download_.empty());
++    ApplyTabs();
++  }
+   // Sf76: the one-time notice that Boosts now travel, until it is shown.
+   MaybeShowBoostsNotice();
+   // Sf83: the same for open tabs.
+@@ -4302,10 +4345,16 @@ void SidebarSyncService::MergePeerParts(const std::string& install,
+   }
+   // Sf78: kept whatever the box says; applied only while it is on.
+   if (parsed.parts.tabs) {
+-    if (!sidebar_sync::MergeSettings(ledger_->tabs, *parsed.parts.tabs)
+-             .empty()) {
+-      ledger_->hlc =
+-          std::max(ledger_->hlc, sidebar_sync::MaxTime(*parsed.parts.tabs));
++    // Sf85: one untouched for too long is not taken in again from a computer
++    // that has not dropped it yet.
++    sidebar_sync::Settings theirs = *parsed.parts.tabs;
++    std::set<std::string> known;
++    for (const auto& [id, field] : ledger_->tabs) {
++      known.insert(id);
++    }
++    sidebar_sync::DropUntouchedTabs(theirs, known, NowMs());
++    if (!sidebar_sync::MergeSettings(ledger_->tabs, theirs).empty()) {
++      ledger_->hlc = std::max(ledger_->hlc, sidebar_sync::MaxTime(theirs));
+       if (tabs_on()) {
+         ledger_->folder_behind = true;
+       }
+@@ -4809,21 +4858,34 @@ void SidebarSyncService::CommitTabs() {
+   // A stand-in does not count (windows G28): a page's stand-ins in other
+   // windows close a turn after the page, whose close still travels.
+   std::set<std::string> open_here;
++  // Sf85: every tab here, and those on screen.
++  std::set<std::string> present;
+   for (BrowserWindowInterface* const window :
+        sidebar_sync::RegistryWindows(profile_)) {
+     SpaceModel* const model = SpaceModel::From(window);
+     TabStripModel* const strip = window->GetTabStripModel();
+     for (int i = 0; i < strip->count(); ++i) {
+       tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
++      const std::string id = sidebar_sync::SyncIdOfTab(tab, resolved);
++      present.insert(id);
++      if (tab == strip->GetActiveTab()) {
++        tabs_looked_at_[id] = NowMs();
++      }
+       if (tab->IsPinned() || (model && model->IsSpacePinned(tab))) {
+-        pinned.insert(sidebar_sync::SyncIdOfTab(tab, resolved));
++        pinned.insert(id);
+       } else if (stedding::IsAgentContents(tab->GetContents())) {
+-        agents.insert(sidebar_sync::SyncIdOfTab(tab, resolved));
++        agents.insert(id);
+       } else if (!stedding::IsPageStandIn(tab->GetContents())) {
+-        open_here.insert(sidebar_sync::SyncIdOfTab(tab, resolved));
++        open_here.insert(id);
+       }
+     }
+   }
++  if (folder_just_read_) {
++    for (const auto& [id, looked_at_ms] : tabs_looked_at_) {
++      changed |= TouchOpenTab(id, looked_at_ms);
++    }
++    tabs_looked_at_.clear();
++  }
+   // Sf81: a close noted for a tab still open here was of another tab with
+   // its token, such as a stand-in the session brought back, which its window
+   // replaces with one of its own (windows G50).
+@@ -4893,10 +4955,18 @@ void SidebarSyncService::CommitTabs() {
+   tabs_stamp_all_ = false;
+   // Sf84: closed tabs' entries do not pile up, nor do the ids of the tabs
+   // that have been here once their entries are gone (Sf79).
+-  if (sidebar_sync::PruneClosedTabs(ledger_->tabs, NowMs())) {
++  // Sf85: nor do open ones no computer has touched for 30 days and none shows
++  // here, as those of a computer that starts with the New Tab page.
++  const bool pruned = sidebar_sync::PruneClosedTabs(ledger_->tabs, NowMs());
++  if ((OldTabsMayGo() && !present.empty() &&
++       sidebar_sync::DropUntouchedTabs(ledger_->tabs, present, NowMs())) ||
++      pruned) {
+     sidebar_sync::ForgetTabsHereWithNoEntry(ledger_->tabs, ledger_->tabs_here);
+     changed = true;
+   }
++  std::erase_if(ledger_->tabs_unopened, [&](const std::string& id) {
++    return !ledger_->tabs_here.contains(id);
++  });
+   if (!changed) {
+     return;
+   }
+@@ -4918,7 +4988,10 @@ void SidebarSyncService::ApplyTabs() {
+   sidebar_sync::OpenTabsOutcome outcome;
+   {
+     base::AutoReset<bool> applying(&applying_tabs_, true);
+-    outcome = sidebar_sync::ApplyOpenTabs(profile_, *ledger_, Resolved());
++    outcome = sidebar_sync::ApplyOpenTabs(
++        profile_, *ledger_, Resolved(),
++        /*untouched_before_ms=*/NowMs() - sidebar_sync::kOpenTabKeptMs,
++        /*untouched_go=*/OldTabsMayGo());
+   }
+   tabs_deferred_ = outcome.deferred;
+   for (const auto& [id, page] : outcome.closing) {
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_service.h b/chrome/browser/ui/spaces/sidebar_sync_service.h
+index 61e6be10a9f7b..0fd95316fde9b 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_service.h
++++ b/chrome/browser/ui/spaces/sidebar_sync_service.h
+@@ -544,6 +544,22 @@ class SidebarSyncService : public KeyedService,
+   base::OneShotTimer tabs_timer_;
+   // Sf81: closes that wait for the person to leave the tab.
+   size_t tabs_deferred_ = 0;
++  // Sf85: open tabs the person had on screen since the last read of the folder.
++  // Their entries are stamped by the next one, once it is merged: stamped
++  // before, on a computer that was off or asleep, a tab the others had closed,
++  // moved or navigated since would be back as it was here.
++  // With the time of the last look: the next read can be weeks away.
++  std::map<std::string, int64_t> tabs_looked_at_;
++  // Set while what a read of the whole folder brought is applied.
++  bool folder_just_read_ = false;
++  // The open tab `id` was on screen at `looked_at_ms`. True when its entry was
++  // stamped again for it, which it is when its stamp was half as old then as an
++  // untouched one's may be.
++  bool TouchOpenTab(const std::string& id, int64_t looked_at_ms);
++  // Whether an open tab may leave the lists for its age now: just after a read,
++  // and with every tab of this computer in the windows, not as Stedding quits
++  // nor before a session is back.
++  bool OldTabsMayGo() const;
+   // Sf81: the tabs sync asked to close whose page has not answered yet.
+   std::map<std::string, std::unique_ptr<sidebar_sync::CloseWatch>>
+       tabs_closing_;
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_settings_unittest.cc b/chrome/browser/ui/spaces/sidebar_sync_settings_unittest.cc
+index 5db3916ab89e0..0e26156f0a190 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_settings_unittest.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_settings_unittest.cc
+@@ -737,6 +737,18 @@ TEST(SidebarSyncSettingsTest, OnlyWellFormedTabsAreRead) {
+   EXPECT_EQ((std::set<std::string>{"tab:00000000-0000-4000-8000-000000000001"}),
+             here);
+ 
++  // Sf85: an open tab's entry goes 30 days after its stamp, unless its tab is
++  // here; a closed one's stays its 180.
++  const std::string open_id = "tab:00000000-0000-4000-8000-000000000001";
++  Settings untouched = *read;
++  const int64_t stamped = untouched.at(open_id).s.t;
++  EXPECT_FALSE(DropUntouchedTabs(untouched, {}, stamped + kOpenTabKeptMs));
++  EXPECT_FALSE(
++      DropUntouchedTabs(untouched, {open_id}, stamped + kOpenTabKeptMs + 1));
++  EXPECT_TRUE(DropUntouchedTabs(untouched, {}, stamped + kOpenTabKeptMs + 1));
++  EXPECT_FALSE(untouched.contains(open_id));
++  EXPECT_EQ(1u, untouched.size());
++
+   // In a file's block, beside the other parts, and back.
+   FileParts parts;
+   parts.tabs = *read;
+@@ -757,12 +769,14 @@ TEST(SidebarSyncLedgerTest, TheTabsRoundTrip) {
+       SettingField{"null", Stamp{78, kLaptop}};
+   ledger.tabs_here = {"tab:00000000-0000-4000-8000-000000000001",
+                       "tab:00000000-0000-4000-8000-000000000003"};
++  ledger.tabs_unopened = {"tab:00000000-0000-4000-8000-000000000003"};
+   ledger.tabs_started = true;
+   ledger.tabs_notice_due = true;
+   const std::optional<Ledger> back = LedgerFromValue(LedgerToValue(ledger));
+   ASSERT_TRUE(back);
+   EXPECT_EQ(ledger.tabs, back->tabs);
+   EXPECT_EQ(ledger.tabs_here, back->tabs_here);
++  EXPECT_EQ(ledger.tabs_unopened, back->tabs_unopened);
+   EXPECT_TRUE(back->tabs_started);
+   EXPECT_TRUE(back->tabs_notice_due);
+ 
+diff --git a/chrome/test/stedding/sidebar_sync_settings_browsertest.cc b/chrome/test/stedding/sidebar_sync_settings_browsertest.cc
+index c24a17e6bcd4a..7a5a172b90363 100644
+--- a/chrome/test/stedding/sidebar_sync_settings_browsertest.cc
++++ b/chrome/test/stedding/sidebar_sync_settings_browsertest.cc
+@@ -21,10 +21,14 @@
+ #include "base/json/json_writer.h"
+ #include "base/path_service.h"
+ #include "base/run_loop.h"
++#include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/test/run_until.h"
++#include "base/test/simple_test_clock.h"
+ #include "base/test/test_future.h"
+ #include "base/threading/thread_restrictions.h"
++#include "base/time/clock.h"
++#include "base/time/default_clock.h"
+ #include "base/time/time.h"
+ #include "base/token.h"
+ #include "base/values.h"
+@@ -32,13 +36,18 @@
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/lifetime/application_lifetime_desktop.h"
++#include "chrome/browser/prefs/session_startup_pref.h"
++#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
++#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/sessions/exit_type_service.h"
+ #include "chrome/browser/ui/archive/archive_mark.h"
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_tabrestore.h"
+ #include "chrome/browser/ui/browser_tabstrip.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/spaces/sidebar_sync_file.h"
+ #include "chrome/browser/ui/spaces/sidebar_sync_ledger.h"
+ #include "chrome/browser/ui/spaces/sidebar_sync_parts.h"
+@@ -67,6 +76,8 @@
+ #include "components/javascript_dialogs/app_modal_dialog_controller.h"
+ #include "components/javascript_dialogs/app_modal_dialog_queue.h"
+ #include "components/javascript_dialogs/app_modal_dialog_view.h"
++#include "components/keep_alive_registry/keep_alive_types.h"
++#include "components/keep_alive_registry/scoped_keep_alive.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/prefs/scoped_user_pref_update.h"
+ #include "components/sessions/core/serialized_navigation_entry.h"
+@@ -78,6 +89,7 @@
+ #include "content/public/test/browser_test_utils.h"
+ #include "net/dns/mock_host_resolver.h"
+ #include "net/test/embedded_test_server/embedded_test_server.h"
++#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/window_open_disposition.h"
+ #include "url/gurl.h"
+@@ -238,6 +250,24 @@ class SidebarSyncPartsTest : public InProcessBrowserTest {
+     }));
+   }
+ 
++  // The same with this computer off until the time `clock` says, by when the
++  // other computer has written `parts`.
++  void ReloadLater(base::Clock* clock,
++                   const sb::State& state,
++                   int64_t seq,
++                   const sb::FileParts& parts) {
++    const base::FilePath folder = service()->folder();
++    prefs()->ClearPref(p::kSidebarSyncFolder);
++    ASSERT_FALSE(service()->observing_for_testing());
++    service()->SetClockForTesting(clock);
++    WritePeer(state, seq, parts);
++    prefs()->SetFilePath(p::kSidebarSyncFolder, folder);
++    ASSERT_TRUE(base::test::RunUntil([&] {
++      return service()->GetStatus().FindBool("ready").value_or(false);
++    }));
++    Scan();
++  }
++
+   // This computer's file's value of `path`, once the file has one.
+   std::optional<sb::SettingField> OwnSetting(const std::string& path) {
+     std::optional<sb::SettingField> found;
+@@ -1843,6 +1873,318 @@ IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest, AnAgentsTabStaysOnItsComputer) {
+   EXPECT_EQ(entry->first, back->first);
+ }
+ 
++// Sf85 (BACKLOG S-708): 30 days after a computer last touched it, an open tab
++// leaves the lists of the computers that never opened it, and no tab closes
++// anywhere for it: one opened here stays, and the entry goes with no close
++// written. Looked at again, it is touched again.
++IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest, ATabNobodyTouchesLeavesTheLists) {
++  const std::string space = base::Token::CreateRandom().ToString();
++  const int64_t start = NowMs();
++  WritePeer(PeerState(space, start), 1);
++  Join(sb::JoinParts());
++  TabStripModel* const strip = browser()->GetTabStripModel();
++  const std::string home = SpaceOf(strip->GetTabAtIndex(0));
++  ASSERT_FALSE(home.empty());
++
++  // Two tabs of the other computer. One is opened here, one never.
++  sb::FileParts parts;
++  parts.tabs.emplace();
++  PeerTab(*parts.tabs, kPeerTabOne, home, Page("one.test"), 0, start + 1000);
++  PeerTab(*parts.tabs, kPeerTabTwo, home, Page("two.test"), 1, start + 1000);
++  WritePeer(PeerState(space, start), 2, parts);
++  Scan();
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return TabWithToken(browser(), kPeerTabOne) &&
++           TabWithToken(browser(), kPeerTabTwo);
++  }));
++  strip->ActivateTabAt(
++      strip->GetIndexOfTab(TabWithToken(browser(), kPeerTabTwo)));
++  strip->ActivateTabAt(0);
++
++  // One of this computer's own, in a window that closes, as at a quit before
++  // a start with the New Tab page. With the same tabs in every window it would
++  // be handed to the window left (windows G34).
++  prefs()->SetBoolean(stedding::prefs::kEveryWindowSameTabs, false);
++  BrowserWindowInterface* const second = CreateBrowser(browser()->GetProfile());
++  const GURL left = Page("left.test");
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(second, left));
++  const std::optional<std::pair<std::string, sb::OpenTab>> mine =
++      OwnTabAt(left);
++  ASSERT_TRUE(mine);
++  CloseBrowserSynchronously(second);
++
++  // 29 days on, all are where they were.
++  base::SimpleTestClock clock;
++  clock.SetNow(base::Time::Now() + base::Days(29));
++  service()->SetClockForTesting(&clock);
++  const absl::Cleanup real_clock = [&] {
++    service()->SetClockForTesting(base::DefaultClock::GetInstance());
++  };
++  Scan();
++  service()->CommitTabsForTesting();
++  EXPECT_TRUE(TabWithToken(browser(), kPeerTabOne));
++  EXPECT_TRUE(OwnTab(mine->first));
++
++  // Past the 30, the one never opened here goes, and the one opened stays.
++  clock.Advance(base::Days(2));
++  Scan();
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    return !TabWithToken(browser(), kPeerTabOne);
++  })) << "a tab nobody touched stayed in the list";
++  tabs::TabInterface* const opened = TabWithToken(browser(), kPeerTabTwo);
++  ASSERT_TRUE(opened) << "a tab the person had opened here was closed";
++  // Nor is it made again at a start, before the folder is read.
++  ASSERT_NO_FATAL_FAILURE(Reload());
++  EXPECT_FALSE(TabWithToken(browser(), kPeerTabOne));
++
++  // The entries went without a close, which would travel; the other
++  // computer's file, read again, brings none back.
++  Scan();
++  Scan();
++  const std::string one = std::string("tab:") + kPeerTabOne;
++  EXPECT_TRUE(base::test::RunUntil(
++      [&] { return !FileTab(one) && !FileTab(mine->first); }));
++  WritePeer(PeerState(space, start), 3, parts);
++  Scan();
++  service()->CommitTabsForTesting();
++  EXPECT_FALSE(TabWithToken(browser(), kPeerTabOne));
++  EXPECT_FALSE(OwnTab(one));
++
++  // Looked at here, the other is touched: stamped now, as the other
++  // computer's still.
++  const std::string two = std::string("tab:") + kPeerTabTwo;
++  strip->ActivateTabAt(strip->GetIndexOfTab(opened));
++  Scan();
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    const std::optional<sb::SettingField> field = FileTab(two);
++    return field && field->s.t > start + base::Days(30).InMilliseconds();
++  })) << "looking at the tab did not count";
++  EXPECT_EQ(kPeer, OwnTabStampedBy(two));
++
++  // Used again on the other computer, the one that left arrives again.
++  PeerTab(*parts.tabs, kPeerTabOne, home, Page("one.test"), 0,
++          clock.Now().InMillisecondsSinceUnixEpoch());
++  WritePeer(PeerState(space, start), 4, parts);
++  Scan();
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    return TabWithToken(browser(), kPeerTabOne) != nullptr;
++  })) << "a tab touched again did not come back";
++}
++
++// Sf85: a tab on screen here is touched only by what the others' files say of
++// it by then. One closed on another computer while this one was off, or asleep,
++// stays closed, though it is on screen here and its last touch is long ago.
++IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest,
++                       ATabClosedElsewhereWhileAwayStaysClosed) {
++  const std::string space = base::Token::CreateRandom().ToString();
++  const int64_t start = NowMs();
++  WritePeer(PeerState(space, start), 1);
++  Join(sb::JoinParts());
++  TabStripModel* const strip = browser()->GetTabStripModel();
++  const std::string home = SpaceOf(strip->GetTabAtIndex(0));
++  ASSERT_FALSE(home.empty());
++  sb::FileParts parts;
++  parts.tabs.emplace();
++  PeerTab(*parts.tabs, kPeerTabOne, home, Page("one.test"), 0, start + 1000);
++  PeerTab(*parts.tabs, kPeerTabTwo, home, Page("two.test"), 1, start + 1000);
++  WritePeer(PeerState(space, start), 2, parts);
++  Scan();
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return TabWithToken(browser(), kPeerTabOne) &&
++           TabWithToken(browser(), kPeerTabTwo);
++  }));
++
++  // Off for 16 days with the first on screen, closed there on the tenth.
++  strip->ActivateTabAt(
++      strip->GetIndexOfTab(TabWithToken(browser(), kPeerTabOne)));
++  base::SimpleTestClock clock;
++  clock.SetNow(base::Time::Now() + base::Days(16));
++  const absl::Cleanup real_clock = [&] {
++    service()->SetClockForTesting(base::DefaultClock::GetInstance());
++  };
++  PeerClosed(*parts.tabs, kPeerTabOne, start + base::Days(10).InMilliseconds());
++  ASSERT_NO_FATAL_FAILURE(
++      ReloadLater(&clock, PeerState(space, start), 3, parts));
++  strip->ActivateTabAt(0);
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    return !TabWithToken(browser(), kPeerTabOne);
++  })) << "a tab closed on the other computer came back at the start";
++  EXPECT_TRUE(OwnTabSays(std::string("tab:") + kPeerTabOne, "null"));
++
++  // Asleep for another 16 with the second on screen, and looked at before the
++  // folder is read.
++  strip->ActivateTabAt(
++      strip->GetIndexOfTab(TabWithToken(browser(), kPeerTabTwo)));
++  clock.Advance(base::Days(16));
++  service()->CommitTabsForTesting();
++  PeerClosed(*parts.tabs, kPeerTabTwo, start + base::Days(26).InMilliseconds());
++  WritePeer(PeerState(space, start), 4, parts);
++  Scan();
++  strip->ActivateTabAt(0);
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    return !TabWithToken(browser(), kPeerTabTwo);
++  })) << "a tab closed on the other computer came back after a sleep";
++  EXPECT_TRUE(OwnTabSays(std::string("tab:") + kPeerTabTwo, "null"));
++}
++
++// Sf85: nor does a copy nobody opened here go and come back at the start: that
++// another computer has used the tab since is read first.
++IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest,
++                       ACopyTouchedElsewhereWhileAwayStaysInPlace) {
++  const std::string space = base::Token::CreateRandom().ToString();
++  const int64_t start = NowMs();
++  WritePeer(PeerState(space, start), 1);
++  Join(sb::JoinParts());
++  const std::string home =
++      SpaceOf(browser()->GetTabStripModel()->GetTabAtIndex(0));
++  ASSERT_FALSE(home.empty());
++  sb::FileParts parts;
++  parts.tabs.emplace();
++  PeerTab(*parts.tabs, kPeerTabOne, home, Page("one.test"), 0, start + 1000);
++  WritePeer(PeerState(space, start), 2, parts);
++  Scan();
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return TabWithToken(browser(), kPeerTabOne) != nullptr; }));
++  const tabs::TabHandle copy =
++      TabWithToken(browser(), kPeerTabOne)->GetHandle();
++
++  // Off for 31 days, and looked at there on the fifteenth.
++  base::SimpleTestClock clock;
++  clock.SetNow(base::Time::Now() + base::Days(31));
++  const absl::Cleanup real_clock = [&] {
++    service()->SetClockForTesting(base::DefaultClock::GetInstance());
++  };
++  PeerTab(*parts.tabs, kPeerTabOne, home, Page("one.test"), 0,
++          start + base::Days(15).InMilliseconds());
++  ASSERT_NO_FATAL_FAILURE(
++      ReloadLater(&clock, PeerState(space, start), 3, parts));
++  tabs::TabInterface* const now = TabWithToken(browser(), kPeerTabOne);
++  ASSERT_TRUE(now) << "a tab used on the other computer left the list";
++  EXPECT_EQ(copy, now->GetHandle())
++      << "it was closed at the start and made again";
++}
++
++// Sf85: an old entry whose tab is in no window goes only while the windows have
++// all of this computer's tabs: not before the person has answered for a crash,
++// whose tabs Restore brings back, nor with no window open, as on the Mac.
++IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest,
++                       AnOldTabStaysUntilTheWindowsAreIn) {
++  const std::string space = base::Token::CreateRandom().ToString();
++  WritePeer(PeerState(space, NowMs()), 1);
++  Join(sb::JoinParts());
++  Profile* const profile = browser()->GetProfile();
++  // A tab of this computer's own, in a window that closes. With the same tabs
++  // in every window it would be handed to the window left (windows G34).
++  prefs()->SetBoolean(stedding::prefs::kEveryWindowSameTabs, false);
++  BrowserWindowInterface* const second = CreateBrowser(profile);
++  const GURL left = Page("left.test");
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(second, left));
++  const std::optional<std::pair<std::string, sb::OpenTab>> mine =
++      OwnTabAt(left);
++  ASSERT_TRUE(mine);
++  CloseBrowserSynchronously(second);
++
++  spaces::SidebarSyncService* const sync = service();
++  base::SimpleTestClock clock;
++  clock.SetNow(base::Time::Now() + base::Days(31));
++  sync->SetClockForTesting(&clock);
++  const absl::Cleanup real_clock = [&] {
++    sync->SetClockForTesting(base::DefaultClock::GetInstance());
++  };
++  const auto scan = [&] {
++    base::test::TestFuture<void> done;
++    sync->ScanForTesting(done.GetCallback());
++    ASSERT_TRUE(done.Wait());
++    ASSERT_TRUE(
++        base::test::RunUntil([&] { return !sync->WritingForTesting(); }));
++  };
++  const base::FilePath own_file =
++      sync_dir().AppendASCII(sb::FileNameFor(OwnInstall()));
++  const auto held = [&] {
++    base::ScopedAllowBlockingForTesting allow;
++    std::string json;
++    if (!base::ReadFileToString(own_file, &json)) {
++      return false;
++    }
++    const sb::ParsedFile own = sb::ParseSyncFile(json);
++    return own.parts.tabs && own.parts.tabs->contains(mine->first);
++  };
++
++  // After a crash, before the answer.
++  ExitTypeService* const exit_type =
++      ExitTypeService::GetInstanceForProfile(profile);
++  ASSERT_TRUE(exit_type);
++  exit_type->SetWaitingForUserToAckCrashForTest(true);
++  ASSERT_NO_FATAL_FAILURE(scan());
++  EXPECT_TRUE(held()) << "gone before the crash's tabs could come back";
++
++  // Answered, with no window open.
++  {
++    const ScopedKeepAlive keep_alive(KeepAliveOrigin::SESSION_RESTORE,
++                                     KeepAliveRestartOption::DISABLED);
++    const ScopedProfileKeepAlive profile_keep_alive(
++        profile, ProfileKeepAliveOrigin::kBrowserWindow);
++    CloseBrowserSynchronously(browser());
++    exit_type->SetWaitingForUserToAckCrashForTest(false);
++    ASSERT_NO_FATAL_FAILURE(scan());
++    EXPECT_TRUE(held()) << "gone with no window open";
++    CreateBrowser(profile);
++  }
++
++  // The windows are in, and it is in none.
++  ASSERT_NO_FATAL_FAILURE(scan());
++  EXPECT_FALSE(held()) << "nothing touched it for 30 days, and it stayed";
++}
++
++// Sf85: quitting and starting again is no touch: a tab nobody has looked at for
++// 31 days is as old after it, and does not go back into the others' lists.
++IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest, PRE_ARestartDoesNotTouchAnOldTab) {
++  base::SimpleTestClock clock;
++  clock.SetNow(base::Time::Now() - base::Days(31));
++  service()->SetClockForTesting(&clock);
++  const absl::Cleanup real_clock = [&] {
++    service()->SetClockForTesting(base::DefaultClock::GetInstance());
++  };
++  SessionStartupPref::SetStartupPref(
++      browser()->GetProfile(), SessionStartupPref(SessionStartupPref::LAST));
++  Join(sb::JoinParts());
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), Page("front.test")));
++  const GURL old = Page("old.test");
++  ASSERT_TRUE(AddTabAtIndex(1, old, ui::PAGE_TRANSITION_TYPED));
++  ASSERT_TRUE(OwnTabAt(old));
++  browser()->GetTabStripModel()->ActivateTabAt(0);
++}
++
++IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest, ARestartDoesNotTouchAnOldTab) {
++  tabs::TabInterface* tab = nullptr;
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    for (BrowserWindowInterface* const window :
++         GetAllBrowserWindowInterfaces()) {
++      TabStripModel* const strip = window->GetTabStripModel();
++      for (int i = 0; i < strip->count(); ++i) {
++        if (strip->GetWebContentsAt(i)->GetVisibleURL().host() == "old.test") {
++          tab = strip->GetTabAtIndex(i);
++        }
++      }
++    }
++    return tab && service()->GetStatus().FindBool("ready").value_or(false);
++  })) << "the session did not come back";
++  const std::string id =
++      base::StrCat({"tab:", stedding::TabToken(tab->GetContents())});
++
++  // The folder went with the last run's test: it is here again.
++  {
++    base::ScopedAllowBlockingForTesting allow;
++    ASSERT_TRUE(shared_.Delete());
++    ASSERT_TRUE(shared_.Set(service()->folder().DirName()));
++    ASSERT_TRUE(base::CreateDirectory(sync_dir()));
++  }
++  Scan();
++  ASSERT_TRUE(base::test::RunUntil([&] { return FileTab(id).has_value(); }));
++  EXPECT_LT(OwnTab(id)->s.t, NowMs() - base::Days(30).InMilliseconds())
++      << "a restart made an old tab new";
++}
++
+ // Sf81: the archive's own sweep is no close by the person. A tab that came
+ // from another computer, left alone here, is swept here only: it may be in
+ // use there. A tab of this computer's own is closed everywhere.

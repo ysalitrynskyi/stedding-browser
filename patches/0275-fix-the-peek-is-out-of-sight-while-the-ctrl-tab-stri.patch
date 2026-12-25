@@ -1,0 +1,309 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 23:16:57 -0500
+Subject: fix: the peek is out of sight while the Ctrl-Tab strip shows (S-694)
+
+The strip of recent tabs is a part of the browser window, and a peek over
+the page is a window of its own above it, so its card covered the strip.
+Once Ctrl has been held long enough for the strip to show, the peek goes
+out of sight, and is back the moment the run ends: at once when its tab is
+still on screen, and with its tab when the run went to another. A quick
+Ctrl-Tab shows no strip and hides nothing.
+
+The peek is made clear, not hidden. A hidden window would hand the
+keyboard, with Ctrl down, to another one, and tell the page it is off
+screen. Its Find bar and prompts, windows of their own on the Mac, go with
+it.
+
+Why: the run worked, but nobody could see where it was.
+Test: PeekOverPageTest.ThePeekIsOutOfSightUnderTheStrip.
+Red without it: take the HidePeeksUnderStrip call out of
+RecentTabsSwitcherView::Reveal.
+Removable when: the strip is drawn in a window above the peek's.
+---
+ chrome/browser/ui/stedding/peek.cc            |  6 +++
+ chrome/browser/ui/stedding/peek.h             | 10 ++++
+ chrome/browser/ui/views/peek/peek_overlay.cc  | 34 +++++++++++--
+ chrome/browser/ui/views/peek/peek_overlay.h   | 13 ++++-
+ chrome/browser/ui/views/switcher/BUILD.gn     |  2 +
+ .../switcher/recent_tabs_switcher_view.cc     | 10 ++++
+ chrome/test/stedding/BUILD.gn                 |  2 +
+ .../stedding/peek_over_page_browsertest.cc    | 50 +++++++++++++++++++
+ 8 files changed, 122 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/browser/ui/stedding/peek.cc b/chrome/browser/ui/stedding/peek.cc
+index f64023049d8d1..01fd56d276148 100644
+--- a/chrome/browser/ui/stedding/peek.cc
++++ b/chrome/browser/ui/stedding/peek.cc
+@@ -610,6 +610,12 @@ bool RunInActivePeek(BrowserWindowInterface* window, int command) {
+   return host && window && host->RunInActivePeek(window, command);
+ }
+ 
++void HidePeeksUnderStrip(BrowserWindowInterface* window, bool hidden) {
++  if (PeekOverPageHost* const host = OverPageHost(); host && window) {
++    host->SetOutOfSight(window, hidden);
++  }
++}
++
+ bool KeepPeekPageAsTab(tabs::TabInterface* source) {
+   PeekOverPageHost* const host = OverPageHost();
+   content::WebContents* const page =
+diff --git a/chrome/browser/ui/stedding/peek.h b/chrome/browser/ui/stedding/peek.h
+index ce9e8af97c89a..76eaf5a6db488 100644
+--- a/chrome/browser/ui/stedding/peek.h
++++ b/chrome/browser/ui/stedding/peek.h
+@@ -146,6 +146,10 @@ class PeekOverPageHost {
+   // Runs `command` in the peek of `window` that holds the keyboard
+   // (RunInActivePeek).
+   virtual bool RunInActivePeek(BrowserWindowInterface* window, int command) = 0;
++  // Puts the peeks over `window`'s pages out of sight, or back in it
++  // (HidePeeksUnderStrip).
++  virtual void SetOutOfSight(BrowserWindowInterface* window,
++                             bool out_of_sight) = 0;
+ };
+ void SetPeekOverPageHost(PeekOverPageHost* host);
+ 
+@@ -186,6 +190,12 @@ bool FindInPeekOverPage(BrowserWindowInterface* window,
+ // True when the command is a page's, Back or a zoom say, and the peek took it.
+ bool RunInActivePeek(BrowserWindowInterface* window, int command);
+ 
++// P20, switcher X3 (BACKLOG S-694): while the strip of a Ctrl-Tab run shows in
++// `window`, the peeks over its pages are out of sight: the strip is a part of
++// the window, and their cards covered it. They keep the keyboard, their pages
++// run on, and each is back in its place with `hidden` false.
++void HidePeeksUnderStrip(BrowserWindowInterface* window, bool hidden);
++
+ // P20, windows G36: `source` is about to leave its window for another, which
+ // closes the peek over its page. The peek's page is kept, with what was typed
+ // in it: a tab of the window `source` leaves, which is not brought forward.
+diff --git a/chrome/browser/ui/views/peek/peek_overlay.cc b/chrome/browser/ui/views/peek/peek_overlay.cc
+index a0ea5fd2ee392..4c5b37063d8cb 100644
+--- a/chrome/browser/ui/views/peek/peek_overlay.cc
++++ b/chrome/browser/ui/views/peek/peek_overlay.cc
+@@ -666,6 +666,16 @@ class PeekOverPage : public PeekOverPageHost {
+     }
+     return false;
+   }
++
++  void SetOutOfSight(BrowserWindowInterface* window,
++                     bool out_of_sight) override {
++    for (const std::unique_ptr<PeekOverlay>& overlay : Overlays()) {
++      if (!overlay->destroying_ && overlay->source_ &&
++          overlay->source_->GetBrowserWindowInterface() == window) {
++        overlay->SetOutOfSight(out_of_sight);
++      }
++    }
++  }
+ };
+ 
+ void RegisterPeekOverPage() {
+@@ -1392,15 +1402,31 @@ bool PeekOverlay::Show() {
+ void PeekOverlay::AnimationProgressed(const gfx::Animation* animation) {
+   opacity_ = static_cast<float>(gfx::Tween::CalculateValue(
+       gfx::Tween::EASE_OUT, animation->GetCurrentValue()));
+-  if (widget_) {
+-    widget_->SetOpacity(opacity_);
+-  }
++  ApplyOpacity();
+ }
+ 
+ void PeekOverlay::AnimationEnded(const gfx::Animation* animation) {
+   opacity_ = 1.0f;
++  ApplyOpacity();
++}
++
++void PeekOverlay::SetOutOfSight(bool out_of_sight) {
++  if (!widget_ || out_of_sight_ == out_of_sight) {
++    return;
++  }
++  out_of_sight_ = out_of_sight;
++  ApplyOpacity();
++  // The Find bar, a prompt or a question over the card: on the Mac windows of
++  // their own, which the card's opacity does not reach.
++  views::Widget::ForEachOwnedWidget(
++      widget_->GetNativeView(), [out_of_sight](views::Widget* over_card) {
++        over_card->SetOpacity(out_of_sight ? 0.0f : 1.0f);
++      });
++}
++
++void PeekOverlay::ApplyOpacity() {
+   if (widget_) {
+-    widget_->SetOpacity(opacity_);
++    widget_->SetOpacity(out_of_sight_ ? 0.0f : opacity_);
+   }
+ }
+ 
+diff --git a/chrome/browser/ui/views/peek/peek_overlay.h b/chrome/browser/ui/views/peek/peek_overlay.h
+index 6fb7b0dfb06c3..0878516af9a84 100644
+--- a/chrome/browser/ui/views/peek/peek_overlay.h
++++ b/chrome/browser/ui/views/peek/peek_overlay.h
+@@ -231,7 +231,13 @@ class PeekOverlay : public content::WebContentsDelegate,
+   // Whether the card came in with motion, whether or not it has ended.
+   bool came_in_for_testing() const { return appear_ != nullptr; }
+   // The opacity the peek's widget was last given.
+-  float opacity_for_testing() const { return opacity_; }
++  float opacity_for_testing() const { return out_of_sight_ ? 0.0f : opacity_; }
++
++  // P20, switcher X3 (BACKLOG S-694): out of sight while the strip of a
++  // Ctrl-Tab run shows, and back. Not hidden: a hidden widget hands the
++  // keyboard, and the Ctrl held down, to another window, and tells the page it
++  // is not on screen.
++  void SetOutOfSight(bool out_of_sight);
+ 
+   // P28 (GitHub issue 132): with "Hold Esc to close a peek" on, Esc held this
+   // long closes the peek; a shorter press leaves it open. The page gets the
+@@ -358,6 +364,9 @@ class PeekOverlay : public content::WebContentsDelegate,
+   // screen coordinates.
+   gfx::Rect PageBoundsInScreen() const;
+ 
++  // Gives the peek's widget the opacity it has now.
++  void ApplyOpacity();
++
+   // The widget's synchronous close: the widget goes, then the peek.
+   void OnWidgetClosed(views::Widget::ClosedReason reason);
+ 
+@@ -404,6 +413,8 @@ class PeekOverlay : public content::WebContentsDelegate,
+   // the widget, so it stops before the widget goes.
+   std::unique_ptr<gfx::LinearAnimation> appear_;
+   float opacity_ = 1.0f;
++  // Under the strip of a Ctrl-Tab run.
++  bool out_of_sight_ = false;
+   // P28: Esc held, and since when. Once it has run its time on a page that
+   // asks "Leave site?", the peek closes when the key comes up, so the held
+   // key does not answer the question.
+diff --git a/chrome/browser/ui/views/switcher/BUILD.gn b/chrome/browser/ui/views/switcher/BUILD.gn
+index a25f1bdc1038b..9b08a5d89f19b 100644
+--- a/chrome/browser/ui/views/switcher/BUILD.gn
++++ b/chrome/browser/ui/views/switcher/BUILD.gn
+@@ -15,6 +15,8 @@ source_set("switcher") {
+   deps = [
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/ui/spaces",
++    # switcher X3, peek P20: a peek is out of sight while the strip shows.
++    "//chrome/browser/ui/stedding:little_window",
+     "//chrome/browser/ui/stedding:motion",
+     # shortcuts Z18: the run follows the chord the user set.
+     "//chrome/app:command_ids",
+diff --git a/chrome/browser/ui/views/switcher/recent_tabs_switcher_view.cc b/chrome/browser/ui/views/switcher/recent_tabs_switcher_view.cc
+index bd2db3f09f756..93806129d284b 100644
+--- a/chrome/browser/ui/views/switcher/recent_tabs_switcher_view.cc
++++ b/chrome/browser/ui/views/switcher/recent_tabs_switcher_view.cc
+@@ -21,6 +21,7 @@
+ #include "chrome/browser/ui/spaces/space_id.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/stedding/motion.h"
++#include "chrome/browser/ui/stedding/peek.h"
+ #include "chrome/browser/ui/stedding/shortcut_overrides.h"
+ #include "chrome/browser/ui/tab_ui_helper.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -393,6 +394,10 @@ void RecentTabsSwitcherView::Reveal() {
+     return;
+   }
+   revealed_ = true;
++  // peek P20 (BACKLOG S-694): a peek's card is in a window of its own over this
++  // one, and covered the strip. It is out of sight until the strip goes; a tap,
++  // which shows no strip, leaves it.
++  HidePeeksUnderStrip(browser_, /*hidden=*/true);
+   UpdateBounds();
+   SetVisible(true);
+   if (layer() && browser_ &&
+@@ -438,6 +443,11 @@ void RecentTabsSwitcherView::Close() {
+   monitor_.reset();
+   watcher_.reset();
+   SetVisible(false);
++  // The run is over: a peek whose tab is on screen is back at once, and one the
++  // run left comes back with its tab.
++  if (revealed_) {
++    HidePeeksUnderStrip(browser_, /*hidden=*/false);
++  }
+   // Deleting a view from inside an event it observes is not safe; a turn
+   // later it is.
+   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 44a64c8a3b057..b961c90c798e4 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -676,6 +676,8 @@ test("stedding_browser_tests") {
+     "//chrome/browser/ui/views/frame:stedding_window_background",
+     "//chrome/browser/ui/views/frame:system_menu_model_delegate",
+     "//chrome/browser/ui/views/frame:top_container_view",
++    # switcher X3, peek P20: the strip of a Ctrl-Tab run over a peek.
++    "//chrome/browser/ui/views/switcher",
+     "//chrome/browser/ui/views/global_media_controls",
+     "//chrome/browser/preloading",
+     "//chrome/browser/preloading:prefs",
+diff --git a/chrome/test/stedding/peek_over_page_browsertest.cc b/chrome/test/stedding/peek_over_page_browsertest.cc
+index 9a142218c6650..9d10178be9946 100644
+--- a/chrome/test/stedding/peek_over_page_browsertest.cc
++++ b/chrome/test/stedding/peek_over_page_browsertest.cc
+@@ -89,6 +89,7 @@
+ #include "chrome/browser/ui/views/peek/peek_overlay.h"
+ #include "chrome/browser/ui/views/peek/peek_press.h"
+ #include "chrome/browser/ui/views/sad_tab_view.h"
++#include "chrome/browser/ui/views/switcher/recent_tabs_switcher_view.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_action_view.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/browser/webauthn/password_credential_fetcher.h"
+@@ -139,6 +140,7 @@
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/visibility.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_delegate.h"
+ #include "content/public/common/content_switches.h"
+@@ -1101,6 +1103,54 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ACtrlTabRunOverThePeekEndsWithCtrl) {
+       << "the peek waits with its tab";
+ }
+ 
++// P20, switcher X3 (BACKLOG S-694): the strip of a Ctrl-Tab run is not covered
++// by a peek's card: the peek, its Find bar with it, is out of sight while the
++// strip shows, and keeps the keyboard and its page as they are. It is back as
++// the run is backed out, and with its tab when the run went to another.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ThePeekIsOutOfSightUnderTheStrip) {
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  ASSERT_TRUE(base::test::RunUntil([&]() { return !peek->appearing(); }));
++  peek->Find(/*find_next=*/false, /*forward_direction=*/true);
++  ASSERT_TRUE(peek->find_for_testing()->IsOpen());
++  ASSERT_EQ(1.0f, peek->opacity_for_testing());
++  const auto show_strip = [&]() {
++    chrome::ExecuteCommand(browser(), IDC_CYCLE_TO_NEXT_TAB);
++    auto* const strip =
++        stedding::RecentTabsSwitcherView::GetOpenForTesting(browser());
++    ASSERT_TRUE(strip) << "no run began";
++    strip->FireHoldTimerForTesting();
++    ASSERT_TRUE(strip->GetVisible());
++  };
++
++  ASSERT_NO_FATAL_FAILURE(show_strip());
++  EXPECT_EQ(0.0f, peek->opacity_for_testing()) << "the card covers the strip";
++  EXPECT_TRUE(peek->widget()->IsVisible()) << "the page would hear of it";
++  EXPECT_EQ(content::Visibility::VISIBLE, peek->page()->GetVisibility());
++  stedding::RecentTabsSwitcherView::GetOpenForTesting(browser())
++      ->OnKeyEventForTesting(ui::KeyEvent(
++          ui::EventType::kKeyPressed, ui::VKEY_ESCAPE, ui::EF_CONTROL_DOWN));
++  EXPECT_EQ(pin, tab());
++  EXPECT_EQ(1.0f, peek->opacity_for_testing()) << "the peek stayed away";
++  EXPECT_TRUE(peek->find_for_testing()->IsOpen());
++
++  ASSERT_NO_FATAL_FAILURE(show_strip());
++  EXPECT_EQ(0.0f, peek->opacity_for_testing());
++  stedding::RecentTabsSwitcherView::GetOpenForTesting(browser())
++      ->OnKeyEventForTesting(ui::KeyEvent(ui::EventType::kKeyReleased,
++                                          ui::VKEY_CONTROL, ui::EF_NONE));
++  ASSERT_NE(pin, tab()) << "the run went nowhere";
++  EXPECT_FALSE(peek->widget()->IsVisible());
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(pin));
++  EXPECT_TRUE(
++      base::test::RunUntil([&]() { return peek->widget()->IsVisible(); }));
++  EXPECT_EQ(1.0f, peek->opacity_for_testing())
++      << "the peek came back with its tab, and is not seen";
++}
++
+ // P20: the bar over the peek alone says whose page it shows. A host too long
+ // for it loses its start; its end, where the registrable domain is, stays on
+ // screen. The bar cut the end off, and showed only what a page's owner chose

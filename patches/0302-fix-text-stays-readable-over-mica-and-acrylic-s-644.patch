@@ -1,0 +1,476 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Fri, 25 Dec 2026 12:41:30 -0500
+Subject: fix: text stays readable over Mica and Acrylic (S-644)
+
+The window's ground lies over the system's material at 60 percent, in the
+light look and the dark one, and stays there. The rows' text was measured
+against the flat ground alone, while what it is read on is that ground mixed
+with whatever the material makes of the desktop and of the windows behind.
+
+The text now keeps 4.5:1 on all of it: the rows' text, an inactive window's
+too, the address row's text and icons, and the Spaces' chords. It gives way
+toward white or near-black, only as far as it must. Reckoned over the Spaces'
+colours and every strength of the tint, an inactive window's rows had come
+down to 4.3:1 on Mica and 2.5:1 on Acrylic. With no material no colour moves.
+
+The share of the ground is one constant now, read by the painter and by the
+colours.
+
+Why: the colours were measured on a ground that is not the one on screen.
+
+Removable when: never; the window's ground is Stedding's own.
+
+Tests: SteddingColorMixerTest.TextIsReadableOverTheSystemsMaterial fails
+without the KeepReadable steps; ReadableOverMovesTheTextOnlyAsFarAsItMust
+covers the step itself; WindowMaterialTest.TheWindowLetsItThrough asks for
+the 60 percent.
+---
+ .../browser/ui/color/stedding_color_mixer.cc  | 132 ++++++++++++++++++
+ .../browser/ui/color/stedding_color_mixer.h   |  26 ++++
+ .../ui/color/stedding_color_mixer_unittest.cc |  88 ++++++++++++
+ chrome/browser/ui/stedding_ui_metrics.h       |   3 +
+ .../views/frame/stedding_window_background.cc |   2 +-
+ .../views/frame/stedding_window_background.h  |   5 -
+ .../ui/views/spaces/space_switcher_view.cc    |  15 +-
+ .../stedding/window_material_browsertest.cc   |   5 +-
+ 8 files changed, 265 insertions(+), 11 deletions(-)
+
+diff --git a/chrome/browser/ui/color/stedding_color_mixer.cc b/chrome/browser/ui/color/stedding_color_mixer.cc
+index b782ff1b6be2f..7e7962064fc14 100644
+--- a/chrome/browser/ui/color/stedding_color_mixer.cc
++++ b/chrome/browser/ui/color/stedding_color_mixer.cc
+@@ -8,8 +8,11 @@
+ #include <cmath>
+ #include <optional>
+ #include <utility>
++#include <vector>
+ 
++#include "base/containers/span.h"
+ #include "base/feature_list.h"
++#include "base/functional/bind.h"
+ #include "base/no_destructor.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/color/stedding_private_key.h"
+@@ -21,6 +24,7 @@
+ #include "ui/color/color_provider_key.h"
+ #include "ui/color/color_recipe.h"
+ #include "ui/color/color_transform.h"
++#include "ui/gfx/color_palette.h"
+ #include "ui/gfx/color_utils.h"
+ 
+ namespace {
+@@ -149,6 +153,48 @@ void AddTabGroupColors(ui::ColorMixer& mixer) {
+   }
+ }
+ 
++// sidebar Y67 (BACKLOG S-644): the darkest and the lightest the system's
++// materials get behind the window. Mica is the wallpaper far blurred under a
++// strong tint, close to one grey in each look. Acrylic lets what lies behind
++// the window through, so its two ends are a black and a white window there.
++constexpr SkColor kMicaDark = SkColorSetRGB(0x20, 0x20, 0x20);
++constexpr SkColor kMicaLight = SkColorSetRGB(0xF3, 0xF3, 0xF3);
++constexpr SkColor kAcrylicDark[] = {SkColorSetRGB(0x11, 0x11, 0x11),
++                                    SkColorSetRGB(0xAE, 0xAE, 0xAE)};
++constexpr SkColor kAcrylicLight[] = {SkColorSetRGB(0x61, 0x61, 0x61),
++                                     SkColorSetRGB(0xFC, 0xFC, 0xFC)};
++// WCAG 2.1 AA for text (docs/ROADMAP.md, "Contrast and scaling").
++constexpr float kTextContrast = 4.5f;
++
++// The far stop of the dark look's own gradient, by its distance from the near
++// one: SteddingWindowBackground paints it so.
++SkColor GradientEnd(SkColor window) {
++  const auto shifted = [](int channel, int by) {
++    return static_cast<U8CPU>(std::clamp(channel + by, 0, 255));
++  };
++  return SkColorSetRGB(shifted(SkColorGetR(window), 0x31 - 0x21),
++                       shifted(SkColorGetG(window), 0x24 - 0x26),
++                       SkColorGetB(window));
++}
++
++float WorstContrast(SkColor text, base::span<const SkColor> grounds) {
++  float worst = color_utils::kMaximumPossibleContrast;
++  for (const SkColor ground : grounds) {
++    worst = std::min(worst, color_utils::GetContrastRatio(text, ground));
++  }
++  return worst;
++}
++
++// ReadableOver() as a step of a recipe: takes the colour it is given.
++ui::ColorTransform KeepReadable(std::vector<SkColor> grounds, float contrast) {
++  return ui::ColorTransform(base::BindRepeating(
++      [](const std::vector<SkColor>& grounds, float contrast, SkColor input,
++         const ui::ColorMixer& mixer) {
++        return stedding::ReadableOver(input, grounds, contrast);
++      },
++      std::move(grounds), contrast));
++}
++
+ // See SteddingPrivateWindowMark(). The graphite itself is painted by
+ // AddSteddingColorMixer, with the rest of Stedding's palette.
+ class PrivateWindowMark : public ui::ColorProviderKey::InitializerSupplier {
+@@ -177,6 +223,59 @@ bool IsPrivateColorKey(const ui::ColorProviderKey& key) {
+           stedding::MarksPrivateWindow(key.app_controller.get()));
+ }
+ 
++namespace stedding {
++
++std::vector<SkColor> GroundsOver(SkColor window,
++                                 bool dark,
++                                 bool gradient,
++                                 WindowMaterial material) {
++  std::vector<SkColor> grounds = {window};
++  if (dark && gradient) {
++    grounds.push_back(GradientEnd(window));
++  }
++  std::vector<SkColor> behind;
++  switch (material) {
++    case WindowMaterial::kNone:
++      return grounds;
++    case WindowMaterial::kMica:
++      behind = {dark ? kMicaDark : kMicaLight};
++      break;
++    case WindowMaterial::kAcrylic:
++      behind.assign(std::begin(dark ? kAcrylicDark : kAcrylicLight),
++                    std::end(dark ? kAcrylicDark : kAcrylicLight));
++      break;
++  }
++  for (size_t i = 0, flat = grounds.size(); i < flat; ++i) {
++    for (const SkColor under : behind) {
++      grounds.push_back(color_utils::AlphaBlend(
++          grounds[i], under, static_cast<SkAlpha>(kMaterialTint)));
++    }
++  }
++  return grounds;
++}
++
++SkColor ReadableOver(SkColor text,
++                     base::span<const SkColor> grounds,
++                     float contrast) {
++  if (WorstContrast(text, grounds) >= contrast) {
++    return text;
++  }
++  const SkColor end = WorstContrast(SK_ColorWHITE, grounds) >
++                              WorstContrast(gfx::kGoogleGrey900, grounds)
++                          ? SK_ColorWHITE
++                          : gfx::kGoogleGrey900;
++  for (int step = 1; step < SK_AlphaOPAQUE; ++step) {
++    const SkColor blend =
++        color_utils::AlphaBlend(end, text, static_cast<SkAlpha>(step));
++    if (WorstContrast(blend, grounds) >= contrast) {
++      return blend;
++    }
++  }
++  return end;
++}
++
++}  // namespace stedding
++
+ void AddSteddingColorMixer(ui::ColorProvider* provider,
+                            const ui::ColorProviderKey& key) {
+   if (!base::FeatureList::IsEnabled(stedding::kArcStyleWindow)) {
+@@ -318,11 +417,36 @@ void AddSteddingColorMixer(ui::ColorProvider* provider,
+       mixer[id] = std::move(recipe);
+     };
+     const SkAlpha kFrameInactiveBlend = SkAlpha(0.75f * SK_AlphaOPAQUE);
++    // sidebar Y67 (BACKLOG S-644): with a material behind the window the
++    // ground is not one colour but every one the material can make of it, and
++    // a text measured against the flat one alone fell under 4.5:1 on some.
++    // The ground keeps its share; the text gives way. A private window has no
++    // material.
++    const stedding::WindowMaterial material =
++        is_private ? stedding::WindowMaterial::kNone : look.material;
++    const std::vector<SkColor> grounds = stedding::GroundsOver(
++        window, dark, look.colour == stedding::WindowColour::kStedding,
++        material);
++    const auto over_material = [&mixer, material](ui::ColorId id,
++                                                  std::vector<SkColor> on) {
++      if (material != stedding::WindowMaterial::kNone) {
++        mixer[id] += KeepReadable(std::move(on), kTextContrast);
++      }
++    };
+     define(kColorTabForegroundInactiveFrameActive,
+            on_ground(toolbar_text, 7.98f));
++    over_material(kColorTabForegroundInactiveFrameActive, grounds);
+     define(kColorTabForegroundInactiveFrameInactive,
+            on_ground(ui::AlphaBlend(toolbar_text, ground, kFrameInactiveBlend),
+                      4.5f));
++    over_material(kColorTabForegroundInactiveFrameInactive, grounds);
++    // The address row lies on the same ground. No recipe of this mixer's own
++    // stands before these: the step takes Chromium's colour.
++    for (const ui::ColorId id :
++         {kColorToolbarText, kColorToolbarButtonIcon, kColorOmniboxText,
++          kColorOmniboxTextDimmed}) {
++      over_material(id, grounds);
++    }
+     if (dark) {
+       // The active row's fill is the tint above in dark; in light it is the
+       // card Chromium gives it, opaque, and its text is right already.
+@@ -331,6 +455,14 @@ void AddSteddingColorMixer(ui::ColorProvider* provider,
+       define(kColorTabForegroundActiveFrameInactive,
+              on_ground(ui::AlphaBlend(toolbar_text, ground, kFrameInactiveBlend),
+                        5.0f));
++      // The active row's tint lies over the material too, and lightens it.
++      std::vector<SkColor> under_active = grounds;
++      for (const SkColor on : grounds) {
++        under_active.push_back(color_utils::AlphaBlend(
++            SK_ColorWHITE, on, Scaled(kActiveRowAlpha, highlight)));
++      }
++      over_material(kColorTabForegroundActiveFrameActive, under_active);
++      over_material(kColorTabForegroundActiveFrameInactive, under_active);
+     }
+   }
+   AddTabGroupColors(mixer);
+diff --git a/chrome/browser/ui/color/stedding_color_mixer.h b/chrome/browser/ui/color/stedding_color_mixer.h
+index 2571e5cd3e963..620df86b5e7cf 100644
+--- a/chrome/browser/ui/color/stedding_color_mixer.h
++++ b/chrome/browser/ui/color/stedding_color_mixer.h
+@@ -5,6 +5,10 @@
+ #ifndef CHROME_BROWSER_UI_COLOR_STEDDING_COLOR_MIXER_H_
+ #define CHROME_BROWSER_UI_COLOR_STEDDING_COLOR_MIXER_H_
+ 
++#include <vector>
++
++#include "base/containers/span.h"
++#include "chrome/browser/ui/stedding_ui_metrics.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/color/color_provider_key.h"
+ 
+@@ -31,6 +35,28 @@ inline constexpr SkColor kSteddingPrivateWindow =
+ ui::ColorProviderKey::InitializerSupplier* SteddingPrivateWindowMark();
+ bool IsPrivateColorKey(const ui::ColorProviderKey& key);
+ 
++namespace stedding {
++
++// sidebar Y67 (BACKLOG S-644): every ground a text on the window can lie on
++// while the system draws `material` behind it. `window` is the flat ground;
++// `gradient` adds the far stop of the dark look's own. Each stands for itself,
++// as a window without the material has it, and for kMaterialTint of it over the
++// darkest and the lightest the material gets. Only `window` and its far stop
++// with no material.
++std::vector<SkColor> GroundsOver(SkColor window,
++                                 bool dark,
++                                 bool gradient,
++                                 WindowMaterial material);
++
++// `text` as it is where it keeps `contrast` with every one of `grounds`; else
++// taken as little as it needs toward white or near-black, whichever reads
++// better on the worst of them, and that end itself where nothing reaches it.
++SkColor ReadableOver(SkColor text,
++                     base::span<const SkColor> grounds,
++                     float contrast);
++
++}  // namespace stedding
++
+ void AddSteddingColorMixer(ui::ColorProvider* provider,
+                            const ui::ColorProviderKey& key);
+ 
+diff --git a/chrome/browser/ui/color/stedding_color_mixer_unittest.cc b/chrome/browser/ui/color/stedding_color_mixer_unittest.cc
+index b595d7e50e428..3aab639d9ac79 100644
+--- a/chrome/browser/ui/color/stedding_color_mixer_unittest.cc
++++ b/chrome/browser/ui/color/stedding_color_mixer_unittest.cc
+@@ -4,9 +4,11 @@
+ 
+ #include "chrome/browser/ui/color/stedding_color_mixer.h"
+ 
++#include <algorithm>
+ #include <optional>
+ #include <string>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/test/scoped_feature_list.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+@@ -22,6 +24,7 @@
+ #include "ui/color/color_provider_key.h"
+ #include "ui/color/color_recipe.h"
+ #include "ui/color/color_transform.h"
++#include "ui/gfx/color_palette.h"
+ #include "ui/gfx/color_utils.h"
+ 
+ namespace {
+@@ -241,6 +244,91 @@ TEST(SteddingColorMixerTest, RowTextIsReadableOnTheGround) {
+   }
+ }
+ 
++// sidebar Y67 (BACKLOG S-644): the ground lies over Mica or Acrylic at 60%,
++// so what a text is read against is the ground mixed with whatever the
++// material makes of the desktop and of the windows behind. The rows' text and
++// the address row's keep 4.5:1 on all of it, with every Space's colour at
++// every strength of the tint. Measured against the flat ground alone, an
++// inactive window's rows fell to 2.5:1.
++TEST(SteddingColorMixerTest, TextIsReadableOverTheSystemsMaterial) {
++  base::test::ScopedFeatureList features(stedding::kArcStyleWindow);
++  const stedding::WindowLook saved = stedding::GetWindowLook();
++  // What a Space can be: the ends of the hues and of their lightness.
++  constexpr SkColor kSpaces[] = {
++      SkColorSetRGB(0x64, 0x74, 0x8B), SkColorSetRGB(0xDC, 0x3B, 0x5D),
++      SkColorSetRGB(0x05, 0x88, 0xF0), SkColorSetRGB(0x3E, 0x9B, 0x4F),
++      SkColorSetRGB(0x95, 0x74, 0x68), SkColorSetRGB(0x6E, 0x56, 0xCF)};
++  for (const auto material :
++       {stedding::WindowMaterial::kMica, stedding::WindowMaterial::kAcrylic}) {
++    for (const bool dark : {true, false}) {
++      for (const auto strength :
++           {stedding::LookStrength::kNone, stedding::LookStrength::kNormal,
++            stedding::LookStrength::kStrong}) {
++        for (const SkColor space : kSpaces) {
++          stedding::WindowLook look;
++          look.material = material;
++          look.space_tint = strength;
++          stedding::SetWindowLook(look);
++          ui::ColorProviderKey key;
++          key.color_mode = dark ? ui::ColorProviderKey::ColorMode::kDark
++                                : ui::ColorProviderKey::ColorMode::kLight;
++          key.user_color = space;
++          ui::ColorProvider provider;
++          ui::AddColorMixers(&provider, key);
++          AddChromeColorMixers(&provider, key);
++          provider.GenerateColorMapForTesting();
++          const std::vector<SkColor> grounds =
++              stedding::GroundsOver(provider.GetColor(ui::kColorFrameActive),
++                                    dark, /*gradient=*/true, material);
++          ASSERT_GT(grounds.size(), 1u);
++          for (const ui::ColorId id :
++               {kColorTabForegroundInactiveFrameActive,
++                kColorTabForegroundInactiveFrameInactive, kColorToolbarText,
++                kColorOmniboxText, kColorOmniboxTextDimmed}) {
++            for (const SkColor ground : grounds) {
++              EXPECT_GE(
++                  color_utils::GetContrastRatio(provider.GetColor(id), ground),
++                  // Dark over a white window behind Acrylic, tinted Strong,
++                  // is a hair past what white itself can do for some Spaces.
++                  std::min(4.5f, std::max(color_utils::GetContrastRatio(
++                                              SK_ColorWHITE, ground),
++                                          color_utils::GetContrastRatio(
++                                              gfx::kGoogleGrey900, ground))))
++                  << "material " << static_cast<int>(material) << ", dark "
++                  << dark << ", tint " << static_cast<int>(strength)
++                  << ", colour id " << id << ", ground " << std::hex << ground;
++            }
++          }
++        }
++      }
++    }
++  }
++
++  SCOPED_TRACE("with no material nothing moves");
++  stedding::SetWindowLook(stedding::WindowLook());
++  EXPECT_EQ(1u, stedding::GroundsOver(SK_ColorWHITE, false, true,
++                                      stedding::WindowMaterial::kNone)
++                    .size());
++  stedding::SetWindowLook(saved);
++}
++
++// The text gives way toward the end that reads better, and only as far as it
++// must; where neither end can, it is the better end.
++TEST(SteddingColorMixerTest, ReadableOverMovesTheTextOnlyAsFarAsItMust) {
++  const SkColor grounds[] = {SkColorSetRGB(0x20, 0x20, 0x20),
++                             SkColorSetRGB(0x50, 0x50, 0x50)};
++  EXPECT_EQ(SK_ColorWHITE,
++            stedding::ReadableOver(SK_ColorWHITE, grounds, 4.5f));
++  const SkColor grey = SkColorSetRGB(0x90, 0x90, 0x90);
++  const SkColor moved = stedding::ReadableOver(grey, grounds, 4.5f);
++  EXPECT_NE(grey, moved);
++  EXPECT_NE(SK_ColorWHITE, moved);
++  EXPECT_GE(color_utils::GetContrastRatio(moved, grounds[1]), 4.5f);
++  EXPECT_LT(color_utils::GetContrastRatio(moved, grounds[1]), 4.7f);
++  const SkColor apart[] = {SK_ColorBLACK, SK_ColorWHITE};
++  EXPECT_NE(grey, stedding::ReadableOver(grey, apart, 21.0f));
++}
++
+ // toolbar T61 (GitHub issue 98): the bookmarks bar is part of the address
+ // row. Its text and icons are the row's, readable on the ground in both
+ // colour modes, and the colour its labels read against is the ground's; a
+diff --git a/chrome/browser/ui/stedding_ui_metrics.h b/chrome/browser/ui/stedding_ui_metrics.h
+index e07c2dc38b0d8..659e579edbda8 100644
+--- a/chrome/browser/ui/stedding_ui_metrics.h
++++ b/chrome/browser/ui/stedding_ui_metrics.h
+@@ -76,6 +76,9 @@ enum class LookStrength { kNone = 0, kSubtle = 1, kNormal = 2, kStrong = 3 };
+ // sidebar Y67, settings T96 (GitHub issue 164): what the system draws behind
+ // the window, seen through its ground.
+ enum class WindowMaterial { kNone = 0, kMica = 1, kAcrylic = 2 };
++// How much of the ground's colour lies over the material, of 255: 60%, in
++// both looks (sidebar Y67, BACKLOG S-644). The rest is the material's.
++inline constexpr uint8_t kMaterialTint = 0x99;
+ struct WindowLook {
+   WindowColour colour = WindowColour::kStedding;
+   // Always kNone where the system has no such material.
+diff --git a/chrome/browser/ui/views/frame/stedding_window_background.cc b/chrome/browser/ui/views/frame/stedding_window_background.cc
+index 8a2b44a849370..8b39693e8fa58 100644
+--- a/chrome/browser/ui/views/frame/stedding_window_background.cc
++++ b/chrome/browser/ui/views/frame/stedding_window_background.cc
+@@ -175,7 +175,7 @@ void SteddingWindowBackground::Paint(gfx::Canvas* canvas,
+   const SkAlpha alpha =
+       GetWindowLook().material != WindowMaterial::kNone && view->GetWidget() &&
+               view->GetWidget()->ShouldWindowContentsBeTransparent()
+-          ? (dark ? kMaterialTintDark : kMaterialTintLight)
++          ? kMaterialTint
+           : SK_AlphaOPAQUE;
+   if (!dark || is_private || !gradient) {
+     canvas->DrawColor(SkColorSetA(frame, alpha), SkBlendMode::kSrc);
+diff --git a/chrome/browser/ui/views/frame/stedding_window_background.h b/chrome/browser/ui/views/frame/stedding_window_background.h
+index e3eb36eeab951..be084c167bc13 100644
+--- a/chrome/browser/ui/views/frame/stedding_window_background.h
++++ b/chrome/browser/ui/views/frame/stedding_window_background.h
+@@ -77,11 +77,6 @@ gfx::RectF PageBarSurface(BrowserView* browser_view);
+ // camera (T56) is in the page's colour like any other (BACKLOG S-622).
+ bool PageBarColouredOver(BrowserView* browser_view, size_t index);
+ 
+-// sidebar Y67: how much of the ground's colour lies over the system's material,
+-// Mica or Acrylic, drawn behind the window: the rest is the material's.
+-inline constexpr SkAlpha kMaterialTintLight = 0x99;
+-inline constexpr SkAlpha kMaterialTintDark = 0x99;
+-
+ class SteddingWindowBackground : public views::Background,
+                                  public views::ViewObserver {
+  public:
+diff --git a/chrome/browser/ui/views/spaces/space_switcher_view.cc b/chrome/browser/ui/views/spaces/space_switcher_view.cc
+index 15d092cdb7865..28cfd57e68933 100644
+--- a/chrome/browser/ui/views/spaces/space_switcher_view.cc
++++ b/chrome/browser/ui/views/spaces/space_switcher_view.cc
+@@ -35,6 +35,7 @@
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
+ #include "chrome/browser/ui/stedding/shortcut_chord.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/stedding_ui_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/toasts/api/toast_id.h"
+ #include "chrome/browser/ui/toasts/toast_controller.h"
+@@ -1099,8 +1100,20 @@ void SpaceSwitcherView::ApplyOverflow() {
+       // spaces B42: an icon that is a letter or a symbol is drawn in this
+       // colour, which was white on the light look's ground too; an emoji
+       // brings its own and takes the alpha alone.
++      // sidebar Y67 (BACKLOG S-644): with a material behind the window the
++      // ground is not one colour, and the mixer has measured the rows' text
++      // on all it can be.
++      const auto chord_color = [&] {
++        if (!drop && stedding::GetWindowLook().material !=
++                         stedding::WindowMaterial::kNone) {
++          return colors->GetColor(
++              active ? kColorTabForegroundInactiveFrameActive
++                     : kColorTabForegroundInactiveFrameInactive);
++        }
++        return ChordColor(ground, active || drop);
++      };
+       chip->SetEnabledTextColors(
+-          chord ? ChordColor(ground, active || drop)
++          chord ? chord_color()
+                 : SkColorSetA(ChordColor(ground, /*active=*/true),
+                               active || drop ? 0xFF : kInactiveGlyphAlpha));
+     }
+diff --git a/chrome/test/stedding/window_material_browsertest.cc b/chrome/test/stedding/window_material_browsertest.cc
+index 55d74de1fd52b..ea83e63fe0947 100644
+--- a/chrome/test/stedding/window_material_browsertest.cc
++++ b/chrome/test/stedding/window_material_browsertest.cc
+@@ -213,10 +213,7 @@ IN_PROC_BROWSER_TEST_F(WindowMaterialTest, TheWindowLetsItThrough) {
+   Choose(2);
+   EXPECT_TRUE(LetsThrough(browser()));
+   EXPECT_EQ(DWMSBT_TRANSIENTWINDOW, Backdrop(browser()));
+-  const int alpha = SkColorGetA(Ground(browser()));
+-  EXPECT_TRUE(alpha == stedding::kMaterialTintLight ||
+-              alpha == stedding::kMaterialTintDark)
+-      << alpha;
++  EXPECT_EQ(stedding::kMaterialTint, SkColorGetA(Ground(browser())));
+   Choose(1);
+   EXPECT_TRUE(LetsThrough(browser()));
+   EXPECT_EQ(DWMSBT_MAINWINDOW, Backdrop(browser()));

@@ -116,7 +116,8 @@ still open is a BACKLOG row naming its id.
     Ended on 2026-12-03 by decision 36: 0.7.6 moves to M159.
 27. Decided on 2026-11-21: the next release carries every fix that can be made and some
     small backlog items, and it is 0.7.1, not 0.8.0 (decision 28). Three looks: the other
-    Spaces' icons grey at 50%, not 35% (option A of four rendered; S-555); a Space switch
+    Spaces' icons grey at 50%, not 35% (option A of four rendered; S-555; decision 60 makes them
+    lighter in a dark window); a Space switch
     pushes the old list out as a page dragged across, the two joined, rather than one fading
     out and the other in (S-554); each Space keeps its list's scroll (S-553).
 28. Version numbers move slowly (2026-11-21). Every release takes the next patch number
@@ -293,7 +294,8 @@ still open is a BACKLOG row naming its id.
       to turn it off (S-648).
     - Each Space's open tabs travel with sync, shown asleep on the other computers, on by
       default with a box in sync to turn it off; the first-run screen offers the same choice
-      (S-643, GitHub issue 166).
+      (S-643, GitHub issue 166; decision 60 keeps an agent's tabs out and lets untouched ones
+      leave).
     - Same tabs in every window becomes the default in 0.7.10 for everyone who never touched
       the setting, once the checks ADR 0046 names pass, tested thoroughly (S-572).
     - A page showing in another window draws as its last picture, blurred, with "Open in
@@ -320,10 +322,12 @@ still open is a BACKLOG row naming its id.
       reporter.
     - S-641: an extension closing a pin with unsaved text asks "Leave site?" as ⌘W does (pins
       H31); a pane moved out of a split leaves the rest a split (splits J25); an extension's
-      script or message aimed at an asleep tab wakes it (S-627); a tab an agent opened before
+      script or message aimed at an asleep tab wakes it (S-627; decision 60 replaces this: only an
+      agent's does); a tab an agent opened before
       grouping it moves to the agents' session, reloading once (agents Ag20).
     - A tab whose address changes does not change on the other computers (Sf80, as built).
-    - The copy of a PDF opened in the system viewer is deleted at quit (S-125). A fresh
+    - The copy of a PDF opened in the system viewer is deleted at quit (S-125; decision 60
+      replaces this on the Mac and Linux). A fresh
       profile's first launch writes no backup (S-497). A Space duplicated by an old sync is
       offered for merging once, only where one exists (S-494). A notification of a Space whose
       own session was turned off opens in the Space on screen (S-318, as built). Corrected on
@@ -356,6 +360,64 @@ still open is a BACKLOG row naming its id.
     published release answers gets decision 36's note and is closed; one that is new and can be
     built goes into 0.8.0. Issue 173 is met by S-659's switch, built for 0.8.0; issue 172 is
     S-760.
+60. Decided on 2026-12-25, for 0.8.0:
+    - Looks:
+      - The sidebar closes and opens with the glide, the page sliding with its edge (S-739).
+      - A filled tab group is one block with no line (S-659).
+      - The essential whose page is on screen has a ring in the Space's colour (S-652).
+      - A folder given a colour has its own row tinted (S-652).
+      - The strip over a hidden sidebar shows the site's name alone, in the Space's colour (S-653).
+      - In high contrast the sidebar is plain and the tab on screen has the system's highlight colour (S-685).
+      - With tabs along the top, the address in the same row is a choice; two rows stay the default (S-645).
+      - The address in the sidebar is enough as built, with no more buttons (S-645).
+      - Over Windows' materials 60 percent of the Space's colour stays (S-644).
+      - A sidebar that slides out over the page stays a plain colour (S-644).
+      - A tab group's line and dot take the stronger colours in a light window (S-752).
+      - "Archived" and "History" are as strong as "Clear" (S-753).
+      - The words of a Space with nothing open are one readable grey (tabs R66).
+      - The other Spaces' grey icons are lighter in a dark window (spaces B11).
+    - Peeks and splits:
+      - A page read in a peek is in History (S-696).
+      - A peek is out of sight while Ctrl-Tab's strip shows (S-694).
+      - A page that is not secure is marked in a peek as in the address row (S-691).
+      - New Split View on an essential opens nothing and says why (S-692).
+      - A pressed "Sign in with" button turns the peek into a tab first (S-696).
+      - In a split of three or four a pane with little room has its own short address over it (S-740).
+    - Spaces, sync and sessions:
+      - A greyed row's commands act on its page, and a drag brings the page here first (S-662).
+      - A little window left open does not stop the main window's tabs coming back (S-700).
+      - A Space with its own session asks for search suggestions with no sign-in (S-726).
+      - Clear Session Data forgets the zoom of each site (S-689).
+      - Keep Awake stays on when a Space changes its session (S-666).
+      - A clock that was far ahead is not repaired at launch, not in 0.8.0 (S-687).
+      - A window follows its page when another window moves it to another Space (S-704).
+      - A link dropped below a folder's last tab opens below the folder (S-668).
+      - An open tab untouched for 30 days leaves the other computers' lists (S-708).
+    - Extensions and agents:
+      - A Space's pin is not reported to extensions as pinned, not in 0.8.0 (S-698).
+      - The ring beside Agents stops with sidebar animation off (S-725).
+      - An agent's tabs do not travel in sync (S-664).
+      - Only an agent's extension wakes a sleeping tab (S-641).
+    - Downloads and privacy:
+      - A translated page's title is translated too (S-666).
+      - Spell check word lists are fetched only once asked for (S-669).
+      - Reading mode offers the computer's own fonts (S-749).
+      - Reading mode fetches its voices at the first Play (S-756).
+      - What Stedding downloads from Google stays as it is (S-241, ADR 0048).
+    - Menus and settings:
+      - A zap that could not be saved says why (S-663).
+      - A search engine with no icon yet shows the welcome flow's coloured letter (S-750).
+      - The list of switches that may be kept in Settings stays as it is (S-617).
+      - "New Session…" is a plain row (S-755).
+      - A tab group's editing box has no line on saved groups (S-755).
+      - Menus on Windows and Linux are written one way, as "Mute site"; the Mac's stay (S-769).
+    - Platforms:
+      - On the Mac and Linux a PDF's copy is left to the system to clear (toolbar T68).
+      - A system install on Windows shows a small window while it updates (S-667).
+      - The Flatpak's DRM notice has one button, "Open in another browser" (S-679).
+    - Site and film:
+      - The report form files its issues as a GitHub App of the project's own (S-737).
+      - The film of the split view is made again (S-740).
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

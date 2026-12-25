@@ -1,0 +1,809 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 23:19:14 -0500
+Subject: feat: a word list is downloaded once somebody asks for it (S-669)
+
+On Linux, and on Windows for a language Windows cannot check, spell check
+used to download the word list of the first language from Google's server at
+the first start, because spell check is on. Now it waits. The list comes when
+the user turns a language on, chooses "Download word list from Google" in a
+text field's Spell check menu, or presses Download beside the language in
+Settings, where a line says that the list is not on the computer. A policy
+that sets the language counts as a yes. A computer that has a list, of this
+version or an earlier one, still gets the new version by itself, so nobody
+who has spell check loses it. The Mac checks by itself and is not touched.
+
+Why: a request to Google at the first start that nobody asked for
+(BACKLOG S-669).
+
+Test: WordListsTest and OldWordListTest in
+chrome/test/stedding/google_services_browsertest.cc, on Linux. To see
+TheFirstLanguagesListWaitsForAYes red, take the MayDownload condition out of
+SpellcheckHunspellDictionary::InitializeDictionaryLocationComplete: the list
+is asked for at the start. ANewVersionComesByItself is red without was_here. The upstream test
+of the Settings page looks past the new line and button.
+
+Removable when: Chromium asks before it downloads a dictionary.
+---
+ chrome/app/stedding_strings.grdp              |   9 +
+ .../render_view_context_menu.cc               |   1 +
+ .../spelling_options_submenu_observer.cc      |  39 ++++
+ .../languages_page/spell_check_page.css       |   5 +
+ .../languages_page/spell_check_page.html.ts   |   9 +
+ .../languages_page/spell_check_page.ts        |  21 +-
+ .../spellchecker/spellcheck_factory.cc        |   1 +
+ .../spellcheck_hunspell_dictionary.cc         |  58 +++++-
+ .../spellcheck_hunspell_dictionary.h          |  10 +
+ .../spellchecker/spellcheck_service.cc        |  46 +++++
+ .../browser/spellchecker/spellcheck_service.h |  10 +
+ .../ui/stedding/stedding_command_ids.h        |   4 +
+ .../settings/stedding_settings_strings.cc     |   3 +
+ .../webui/settings/spell_check_page_test.ts   |   5 +-
+ .../stedding/google_services_browsertest.cc   | 191 ++++++++++++++++++
+ components/spellcheck/browser/pref_names.h    |   5 +
+ 16 files changed, 413 insertions(+), 4 deletions(-)
+
+diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
+index 5ab72830a6693..71aeb08b468b4 100644
+--- a/chrome/app/stedding_strings.grdp
++++ b/chrome/app/stedding_strings.grdp
+@@ -2305,6 +2305,15 @@
+   <message name="IDS_STEDDING_SETTINGS_BOOSTS_ADD_REFUSED" desc="In Settings › Stedding, Boosts: the line under the field when what was typed is not a site or an address.">
+     Type a site, such as example.com, or a page's address.
+   </message>
++  <message name="IDS_STEDDING_SPELLCHECK_DOWNLOAD" desc="On Windows and Linux, in the Spell check menu of a text field's menu, while the word list of a spell check language is not on this computer: downloads it.">
++    Download word list from Google
++  </message>
++  <message name="IDS_STEDDING_SETTINGS_SPELLCHECK_WAITS" desc="In Settings › Languages, Spell check: the line under a language that is on, whose word list is not on this computer yet. A Download button stands beside it.">
++    Not checked yet: its word list isn't on this computer. Download gets it from Google.
++  </message>
++  <message name="IDS_STEDDING_SETTINGS_SPELLCHECK_DOWNLOAD" desc="In Settings › Languages, Spell check: the button beside IDS_STEDDING_SETTINGS_SPELLCHECK_WAITS that downloads the language's word list.">
++    Download
++  </message>
+   <message name="IDS_STEDDING_LAUNCH_FAILED_TITLE" desc="The title of the page shown in a tab whose process could not be started at all.">
+     Stedding can't open this page
+   </message>
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+index c927e39e61d8c..98e7e7ab71b19 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -844,6 +844,7 @@ int FindUMAEnumValueForCommand(int id, UmaEnumIdLookupType type) {
+   // RecordUsedItem's NOTREACHED.
+   if (id == IDC_STEDDING_TOGGLE_DARK_PAGES_FOR_SITE ||
+       id == IDC_STEDDING_ZAP_ELEMENT ||
++      id == IDC_STEDDING_DOWNLOAD_WORD_LISTS ||
+       id == IDC_STEDDING_LITTLE_PROMOTE ||
+       id == IDC_STEDDING_LITTLE_PROMOTE_SPLIT ||
+       id == IDC_STEDDING_OPEN_LINK_IN_SPACE_MENU ||
+diff --git a/chrome/browser/renderer_context_menu/spelling_options_submenu_observer.cc b/chrome/browser/renderer_context_menu/spelling_options_submenu_observer.cc
+index 7354dd6097be5..70f20c46a937b 100644
+--- a/chrome/browser/renderer_context_menu/spelling_options_submenu_observer.cc
++++ b/chrome/browser/renderer_context_menu/spelling_options_submenu_observer.cc
+@@ -10,7 +10,10 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
++#include "chrome/browser/spellchecker/spellcheck_factory.h"
++#include "chrome/browser/spellchecker/spellcheck_hunspell_dictionary.h"
+ #include "chrome/browser/spellchecker/spellcheck_service.h"
++#include "chrome/browser/ui/stedding/stedding_command_ids.h"
+ #include "chrome/common/chrome_switches.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/prefs/pref_member.h"
+@@ -28,6 +31,27 @@ constexpr int kMaxLanguages = 100;
+ constexpr int IDC_SPELLCHECK_LANGUAGES_LAST =
+     IDC_SPELLCHECK_LANGUAGES_FIRST + kMaxLanguages - 1;
+ 
++namespace {
++
++// Stedding (privacy Q41): the dictionaries of `context` that are not on this
++// computer: nobody has asked for them yet, or they did not come.
++std::vector<SpellcheckHunspellDictionary*> MissingDictionaries(
++    content::BrowserContext* context) {
++  std::vector<SpellcheckHunspellDictionary*> missing;
++  if (SpellcheckService* const service =
++          SpellcheckServiceFactory::GetForContext(context)) {
++    for (const auto& dictionary : service->GetHunspellDictionaries()) {
++      if (dictionary->IsWaitingForPermission() ||
++          dictionary->IsDownloadFailure()) {
++        missing.push_back(dictionary.get());
++      }
++    }
++  }
++  return missing;
++}
++
++}  // namespace
++
+ SpellingOptionsSubMenuObserver::SpellingOptionsSubMenuObserver(
+     RenderViewContextMenuProxy* proxy,
+     ui::SimpleMenuModel::Delegate* delegate,
+@@ -75,6 +99,12 @@ void SpellingOptionsSubMenuObserver::InitMenu(
+       ++num_selected_dictionaries_;
+   }
+ 
++  // Stedding (privacy Q41).
++  if (!MissingDictionaries(browser_context).empty()) {
++    submenu_model_.AddItemWithStringId(IDC_STEDDING_DOWNLOAD_WORD_LISTS,
++                                       IDS_STEDDING_SPELLCHECK_DOWNLOAD);
++  }
++
+   // Add an item that opens the 'Settings - Languages' page. This item is
+   // handled in RenderViewContextMenu.
+   submenu_model_.AddItemWithStringId(IDC_CONTENT_CONTEXT_LANGUAGE_SETTINGS,
+@@ -116,6 +146,7 @@ bool SpellingOptionsSubMenuObserver::IsCommandIdSupported(int command_id) {
+     case IDC_CHECK_SPELLING_WHILE_TYPING:
+     case kSubMenuPlaceholder:
+     case IDC_SPELLCHECK_MULTI_LINGUAL:
++    case IDC_STEDDING_DOWNLOAD_WORD_LISTS:
+       return true;
+   }
+ 
+@@ -168,6 +199,7 @@ bool SpellingOptionsSubMenuObserver::IsCommandIdEnabled(int command_id) {
+                   ->IsManaged();
+ 
+     case kSubMenuPlaceholder:
++    case IDC_STEDDING_DOWNLOAD_WORD_LISTS:
+       return true;
+   }
+ 
+@@ -194,6 +226,13 @@ void SpellingOptionsSubMenuObserver::ExecuteCommand(int command_id) {
+   }
+ 
+   switch (command_id) {
++    case IDC_STEDDING_DOWNLOAD_WORD_LISTS:
++      for (SpellcheckHunspellDictionary* const dictionary :
++           MissingDictionaries(profile)) {
++        dictionary->RetryDownloadDictionary(profile);
++      }
++      break;
++
+     case IDC_CHECK_SPELLING_WHILE_TYPING: {
+       bool spellCheckEnabled =
+           profile->GetPrefs()->GetBoolean(spellcheck::prefs::kSpellCheckEnable);
+diff --git a/chrome/browser/resources/settings/languages_page/spell_check_page.css b/chrome/browser/resources/settings/languages_page/spell_check_page.css
+index 9be56b183fc4e..1f6f718c8f360 100644
+--- a/chrome/browser/resources/settings/languages_page/spell_check_page.css
++++ b/chrome/browser/resources/settings/languages_page/spell_check_page.css
+@@ -25,6 +25,11 @@
+   }
+ }
+ 
++/* Stedding (privacy Q41): a word list not downloaded yet is no error. */
++.name-with-error-list .word-list-waits {
++  color: var(--cr-secondary-text-color);
++}
++
+ cr-icon[icon='cr:error-filled'] {
+   --iron-icon-fill-color: var(--settings-error-color);
+   height: var(--cr-icon-size);
+diff --git a/chrome/browser/resources/settings/languages_page/spell_check_page.html.ts b/chrome/browser/resources/settings/languages_page/spell_check_page.html.ts
+index 598d0d4eb043d..dc3233e0d4ffd 100644
+--- a/chrome/browser/resources/settings/languages_page/spell_check_page.html.ts
++++ b/chrome/browser/resources/settings/languages_page/spell_check_page.html.ts
+@@ -64,7 +64,16 @@ export function getHtml(this: SettingsSpellCheckPageElement) {
+                       item.downloadDictionaryFailureCount, 1)}">
+                 $i18n{languagesDictionaryDownloadErrorHelp}
+               </div>
++              <div class="word-list-waits"
++                  ?hidden="${!this.wordListWaits_(item)}">
++                $i18n{steddingSpellcheckWaits}
++              </div>
+             </div>
++            <cr-button id="downloadWordList${index}"
++                @click="${this.onDownloadWordListClick_}" data-index="${index}"
++                ?hidden="${!this.wordListWaits_(item)}">
++              $i18n{steddingSpellcheckDownload}
++            </cr-button>
+             <cr-button @click="${this.onRetryDictionaryDownloadClick_}"
+                 data-index="${index}"
+                 ?hidden="${!this.errorsGreaterThan_(
+diff --git a/chrome/browser/resources/settings/languages_page/spell_check_page.ts b/chrome/browser/resources/settings/languages_page/spell_check_page.ts
+index 884e52e42142b..2cefa73bdc01c 100644
+--- a/chrome/browser/resources/settings/languages_page/spell_check_page.ts
++++ b/chrome/browser/resources/settings/languages_page/spell_check_page.ts
+@@ -229,7 +229,8 @@ export class SettingsSpellCheckPageElement extends
+     if (this.spellCheckLanguages_.length === 1) {
+       const singleLanguage = this.spellCheckLanguages_[0];
+       return !singleLanguage.isManaged &&
+-          singleLanguage.downloadDictionaryFailureCount === 0;
++          singleLanguage.downloadDictionaryFailureCount === 0 &&
++          !this.wordListWaits_(singleLanguage);
+     }
+     return false;
+   }
+@@ -317,6 +318,24 @@ export class SettingsSpellCheckPageElement extends
+     this.languageHelper_.retryDownloadDictionary(item.language.code);
+   }
+ 
++  /**
++   * Stedding (privacy Q41): whether the language is on and its word list is
++   * not on this computer, nor on its way.
++   */
++  protected wordListWaits_(item: LanguageState|
++                           SpellCheckLanguageState): boolean {
++    const status = item.downloadDictionaryStatus;
++    return item.spellCheckEnabled && !!status && !status.isReady &&
++        !status.isDownloading && !status.downloadFailed;
++  }
++
++  protected onDownloadWordListClick_(e: Event) {
++    const index = Number((e.currentTarget as HTMLElement).dataset['index']);
++    const item = this.spellCheckLanguages_[index];
++    assert(item);
++    this.languageHelper_.retryDownloadDictionary(item.language.code);
++  }
++
+   /**
+    * Handler for clicking on the name of the language. The action taken must
+    * match the control that is available.
+diff --git a/chrome/browser/spellchecker/spellcheck_factory.cc b/chrome/browser/spellchecker/spellcheck_factory.cc
+index 4ac5a96d0d9c2..5b9807d48ead9 100644
+--- a/chrome/browser/spellchecker/spellcheck_factory.cc
++++ b/chrome/browser/spellchecker/spellcheck_factory.cc
+@@ -60,6 +60,7 @@ void SpellcheckServiceFactory::RegisterProfilePrefs(
+       spellcheck::prefs::kSpellCheckForcedDictionaries);
+   user_prefs->RegisterListPref(
+       spellcheck::prefs::kSpellCheckBlocklistedDictionaries);
++  user_prefs->RegisterListPref(spellcheck::prefs::kSteddingAllowedDownloads);
+   // Continue registering kSpellCheckDictionary for preference migration.
+   // TODO(estade): remove: crbug.com/41337174
+   user_prefs->RegisterStringPref(
+diff --git a/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc b/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
+index db88601fb7e8a..33289ac78b632 100644
+--- a/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
++++ b/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
+@@ -12,6 +12,7 @@
+ 
+ #include "base/check_op.h"
+ #include "base/containers/span.h"
++#include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/location.h"
+@@ -89,6 +90,34 @@ bool SaveDictionaryData(std::string data, const base::FilePath& path) {
+   return true;
+ }
+ 
++#if !BUILDFLAG(IS_ANDROID)
++// Stedding (privacy Q41): whether a dictionary of any version is where the one
++// at `path`, "en-US-10-1.bdic", would be.
++bool HasDictionaryOfAnyVersion(const base::FilePath& path) {
++  base::FilePath::StringType name = path.BaseName().RemoveExtension().value();
++  // Without the version's two numbers: "en-US".
++  for (int number = 0; number < 2; ++number) {
++    name = name.substr(0, name.rfind(FILE_PATH_LITERAL('-')));
++  }
++  const auto is_in = [&name](const base::FilePath& folder) {
++    return !base::FileEnumerator(folder, /*recursive=*/false,
++                                 base::FileEnumerator::FILES,
++                                 name + FILE_PATH_LITERAL("-*-*.bdic"))
++                .Next()
++                .empty();
++  };
++#if BUILDFLAG(IS_WIN)
++  // Where SaveDictionaryData puts one it could not write at `path`.
++  base::FilePath user_dir;
++  if (base::PathService::Get(chrome::DIR_USER_DATA, &user_dir) &&
++      is_in(user_dir)) {
++    return true;
++  }
++#endif  // BUILDFLAG(IS_WIN)
++  return is_in(path.DirName());
++}
++#endif  // !BUILDFLAG(IS_ANDROID)
++
+ }  // namespace
+ 
+ SpellcheckHunspellDictionary::DictionaryFile::DictionaryFile(
+@@ -105,6 +134,7 @@ SpellcheckHunspellDictionary::DictionaryFile::DictionaryFile(
+     DictionaryFile&& other)
+     : path(other.path),
+       file(std::move(other.file)),
++      was_here(other.was_here),
+       task_runner_(std::move(other.task_runner_)) {}
+ 
+ SpellcheckHunspellDictionary::DictionaryFile&
+@@ -112,6 +142,7 @@ SpellcheckHunspellDictionary::DictionaryFile::operator=(
+     DictionaryFile&& other) {
+   path = other.path;
+   file = std::move(other.file);
++  was_here = other.was_here;
+   task_runner_ = std::move(other.task_runner_);
+   return *this;
+ }
+@@ -169,6 +200,8 @@ void SpellcheckHunspellDictionary::RetryDownloadDictionary(
+     NOTREACHED();
+   }
+   browser_context_ = browser_context;
++  // Stedding (privacy Q41): asked for by hand.
++  spellcheck_service_->AllowDownload(language_);
+   DownloadDictionary(GetDictionaryURL());
+ }
+ 
+@@ -221,6 +254,10 @@ bool SpellcheckHunspellDictionary::IsDownloadFailure() {
+   return download_status_ == DOWNLOAD_FAILED;
+ }
+ 
++bool SpellcheckHunspellDictionary::IsWaitingForPermission() const {
++  return download_status_ == DOWNLOAD_NOT_ALLOWED;
++}
++
+ void SpellcheckHunspellDictionary::OnSimpleLoaderComplete(
+     std::optional<std::string> data) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
+@@ -404,7 +441,11 @@ SpellcheckHunspellDictionary::InitializeDictionaryLocation(
+   base::FilePath dict_path =
+       spellcheck::GetVersionedFileName(language, dict_dir);
+ 
+-  return OpenDictionaryFile(task_runner, dict_path);
++  // Before it is opened, which deletes a damaged one.
++  const bool was_here = HasDictionaryOfAnyVersion(dict_path);
++  DictionaryFile dictionary = OpenDictionaryFile(task_runner, dict_path);
++  dictionary.was_here = was_here;
++  return dictionary;
+ }
+ 
+ void SpellcheckHunspellDictionary::InitializeDictionaryLocationComplete(
+@@ -412,6 +453,12 @@ void SpellcheckHunspellDictionary::InitializeDictionaryLocationComplete(
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
+   dictionary_file_ = std::move(file);
+ 
++  // Stedding (privacy Q41): a dictionary on this computer is a yes. Written
++  // down, it holds when the file is damaged and a new one does not come.
++  if (dictionary_file_.was_here) {
++    spellcheck_service_->AllowDownload(language_);
++  }
++
+   if (!dictionary_file_.file.IsValid()) {
+     // Notify browser tests that this dictionary is corrupted. Skip downloading
+     // the dictionary in browser tests.
+@@ -421,6 +468,15 @@ void SpellcheckHunspellDictionary::InitializeDictionaryLocationComplete(
+       browser_context_ = nullptr;
+     }
+ 
++    // Stedding (privacy Q41): a dictionary that never was on this computer is
++    // downloaded once somebody has asked for it, not because spell check is
++    // on. A new version of one that is here, or a damaged one, comes as before.
++    if (browser_context_ && !spellcheck_service_->MayDownload(language_)) {
++      download_status_ = DOWNLOAD_NOT_ALLOWED;
++      InformListenersOfInitialization();
++      return;
++    }
++
+     if (browser_context_) {
+       // Download from the UI thread to check that |browser_context_| is
+       // still valid.
+diff --git a/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.h b/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.h
+index 4e608a6c0147c..61a4ecb6dce04 100644
+--- a/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.h
++++ b/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.h
+@@ -89,6 +89,10 @@ class SpellcheckHunspellDictionary : public SpellcheckDictionary {
+   // Whether dictionary download failed.
+   bool IsDownloadFailure();
+ 
++  // Stedding (privacy Q41): whether the dictionary is not on this computer and
++  // nobody has said that it may be downloaded.
++  bool IsWaitingForPermission() const;
++
+   // Get a WeakPtr to the instance.
+   base::WeakPtr<SpellcheckHunspellDictionary> AsWeakPtr() {
+     return weak_ptr_factory_.GetWeakPtr();
+@@ -103,6 +107,8 @@ class SpellcheckHunspellDictionary : public SpellcheckDictionary {
+     DOWNLOAD_NONE,
+     DOWNLOAD_IN_PROGRESS,
+     DOWNLOAD_FAILED,
++    // Stedding (privacy Q41).
++    DOWNLOAD_NOT_ALLOWED,
+   };
+ 
+   // Dictionary file information to be passed between the UI thread and the
+@@ -125,6 +131,10 @@ class SpellcheckHunspellDictionary : public SpellcheckDictionary {
+     // The dictionary file.
+     base::File file;
+ 
++    // Stedding (privacy Q41): whether a dictionary of the language, of this
++    // version or an earlier one, was on the computer.
++    bool was_here = false;
++
+    private:
+     // Task runner where the file is created.
+     scoped_refptr<base::TaskRunner> task_runner_;
+diff --git a/chrome/browser/spellchecker/spellcheck_service.cc b/chrome/browser/spellchecker/spellcheck_service.cc
+index 2be97a92afb2f..ca929646da2ed 100644
+--- a/chrome/browser/spellchecker/spellcheck_service.cc
++++ b/chrome/browser/spellchecker/spellcheck_service.cc
+@@ -246,6 +246,30 @@ base::WeakPtr<SpellcheckService> SpellcheckService::GetWeakPtr() {
+   return weak_ptr_factory_.GetWeakPtr();
+ }
+ 
++bool SpellcheckService::MayDownload(const std::string& language) const {
++  const PrefService* const prefs = user_prefs::UserPrefs::Get(context_);
++  return prefs->GetList(spellcheck::prefs::kSteddingAllowedDownloads)
++             .contains(language) ||
++         prefs->GetList(spellcheck::prefs::kSpellCheckForcedDictionaries)
++             .contains(language);
++}
++
++void SpellcheckService::AllowDownload(const std::string& language) {
++  if (!MayDownload(language)) {
++    ScopedListPrefUpdate(user_prefs::UserPrefs::Get(context_),
++                         spellcheck::prefs::kSteddingAllowedDownloads)
++        ->Append(language);
++  }
++}
++
++void SpellcheckService::AllowDownloadOfAll() {
++  for (const base::Value& language :
++       user_prefs::UserPrefs::Get(context_)->GetList(
++           spellcheck::prefs::kSpellCheckDictionaries)) {
++    AllowDownload(language.GetString());
++  }
++}
++
+ #if BUILDFLAG(IS_MAC)
+ void SpellcheckService::InitializePlatformLanguageMacWithLanguage(
+     const std::string& platform_lang) {
+@@ -559,6 +583,14 @@ void SpellcheckService::LoadDictionaries() {
+   const base::ListValue& forced_dictionaries =
+       prefs->GetList(spellcheck::prefs::kSpellCheckForcedDictionaries);
+ 
++#if BUILDFLAG(IS_LINUX)
++  // Stedding (privacy Q41): the browser turns on one language by itself, so a
++  // list of several is the user's, from before there was anything to allow.
++  if (user_dictionaries.size() > 1) {
++    AllowDownloadOfAll();
++  }
++#endif  // BUILDFLAG(IS_LINUX)
++
+   // Build a lookup of blocked dictionaries to skip loading them.
+   const base::ListValue& blocked_dictionaries =
+       prefs->GetList(spellcheck::prefs::kSpellCheckBlocklistedDictionaries);
+@@ -969,6 +1001,20 @@ void SpellcheckService::InitForAllRenderers() {
+ }
+ 
+ void SpellcheckService::OnSpellCheckDictionariesChanged() {
++  // Stedding (privacy Q41): a language turned on while the browser runs is one
++  // the user chose. Before the first load the list is the browser's own.
++  if (dictionaries_loaded()) {
++    for (const base::Value& language :
++         user_prefs::UserPrefs::Get(context_)->GetList(
++             spellcheck::prefs::kSpellCheckDictionaries)) {
++      if (!std::ranges::contains(hunspell_dictionaries_, language.GetString(),
++                                 &SpellcheckHunspellDictionary::GetLanguage)) {
++        AllowDownloadOfAll();
++        break;
++      }
++    }
++  }
++
+   // If there are hunspell dictionaries, then fire off notifications to the
+   // renderers after the dictionaries are finished loading.
+   LoadDictionaries();
+diff --git a/chrome/browser/spellchecker/spellcheck_service.h b/chrome/browser/spellchecker/spellcheck_service.h
+index 4cd5568bdb28c..636b65f9ddf4f 100644
+--- a/chrome/browser/spellchecker/spellcheck_service.h
++++ b/chrome/browser/spellchecker/spellcheck_service.h
+@@ -80,6 +80,16 @@ class SpellcheckService : public KeyedService,
+ 
+   base::WeakPtr<SpellcheckService> GetWeakPtr();
+ 
++  // Stedding (privacy Q41): whether the dictionary of `language` may be
++  // downloaded: the user turned the language on, or asked for its dictionary,
++  // or a policy sets it. The language that spell check starts with is on by
++  // itself, which is no reason to ask a server.
++  bool MayDownload(const std::string& language) const;
++  void AllowDownload(const std::string& language);
++  // For every language that is on. One that waits keeps the others from being
++  // checked: a page takes each word for correct in it (Linux).
++  void AllowDownloadOfAll();
++
+ #if !BUILDFLAG(IS_MAC)
+   // Returns all currently configured |dictionaries| to display in the context
+   // menu over a text area. The context menu is used for selecting the
+diff --git a/chrome/browser/ui/stedding/stedding_command_ids.h b/chrome/browser/ui/stedding/stedding_command_ids.h
+index 1a4591dc31c5f..c8279895bb99d 100644
+--- a/chrome/browser/ui/stedding/stedding_command_ids.h
++++ b/chrome/browser/ui/stedding/stedding_command_ids.h
+@@ -82,5 +82,9 @@ inline constexpr int IDC_STEDDING_REPORT_PROBLEM = 55165;
+ // picker over the tab's page with the element under the right-click
+ // outlined. No chord.
+ inline constexpr int IDC_STEDDING_ZAP_ELEMENT = 55180;
++// privacy Q41 (BACKLOG S-669): a text field's menu, Spell check, "Download word
++// list from Google", while a spell check language's list is not on this
++// computer. Windows and Linux. No chord.
++inline constexpr int IDC_STEDDING_DOWNLOAD_WORD_LISTS = 55181;
+ 
+ #endif  // CHROME_BROWSER_UI_STEDDING_STEDDING_COMMAND_IDS_H_
+diff --git a/chrome/browser/ui/webui/settings/stedding_settings_strings.cc b/chrome/browser/ui/webui/settings/stedding_settings_strings.cc
+index 95ace774b2d04..7e759b7f9fe3b 100644
+--- a/chrome/browser/ui/webui/settings/stedding_settings_strings.cc
++++ b/chrome/browser/ui/webui/settings/stedding_settings_strings.cc
+@@ -676,6 +676,9 @@ void AddSettingsStrings(content::WebUIDataSource& source) {
+        IDS_STEDDING_SETTINGS_BOOSTS_ADD_PLACEHOLDER},
+       {"steddingBoostsAddButton", IDS_STEDDING_SETTINGS_BOOSTS_ADD_BUTTON},
+       {"steddingBoostsAddRefused", IDS_STEDDING_SETTINGS_BOOSTS_ADD_REFUSED},
++      // privacy Q41: Languages › Spell check, a word list not downloaded.
++      {"steddingSpellcheckWaits", IDS_STEDDING_SETTINGS_SPELLCHECK_WAITS},
++      {"steddingSpellcheckDownload", IDS_STEDDING_SETTINGS_SPELLCHECK_DOWNLOAD},
+   };
+   source.AddLocalizedStrings(kStrings);
+   // settings T96: the row is there where Windows has a material to give.
+diff --git a/chrome/test/data/webui/settings/spell_check_page_test.ts b/chrome/test/data/webui/settings/spell_check_page_test.ts
+index 88429bf400d3d..9b05693ae6b14 100644
+--- a/chrome/test/data/webui/settings/spell_check_page_test.ts
++++ b/chrome/test/data/webui/settings/spell_check_page_test.ts
+@@ -279,12 +279,13 @@ suite('SpellCheck', function() {
+       const spellCheckCollapse = spellcheckPage.$.spellCheckCollapse;
+       const errorDivs =
+           Array.from(spellCheckCollapse.querySelectorAll<HTMLElement>(
+-              '.name-with-error-list div'));
++              '.name-with-error-list div:not(.word-list-waits)'));
+       assertEquals(4, errorDivs.length);
+       checkAllHidden(errorDivs);
+ 
+       const retryButtons =
+-          Array.from(spellCheckCollapse.querySelectorAll('cr-button'));
++          Array.from(spellCheckCollapse.querySelectorAll<HTMLElement>(
++              'cr-button:not([id^="downloadWordList"])'));
+       assertEquals(2, retryButtons.length);
+       checkAllHidden(retryButtons);
+ 
+diff --git a/chrome/test/stedding/google_services_browsertest.cc b/chrome/test/stedding/google_services_browsertest.cc
+index d1f515f56b1a1..7d594d0e9e060 100644
+--- a/chrome/test/stedding/google_services_browsertest.cc
++++ b/chrome/test/stedding/google_services_browsertest.cc
+@@ -8,6 +8,7 @@
+ // offered nowhere, no report goes to Google, and no page of the browser's own
+ // asks a site for a picture.
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <memory>
+ #include <string>
+@@ -19,8 +20,11 @@
+ #include "base/callback_list.h"
+ #include "base/command_line.h"
+ #include "base/feature.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/path_service.h"
+ #include "base/run_loop.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+@@ -34,7 +38,9 @@
+ #include "base/test/scoped_feature_list.h"
+ #include "base/test/test_future.h"
+ #include "base/thread_annotations.h"
++#include "base/threading/thread_restrictions.h"
+ #include "base/time/time.h"
++#include "base/values.h"
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
+@@ -66,6 +72,9 @@
+ #include "chrome/browser/signin/account_consistency_mode_manager.h"
+ #include "chrome/browser/signin/identity_manager_factory.h"
+ #include "chrome/browser/speech/on_device_speech_recognition_impl.h"
++#include "chrome/browser/spellchecker/spellcheck_factory.h"
++#include "chrome/browser/spellchecker/spellcheck_hunspell_dictionary.h"
++#include "chrome/browser/spellchecker/spellcheck_service.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/browser_actions.h"
+ #include "chrome/browser/ui/browser_commands.h"
+@@ -73,10 +82,12 @@
+ #include "chrome/browser/ui/lens/lens_overlay_entry_point_controller.h"
+ #include "chrome/browser/ui/lens/lens_search_controller.h"
+ #include "chrome/browser/ui/side_panel/side_panel_prefs.h"
++#include "chrome/browser/ui/stedding/stedding_command_ids.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/toolbar/app_menu_model.h"
+ #include "chrome/common/channel_info.h"
++#include "chrome/common/chrome_paths.h"
+ #include "chrome/common/pref_names.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/search_test_utils.h"
+@@ -1152,4 +1163,184 @@ IN_PROC_BROWSER_TEST_F(GoogleServicesWithKeyTest, AKeyBringsTheServicesBack) {
+   EXPECT_EQ("menu page settings", PicturesDescribed());
+ }
+ 
++#if BUILDFLAG(IS_LINUX)
++// privacy Q41 (BACKLOG S-669): the word lists asked of Google's server from the
++// browser's start on, by their files' names. None is given. Linux, where every
++// language has its list from there; Windows checks most by itself.
++class WordListsTest : public GoogleServicesTest {
++ protected:
++  void SetUpInProcessBrowserTestFixture() override {
++    GoogleServicesTest::SetUpInProcessBrowserTestFixture();
++    interceptor_ = std::make_unique<content::URLLoaderInterceptor>(
++        base::BindRepeating(&WordListsTest::Intercept, base::Unretained(this)));
++  }
++
++  void TearDownOnMainThread() override {
++    interceptor_.reset();
++    GoogleServicesTest::TearDownOnMainThread();
++  }
++
++  // The names of the lists asked for so far, such as "en-us-10-1.bdic".
++  std::vector<std::string> Asked() {
++    base::AutoLock lock(lock_);
++    return asked_;
++  }
++
++  bool WaitForOne(std::string_view language) {
++    return base::test::RunUntil([&]() { return !Asked().empty(); }) &&
++           Asked().size() == 1u && Asked().front().starts_with(language);
++  }
++
++  // Waits until spell check has looked for its first language's list.
++  bool FirstLanguageWaits() {
++    SpellcheckService* const service =
++        SpellcheckServiceFactory::GetForContext(profile());
++    return service && base::test::RunUntil([&]() {
++             const auto& lists = service->GetHunspellDictionaries();
++             return lists.size() == 1u &&
++                    lists.front()->IsWaitingForPermission();
++           });
++  }
++
++  // Whether the lists of these two were asked for.
++  bool WaitForBoth(std::string_view one, std::string_view other) {
++    return base::test::RunUntil([&]() {
++      const auto asked = [&, lists = Asked()](std::string_view language) {
++        return std::ranges::any_of(lists, [&](const std::string& list) {
++          return list.starts_with(language);
++        });
++      };
++      return asked(one) && asked(other);
++    });
++  }
++
++  // Whether a text field's menu has the row that downloads the lists that
++  // are not here; and, if `choose`, that row chosen.
++  bool MenuOffersTheList(bool choose) {
++    content::ContextMenuParams params;
++    params.is_editable = true;
++    params.page_url = page()->GetLastCommittedURL();
++    TestRenderViewContextMenu menu(*page()->GetPrimaryMainFrame(), params);
++    menu.Init();
++    if (!menu.GetMenuModelAndItemIndex(IDC_STEDDING_DOWNLOAD_WORD_LISTS)) {
++      return false;
++    }
++    if (choose) {
++      menu.ExecuteCommand(IDC_STEDDING_DOWNLOAD_WORD_LISTS, 0);
++    }
++    return true;
++  }
++
++ private:
++  bool Intercept(content::URLLoaderInterceptor::RequestParams* params) {
++    const GURL& url = params->url_request.url;
++    if (url.host() != "redirector.gvt1.com") {
++      return false;
++    }
++    {
++      base::AutoLock lock(lock_);
++      asked_.push_back(url.ExtractFileName());
++    }
++    content::URLLoaderInterceptor::WriteResponse(
++        "HTTP/1.1 404 Not Found\n\n", std::string(), params->client.get());
++    return true;
++  }
++
++  base::Lock lock_;
++  std::vector<std::string> asked_ GUARDED_BY(lock_);
++  std::unique_ptr<content::URLLoaderInterceptor> interceptor_;
++};
++
++// The language spell check starts with is on by itself: its list is not asked
++// for until somebody says so, here in a text field's menu.
++IN_PROC_BROWSER_TEST_F(WordListsTest, TheFirstLanguagesListWaitsForAYes) {
++  ASSERT_TRUE(FirstLanguageWaits());
++  EXPECT_TRUE(Asked().empty()) << Asked().front();
++  ASSERT_TRUE(MenuOffersTheList(/*choose=*/true));
++  EXPECT_TRUE(WaitForOne("en-us"));
++
++  // It did not come, so the row is there to ask again.
++  SpellcheckService* const service =
++      SpellcheckServiceFactory::GetForContext(profile());
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return service->GetHunspellDictionaries().front()->IsDownloadFailure();
++  }));
++  EXPECT_TRUE(MenuOffersTheList(/*choose=*/true));
++  EXPECT_FALSE(MenuOffersTheList(/*choose=*/false))
++      << "the row is there while the list is on its way";
++  EXPECT_TRUE(base::test::RunUntil([&]() { return Asked().size() == 2u; }));
++}
++
++// Settings says that the list is not here, with a button that downloads it,
++// also where the one language has no row of its own in Chromium.
++IN_PROC_BROWSER_TEST_F(WordListsTest, SettingsDownloadsIt) {
++  ASSERT_TRUE(FirstLanguageWaits());
++  EXPECT_EQ("Download", AskPage("chrome://settings/languages", R"(
++      const page = await shown('settings-spell-check-page');
++      const button = await until(() => {
++        const found = page.shadowRoot.querySelector('#downloadWordList0');
++        return found && found.checkVisibility() && found;
++      });
++      const words = button.textContent.trim();
++      button.click();
++      return words;
++  )"));
++  EXPECT_TRUE(WaitForOne("en-us"));
++}
++
++// Turning a language on is a yes for its list, and for the one that waits,
++// without which neither language would be checked.
++IN_PROC_BROWSER_TEST_F(WordListsTest, ALanguageTurnedOnBringsTheLists) {
++  ASSERT_TRUE(FirstLanguageWaits());
++  profile()->GetPrefs()->SetList(
++      spellcheck::prefs::kSpellCheckDictionaries,
++      base::ListValue().Append("en-US").Append("fr"));
++  EXPECT_TRUE(WaitForBoth("fr-", "en-us"));
++}
++
++// A profile from before lists had to be asked for: it has two languages, so
++// somebody chose them, and no list came yet.
++IN_PROC_BROWSER_TEST_F(WordListsTest, PRE_TwoLanguagesAreAYes) {
++  ASSERT_TRUE(FirstLanguageWaits());
++  PrefService* const prefs = profile()->GetPrefs();
++  prefs->SetList(spellcheck::prefs::kSpellCheckDictionaries,
++                 base::ListValue().Append("en-US").Append("fr"));
++  ASSERT_TRUE(WaitForBoth("fr-", "en-us"));
++  prefs->ClearPref(spellcheck::prefs::kSteddingAllowedDownloads);
++}
++
++IN_PROC_BROWSER_TEST_F(WordListsTest, TwoLanguagesAreAYes) {
++  ASSERT_EQ(2u, profile()
++                    ->GetPrefs()
++                    ->GetList(spellcheck::prefs::kSpellCheckDictionaries)
++                    .size());
++  EXPECT_TRUE(WaitForBoth("fr-", "en-us"));
++}
++
++// A computer that had the list in an earlier version gets the new one, at this
++// start or, when it does not come, at a later one.
++class OldWordListTest : public WordListsTest {
++ protected:
++  bool SetUpUserDataDirectory() override {
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    base::FilePath folder;
++    if (!base::PathService::Get(chrome::DIR_USER_DATA, &folder)) {
++      return false;
++    }
++    folder = folder.AppendASCII("Dictionaries");
++    return base::CreateDirectory(folder) &&
++           base::WriteFile(folder.AppendASCII("en-US-1-0.bdic"), "BDic") &&
++           WordListsTest::SetUpUserDataDirectory();
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(OldWordListTest, ANewVersionComesByItself) {
++  EXPECT_TRUE(WaitForOne("en-us"));
++  SpellcheckService* const service =
++      SpellcheckServiceFactory::GetForContext(profile());
++  EXPECT_TRUE(service->MayDownload("en-US"))
++      << "the next start would not ask for it";
++}
++#endif  // BUILDFLAG(IS_LINUX)
++
+ }  // namespace
+diff --git a/components/spellcheck/browser/pref_names.h b/components/spellcheck/browser/pref_names.h
+index cc795dd171d81..bbffe94e602d1 100644
+--- a/components/spellcheck/browser/pref_names.h
++++ b/components/spellcheck/browser/pref_names.h
+@@ -28,6 +28,11 @@ inline constexpr char kSpellCheckForcedDictionaries[] =
+ inline constexpr char kSpellCheckBlocklistedDictionaries[] =
+     "spellcheck.blocked_dictionaries";
+ 
++// Stedding (docs/features/privacy.md Q41): list of strings, the languages whose
++// dictionary the user has said may be downloaded.
++inline constexpr char kSteddingAllowedDownloads[] =
++    "stedding.spellcheck.allowed_downloads";
++
+ // String which represents whether we use the spelling service.
+ inline constexpr char kSpellCheckUseSpellingService[] =
+     "spellcheck.use_spelling_service";

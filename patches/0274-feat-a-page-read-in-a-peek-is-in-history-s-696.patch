@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 23:13:12 -0500
+Subject: feat: a page read in a peek is in History (S-696)
+
+A page shown in a peek over the page was never in History unless it was
+kept as a tab and then loaded something. It is recorded now as a tab's
+page is: when it loads, with its title, and so is each page a link in the
+peek leads to. Open as Tab moves the page and adds no second visit. A
+private window's peek still leaves nothing. A peek in a small window was
+in History already, being a tab.
+
+Chromium's history helper records only pages in a tab strip; the peek
+tells it that its page counts as one (HistoryTabHelper::CountAsTab).
+
+Why: a page read and closed could not be found again.
+Test: PeekOverPageTest.APageReadInAPeekIsInHistory.
+Red without it: take the HistoryTabHelper lines out of PeekOverlay::Show.
+Removable when: the peek's page is in a tab strip.
+---
+ chrome/browser/history/history_tab_helper.cc  | 10 ++-
+ chrome/browser/history/history_tab_helper.h   |  8 +++
+ chrome/browser/ui/views/peek/BUILD.gn         |  2 +
+ chrome/browser/ui/views/peek/peek_overlay.cc  |  8 +++
+ .../stedding/peek_over_page_browsertest.cc    | 66 +++++++++++++++++++
+ 5 files changed, 93 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/history/history_tab_helper.cc b/chrome/browser/history/history_tab_helper.cc
+index 83c4a273e2d7d..6d150b78e6c97 100644
+--- a/chrome/browser/history/history_tab_helper.cc
++++ b/chrome/browser/history/history_tab_helper.cc
+@@ -296,6 +296,14 @@ history::HistoryAddPageArgs HistoryTabHelper::CreateHistoryAddPageArgs(
+   history::VisitContextAnnotations::OnVisitFields context_annotations;
+ 
+   context_annotations.browser_type = GetBrowserType(web_contents());
++  // Stedding (peek P20): a peek's page is in a window with tabs, but in none of
++  // them.
++  if (counts_as_tab_ &&
++      context_annotations.browser_type ==
++          history::VisitContextAnnotations::BrowserType::kUnknown) {
++    context_annotations.browser_type =
++        history::VisitContextAnnotations::BrowserType::kTabbed;
++  }
+ 
+   context_annotations.window_id =
+       sessions::SessionTabHelper::IdForWindowContainingTab(web_contents());
+@@ -696,7 +704,7 @@ void HistoryTabHelper::WebContentsDestroyed() {
+ 
+ bool HistoryTabHelper::IsEligibleTab(
+     const history::HistoryAddPageArgs& add_page_args) const {
+-  if (force_eligible_tab_for_testing_) {
++  if (force_eligible_tab_for_testing_ || counts_as_tab_) {
+     return true;
+   }
+ 
+diff --git a/chrome/browser/history/history_tab_helper.h b/chrome/browser/history/history_tab_helper.h
+index f293743f6e5a1..887c006e34301 100644
+--- a/chrome/browser/history/history_tab_helper.h
++++ b/chrome/browser/history/history_tab_helper.h
+@@ -60,6 +60,11 @@ class HistoryTabHelper
+   void OnPasswordStateUpdated(
+       sessions::SerializedNavigationEntry::PasswordState password_state);
+ 
++  // Stedding (docs/features/peek.md P20, BACKLOG S-696): the page of a peek
++  // over the page is a tab's to its user, though no tab strip holds it: its
++  // visits count as a tab's.
++  void CountAsTab() { counts_as_tab_ = true; }
++
+   // Fakes that the WebContents is a tab for testing purposes.
+   void SetForceEligibleTabForTesting(bool force) {
+     force_eligible_tab_for_testing_ = force;
+@@ -146,6 +151,9 @@ class HistoryTabHelper
+   // The package name of an app that opens a Custom Tab and visits a URL.
+   std::optional<std::string> app_id_;
+ 
++  // Stedding: see CountAsTab().
++  bool counts_as_tab_ = false;
++
+   // Set to true in unit tests to avoid need for a Browser instance.
+   bool force_eligible_tab_for_testing_ = false;
+ 
+diff --git a/chrome/browser/ui/views/peek/BUILD.gn b/chrome/browser/ui/views/peek/BUILD.gn
+index 6d349ef73bae3..08dc52d549469 100644
+--- a/chrome/browser/ui/views/peek/BUILD.gn
++++ b/chrome/browser/ui/views/peek/BUILD.gn
+@@ -108,6 +108,8 @@ source_set("peek") {
+     "//components/find_in_page",
+     "//components/strings:components_strings",
+     "//ui/gfx/geometry",
++    # peek P20 (BACKLOG S-696): a peek's page is in History.
++    "//chrome/browser/history",
+     # peek P20 (BACKLOG S-691): the address row's mark of a page that is not
+     # secure.
+     "//chrome/browser/ssl",
+diff --git a/chrome/browser/ui/views/peek/peek_overlay.cc b/chrome/browser/ui/views/peek/peek_overlay.cc
+index a3bb7d08c896c..a0ea5fd2ee392 100644
+--- a/chrome/browser/ui/views/peek/peek_overlay.cc
++++ b/chrome/browser/ui/views/peek/peek_overlay.cc
+@@ -32,6 +32,7 @@
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/file_select_helper.h"
+ #include "chrome/browser/file_system_access/file_system_access_permission_request_manager.h"
++#include "chrome/browser/history/history_tab_helper.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ #include "chrome/browser/permissions/one_time_permissions_tracker_helper.h"
+@@ -1275,6 +1276,13 @@ bool PeekOverlay::Show() {
+       page_.get(),
+       std::make_unique<PageSpecificContentSettingsDelegate>(page_.get()));
+   PrefsTabHelper::CreateForWebContents(page_.get());
++  // P20 (BACKLOG S-696): what is read in a peek is in History, as in a tab. The
++  // helper asks for a tab, and this page is in none. A private window's page
++  // has no helper, as its tabs have none. Kept as a tab, the page keeps it.
++  if (!page_->GetBrowserContext()->IsOffTheRecord()) {
++    HistoryTabHelper::CreateForWebContents(page_.get());
++    HistoryTabHelper::FromWebContents(page_.get())->CountAsTab();
++  }
+   // boosts Bo1: the site's zapped elements and its own CSS, as in a tab, from
+   // the page's first document; kept as a tab, the page keeps them.
+   BoostsTabHelper::CreateForWebContents(page_.get());
+diff --git a/chrome/test/stedding/peek_over_page_browsertest.cc b/chrome/test/stedding/peek_over_page_browsertest.cc
+index 08d6fe9bd2120..9a142218c6650 100644
+--- a/chrome/test/stedding/peek_over_page_browsertest.cc
++++ b/chrome/test/stedding/peek_over_page_browsertest.cc
+@@ -29,6 +29,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/task/cancelable_task_tracker.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/test/bind.h"
+ #include "base/test/run_until.h"
+@@ -45,6 +46,7 @@
+ #include "chrome/browser/extensions/chrome_test_extension_loader.h"
+ #include "chrome/browser/file_system_access/chrome_file_system_access_permission_context.h"
+ #include "chrome/browser/file_system_access/file_system_access_permission_context_factory.h"
++#include "chrome/browser/history/history_service_factory.h"
+ #include "chrome/browser/printing/print_preview_dialog_controller.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
+@@ -108,10 +110,13 @@
+ #include "components/content_settings/core/common/content_settings_types.h"
+ #include "components/download/public/common/download_item.h"
+ #include "components/find_in_page/find_tab_helper.h"
++#include "components/history/core/browser/history_service.h"
++#include "components/history/core/browser/history_types.h"
+ #include "components/input/native_web_keyboard_event.h"
+ #include "components/javascript_dialogs/app_modal_dialog_controller.h"
+ #include "components/javascript_dialogs/app_modal_dialog_queue.h"
+ #include "components/javascript_dialogs/app_modal_dialog_view.h"
++#include "components/keyed_service/core/service_access_type.h"
+ #include "components/media_router/browser/media_router_dialog_controller.h"
+ #include "components/media_router/browser/presentation/start_presentation_context.h"
+ #include "components/media_router/common/mojom/media_router.mojom.h"
+@@ -1135,6 +1140,67 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, TheBarNamesASiteInItsOwnLetters) {
+   EXPECT_EQ(u"b\u00FCcher.test", peek->view()->site()->GetText());
+ }
+ 
++// P20 (BACKLOG S-696): a page read in a peek is in History, closed or not, as
++// is a page a link inside it leads to, and Open as Tab adds no second visit. A
++// private window's peek leaves nothing. No page of a peek was in History until
++// it was a tab that loaded something new.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, APageReadInAPeekIsInHistory) {
++  Profile* const profile = browser()->GetProfile();
++  history::HistoryService* const history = HistoryServiceFactory::GetForProfile(
++      profile, ServiceAccessType::EXPLICIT_ACCESS);
++  ASSERT_TRUE(history);
++  ui_test_utils::WaitForHistoryToLoad(history);
++  const auto visits = [&](const GURL& url) {
++    base::CancelableTaskTracker tracker;
++    base::test::TestFuture<history::QueryURLResult> answer;
++    history->QueryURL(url, answer.GetCallback(), &tracker);
++    const history::QueryURLResult result = answer.Take();
++    return result.success ? result.row.visit_count() : 0;
++  };
++
++  const GURL first = Url("b.test", "/title2.html");
++  const GURL second = Url("b.test", "/title3.html");
++  ASSERT_NO_FATAL_FAILURE(OpenPin(first));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  EXPECT_EQ(1, visits(first));
++  ASSERT_TRUE(content::NavigateToURLFromRenderer(peek->page(), second));
++  EXPECT_EQ(1, visits(second));
++  peek->Close();
++  ASSERT_TRUE(WaitForNoPeek(pin));
++  EXPECT_EQ(1, visits(first)) << "still there once the peek is closed";
++
++  ClickLink();
++  peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  EXPECT_EQ(2, visits(first));
++  ASSERT_TRUE(peek->Promote(/*split=*/false));
++  ASSERT_EQ(first, contents()->GetLastCommittedURL());
++  EXPECT_EQ(2, visits(first)) << "the page moved, and was not opened again";
++  ASSERT_TRUE(content::NavigateToURLFromRenderer(contents(), second));
++  EXPECT_EQ(2, visits(second)) << "one visit for one page in the tab";
++
++  // A private window.
++  const GURL hidden = Url("c.test", "/title2.html");
++  BrowserWindowInterface* const incognito = CreateIncognitoBrowser(profile);
++  ASSERT_TRUE(
++      ui_test_utils::NavigateToURL(incognito, Url("a.test", "/title1.html")));
++  TabStripModel* const private_tabs = incognito->GetTabStripModel();
++  private_tabs->SetTabPinned(private_tabs->active_index(), true);
++  tabs::TabInterface* const private_pin = private_tabs->GetActiveTab();
++  ASSERT_TRUE(content::ExecJs(
++      private_pin->GetContents(),
++      content::JsReplace("const a = document.createElement('a');"
++                         "a.href = $1; document.body.append(a); a.click();",
++                         hidden)));
++  peek = WaitForPeek(private_pin);
++  ASSERT_TRUE(peek);
++  ASSERT_EQ(hidden, peek->page()->GetLastCommittedURL());
++  EXPECT_EQ(0, visits(hidden));
++}
++
+ // P20 (BACKLOG S-691): a page whose connection is not secure wears the address
+ // row's mark before its site, icon and words; one that is secure wears none. On
+ // a card with no room for the words beside the site, the icon stands alone. The

@@ -1,0 +1,427 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 23:36:48 -0500
+Subject: feat: a small window says that Stedding is being updated (S-667)
+
+Windows, a copy installed for every user: once Stedding has closed for its
+update, a small window in the middle of the main screen says "Updating
+Stedding. It opens again by itself." It goes when the browser starts again,
+or when the installer has ended. It has no button, takes no keyboard focus,
+stands in the taskbar as Stedding, and is light or dark as Windows' apps are.
+It is not there while a page's leave prompt still holds the browser open. The
+process that the browser leaves behind for its installer shows it, as the
+user who ran the browser and not as the administrator.
+
+Why: for the time of the install nothing on the screen said what was
+happening (BACKLOG S-667). A copy installed for one user updates in the
+background and needs none.
+
+Test: SteddingSystemUpdateWatchTest.AWindowSaysThatTheInstallerIsAtWork and
+SteddingUpdateWindowTest.ItIsThereFromTheBrowsersEndToItsStart, in
+setup_unittests. To see them red, take show_window out of WatchSystemUpdate,
+and the SetWindowPos call and the wait for the browser out of the window.
+
+Removable when: Stedding no longer updates a system install through setup.
+---
+ chrome/installer/setup/BUILD.gn               |   2 +
+ .../installer/setup/stedding_system_update.cc |  17 ++
+ .../installer/setup/stedding_system_update.h  |   3 +
+ .../setup/stedding_system_update_unittest.cc  |  57 ++++++
+ .../installer/setup/stedding_update_window.cc | 174 ++++++++++++++++++
+ .../installer/setup/stedding_update_window.h  |  45 +++++
+ 6 files changed, 298 insertions(+)
+ create mode 100644 chrome/installer/setup/stedding_update_window.cc
+ create mode 100644 chrome/installer/setup/stedding_update_window.h
+
+diff --git a/chrome/installer/setup/BUILD.gn b/chrome/installer/setup/BUILD.gn
+index c8c9f443bae88..47b6cebdca6da 100644
+--- a/chrome/installer/setup/BUILD.gn
++++ b/chrome/installer/setup/BUILD.gn
+@@ -98,6 +98,8 @@ if (is_win) {
+       "setup_util.h",
+       "stedding_system_update.cc",
+       "stedding_system_update.h",
++      "stedding_update_window.cc",
++      "stedding_update_window.h",
+       "unpack_archive.cc",
+       "unpack_archive.h",
+       "update_active_setup_version_work_item.cc",
+diff --git a/chrome/installer/setup/stedding_system_update.cc b/chrome/installer/setup/stedding_system_update.cc
+index 34da07339a149..690b03aabc862 100644
+--- a/chrome/installer/setup/stedding_system_update.cc
++++ b/chrome/installer/setup/stedding_system_update.cc
+@@ -19,6 +19,7 @@
+ #include "base/compiler_specific.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+ #include "base/process/launch.h"
+ #include "base/process/process.h"
+@@ -32,6 +33,7 @@
+ #include "base/win/scoped_process_information.h"
+ #include "base/win/startup_information.h"
+ #include "chrome/install_static/install_constants.h"
++#include "chrome/installer/setup/stedding_update_window.h"
+ #include "chrome/installer/util/conditional_work_item.h"
+ #include "chrome/installer/util/stedding_update_handoff.h"
+ #include "chrome/installer/util/util_constants.h"
+@@ -273,7 +275,11 @@ SystemUpdateSteps MakeSystemUpdateSteps(const base::CommandLine& command_line,
+ }
+ 
+ void WatchSystemUpdate(SystemUpdateWatch watch) {
++  base::ScopedClosureRunner close_window(
++      watch.show_window ? std::move(watch.show_window).Run()
++                        : base::OnceClosure());
+   const std::optional<int> ended = std::move(watch.wait_for_installer).Run();
++  close_window.RunAndReset();
+   if (!ended) {
+     // The installer may be at work, and the browser's start is not this
+     // process's to take: a browser that found it taken would start itself
+@@ -337,6 +343,17 @@ std::optional<SystemUpdateWatch> MakeSystemUpdateWatch(
+       std::move(handles->installer), base::Unretained(watch.handoff.get()));
+   auto to_wait_for =
+       std::make_unique<base::Process>(std::move(handles->browser));
++  // Both outlive the wait for the installer, and the window with it.
++  watch.show_window = base::BindOnce(
++      [](const base::Process* browser,
++         const SystemUpdateHandoff* handoff) -> base::OnceClosure {
++        return base::DoNothingWithBoundArgs(std::make_unique<UpdateWindow>(
++            browser->Handle(),
++            base::BindRepeating(&SystemUpdateHandoff::WasStarted,
++                                base::Unretained(handoff))));
++      },
++      base::Unretained(to_wait_for.get()),
++      base::Unretained(watch.handoff.get()));
+   watch.wait_for_browser = base::BindRepeating(
+       [](const base::Process* browser, base::TimeDelta timeout) {
+         return ExitsWithin(*browser, timeout);
+diff --git a/chrome/installer/setup/stedding_system_update.h b/chrome/installer/setup/stedding_system_update.h
+index 399290be4cc3e..31cc060bfc5ab 100644
+--- a/chrome/installer/setup/stedding_system_update.h
++++ b/chrome/installer/setup/stedding_system_update.h
+@@ -113,6 +113,9 @@ struct SystemUpdateWatch {
+ 
+   // As SystemUpdateSteps'.
+   std::unique_ptr<SystemUpdateHandoff> handoff;
++  // Up32: has a window say that the update is at work once the browser has
++  // quit; what this gives closes it. Null: none.
++  base::OnceCallback<base::OnceClosure()> show_window;
+   // Waits for the installer to end, and for a setup it ran that outlives it:
+   // the installer's exit code, or nothing when it could not be waited for.
+   base::OnceCallback<std::optional<int>()> wait_for_installer;
+diff --git a/chrome/installer/setup/stedding_system_update_unittest.cc b/chrome/installer/setup/stedding_system_update_unittest.cc
+index 4c1d6756db75b..78d7a93150b81 100644
+--- a/chrome/installer/setup/stedding_system_update_unittest.cc
++++ b/chrome/installer/setup/stedding_system_update_unittest.cc
+@@ -7,6 +7,7 @@
+ #include <windows.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -31,8 +32,10 @@
+ #include "base/threading/platform_thread.h"
+ #include "base/time/time.h"
+ #include "base/win/access_token.h"
++#include "base/win/scoped_handle.h"
+ #include "base/win/windows_handle_util.h"
+ #include "chrome/install_static/install_constants.h"
++#include "chrome/installer/setup/stedding_update_window.h"
+ #include "chrome/installer/util/stedding_update_handoff.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "testing/multiprocess_func_list.h"
+@@ -253,6 +256,60 @@ TEST_F(SteddingSystemUpdateWatchTest, AnInstallerThatStartsNothingIsMadeGood) {
+   EXPECT_TRUE(elapsed_.is_zero());
+ }
+ 
++// Up32 (BACKLOG S-667): the window is there while the installer is waited for,
++// and gone before the browser is started.
++TEST_F(SteddingSystemUpdateWatchTest, AWindowSaysThatTheInstallerIsAtWork) {
++  start_is_free_ = false;
++  std::vector<std::string> steps;
++  SystemUpdateWatch watch = Watch(/*installer_exit_code=*/0, base::TimeDelta());
++  watch.show_window = base::BindLambdaForTesting([&]() -> base::OnceClosure {
++    steps.push_back("window");
++    return base::BindLambdaForTesting([&]() { steps.push_back("closed"); });
++  });
++  watch.wait_for_installer =
++      base::BindLambdaForTesting([&]() -> std::optional<int> {
++        steps.push_back("installer");
++        return 0;
++      });
++  watch.start = base::BindLambdaForTesting(
++      [&](std::optional<int>) { steps.push_back("browser"); });
++  WatchSystemUpdate(std::move(watch));
++  EXPECT_EQ(
++      (std::vector<std::string>{"window", "installer", "closed", "browser"}),
++      steps);
++}
++
++// Up32: the window itself. An event stands in for the browser's process, which
++// a wait sees end in the same way.
++TEST(SteddingUpdateWindowTest, ItIsThereFromTheBrowsersEndToItsStart) {
++  const auto find = []() {
++    return ::FindWindowW(UpdateWindow::kClassName, nullptr);
++  };
++  const auto wait_for = [&](bool there) {
++    const base::TimeTicks end =
++        base::TimeTicks::Now() + TestTimeouts::action_timeout();
++    while (!!find() != there && base::TimeTicks::Now() < end) {
++      base::PlatformThread::Sleep(base::Milliseconds(20));
++    }
++    return !!find() == there;
++  };
++  base::win::ScopedHandle browser(::CreateEventW(
++      nullptr, /*bManualReset=*/TRUE, /*bInitialState=*/FALSE, nullptr));
++  std::atomic<bool> started = false;
++  UpdateWindow window(browser.get(), base::BindLambdaForTesting(
++                                         [&]() { return started.load(); }));
++  base::PlatformThread::Sleep(TestTimeouts::tiny_timeout());
++  EXPECT_FALSE(find()) << "the browser is still there";
++
++  ::SetEvent(browser.get());
++  ASSERT_TRUE(wait_for(true));
++  EXPECT_NE(::GetForegroundWindow(), find()) << "it took the keyboard";
++  EXPECT_TRUE(::FindWindowExW(find(), nullptr, L"STATIC", UpdateWindow::kText));
++
++  started = true;
++  EXPECT_TRUE(wait_for(false));
++}
++
+ // Setup started the browser, after an install or a failed one: no second one.
+ TEST_F(SteddingSystemUpdateWatchTest, ABrowserSetupStartedIsLeftAlone) {
+   started_ = true;
+diff --git a/chrome/installer/setup/stedding_update_window.cc b/chrome/installer/setup/stedding_update_window.cc
+new file mode 100644
+index 0000000000000..89d99584fc81e
+--- /dev/null
++++ b/chrome/installer/setup/stedding_update_window.cc
+@@ -0,0 +1,174 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/installer/setup/stedding_update_window.h"
++
++#include <iterator>
++#include <utility>
++
++#include "base/logging.h"
++#include "base/win/registry.h"
++#include "base/win/scoped_gdi_object.h"
++#include "base/win/scoped_hdc.h"
++#include "base/win/scoped_select_object.h"
++#include "chrome/installer/setup/setup_resource.h"
++
++namespace installer {
++
++namespace {
++
++// Between the text and the window's edges, at 100%.
++constexpr int kMarginX = 32;
++constexpr int kMarginY = 28;
++
++// How often the window looks whether a browser has been started.
++constexpr DWORD kLookEveryMs = 200;
++
++struct Look {
++  COLORREF text;
++  COLORREF ground;
++  base::win::ScopedGDIObject<HBRUSH> brush;
++  base::win::ScopedGDIObject<HFONT> font;
++};
++
++// Light or dark as the user has Windows' apps; a contrast theme's own colours.
++Look MakeLook(UINT dpi) {
++  Look look{::GetSysColor(COLOR_WINDOWTEXT), ::GetSysColor(COLOR_WINDOW)};
++  HIGHCONTRASTW contrast = {sizeof(contrast)};
++  ::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0);
++  DWORD light = 1;
++  base::win::RegKey(
++      HKEY_CURRENT_USER,
++      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
++      KEY_QUERY_VALUE)
++      .ReadValueDW(L"AppsUseLightTheme", &light);
++  if (!light && !(contrast.dwFlags & HCF_HIGHCONTRASTON)) {
++    look.text = RGB(0xFF, 0xFF, 0xFF);
++    look.ground = RGB(0x20, 0x20, 0x20);
++  }
++  look.brush.reset(::CreateSolidBrush(look.ground));
++  NONCLIENTMETRICSW metrics = {sizeof(metrics)};
++  if (::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics),
++                                   &metrics, 0, dpi)) {
++    look.font.reset(::CreateFontIndirectW(&metrics.lfMessageFont));
++  }
++  return look;
++}
++
++LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w, LPARAM l) {
++  const Look* const look =
++      reinterpret_cast<const Look*>(::GetWindowLongPtrW(window, GWLP_USERDATA));
++  if (message == WM_CTLCOLORSTATIC && look) {
++    const HDC dc = reinterpret_cast<HDC>(w);
++    ::SetTextColor(dc, look->text);
++    ::SetBkColor(dc, look->ground);
++    return reinterpret_cast<LRESULT>(look->brush.get());
++  }
++  return ::DefWindowProcW(window, message, w, l);
++}
++
++// The window in the middle of the main screen. `look` must outlive it.
++HWND MakeWindow(const Look& look, UINT dpi) {
++  const HINSTANCE module = ::GetModuleHandleW(nullptr);
++  WNDCLASSEXW window_class = {sizeof(window_class)};
++  window_class.lpfnWndProc = &WindowProc;
++  window_class.hInstance = module;
++  window_class.hIcon = ::LoadIconW(module, MAKEINTRESOURCEW(IDI_SETUP));
++  window_class.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
++  window_class.lpszClassName = UpdateWindow::kClassName;
++  ::RegisterClassExW(&window_class);
++
++  RECT text = {};
++  {
++    base::win::ScopedGetDC screen(nullptr);
++    base::win::ScopedSelectObject font(screen, look.font.get());
++    ::DrawTextW(screen, UpdateWindow::kText, -1, &text,
++                DT_CALCRECT | DT_SINGLELINE);
++  }
++  const int width = text.right + 2 * ::MulDiv(kMarginX, dpi, 96);
++  const int height = text.bottom + 2 * ::MulDiv(kMarginY, dpi, 96);
++  RECT outer = {0, 0, width, height};
++  constexpr DWORD kStyle = WS_POPUP | WS_BORDER;
++  // In the taskbar and Alt+Tab, where a user looks for the browser.
++  constexpr DWORD kExStyle = WS_EX_APPWINDOW;
++  ::AdjustWindowRectExForDpi(&outer, kStyle, FALSE, kExStyle, dpi);
++  RECT area = {};
++  ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
++  const int outer_width = outer.right - outer.left;
++  const int outer_height = outer.bottom - outer.top;
++  const HWND window = ::CreateWindowExW(
++      kExStyle, UpdateWindow::kClassName, L"Stedding", kStyle,
++      (area.left + area.right - outer_width) / 2,
++      (area.top + area.bottom - outer_height) / 2, outer_width, outer_height,
++      nullptr, nullptr, module, nullptr);
++  if (!window) {
++    return nullptr;
++  }
++  ::SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&look));
++  const HWND label =
++      ::CreateWindowExW(0, L"STATIC", UpdateWindow::kText,
++                        WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE, 0,
++                        0, width, height, window, nullptr, module, nullptr);
++  ::SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(look.font.get()),
++                 FALSE);
++  // Not ShowWindow, whose first call does what this process was started with,
++  // which may be to stay hidden.
++  ::SetWindowPos(window, HWND_TOP, 0, 0, 0, 0,
++                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
++  return window;
++}
++
++}  // namespace
++
++UpdateWindow::UpdateWindow(HANDLE browser,
++                           base::RepeatingCallback<bool()> was_started)
++    : browser_(browser),
++      was_started_(std::move(was_started)),
++      stop_(::CreateEventW(nullptr,
++                           /*bManualReset=*/TRUE,
++                           /*bInitialState=*/FALSE,
++                           nullptr)) {
++  if (stop_.is_valid()) {
++    base::PlatformThread::Create(0, this, &thread_);
++  }
++}
++
++UpdateWindow::~UpdateWindow() {
++  if (!thread_.is_null()) {
++    ::SetEvent(stop_.get());
++    base::PlatformThread::Join(thread_);
++  }
++}
++
++void UpdateWindow::ThreadMain() {
++  const HANDLE until[] = {stop_.get(), browser_};
++  if (::WaitForMultipleObjects(std::size(until), until, FALSE, INFINITE) !=
++      WAIT_OBJECT_0 + 1) {
++    return;
++  }
++  ::SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
++  const UINT dpi = ::GetDpiForSystem();
++  const Look look = MakeLook(dpi);
++  const HWND window = MakeWindow(look, dpi);
++  if (!window) {
++    PLOG(ERROR) << "No window says that the update is at work";
++    return;
++  }
++  const HANDLE stop = stop_.get();
++  while (!was_started_.Run()) {
++    const DWORD woke =
++        ::MsgWaitForMultipleObjects(1, &stop, FALSE, kLookEveryMs, QS_ALLINPUT);
++    if (woke == WAIT_OBJECT_0 || woke == WAIT_FAILED) {
++      break;
++    }
++    MSG message;
++    while (::PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
++      ::TranslateMessage(&message);
++      ::DispatchMessageW(&message);
++    }
++  }
++  ::DestroyWindow(window);
++}
++
++}  // namespace installer
+diff --git a/chrome/installer/setup/stedding_update_window.h b/chrome/installer/setup/stedding_update_window.h
+new file mode 100644
+index 0000000000000..91da938595ebd
+--- /dev/null
++++ b/chrome/installer/setup/stedding_update_window.h
+@@ -0,0 +1,45 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_INSTALLER_SETUP_STEDDING_UPDATE_WINDOW_H_
++#define CHROME_INSTALLER_SETUP_STEDDING_UPDATE_WINDOW_H_
++
++#include <windows.h>
++
++#include "base/functional/callback.h"
++#include "base/threading/platform_thread.h"
++#include "base/win/scoped_handle.h"
++
++namespace installer {
++
++// docs/features/updates.md Up32 (BACKLOG S-667): the small window that says a
++// system install is being updated, while no browser is on the screen. It comes
++// once the browser has quit, goes when a browser has been started again or this
++// is destroyed, and never takes the keyboard. It lives on a thread of its own.
++class UpdateWindow : public base::PlatformThread::Delegate {
++ public:
++  static constexpr wchar_t kClassName[] = L"SteddingUpdateWindow";
++  static constexpr wchar_t kText[] =
++      L"Updating Stedding. It opens again by itself.";
++
++  // `browser` is the browser's process, which must outlive this. `was_started`
++  // is asked on the window's thread.
++  UpdateWindow(HANDLE browser, base::RepeatingCallback<bool()> was_started);
++  UpdateWindow(const UpdateWindow&) = delete;
++  UpdateWindow& operator=(const UpdateWindow&) = delete;
++  ~UpdateWindow() override;
++
++ private:
++  // base::PlatformThread::Delegate:
++  void ThreadMain() override;
++
++  const HANDLE browser_;
++  const base::RepeatingCallback<bool()> was_started_;
++  const base::win::ScopedHandle stop_;
++  base::PlatformThreadHandle thread_;
++};
++
++}  // namespace installer
++
++#endif  // CHROME_INSTALLER_SETUP_STEDDING_UPDATE_WINDOW_H_

@@ -1,0 +1,707 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Fri, 25 Dec 2026 13:07:48 -0500
+Subject: fix: Undo takes back a folder's first colour, and the ring's loose
+ ends (S-652)
+
+Undo of what sidebar sync brought left a folder blue when that was the first
+colour it ever had: the folder's record had no colour before, so the batch's
+note had none to put back. A first icon, separator or separator label was
+left the same way. A field that was not there before the batch now goes back
+to no value, also in batches already noted, and also on a folder that the
+batch coloured and removed at once.
+
+The ring of the essential on screen:
+- In a split of essentials, a pane that goes to a page of this machine or
+  from one repainted its own part alone, so the other part kept the ring or
+  lacked it. The whole card is painted again.
+- The copy of a local page's row dragged over the essentials had a ring until
+  the drop, where its card wears the tape and none. It has none now.
+- In a window behind, the ring was measured against a slightly other card than
+  the one painted. It is the same card now.
+
+Why: Undo has to leave a folder as it was before the change it undoes.
+
+Removable when: never; sidebar sync and the essentials are Stedding's own.
+
+Tests: SidebarSyncTest.UndoTakesBackAFoldersFirstLook and
+UndoBringsAFolderBackAsItWas, EssentialCardTest.APanesTapeRepaintsTheWholeCard
+and PinnedRunTest.ALocalPagesDraggedCardHasNoRing are new.
+TabRowRulesTest.TheEssentialsRingIsSeenOnEveryGround goes through each
+strength of the Space's tint and of the tab highlight: at the normal ones the
+accent stands 3:1 off by itself, so the test held without the rule it is for.
+EssentialCardTest.TheCardOnScreenHasARing waits until the window is dark
+before it reads its dark half.
+---
+ .../browser/ui/spaces/sidebar_sync_service.cc |  22 +++
+ .../views/tabs/common/clear_tabs_separator.h  |   6 +-
+ .../tabs/common/essentials_drag_ghost.cc      |   6 +-
+ .../views/tabs/common/essentials_drag_ghost.h |   7 +-
+ .../ui/views/tabs/common/split_tab_view.cc    |   5 +
+ .../ui/views/tabs/common/split_tab_view.h     |   7 +
+ .../tabs/common/stedding_tab_row_rules.cc     |  12 +-
+ .../common/stedding_tab_row_rules_unittest.cc |  74 ++++++----
+ .../ui/views/tabs/common/tab_drag_handler.cc  |  19 ++-
+ .../browser/ui/views/tabs/common/tab_view.cc  |   5 +
+ .../browser/ui/views/tabs/common/tab_view.h   |   7 +-
+ .../test/stedding/local_tabs_browsertest.cc   |  39 +++++
+ .../test/stedding/pinned_run_browsertest.cc   |  61 +++++++-
+ .../test/stedding/sidebar_sync_browsertest.cc | 134 ++++++++++++++++++
+ 14 files changed, 355 insertions(+), 49 deletions(-)
+
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_service.cc b/chrome/browser/ui/spaces/sidebar_sync_service.cc
+index 9de1485cd5cfa..ab6dcf4263fc8 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_service.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_service.cc
+@@ -3445,6 +3445,16 @@ void SidebarSyncService::FinishUndo(std::string id,
+             at->second = sidebar_sync::Field{field.v, stamp};
+           }
+         }
++        // A field the item did not have before the batch, as a folder's first
++        // colour, icon or separator, had no value: that is what goes back.
++        // A batch noted by an older Stedding names it in `given` alone too.
++        for (const auto& [name, stamped] : given->second) {
++          const auto at = now.f.find(name);
++          if (!before.f.contains(name) && at != now.f.end() &&
++              !(stamped < at->second.s)) {
++            at->second = sidebar_sync::Field{std::string(), stamp};
++          }
++        }
+         continue;
+       }
+     }
+@@ -3459,6 +3469,18 @@ void SidebarSyncService::FinishUndo(std::string id,
+         now.f[name] = sidebar_sync::Field{field.v, stamp};
+       }
+     }
++    // One the batch gave and removed at once: a field it did not have before
++    // had no value here either. A pin's page title is no edit (Sf17) and waits
++    // for the page.
++    if (was_dead) {
++      for (auto& [name, field] : now.f) {
++        if (!before.f.contains(name) &&
++            !(now.kind == sidebar_sync::Kind::kTab &&
++              name == sidebar_sync::kFieldTitle)) {
++          field = sidebar_sync::Field{std::string(), stamp};
++        }
++      }
++    }
+     if (was_dead && before.Alive()) {
+       ledger_->pending_adds.insert(record_id);
+     }
+diff --git a/chrome/browser/ui/views/tabs/common/clear_tabs_separator.h b/chrome/browser/ui/views/tabs/common/clear_tabs_separator.h
+index 55405b68b09e8..a28c7363b97a9 100644
+--- a/chrome/browser/ui/views/tabs/common/clear_tabs_separator.h
++++ b/chrome/browser/ui/views/tabs/common/clear_tabs_separator.h
+@@ -15,9 +15,9 @@ namespace stedding {
+ 
+ // sidebar Y27: the sidebar's quiet controls, the Clear line's word and the
+ // archive line's Archived and History (Y44), wear the rows' text colour at two
+-// thirds of its strength, so they sit back from the tabs; hovered, pressed or focused they take the full
+-// colour, so they are found and read when wanted. The Clear line itself is the
+-// rows' colour at kSidebarQuietLineAlpha.
++// thirds of its strength, so they sit back from the tabs; hovered, pressed or
++// focused they take the full colour, so they are found and read when wanted.
++// The Clear line itself is the rows' colour at kSidebarQuietLineAlpha.
+ inline SkColor SidebarQuietColor(SkColor full) {
+   return SkColorSetA(full, static_cast<SkAlpha>(SkColorGetA(full) * 2 / 3));
+ }
+diff --git a/chrome/browser/ui/views/tabs/common/essentials_drag_ghost.cc b/chrome/browser/ui/views/tabs/common/essentials_drag_ghost.cc
+index ac9a50ce98608..b514fc4f2e08d 100644
+--- a/chrome/browser/ui/views/tabs/common/essentials_drag_ghost.cc
++++ b/chrome/browser/ui/views/tabs/common/essentials_drag_ghost.cc
+@@ -54,13 +54,13 @@ constexpr double kSettleFadeFrom = 0.5;
+ EssentialsDragGhost::EssentialsDragGhost(ui::ImageModel favicon,
+                                          std::u16string title,
+                                          int count,
+-                                         bool on_screen,
++                                         bool ringed,
+                                          bool animate)
+     : views::AnimationDelegateViews(this),
+       favicon_(std::move(favicon)),
+       title_(std::move(title)),
+       count_(count),
+-      on_screen_(on_screen),
++      ringed_(ringed),
+       animate_(animate) {
+   SetPaintToLayer();
+   layer()->SetFillsBoundsOpaquely(false);
+@@ -183,7 +183,7 @@ void EssentialsDragGhost::OnPaint(gfx::Canvas* canvas) {
+   }
+ 
+   // pins H34: the ring comes as the copy turns into a card.
+-  if (on_screen_ && card > 0) {
++  if (ringed_ && card > 0) {
+     stedding::PaintEssentialRing(
+         canvas, shape, radius,
+         SkColorSetA(
+diff --git a/chrome/browser/ui/views/tabs/common/essentials_drag_ghost.h b/chrome/browser/ui/views/tabs/common/essentials_drag_ghost.h
+index 60fb9b6ee423e..eb82d9f462e05 100644
+--- a/chrome/browser/ui/views/tabs/common/essentials_drag_ghost.h
++++ b/chrome/browser/ui/views/tabs/common/essentials_drag_ghost.h
+@@ -29,11 +29,12 @@ class EssentialsDragGhost : public views::View,
+ 
+  public:
+   // `count` tabs are dragged; the copy is the first's, with their number.
+-  // `on_screen`: its page is, so as a card it has that card's ring (pins H34).
++  // `ringed`: its page is on screen and wears no local tape, so as a card it
++  // has that card's ring (pins H34).
+   EssentialsDragGhost(ui::ImageModel favicon,
+                       std::u16string title,
+                       int count,
+-                      bool on_screen,
++                      bool ringed,
+                       bool animate);
+   EssentialsDragGhost(const EssentialsDragGhost&) = delete;
+   EssentialsDragGhost& operator=(const EssentialsDragGhost&) = delete;
+@@ -78,7 +79,7 @@ class EssentialsDragGhost : public views::View,
+   const ui::ImageModel favicon_;
+   const std::u16string title_;
+   const int count_;
+-  const bool on_screen_;
++  const bool ringed_;
+   const bool animate_;
+ 
+   // 0 a row, 1 a card.
+diff --git a/chrome/browser/ui/views/tabs/common/split_tab_view.cc b/chrome/browser/ui/views/tabs/common/split_tab_view.cc
+index 709485798db5a..79f891c90f99d 100644
+--- a/chrome/browser/ui/views/tabs/common/split_tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/split_tab_view.cc
+@@ -113,6 +113,11 @@ void SplitTabView::OnMouseMoved(const ui::MouseEvent& event) {
+   UpdateHovered(true);
+ }
+ 
++void SplitTabView::OnPaneTapeChanged() {
++  ++tape_repaints_;
++  SchedulePaint();
++}
++
+ void SplitTabView::OnPaint(gfx::Canvas* canvas) {
+   if (orientation_ == TabStripOrientation::kVertical && pinned_) {
+     const auto children = collection_node_
+diff --git a/chrome/browser/ui/views/tabs/common/split_tab_view.h b/chrome/browser/ui/views/tabs/common/split_tab_view.h
+index 9a4af338acf7f..8944ef3ae15d5 100644
+--- a/chrome/browser/ui/views/tabs/common/split_tab_view.h
++++ b/chrome/browser/ui/views/tabs/common/split_tab_view.h
+@@ -49,6 +49,12 @@ class SplitTabView : public TabCollectionZOrderManager,
+   void OnMouseMoved(const ui::MouseEvent& event) override;
+   void OnPaint(gfx::Canvas* canvas) override;
+ 
++  // Stedding (pins H34): a pane took the local tape or lost it (local tabs
++  // Lt9), so the ring round the whole card goes or comes back. The pane
++  // repaints its own part alone, which left the other panes' part of the ring.
++  void OnPaneTapeChanged();
++  size_t tape_repaints_for_testing() const { return tape_repaints_; }
++
+   // The merged card's own paint, without the panes, for a test to read.
+   void PaintCardForTesting(gfx::Canvas* canvas) { OnPaint(canvas); }
+ 
+@@ -98,6 +104,7 @@ class SplitTabView : public TabCollectionZOrderManager,
+   const TabStripOrientation orientation_;
+   raw_ptr<TabCollectionNode> collection_node_ = nullptr;
+   bool hovered_ = false;
++  size_t tape_repaints_ = 0;
+   bool pinned_ = false;
+   bool collapsed_ = false;
+   std::unique_ptr<GlowHoverController> hover_controller_;
+diff --git a/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.cc b/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.cc
+index 5532002fd498d..ec1096c866859 100644
+--- a/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.cc
++++ b/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.cc
+@@ -203,10 +203,11 @@ SkColor EssentialRingColor(const ui::ColorProvider& provider,
+   constexpr float kContrast = 3.0f;
+   const SkColor ground = provider.GetColor(
+       frame_active ? ui::kColorFrameActive : ui::kColorFrameInactive);
++  // The frost as TabView and SplitTabView paint it: the same in a window
++  // behind.
+   const SkColor frost = color_utils::GetResultingPaintColor(
+-      EssentialCardFill(provider.GetColor(
+-          frame_active ? kColorTabForegroundInactiveFrameActive
+-                       : kColorTabForegroundInactiveFrameInactive)),
++      EssentialCardFill(
++          provider.GetColor(kColorTabForegroundInactiveFrameActive)),
+       ground);
+   const SkColor card = color_utils::GetResultingPaintColor(
+       provider.GetColor(frame_active ? kColorTabBackgroundActiveFrameActive
+@@ -244,8 +245,9 @@ SkColor FolderHeaderFill(const ui::ColorProvider& provider,
+ }
+ 
+ SkColor FolderGlyphColor(const ui::ColorProvider& provider, SkColor color) {
+-  // Over the 3:1 a glyph needs, so a hovered header, a little nearer to it,
+-  // keeps it too.
++  // Over the 3:1 a glyph needs, measured at rest: in a dark window the hover
++  // takes it a little under that at a strong tab highlight, and the drop
++  // highlight further.
+   constexpr float kContrast = 3.6f;
+   const SkColor row = color_utils::GetResultingPaintColor(
+       FolderHeaderFill(provider, color, FolderHeaderState::kResting),
+diff --git a/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules_unittest.cc b/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules_unittest.cc
+index 0725bcefb961f..f54e298c59154 100644
+--- a/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules_unittest.cc
++++ b/chrome/browser/ui/views/tabs/common/stedding_tab_row_rules_unittest.cc
+@@ -400,38 +400,58 @@ TEST(TabRowRulesTest, AnEssentialCardStandsOffEveryGround) {
+ 
+ // pins H34: the ring round the essential on screen stands 3:1 or more off the
+ // sidebar's ground and off its own card, in every window, in front and behind,
+-// and it is the Space's colour: two Spaces' are not the same.
++// at every strength of the Space's tint and of the tab highlight, and it is the
++// Space's colour: two Spaces' are not the same. The accent as it comes is under
++// 3:1 off the ground in light, and off the card in dark, once those are strong.
+ TEST(TabRowRulesTest, TheEssentialsRingIsSeenOnEveryGround) {
+   base::test::ScopedFeatureList features(kArcStyleWindow);
+-  std::set<SkColor> rings;
+-  for (const WindowKey& each : EveryWindowKey()) {
+-    ui::ColorProvider provider;
+-    ui::AddColorMixers(&provider, each.key);
+-    AddChromeColorMixers(&provider, each.key);
+-    provider.GenerateColorMapForTesting();
+-    for (const bool frame_active : {true, false}) {
+-      SCOPED_TRACE(base::StrCat({each.trace, frame_active ? "" : ", behind"}));
+-      const SkColor ring = EssentialRingColor(provider, frame_active);
+-      EXPECT_EQ(SK_AlphaOPAQUE, SkColorGetA(ring));
+-      const SkColor ground = provider.GetColor(
+-          frame_active ? ui::kColorFrameActive : ui::kColorFrameInactive);
+-      const SkColor card = color_utils::GetResultingPaintColor(
+-          provider.GetColor(frame_active
+-                                ? kColorTabBackgroundActiveFrameActive
+-                                : kColorTabBackgroundActiveFrameInactive),
+-          color_utils::GetResultingPaintColor(
+-              EssentialCardFill(provider.GetColor(
+-                  kColorTabForegroundInactiveFrameActive)),
+-              ground));
+-      EXPECT_GE(color_utils::GetContrastRatio(ring, ground), 3.0f);
+-      EXPECT_GE(color_utils::GetContrastRatio(ring, card), 3.0f);
+-      if (frame_active) {
+-        rings.insert(ring);
++  const WindowLook saved = GetWindowLook();
++  for (const LookStrength tint :
++       {LookStrength::kNone, LookStrength::kSubtle, LookStrength::kNormal,
++        LookStrength::kStrong}) {
++    for (const LookStrength highlight :
++         {LookStrength::kSubtle, LookStrength::kNormal,
++          LookStrength::kStrong}) {
++      WindowLook look;
++      look.space_tint = tint;
++      look.tab_highlight = highlight;
++      SetWindowLook(look);
++      std::set<SkColor> rings;
++      for (const WindowKey& each : EveryWindowKey()) {
++        ui::ColorProvider provider;
++        ui::AddColorMixers(&provider, each.key);
++        AddChromeColorMixers(&provider, each.key);
++        provider.GenerateColorMapForTesting();
++        for (const bool frame_active : {true, false}) {
++          SCOPED_TRACE(testing::Message()
++                       << each.trace << (frame_active ? "" : ", behind")
++                       << ", the Space's tint at " << static_cast<int>(tint)
++                       << ", the tab highlight at "
++                       << static_cast<int>(highlight));
++          const SkColor ring = EssentialRingColor(provider, frame_active);
++          EXPECT_EQ(SK_AlphaOPAQUE, SkColorGetA(ring));
++          const SkColor ground = provider.GetColor(
++              frame_active ? ui::kColorFrameActive : ui::kColorFrameInactive);
++          const SkColor card = color_utils::GetResultingPaintColor(
++              provider.GetColor(frame_active
++                                    ? kColorTabBackgroundActiveFrameActive
++                                    : kColorTabBackgroundActiveFrameInactive),
++              color_utils::GetResultingPaintColor(
++                  EssentialCardFill(provider.GetColor(
++                      kColorTabForegroundInactiveFrameActive)),
++                  ground));
++          EXPECT_GE(color_utils::GetContrastRatio(ring, ground), 3.0f);
++          EXPECT_GE(color_utils::GetContrastRatio(ring, card), 3.0f);
++          if (frame_active) {
++            rings.insert(ring);
++          }
++        }
+       }
++      EXPECT_GT(rings.size(), spaces::kSpaceColors.size())
++          << "the ring does not follow the Space's colour";
+     }
+   }
+-  EXPECT_GT(rings.size(), spaces::kSpaceColors.size())
+-      << "the ring does not follow the Space's colour";
++  SetWindowLook(saved);
+ }
+ 
+ // folders F53: on the header of a folder with a colour, whichever it is and in
+diff --git a/chrome/browser/ui/views/tabs/common/tab_drag_handler.cc b/chrome/browser/ui/views/tabs/common/tab_drag_handler.cc
+index 1c62f5d53a2ba..964f62043f1e2 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_drag_handler.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_drag_handler.cc
+@@ -164,6 +164,19 @@ bool OnTheList(TabStripView* strip, const gfx::Point& point) {
+   return list && list->IsDrawn() && list->GetBoundsInScreen().Contains(point);
+ }
+ 
++// pins H34: whether `view`, a dragged row, card or split, wears the local tape,
++// a split in one of its panes: its card has no ring then (local tabs Lt7, Lt9).
++bool WearsLocalTape(const views::View* view) {
++  if (const auto* const tab = views::AsViewClass<TabView>(view)) {
++    return tab->WearsLocalTape();
++  }
++  const auto* const split = views::AsViewClass<SplitTabView>(view);
++  return split && std::ranges::any_of(split->children(), [](views::View* pane) {
++           const auto* const tab = views::AsViewClass<TabView>(pane);
++           return tab && tab->WearsLocalTape();
++         });
++}
++
+ // pins H27 (BACKLOG S-289): the tab a dragged row or card shows first, a
+ // split's first pane.
+ tabs::TabInterface* FirstTabOfView(const views::View* view) {
+@@ -731,8 +744,10 @@ void TabDragHandler::UpdateEssentialsDropFeedback() {
+         GhostParent(strip)->AddChildView(std::make_unique<EssentialsDragGhost>(
+             helper ? helper->GetFavicon() : ui::ImageModel(),
+             helper ? helper->GetTitle() : std::u16string(), count,
+-            tab && tab_strip_model_->IsTabInForeground(
+-                       tab_strip_model_->GetIndexOfTab(tab)),
++            tab &&
++                tab_strip_model_->IsTabInForeground(
++                    tab_strip_model_->GetIndexOfTab(tab)) &&
++                !WearsLocalTape(dragged.front()),
+             stedding::ShouldAnimate(profile ? profile->GetPrefs() : nullptr)));
+     essentials_ghost_.SetView(ghost);
+   }
+diff --git a/chrome/browser/ui/views/tabs/common/tab_view.cc b/chrome/browser/ui/views/tabs/common/tab_view.cc
+index cf2be2950528b..f2124887845f1 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -2035,6 +2035,11 @@ void TabView::UpdateLocalMark() {
+   if (GetWidget()) {
+     UpdateColors();
+   }
++  if (local_ != was_local && pinned_ && split_) {
++    if (auto* const card = views::AsViewClass<SplitTabView>(parent())) {
++      card->OnPaneTapeChanged();
++    }
++  }
+   InvalidateLayout();
+ }
+ 
+diff --git a/chrome/browser/ui/views/tabs/common/tab_view.h b/chrome/browser/ui/views/tabs/common/tab_view.h
+index 793e6ee4ced5a..63bc69f84b99e 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_view.h
++++ b/chrome/browser/ui/views/tabs/common/tab_view.h
+@@ -173,6 +173,9 @@ class TabView : public views::View,
+   // Stedding (local tabs Lt5): null until the row is first local.
+   views::Label* host_line_for_testing() { return host_line_; }
+   bool WearsLocalTapeForTesting() const { return WearsLocalTape(); }
++  // local tabs Lt3, Lt7-Lt9: whether this is the active local row, which the
++  // tape goes round.
++  bool WearsLocalTape() const;
+   // Stedding (pins H34): whether this is an essentials card of the sidebar, or
+   // a pane of one, whose page is on screen, and so one that a ring marks. The
+   // local tape goes in the ring's place (local tabs Lt7).
+@@ -339,9 +342,7 @@ class TabView : public views::View,
+   bool IsRailRow(int width) const;
+   // pins H4, H12: the drift dot follows the row's form (rail or row).
+   void UpdateDriftDot();
+-  // local tabs Lt3, Lt7-Lt9: the tape round the active local row, inside
+-  // the row's own shape.
+-  bool WearsLocalTape() const;
++  // local tabs Lt3: the tape, inside the row's own shape.
+   void PaintLocalTape(gfx::Canvas* canvas);
+   // Lt5: whether the title is the local page's own address, which the host
+   // line would only repeat; the vertical layout asks.
+diff --git a/chrome/test/stedding/local_tabs_browsertest.cc b/chrome/test/stedding/local_tabs_browsertest.cc
+index 01684df8394bc..70029ca0623f9 100644
+--- a/chrome/test/stedding/local_tabs_browsertest.cc
++++ b/chrome/test/stedding/local_tabs_browsertest.cc
+@@ -691,6 +691,13 @@ IN_PROC_BROWSER_TEST_F(EssentialCardTest, TheCardOnScreenHasARing) {
+     SCOPED_TRACE(scheme == ThemeService::BrowserColorScheme::kLight ? "light"
+                                                                      : "dark");
+     theme->SetBrowserColorScheme(scheme);
++    // The ring and the paint are read from one provider: read before the window
++    // turned, they agree in the look it still has.
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      return color_utils::IsDark(widget()->GetColorProvider()->GetColor(
++                 ui::kColorFrameActive)) ==
++             (scheme == ThemeService::BrowserColorScheme::kDark);
++    }));
+     tab_strip_model()->ActivateTabAt(IndexOf(plain));
+     EXPECT_FALSE(ringed(card)) << "its page is not on screen";
+     EXPECT_FALSE(ringed(plain)) << "no essential";
+@@ -795,6 +802,38 @@ IN_PROC_BROWSER_TEST_F(EssentialCardTest, ASplitOfEssentialsHasOneRing) {
+   EXPECT_FALSE(card_ringed()) << "the split is not on screen";
+ }
+ 
++// pins H34, Lt9: in a split of essentials a pane that takes the tape, or loses
++// it, has the whole merged card painted again: the ring round it goes or comes
++// back in every pane's part, not in that pane's alone. The setting turns the
++// mark on and off here, at once; the pane's page going to a local one or from
++// it runs the same code.
++IN_PROC_BROWSER_TEST_F(EssentialCardTest, APanesTapeRepaintsTheWholeCard) {
++  tabs::TabInterface* const local = Open(Local());
++  tab_strip_model()->SetTabPinned(IndexOf(local), true);
++  tabs::TabInterface* const site = Open(Site());
++  tab_strip_model()->ActivateTabAt(IndexOf(local));
++  tab_strip_model()->AddToNewSplit(
++      {IndexOf(site)}, split_tabs::SplitTabVisualData(),
++      split_tabs::SplitTabCreatedSource::kTabContextMenu);
++  ASSERT_TRUE(local->IsSplit());
++  ASSERT_TRUE(site->IsPinned());
++  TabView* const pane = Row(local);
++  ASSERT_TRUE(pane);
++  auto* const card = views::AsViewClass<SplitTabView>(pane->parent());
++  ASSERT_TRUE(card);
++  ASSERT_TRUE(pane->WearsLocalTape());
++  size_t repaints = card->tape_repaints_for_testing();
++
++  prefs()->SetBoolean(stedding::prefs::kMarkLocalTabs, false);
++  EXPECT_FALSE(pane->WearsLocalTape());
++  EXPECT_EQ(repaints + 1, card->tape_repaints_for_testing())
++      << "the other pane's part has no ring";
++  prefs()->SetBoolean(stedding::prefs::kMarkLocalTabs, true);
++  EXPECT_TRUE(pane->WearsLocalTape());
++  EXPECT_EQ(repaints + 2, card->tape_repaints_for_testing())
++      << "the other pane's part keeps the old ring";
++}
++
+ // Lt8: in the rail the active local row's square wears the tape and shows no
+ // text, at every density; the rail expanded on hover has rows again, and the
+ // local row shows its host line.
+diff --git a/chrome/test/stedding/pinned_run_browsertest.cc b/chrome/test/stedding/pinned_run_browsertest.cc
+index 1e051a0b195df..b9cc293ed7398 100644
+--- a/chrome/test/stedding/pinned_run_browsertest.cc
++++ b/chrome/test/stedding/pinned_run_browsertest.cc
+@@ -23,19 +23,19 @@
+ #include "base/i18n/rtl.h"
+ #include "base/location.h"
+ #include "base/run_loop.h"
++#include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/test/bind.h"
+-#include "base/strings/strcat.h"
+ #include "base/test/run_until.h"
+ #include "base/test/test_future.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/prefs/session_startup_pref.h"
+-#include "chrome/browser/sessions/session_common_utils.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/sessions/session_common_utils.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/layout_constants.h"
+@@ -60,10 +60,10 @@
+ #include "chrome/browser/ui/views/spaces/space_switcher_view.h"
+ #include "chrome/browser/ui/views/tabs/common/clear_tabs_separator.h"
+ #include "chrome/browser/ui/views/tabs/common/essentials_drag_ghost.h"
+-#include "chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.h"
+ #include "chrome/browser/ui/views/tabs/common/folder_view.h"
+ #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h"
+ #include "chrome/browser/ui/views/tabs/common/split_tab_view.h"
++#include "chrome/browser/ui/views/tabs/common/stedding_tab_row_rules.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view.h"
+ #include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
+@@ -2913,6 +2913,61 @@ IN_PROC_BROWSER_TEST_F(PinnedRunTest,
+   EXPECT_FALSE(line_drawn());
+ }
+ 
++// pins H34, local-tabs Lt7: the copy of a local page's row dragged over the
++// essentials has no ring: its card will wear the tape in the ring's place. The
++// ring showed until the drop, then went.
++IN_PROC_BROWSER_TEST_F(PinnedRunTest, ALocalPagesDraggedCardHasNoRing) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  tabs::TabInterface* const essential = tabs().GetActiveTab();
++  tabs::TabInterface* const local = AddBlankTab();
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/title2.html")));
++  tabs().SetTabPinned(tabs().GetIndexOfTab(essential), true);
++  stedding::test::KeepAboveOtherWindows(widget());
++  ASSERT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++  views::test::RunScheduledLayout(widget());
++
++  views::View* const root = widget()->GetRootView();
++  const TabView* const card = stedding::test::FindDrawnRow(root, essential);
++  const TabView* const row = stedding::test::FindDrawnRow(root, local);
++  ASSERT_TRUE(card && row);
++  ASSERT_TRUE(row->WearsLocalTape());
++  const gfx::Point from = row->GetBoundsInScreen().CenterPoint();
++  // The essential's card's first quarter: the room goes before it.
++  const gfx::Rect there = card->GetBoundsInScreen();
++  const gfx::Point to(there.x() + there.width() / 4, there.CenterPoint().y());
++  stedding::test::SendLeftMouse(widget(), ui::EventType::kMousePressed, from);
++  constexpr int kSteps = 20;
++  for (int i = 1; i <= kSteps; ++i) {
++    stedding::test::SendLeftMouse(
++        widget(), ui::EventType::kMouseDragged,
++        gfx::Point(from.x() + (to.x() - from.x()) * i / kSteps,
++                   from.y() + (to.y() - from.y()) * i / kSteps));
++    EXPECT_TRUE(stedding::test::WaitForRowsToSettle(widget()));
++  }
++  const auto ghost = [&]() {
++    return stedding::test::FindView<EssentialsDragGhost>(root);
++  };
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    EssentialsDragGhost* const copy = ghost();
++    return !copy || !copy->IsAnimating();
++  }));
++  if (EssentialsDragGhost* const copy = ghost()) {
++    EXPECT_TRUE(copy->as_card());
++    EXPECT_EQ(1.0, copy->card_amount());
++    gfx::Canvas canvas(copy->size(), 1.0f, /*is_opaque=*/false);
++    copy->OnPaint(&canvas);
++    const int side = (copy->width() - copy->shape_bounds().width()) / 2;
++    EXPECT_NE(stedding::EssentialRingColor(*copy->GetColorProvider(),
++                                           /*frame_active=*/true),
++              canvas.GetBitmap().getColor(side + 1, copy->height() / 2));
++  } else {
++    ADD_FAILURE() << "no floating copy";
++  }
++  stedding::test::SendLeftMouse(widget(), ui::EventType::kMouseReleased, to);
++  EXPECT_TRUE(base::test::RunUntil([&]() { return !ghost(); }));
++}
++
+ // pins H27 (BACKLOG S-289, GitHub issue 16): as in Arc, a tab's row dragged
+ // over the essentials turns into a card under the pointer, the grid making
+ // room for it where it would land and the list closing up over the row;
+diff --git a/chrome/test/stedding/sidebar_sync_browsertest.cc b/chrome/test/stedding/sidebar_sync_browsertest.cc
+index b8baba501b26f..d3d3dd7728d62 100644
+--- a/chrome/test/stedding/sidebar_sync_browsertest.cc
++++ b/chrome/test/stedding/sidebar_sync_browsertest.cc
+@@ -4325,6 +4325,140 @@ IN_PROC_BROWSER_TEST_F(SidebarSyncTest, UndoLeavesWhatWasChangedSince) {
+       << "Undo did not take back the batch's colour";
+ }
+ 
++// Sf35, folders F53: Undo takes back the first colour, icon or separator
++// another computer gave a folder. The folder's record is from before those were
++// kept, or never had one, so the batch's note holds no earlier value; the
++// folder kept what the batch gave it, here and on every other computer.
++IN_PROC_BROWSER_TEST_F(SidebarSyncTest, UndoTakesBackAFoldersFirstLook) {
++  const std::string space = base::Token::CreateRandom().ToString();
++  const std::string folder = "folder:" + base::Token::CreateRandom().ToString();
++  const std::string pin = NewTabId();
++  const int64_t start = NowMs();
++  const sb::Stamp stamp{start, kPeer};
++  sb::State peer = PeerState(space, {NewTabId()}, start);
++  sb::Record header(sb::Kind::kFolder);
++  header.f[sb::kFieldTitle] = sb::Field{"Reading", stamp};
++  header.f[sb::kFieldParent] = sb::Field{sb::PinsListOf(space), stamp};
++  peer.records[folder] = header;
++  peer.lists[sb::PinsListOf(space)].order.push_back(folder);
++  sb::Record in_folder(sb::Kind::kTab);
++  in_folder.f[sb::kFieldHome] = sb::Field{"https://peer.example/folder", stamp};
++  in_folder.f[sb::kFieldName] = sb::Field{"", stamp};
++  in_folder.f[sb::kFieldParent] = sb::Field{folder, stamp};
++  peer.records[pin] = in_folder;
++  peer.lists[folder].order = {pin};
++  peer.lists[folder].s = stamp;
++  WritePeer(peer, 1);
++  Join(/*combine=*/false);
++  Scan();
++  service()->CommitForTesting();
++
++  const auto shown = [&](const std::string& field) -> std::string {
++    tabs::TabInterface* const tab = TabWithToken(pin);
++    const tabs::TabCollection* const parent =
++        tab ? tab->GetParentCollection() : nullptr;
++    if (!parent || parent->type() != tabs::TabCollection::Type::FOLDER) {
++      return "no folder";
++    }
++    const auto* const made =
++        static_cast<const tabs::FolderTabCollection*>(parent);
++    if (field == sb::kFieldColor) {
++      return made->color();
++    }
++    if (field == sb::kFieldIcon) {
++      return made->icon();
++    }
++    return field == sb::kFieldSeparator
++               ? std::string(made->separator_above() ? "1" : "")
++               : made->separator_label();
++  };
++  struct Look {
++    std::string field;
++    std::string value;
++  };
++  const std::vector<std::vector<Look>> batches = {
++      {{sb::kFieldColor, "#0588F0"}},
++      {{sb::kFieldIcon, "R"}},
++      {{sb::kFieldSeparator, "1"}, {sb::kFieldSeparatorLabel, "Later"}}};
++  int64_t written = 1;
++  for (const std::vector<Look>& batch : batches) {
++    SCOPED_TRACE(batch.front().field);
++    ++written;
++    for (const Look& look : batch) {
++      ASSERT_TRUE(LedgerRecord(folder));
++      ASSERT_FALSE(LedgerRecord(folder)->f.contains(look.field))
++          << "the folder has a value from before";
++      peer.records[folder].f[look.field] =
++          sb::Field{look.value, sb::Stamp{start + written * 60'000, kPeer}};
++    }
++    WritePeer(peer, written);
++    Scan();
++    for (const Look& look : batch) {
++      ASSERT_EQ(look.value, shown(look.field));
++    }
++    ASSERT_FALSE(service()->ledger_for_testing()->journal.empty());
++    ASSERT_TRUE(service()->UndoBatch(
++        service()->ledger_for_testing()->journal.back().id));
++    for (const Look& look : batch) {
++      EXPECT_EQ("", shown(look.field)) << "Undo left it on the folder";
++      EXPECT_TRUE(base::test::RunUntil([&] {
++        const sb::ParsedFile own = ReadOwnFile();
++        const auto it = own.state.records.find(folder);
++        return it != own.state.records.end() &&
++               it->second.f.contains(look.field) &&
++               it->second.Get(look.field).empty();
++      })) << "the other computers are not told";
++    }
++  }
++}
++
++// Sf35, folders F53: a folder another computer coloured and then removed, read
++// here at once, comes back with Undo as it was here: without the colour.
++IN_PROC_BROWSER_TEST_F(SidebarSyncTest, UndoBringsAFolderBackAsItWas) {
++  const std::string space = base::Token::CreateRandom().ToString();
++  const std::string folder = "folder:" + base::Token::CreateRandom().ToString();
++  const std::string pin = NewTabId();
++  const int64_t start = NowMs();
++  const sb::Stamp stamp{start, kPeer};
++  // Pins enough that one removed does not wait for an answer (Sf22).
++  sb::State peer =
++      PeerState(space, {NewTabId(), NewTabId(), NewTabId(), NewTabId()}, start);
++  sb::Record header(sb::Kind::kFolder);
++  header.f[sb::kFieldTitle] = sb::Field{"Reading", stamp};
++  header.f[sb::kFieldParent] = sb::Field{sb::PinsListOf(space), stamp};
++  peer.records[folder] = header;
++  peer.lists[sb::PinsListOf(space)].order.push_back(folder);
++  sb::Record in_folder(sb::Kind::kTab);
++  in_folder.f[sb::kFieldHome] = sb::Field{"https://peer.example/folder", stamp};
++  in_folder.f[sb::kFieldName] = sb::Field{"", stamp};
++  in_folder.f[sb::kFieldParent] = sb::Field{folder, stamp};
++  peer.records[pin] = in_folder;
++  peer.lists[folder].order = {pin};
++  peer.lists[folder].s = stamp;
++  WritePeer(peer, 1);
++  Join(/*combine=*/false);
++  Scan();
++  ASSERT_TRUE(TabWithToken(pin));
++
++  peer.records[folder].f[sb::kFieldColor] =
++      sb::Field{"#0588F0", sb::Stamp{start + 60'000, kPeer}};
++  peer.records[folder].del = sb::Stamp{start + 120'000, kPeer};
++  peer.records[pin].del = sb::Stamp{start + 120'000, kPeer};
++  WritePeer(peer, 2);
++  Scan();
++  ASSERT_TRUE(LedgerRecord(folder));
++  ASSERT_FALSE(LedgerRecord(folder)->Alive());
++  ASSERT_EQ("#0588F0", LedgerRecord(folder)->Get(sb::kFieldColor));
++
++  ASSERT_FALSE(service()->ledger_for_testing()->journal.empty());
++  ASSERT_TRUE(
++      service()->UndoBatch(service()->ledger_for_testing()->journal.back().id));
++  ASSERT_TRUE(LedgerRecord(folder)->Alive());
++  EXPECT_EQ("Reading", LedgerRecord(folder)->Get(sb::kFieldTitle));
++  EXPECT_EQ("", LedgerRecord(folder)->Get(sb::kFieldColor))
++      << "the folder came back in a colour it never had here";
++}
++
+ #if BUILDFLAG(IS_POSIX)
+ // Sf13 (BACKLOG S-671): a read of the folder that never answers, as on a
+ // network share that is gone, does not keep the browser from quitting. A pipe

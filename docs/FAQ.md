@@ -1,5 +1,8 @@
 # Frequently asked questions
 
+Menu rows and commands are named here as the Mac writes them. From 0.8.0 Windows and Linux
+write them in sentence case (“Pin to this Space”).
+
 ## About the project
 
 **What is Stedding?**
@@ -474,14 +477,14 @@ Chromium itself still contacts Google for component updates, Safe Browsing lists
 network time. Up to 0.7.12 a component's update check carries a random number kept for that
 component; from 0.8.0, which is not out yet, nothing in it counts your copy. The Safe Browsing list requests carry no API key and are refused, so Safe
 Browsing’s warning pages are not active yet (`S-75`). On Linux, and for some languages on
-Windows, it also downloads spell check’s dictionaries from Google (`S-669`). Google’s
+Windows, spell check’s dictionaries come from Google once you ask for them. Google’s
 checks of downloads and sign-ins, voice input, enhanced spell check, image descriptions and
 location service need a key Stedding does not carry. From 0.8.0, which is not out yet, nothing
 is sent to them; up to 0.7.12 they are asked, and refuse
 ([what else those versions send](PRIVACY.md#what-0712-and-earlier-also-send)).
 Installing an extension talks to the Web Store, and while one is installed Google is asked
-at each start and about every five hours whether it has an update. Reading mode takes its
-fonts from Google when you open it, and the first time the voices it reads aloud with. As for
+at each start and about every five hours whether it has an update. Reading mode gets the
+voices it reads aloud with from Google the first time you press Play. As for
 the project: the update check on the Mac and Windows reads its releases on GitHub, and
 stedding.dev’s thank-you page opens once when the welcome flow ends and once after each
 update, as a plain page request. Settings → Stedding → Updates → **Show a thank-you page

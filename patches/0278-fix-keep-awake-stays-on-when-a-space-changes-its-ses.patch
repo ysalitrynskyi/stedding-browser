@@ -1,0 +1,207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 23:25:38 -0500
+Subject: fix: Keep Awake stays on when a Space changes its session (S-666)
+
+A Space given its own session, or another one, loads its tabs again in
+new contents, and Keep Awake went off with the old ones. It goes with the
+tab now, to the same moment for a timed choice, and Until It Closes stays
+in the session file. So does the keep-awake of a tab whose link or step
+back leads into another session.
+
+A kept tab off screen loads in the new session at once. The others off
+screen wait asleep there, as before; asleep, a kept tab would do nothing
+of what it was kept awake for.
+
+Why: a tab kept awake for its work stopped being kept, with no word.
+Test: KeepAwakeTest.AKeepAwakeGoesIntoTheNewSession.
+Red without it: take the GiveKeepAwake call out of RebindTab.
+Removable when: Keep Awake is kept for the tab and not for its contents.
+---
+ .../ui/spaces/space_storage_partition.cc      | 13 +++++--
+ chrome/browser/ui/stedding/sleep_tabs.cc      | 34 +++++++++++------
+ chrome/browser/ui/stedding/sleep_tabs.h       | 11 ++++++
+ .../test/stedding/sleep_timer_browsertest.cc  | 37 +++++++++++++++++++
+ 4 files changed, 80 insertions(+), 15 deletions(-)
+
+diff --git a/chrome/browser/ui/spaces/space_storage_partition.cc b/chrome/browser/ui/spaces/space_storage_partition.cc
+index cdd44353c281a..7b996535cb7d8 100644
+--- a/chrome/browser/ui/spaces/space_storage_partition.cc
++++ b/chrome/browser/ui/spaces/space_storage_partition.cc
+@@ -525,8 +525,10 @@ void RebindTab(
+   // agents Ag20: an agent's tab off screen keeps loading and painting in its
+   // new jar, as the agent expects of a tab it opened in the background
+   // (Ag17); asleep, its page would wait for the user to come to it.
++  // tabs R70 (BACKLOG S-666): so does a tab the user keeps awake.
+   const bool asleep =
+       !load && !step && !first_page &&
++      stedding::GetKeepAwake(tab) == stedding::KeepAwake::kOff &&
+       (old_contents->WasDiscarded() || (!keep_awake && !on_screen));
+   content::WebContents::CreateParams params(
+       context, SiteInstanceForSpaceTab(context, url, registry, jar, essential));
+@@ -569,9 +571,10 @@ void RebindTab(
+   // windows G23 (BACKLOG S-572): a stand-in's new contents stand in too, so
+   // nothing loads them; marked before they take the tab's place.
+   stedding::PageStandIn::Carry(old_contents, fresh.get());
+-  // tabs R70: a keep-awake goes with the contents it rides on. Ended here, it
+-  // gives the tab, which goes on with the new ones, its flag back.
+-  stedding::SetKeepAwake(tab, stedding::KeepAwake::kOff);
++  // tabs R70 (BACKLOG S-666): a keep-awake rides on the contents. It leaves the
++  // old ones here, giving the tab its flag back, and is given to the new ones
++  // once they are the tab's.
++  const stedding::HeldAwake kept_awake = stedding::TakeKeepAwake(tab);
+   if (asleep) {
+     fresh->SetWasDiscarded(true);
+   }
+@@ -615,6 +618,7 @@ void RebindTab(
+   // observers the contents were replaced.
+   std::unique_ptr<content::WebContents> gone = tabs->DiscardWebContents(
+       old_contents, std::move(fresh), std::move(start));
++  stedding::GiveKeepAwake(tab, kept_awake);
+   if (reloads) {
+     raw_fresh->GetController().LoadIfNecessary();
+   }
+@@ -747,7 +751,7 @@ bool MoveFreshTabToSpaceJar(TabStripModel* tabs,
+   stedding::CarryTabSeparator(old_contents, fresh.get());
+   stedding::CarryTabParent(old_contents, fresh.get());
+   // tabs R70: as RebindTab.
+-  stedding::SetKeepAwake(tab, stedding::KeepAwake::kOff);
++  const stedding::HeldAwake kept_awake = stedding::TakeKeepAwake(tab);
+   int selected = -1;
+   const std::vector<sessions::SerializedNavigationEntry> history =
+       HistoryOf(old_contents->GetController(),
+@@ -783,6 +787,7 @@ bool MoveFreshTabToSpaceJar(TabStripModel* tabs,
+       service->TabRestored(raw_fresh, tab->IsPinned());
+     }
+   }
++  stedding::GiveKeepAwake(tab, kept_awake);
+   return true;
+ }
+ 
+diff --git a/chrome/browser/ui/stedding/sleep_tabs.cc b/chrome/browser/ui/stedding/sleep_tabs.cc
+index ccdab70355b37..05513073b0f1a 100644
+--- a/chrome/browser/ui/stedding/sleep_tabs.cc
++++ b/chrome/browser/ui/stedding/sleep_tabs.cc
+@@ -567,8 +567,8 @@ void SetKeepAwake(tabs::TabInterface* tab, KeepAwake choice) {
+   if (!contents) {
+     return;
+   }
+-  KeptAwake* data = KeptAwake::FromWebContents(contents);
+   if (choice == KeepAwake::kOff) {
++    KeptAwake* const data = KeptAwake::FromWebContents(contents);
+     if (!data || data->choice == KeepAwake::kOff) {
+       return;
+     }
+@@ -582,20 +582,32 @@ void SetKeepAwake(tabs::TabInterface* tab, KeepAwake choice) {
+     NotifyKeepAwakeChanged(tab);
+     return;
+   }
+-  if (!data) {
+-    KeptAwake::CreateForWebContents(contents);
+-    data = KeptAwake::FromWebContents(contents);
+-  }
+   // A new choice counts from now, whatever was left of the one before.
+-  data->choice = choice;
++  const base::TimeDelta duration = KeepAwakeDuration(choice);
++  GiveKeepAwake(tab,
++                {choice, duration.is_max() ? base::Time::Max()
++                                           : base::Time::Now() + duration});
++}
++
++HeldAwake TakeKeepAwake(tabs::TabInterface* tab) {
++  const HeldAwake held{GetKeepAwake(tab), KeepAwakeEnds(tab)};
++  SetKeepAwake(tab, KeepAwake::kOff);
++  return held;
++}
++
++void GiveKeepAwake(tabs::TabInterface* tab, const HeldAwake& held) {
++  content::WebContents* const contents = tab ? tab->GetContents() : nullptr;
++  if (!contents || held.choice == KeepAwake::kOff) {
++    return;
++  }
++  KeptAwake::CreateForWebContents(contents);
++  KeptAwake* const data = KeptAwake::FromWebContents(contents);
++  data->choice = held.choice;
++  data->ends = held.ends;
+   if (data->timer.IsRunning()) {
+     data->timer.Stop();
+   }
+-  const base::TimeDelta duration = KeepAwakeDuration(choice);
+-  if (duration.is_max()) {
+-    data->ends = base::Time::Max();
+-  } else {
+-    data->ends = base::Time::Now() + duration;
++  if (!data->ends.is_max()) {
+     data->timer.Start(FROM_HERE, data->ends,
+                       base::BindOnce(&KeepAwakeRanOut, contents->GetWeakPtr()));
+   }
+diff --git a/chrome/browser/ui/stedding/sleep_tabs.h b/chrome/browser/ui/stedding/sleep_tabs.h
+index d77fadde62864..fc54f694f6544 100644
+--- a/chrome/browser/ui/stedding/sleep_tabs.h
++++ b/chrome/browser/ui/stedding/sleep_tabs.h
+@@ -161,6 +161,17 @@ KeepAwake GetKeepAwake(const tabs::TabInterface* tab);
+ // null time when none holds.
+ base::Time KeepAwakeEnds(const tabs::TabInterface* tab);
+ 
++// tabs R70 (BACKLOG S-666): a tab whose Space's session changes goes on in new
++// contents, and its keep-awake goes with it. TakeKeepAwake ends `tab`'s and
++// says what held, while the tab still has its old contents; GiveKeepAwake keeps
++// the tab awake as that said, to the same moment, once it has the new ones.
++struct HeldAwake {
++  KeepAwake choice = KeepAwake::kOff;
++  base::Time ends;
++};
++HeldAwake TakeKeepAwake(tabs::TabInterface* tab);
++void GiveKeepAwake(tabs::TabInterface* tab, const HeldAwake& held);
++
+ // Told whenever a tab's keep-awake starts, changes or ends: run out, stopped,
+ // or ended by a sleep. The window's archiver starts the tab's idle time again
+ // when it ends (archive A18), and writes the session.
+diff --git a/chrome/test/stedding/sleep_timer_browsertest.cc b/chrome/test/stedding/sleep_timer_browsertest.cc
+index 1dd1ba681ab35..2395887781c84 100644
+--- a/chrome/test/stedding/sleep_timer_browsertest.cc
++++ b/chrome/test/stedding/sleep_timer_browsertest.cc
+@@ -691,6 +691,43 @@ IN_PROC_BROWSER_TEST_F(KeepAwakeTest, ANewSessionLeavesNoFlagBehind) {
+       << "a tab kept awake no longer still reads as one not to discard";
+ }
+ 
++// tabs R70, sessions S9 (BACKLOG S-666): a keep-awake goes with its tab into
++// the session its Space is given, to the same moment, on screen and off, and a
++// kept tab off screen loads there at once, where one beside it that nobody
++// keeps waits asleep. The new contents had ended it.
++IN_PROC_BROWSER_TEST_F(KeepAwakeTest, AKeepAwakeGoesIntoTheNewSession) {
++  using stedding::KeepAwake;
++  using stedding::KeepAwakeMenuModel;
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  ASSERT_TRUE(model);
++  tabs::TabInterface* const hour = Open("/title1.html");
++  tabs::TabInterface* const other = Open("/title2.html");
++  tabs::TabInterface* const screen = Open("/title3.html");
++  ASSERT_NO_FATAL_FAILURE(Choose(hour, KeepAwakeMenuModel::kFor1Hour));
++  ASSERT_NO_FATAL_FAILURE(Choose(screen, KeepAwakeMenuModel::kUntilClosed));
++  const base::Time ends = stedding::KeepAwakeEnds(hour);
++
++  const base::WeakPtr<content::WebContents> before =
++      hour->GetContents()->GetWeakPtr();
++  model->SetSpaceIsolated(model->active_id(), true);
++  ASSERT_TRUE(base::test::RunUntil([&]() { return !before; }))
++      << "the page was not given its Space's session";
++  EXPECT_TRUE(Asleep(other)) << "a session change loaded a tab nobody keeps";
++  EXPECT_FALSE(Asleep(hour)) << "the session change put a kept tab to sleep";
++  EXPECT_EQ(KeepAwake::kFor1Hour, stedding::GetKeepAwake(hour));
++  EXPECT_EQ(ends, stedding::KeepAwakeEnds(hour)) << "its time began again";
++  EXPECT_EQ(KeepAwakeMenuModel::kFor1Hour, Checked(hour));
++  EXPECT_EQ(KeepAwake::kUntilClosed, stedding::GetKeepAwake(screen));
++  ASSERT_TRUE(UnitOf(hour));
++  EXPECT_FALSE(UnitOf(hour)->IsAutoDiscardable());
++  EXPECT_TRUE(content::WaitForLoadStop(hour->GetContents()));
++  EXPECT_EQ("/title1.html", hour->GetContents()->GetLastCommittedURL().path());
++
++  ASSERT_NO_FATAL_FAILURE(Choose(hour, KeepAwakeMenuModel::kStop));
++  EXPECT_TRUE(UnitOf(hour)->IsAutoDiscardable())
++      << "the end of the keep-awake left the flag off";
++}
++
+ // tabs R70: Until It Closes outlasts restarts, through the session; a timed
+ // keep-awake ends at quit. Each start opens what the session holds and
+ // nothing else.

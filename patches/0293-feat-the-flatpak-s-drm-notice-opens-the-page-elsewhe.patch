@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Thu, 24 Dec 2026 23:21:52 -0500
+Subject: feat: the Flatpak's DRM notice opens the page elsewhere (S-679)
+
+In the Flatpak the notice on a site whose DRM video cannot play had no
+button. It has one now, "Open in another browser". It hands the page to the
+desktop's portal, which asks which app shall open it: the Flatpak does not
+see which browsers the computer has, and Stedding itself may be the default
+one, so a page that is handed over always asks. Outside the Flatpak the
+button names Chrome or Firefox as before.
+
+Why: the person was told that the video cannot play and left there
+(BACKLOG S-679).
+
+Test: DrmOtherBrowserTest.TheFlatpakLeavesTheChoiceToTheDesktop and
+PlatformUtilLinuxTest.AWebPageAsksWhichBrowser, unit tests on Linux. To see
+them red, let FindOtherBrowser return nothing in the Flatpak, and leave the
+"ask" option out of the portal's call.
+
+Removable when: Stedding plays DRM video.
+---
+ chrome/browser/platform_util_linux.cc         |  6 ++++
+ .../browser/platform_util_linux_unittest.cc   | 29 +++++++++++++++++++
+ chrome/browser/ui/stedding/BUILD.gn           |  1 +
+ .../browser/ui/stedding/drm_notice_browser.h  |  5 ++--
+ .../ui/stedding/drm_notice_browser_linux.cc   | 17 ++++++++---
+ .../ui/stedding/drm_notice_unittest.cc        | 13 +++++----
+ 6 files changed, 60 insertions(+), 11 deletions(-)
+
+diff --git a/chrome/browser/platform_util_linux.cc b/chrome/browser/platform_util_linux.cc
+index a7f2938f55d62..b9a7a0383bc25 100644
+--- a/chrome/browser/platform_util_linux.cc
++++ b/chrome/browser/platform_util_linux.cc
+@@ -59,6 +59,7 @@ const char kFreedesktopPortalPath[] = "/org/freedesktop/portal/desktop";
+ const char kFreedesktopPortalOpenURI[] = "org.freedesktop.portal.OpenURI";
+ const char kMethodOpenDirectory[] = "OpenDirectory";
+ const char kMethodOpenURI[] = "OpenURI";
++const char kAskKey[] = "ask";
+ const char kMethodOpenFile[] = "OpenFile";
+ const char kActivationTokenKey[] = "activation_token";
+ 
+@@ -407,6 +408,11 @@ class PortalHelper {
+     dbus_xdg::Dictionary options;
+     options[kActivationTokenKey] =
+         dbus_utils::Variant::Wrap<"s">(activation_token);
++    // Stedding (linux X11): a web page is handed over for another browser to
++    // show, so the desktop asks which one. Its default may be this one.
++    if (url.SchemeIsHTTPOrHTTPS()) {
++      options[kAskKey] = dbus_utils::Variant::Wrap<"b">(true);
++    }
+ 
+     std::unique_ptr<dbus_xdg::Request> request;
+     if (fd.is_valid()) {
+diff --git a/chrome/browser/platform_util_linux_unittest.cc b/chrome/browser/platform_util_linux_unittest.cc
+index 8cf553683dcca..5f6e432e423e4 100644
+--- a/chrome/browser/platform_util_linux_unittest.cc
++++ b/chrome/browser/platform_util_linux_unittest.cc
+@@ -53,6 +53,8 @@ struct LaunchedCommand {
+ struct PortalCall {
+   std::string method;
+   std::string uri;
++  // Whether the user is asked which app opens it.
++  bool ask = false;
+ 
+   bool operator==(const PortalCall&) const = default;
+ };
+@@ -141,6 +143,17 @@ class PlatformUtilLinuxTest : public testing::Test {
+                 ASSERT_TRUE(reader.PopFileDescriptor(&fd));
+                 EXPECT_TRUE(fd.is_valid());
+               }
++              dbus::MessageReader options(nullptr);
++              ASSERT_TRUE(reader.PopArray(&options));
++              while (options.HasMoreData()) {
++                dbus::MessageReader option(nullptr);
++                std::string key;
++                ASSERT_TRUE(options.PopDictEntry(&option));
++                ASSERT_TRUE(option.PopString(&key));
++                if (key == "ask") {
++                  ASSERT_TRUE(option.PopVariantOfBool(&recorded.ask));
++                }
++              }
+               portal_calls_.push_back(std::move(recorded));
+ 
+               call->SetSerial(2);
+@@ -261,6 +274,22 @@ TEST_F(PlatformUtilLinuxTest, SandboxedUsesOpenUriPortal) {
+   }
+ }
+ 
++// Stedding (docs/features/linux.md X11): the desktop asks which browser a web
++// page opens in, and its default may be this one.
++TEST_F(PlatformUtilLinuxTest, AWebPageAsksWhichBrowser) {
++  base::nix::ScopedAppSandboxOverrideForTesting sandbox(
++      base::nix::AppSandbox::kFlatpak);
++  OpenExternal(GURL("https://www.netflix.com/title/1"));
++  ASSERT_TRUE(base::test::RunUntil([&] { return portal_calls_.size() == 1u; }));
++  EXPECT_THAT(portal_calls_,
++              ElementsAre(PortalCall{"OpenURI",
++                                     "https://www.netflix.com/title/1", true}));
++  EmitPortalResponse(0);
++  ASSERT_TRUE(
++      base::test::RunUntil([&] { return removed_request_proxies_ == 1; }));
++  EXPECT_THAT(launched_commands_, IsEmpty());
++}
++
+ // Inside a sandbox, file:// URLs use the portal's OpenFile method.
+ TEST_F(PlatformUtilLinuxTest, SandboxedUsesOpenFilePortalForFileUrls) {
+   base::nix::ScopedAppSandboxOverrideForTesting sandbox(
+diff --git a/chrome/browser/ui/stedding/BUILD.gn b/chrome/browser/ui/stedding/BUILD.gn
+index 3e881be22531f..abac6280c75d6 100644
+--- a/chrome/browser/ui/stedding/BUILD.gn
++++ b/chrome/browser/ui/stedding/BUILD.gn
+@@ -964,6 +964,7 @@ source_set("drm_notice") {
+   } else if (is_linux) {
+     # docs/features/linux.md X11: Chrome or Firefox.
+     sources += [ "drm_notice_browser_linux.cc" ]
++    deps += [ "//chrome/browser:primitives" ]
+   }
+ }
+ 
+diff --git a/chrome/browser/ui/stedding/drm_notice_browser.h b/chrome/browser/ui/stedding/drm_notice_browser.h
+index 5584062d9159a..46d848cb97ae8 100644
+--- a/chrome/browser/ui/stedding/drm_notice_browser.h
++++ b/chrome/browser/ui/stedding/drm_notice_browser.h
+@@ -26,8 +26,9 @@ void OpenInOtherBrowser(const GURL& url);
+ 
+ #if BUILDFLAG(IS_LINUX)
+ // linux X11: the bar's button, naming the browser found: "Open in Chrome" or
+-// "Open in Firefox"; "Open in another browser" when none is (a test's
+-// stand-in opens then).
++// "Open in Firefox"; "Open in another browser" in the Flatpak, where the
++// desktop asks which one, and when none is found (a test's stand-in opens
++// then).
+ std::u16string OtherBrowserLabel();
+ #endif
+ 
+diff --git a/chrome/browser/ui/stedding/drm_notice_browser_linux.cc b/chrome/browser/ui/stedding/drm_notice_browser_linux.cc
+index ee49e161ff615..9fb93ae59fa4a 100644
+--- a/chrome/browser/ui/stedding/drm_notice_browser_linux.cc
++++ b/chrome/browser/ui/stedding/drm_notice_browser_linux.cc
+@@ -7,7 +7,8 @@
+ // installed, else Firefox, found as a program on the PATH or where their
+ // packages put it, Flatpak's included. The look-up is access(2) on a handful
+ // of paths, made once as a bar is created (OtherBrowserFound) and kept for its
+-// label and its button; the launch runs off the UI thread.
++// label and its button; the launch runs off the UI thread. Stedding's own
++// Flatpak hands the page to the system instead.
+ 
+ #include "chrome/browser/ui/stedding/drm_notice_browser.h"
+ 
+@@ -28,6 +29,7 @@
+ #include "base/process/launch.h"
+ #include "base/strings/string_split.h"
+ #include "base/task/thread_pool.h"
++#include "chrome/browser/platform_util.h"
+ #include "url/gurl.h"
+ 
+ namespace stedding {
+@@ -48,7 +50,10 @@ constexpr Candidate kCandidates[] = {
+     {"org.mozilla.firefox", u"Open in Firefox"},
+ };
+ 
++constexpr std::u16string_view kAnotherBrowser = u"Open in another browser";
++
+ struct Found {
++  // Empty in the Flatpak: the system opens the page.
+   base::FilePath path;
+   std::u16string_view label;
+ };
+@@ -57,9 +62,9 @@ std::optional<Found> FindOtherBrowser() {
+   // The Flatpak (linux X17) sees its own programs, not the computer's. The
+   // only browser it can find is another per-user Flatpak, by the launcher in
+   // the home folder, and that starts with the `flatpak` command, which is not
+-  // in here. So no button, rather than one that does nothing.
++  // in here. So it names none, and the desktop asks which one (BACKLOG S-679).
+   if (base::nix::GetAppSandbox() == base::nix::AppSandbox::kFlatpak) {
+-    return std::nullopt;
++    return Found{base::FilePath(), kAnotherBrowser};
+   }
+   std::unique_ptr<base::Environment> env = base::Environment::Create();
+   std::vector<std::string> dirs;
+@@ -124,7 +129,7 @@ bool OtherBrowserFound() {
+ 
+ std::u16string OtherBrowserLabel() {
+   const std::optional<Found>& found = LastFound();
+-  return std::u16string(found ? found->label : u"Open in another browser");
++  return std::u16string(found ? found->label : kAnotherBrowser);
+ }
+ 
+ void OpenInOtherBrowser(const GURL& url) {
+@@ -132,6 +137,10 @@ void OpenInOtherBrowser(const GURL& url) {
+   if (!found || !url.SchemeIsHTTPOrHTTPS()) {
+     return;
+   }
++  if (found->path.empty()) {
++    platform_util::OpenExternal(url);
++    return;
++  }
+   base::ThreadPool::PostTask(
+       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
+       base::BindOnce(
+diff --git a/chrome/browser/ui/stedding/drm_notice_unittest.cc b/chrome/browser/ui/stedding/drm_notice_unittest.cc
+index af979f622783c..5a5f69fc448b3 100644
+--- a/chrome/browser/ui/stedding/drm_notice_unittest.cc
++++ b/chrome/browser/ui/stedding/drm_notice_unittest.cc
+@@ -124,10 +124,11 @@ TEST(DrmDismissedSitesTest, ASiteIsListedOnce) {
+ }
+ 
+ #if BUILDFLAG(IS_LINUX)
+-// drm-notice Dn4, linux X11, X17: a per-user Flatpak of Firefox is offered,
+-// but not by Stedding's own Flatpak, which finds its launcher in the home
+-// folder and has no `flatpak` command to run it with.
+-TEST(DrmOtherBrowserTest, TheFlatpakOffersNoBrowserItCannotStart) {
++// drm-notice Dn4, linux X11, X17: a per-user Flatpak of Firefox is offered by
++// name, but not by Stedding's own Flatpak, which finds its launcher in the home
++// folder and has no `flatpak` command to run it with. That one offers another
++// browser, which the desktop asks for.
++TEST(DrmOtherBrowserTest, TheFlatpakLeavesTheChoiceToTheDesktop) {
+   base::ScopedTempDir home;
+   ASSERT_TRUE(home.CreateUniqueTempDir());
+   const base::FilePath bin =
+@@ -142,10 +143,12 @@ TEST(DrmOtherBrowserTest, TheFlatpakOffersNoBrowserItCannotStart) {
+     base::nix::ScopedAppSandboxOverrideForTesting none(
+         base::nix::AppSandbox::kNone);
+     EXPECT_TRUE(OtherBrowserFound());
++    EXPECT_NE(u"Open in another browser", OtherBrowserLabel());
+   }
+   base::nix::ScopedAppSandboxOverrideForTesting flatpak(
+       base::nix::AppSandbox::kFlatpak);
+-  EXPECT_FALSE(OtherBrowserFound());
++  EXPECT_TRUE(OtherBrowserFound());
++  EXPECT_EQ(u"Open in another browser", OtherBrowserLabel());
+ }
+ #endif
+ 

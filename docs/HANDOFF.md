@@ -158,7 +158,7 @@ Each trap is the symptom, the cause and the rule. Code and docs cite traps by nu
 
 35. **A bubble asked for before the window is shown cannot anchor to a tracked element**, and the fallback anchor's `CHECK` kills the launch. With the app-menu button hidden, "Restore pages?" anchors to the top container (`AppMenuButton::GetAnchor`, toolbar T23); hiding a button a startup bubble uses leaves a drawn view in its place.
 
-36. **On Windows, capture without taking the focus.** `tooling\win\capture.ps1` launches with `CalculateNativeWinOcclusion` off, renders the largest `Chrome_WidgetWin_1` (not `MainWindowHandle`) with `PrintWindow`, and clicks by posting `WM_LBUTTONDOWN`/`WM_LBUTTONUP`, never `SendInput`. The default is scale 1 at 1400×880 DIP; a larger scale narrows the window and folds the forward button into the overflow.
+36. **On Windows, capture without taking the focus.** `tooling\win\capture.ps1` launches with `CalculateNativeWinOcclusion` off, renders the largest `Chrome_WidgetWin_1` (not `MainWindowHandle`) with `PrintWindow`, and clicks by posting `WM_LBUTTONDOWN`/`WM_LBUTTONUP`, never `SendInput`. The default is scale 1 at 1400×880 DIP; a larger scale narrows the window and folds the forward button into the overflow. A window started behind another one and brought forward by a script stays blank: launch it with `CalculateNativeWinOcclusion` off, or minimize and restore it (S-758).
 
 37. **A layout a capture cannot explain is answered by the bounds.** Log every child's bounds after `Layout`, rebuild that file, read the log, and remove the logging before the patch is cut. On Windows `tooling\win\uia-dump.ps1` reads the same tree without a build.
 

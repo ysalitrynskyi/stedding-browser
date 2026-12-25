@@ -120,7 +120,7 @@ if ($Arch -eq 'arm64' -and -not $local) {
   # ADR 0041, point 4: an item cannot be withdrawn, so none is written before an ARM machine has
   # run this release. The tool says itself what to run.
   $python = (Get-Command python -ErrorAction Stop).Source
-  & $python -I (Join-Path $Repo 'tooling\arm-check') passed $version --repo $github
+  & $python -I (Join-Path $Repo 'tooling\arm-check') passed $version --repo $github --file $Installer
   if ($LASTEXITCODE -ne 0) { throw "$version is not offered to ARM64 copies: its ARM check has not passed" }
 }
 

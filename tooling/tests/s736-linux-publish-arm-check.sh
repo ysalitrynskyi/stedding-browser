@@ -30,6 +30,7 @@ case "\$1 \$2" in
   "run list") cat "$WORK/runs"; exit "\$(cat "$WORK/status")" ;;
   "release view")
     case "\$*" in
+      *side-arm-check-*) cat "$WORK/side" ;;
       *isDraft*) echo "false false" ;;
       *"(.name) "*digest*) cat "$WORK/held-\$3" 2>/dev/null ;;
       *digest*) cat "$WORK/digest" ;;
@@ -91,7 +92,20 @@ refused() {
   [ ! -s "$WORK/calls" ] || fail "$1: it uploaded: $(head -1 "$WORK/calls" | cut -c1-120)"
 }
 
+# checked_files: the side release holds the ARM64 files dist/linux has now.
+checked_files() {
+  local f end entries=()
+  for end in aarch64.rpm linux-arm64.tar.xz aarch64.AppImage; do
+    for f in "$dist"/*"$end"; do
+      entries+=("$(printf '{"name":"Stedding-side-arm-check-0.9.1-%s","digest":"sha256:%s","updatedAt":"2026-11-30T00:00:00Z"}' \
+        "$end" "$(sha256sum "$f" | cut -d' ' -f1)")")
+    done
+  done
+  (IFS=,; printf '{"assets":[%s]}\n' "${entries[*]}") > "$WORK/side"
+}
+
 make_dist amd64 arm64
+checked_files
 publish unchecked 0 ""
 refused unchecked
 has "$WORK/unchecked.out" 'tooling/arm-check files' || fail "it does not say what to run: $(tail -1 "$WORK/unchecked.out")"
@@ -102,6 +116,14 @@ refused offline
 publish checked 0 "$(arm_run "arm check 0.9.1" completed success)"
 [ "$RC" -eq 0 ] || fail "a checked version was refused: $(tail -1 "$WORK/checked.out")"
 has "$WORK/calls" 'release upload linux-apt .*_arm64\.deb' || fail "a checked version's ARM64 .deb did not go into the repository"
+
+# Built again under the same version after the check: not the files an ARM machine ran.
+echo rebuilt >> "$dist/stedding-0.9.1-aarch64.AppImage"
+(cd "$dist" && sha256sum stedding-*.deb stedding-*.rpm stedding-*.tar.xz stedding-*.AppImage > SHA256SUMS)
+publish rebuilt 0 "$(arm_run "arm check 0.9.1" completed success)"
+refused rebuilt
+has "$WORK/rebuilt.out" 'did not run stedding-0\.9\.1-aarch64\.AppImage' || fail "it does not name the file: $(tail -1 "$WORK/rebuilt.out")"
+make_dist amd64 arm64
 
 # The index alone (a pause, a resume): the ARM64 .deb of the release it names, or none.
 echo "sha256:$(printf '0%.0s' $(seq 64))" > "$WORK/digest"

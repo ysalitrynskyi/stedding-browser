@@ -204,7 +204,8 @@ main() {
     grep -q "^URL: $(basename "$arm_appimage")$" "$arm_appimage.zsync" ||
       die "$(basename "$arm_appimage").zsync does not name $(basename "$arm_appimage")"
     # ADR 0041, point 4: not before an ARM machine has run it. The tool says itself what to run.
-    python3 -I "$STEDDING_ROOT/tooling/arm-check" passed "$version" --repo "$repo" >&2 ||
+    python3 -I "$STEDDING_ROOT/tooling/arm-check" passed "$version" --repo "$repo" \
+      --file "$arm_rpm" --file "$arm_tarball" --file "$arm_appimage" >&2 ||
       die "$version's ARM64 set is not published, nor anything else of $version's"
   else
     warn "no ARM64 set for $version ($want_ver) in $dir: this release carries x86_64 alone"

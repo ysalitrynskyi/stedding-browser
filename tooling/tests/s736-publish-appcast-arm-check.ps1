@@ -31,15 +31,23 @@ try {
   foreach ($arch in 'arm64', 'x64') { Set-Content -Encoding ascii (Join-Path $repo "dist\Stedding-0.9.1-win-$arch.exe") 'not a program' }
   & git.exe -C $repo init -q 2>&1 | Out-Null
   & git.exe -C $repo remote add origin https://github.com/test/stedding 2>&1 | Out-Null
-  # gh, first on PATH: `run list` prints runs.json and ends with the number in status.txt.
+  # gh, first on PATH: `run list` prints runs.json and ends with the number in status.txt;
+  # `release view` prints side.json, the files the check ran.
   Set-Content -Encoding ascii (Join-Path $stubs 'gh.cmd') @'
 @echo off
+if "%1 %2"=="release view" type "%~dp0side.json" & exit /b 0
 if not "%1 %2"=="run list" exit /b 1
 type "%~dp0runs.json"
 set /p status=<"%~dp0status.txt"
 exit /b %status%
 '@
   $env:PATH = "$stubs;$path"
+  # The side release holds this installer.
+  function Hold([string]$digest) {
+    Set-Content -Encoding ascii (Join-Path $stubs 'side.json') ('{"assets":[{"name":"Stedding-side-arm-check-0.9.1-win-arm64.exe","digest":"sha256:' + $digest + '","updatedAt":"2026-11-30T00:00:00Z"}]}')
+  }
+  $digest = (Get-FileHash (Join-Path $repo 'dist\Stedding-0.9.1-win-arm64.exe')).Hash.ToLower()
+  Hold $digest
 
   # Runs the script with these runs on GitHub, gh ending with $status: its exit code and words.
   function Offer([string]$runs, [int]$status, [string[]]$with) {
@@ -66,6 +74,9 @@ exit /b %status%
   }
   $r = Offer $passed 0 @('-Arch', 'arm64')
   if ($r.Said -match 'REFUSED: ' -or $r.Said -notmatch $after) { Fail "a passed check was refused: $($r.Said)" }
+  Hold ('0' * 64)
+  $r = Offer $passed 0 @('-Arch', 'arm64')
+  if ($r.Said -notmatch 'REFUSED: ' -or $r.Said -match "$after is ") { Fail "an installer built again after the check was let through: $($r.Said)" }
   $r = Offer '[]' 0 @('-Arch', 'x64')
   if ($r.Said -match 'REFUSED: ' -or $r.Said -notmatch $after) { Fail "the x64 item was held back for an ARM check: $($r.Said)" }
   $r = Offer '[]' 0 @('-Arch', 'arm64', '-Feed', (Join-Path $work 'feed.xml'), '-Url', 'http://127.0.0.1:8766/x.exe')

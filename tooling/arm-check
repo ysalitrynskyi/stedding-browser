@@ -2,12 +2,14 @@
 """The ARM check of ADR 0041, point 4: no ARM64 item reaches a feed or a repository before an
 ARM machine has run it. The machines are GitHub's (.github/workflows/arm.yml, in check mode).
 
-    tooling/arm-check passed [<version>]
+    tooling/arm-check passed [<version>] [--file <path>]...
         Whether arm.yml has passed in check mode for this version (default: VERSION). Reads
         GitHub's list of runs and nothing else. tooling/linux/publish.sh,
         tooling/linux/flatpak.sh publish and tooling/win/publish-appcast.ps1 -Arch arm64 ask it
         first, and stop unless it answers yes. The newest run for the version decides, so a
-        check that failed after a rebuild is not covered by the one that passed before it.
+        check that failed after a rebuild is not covered by the one that passed before it. Each
+        --file is one of the files about to go out: it must be, by its SHA-256, the one the side
+        release holds and held when that run started, so a rebuild after the check is refused.
         Exit status: 0 it passed; 1 it did not (never run, still running, or failed); 2 GitHub
         could not be asked, which is a refusal too.
 
@@ -63,6 +65,11 @@ def run_title(version: str) -> str:
     """The name arm.yml gives its run (its run-name) in check mode. GitHub's list of runs
     does not carry a run's inputs, so the name is where the version is read."""
     return f"arm check {version}"
+
+
+# What a release's file is called in the side release that the check runs on, by the end of its
+# name. The .deb is there inside the apt repository's tar, so it is not asked about.
+CHECKED = ("win-arm64.exe", "aarch64.rpm", "linux-arm64.tar.xz", "aarch64.AppImage")
 
 
 def gh(*args: str, timeout: int = 60) -> str:
@@ -157,8 +164,44 @@ def passed(args: argparse.Namespace) -> int:
                "With that put right in the side release's files, check again:", f"  {start}",
                "and, once it has passed, this again.")
         return 1
+    if args.file:
+        try:
+            wrong = not_the_checked(repo, version, args.file, str(newest.get("createdAt")))
+        except Unanswered as error:
+            refuse(f"GitHub could not be asked which files the ARM check of {version} ran: {error}",
+                   rule, "Check the network and `gh auth status`, then run this again.")
+            return 2
+        if wrong:
+            refuse(f"the ARM check of {version} did not run {wrong[0]}", rule, *wrong[1:],
+                   "Built again since the check? Make the side release's files anew and check again:",
+                   "  tooling/arm-check files --linux <WSL's dist/linux>    (on the PC)")
+            return 1
     print(f"ARM check: {version} passed, {url}")
     return 0
+
+
+def not_the_checked(repo: str, version: str, files: list[str], started: str) -> list[str]:
+    """The files that are not the ones the check ran, each with why."""
+    tag = f"side-arm-check-{version}"
+    try:
+        assets = {entry["name"]: entry for entry in json.loads(
+            gh("release", "view", tag, "--repo", repo, "--json", "assets"))["assets"]}
+    except (ValueError, KeyError, TypeError):
+        raise Unanswered("gh's answer is not a release's files") from None
+    wrong = []
+    for name in files:
+        path = Path(name)
+        suffix = next((end for end in CHECKED if path.name.endswith(end)), None)
+        asset = assets.get(f"Stedding-{tag}-{suffix}")
+        if not suffix or not asset:
+            wrong.append(f"{path.name}: {tag} has no such file")
+        elif not path.is_file():
+            wrong.append(f"{path.name}: there is no {path}")
+        elif asset.get("digest") != f"sha256:{sha256(path)}":
+            wrong.append(f"{path.name}: {tag} holds another build of it")
+        elif str(asset.get("updatedAt")) > started:
+            wrong.append(f"{path.name}: it was put into {tag} after the check had started")
+    return wrong
 
 
 # ---------------------------------------------------------------------------- files
@@ -382,6 +425,7 @@ def main() -> int:
     ask = commands.add_parser("passed")
     ask.add_argument("version", nargs="?")
     ask.add_argument("--repo")
+    ask.add_argument("--file", action="append", default=[])
     make = commands.add_parser("files")
     for option in ("--repo", "--linux", "--installer", "--feed", "--flatpak", "--out"):
         make.add_argument(option)

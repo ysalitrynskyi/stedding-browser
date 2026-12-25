@@ -64,7 +64,7 @@ The sidebar's layout is in "UI spec" below (`features/sidebar.md` Y44).
 - **Folders** **[1.0]** — not tab groups (ADR 0013). They nest, **their tabs never
   auto-archive**, and a folder can join the pinned run, its tabs then pins (`features/folders.md` F38). Essentials
   take no folder.
-- **Separators** **[1.0]** — `features/sidebar.md` Y45; the rest is `S-286`.
+- **Separators** **[1.0]** — `features/sidebar.md` Y45; `features/folders.md` F50, F51.
 - **Bookmarks** **[1.0]**, diverging — Arc has none; Stedding keeps Chromium's, and **Turn
   Bookmarks into Pinned Tabs** converts them on request (`features/import.md` I13–I16).
   Converting them automatically after an import is **[cut]**.

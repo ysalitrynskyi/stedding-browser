@@ -246,6 +246,9 @@ Sent and answered:
 - a report of each component's and extension's download, a random number kept for each
   component, and the day of the last check. A new profile on Linux downloads 18 components, 21
   MB, not ten;
+- on a Mac that has Google Chrome, that Chrome's brand code, four letters that say how it came
+  to the computer, with each check for an update of a component; and, with **Reset settings**, a
+  request by that code for the start settings Google keeps for it;
 - with **Reset settings**, unless you untick its box, the start pages, the search engine and
   the names of the extensions it changed;
 - with **Send feedback**, what its dialog lists: your words, the page's address, a picture and

@@ -97,10 +97,9 @@ The live checks [dark-pages.md](dark-pages.md) cites: what its browser tests can
 
 ### Runs
 
-None recorded.
-
 | Date | Build | Platform | `dk_no_flash_light` | `dk_media` | `dk_print` | `dk_button_light` | `dk_button_dark` | Dk18 keys | `dk_view_menu` | `dk_app_title_bar` | `dk_load_trace` | `dk_toggle_trace` | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-25 | 0.8.0's series before its release (Chromium 159.0.8154.113), `release`, test copy in a macOS guest | macOS | - | P | P | - | - | - | - | - | - | - | Light and dark window. The video, the photo, the canvas and the PDF's page keep their colours, the page around them is dark; the preview shows the page light and the tab stays dark |
 
 ## The session mark
 

@@ -174,7 +174,10 @@ send_app() {
   guest 'rm -rf ~/st/app && mkdir -p ~/st/app'
   # As a stream: a folder shared with the guest loses the links inside a bundle.
   tar -C "$(dirname "$1")" -cf - "$(basename "$1")" | guest 'tar -xf - -C ~/st/app'
-  guest 'codesign --verify --deep --strict ~/st/app/*.app' || die "the copy in the guest does not verify"
+  # A build straight from the tree is not signed as a bundle, here or there.
+  if codesign --verify --deep --strict "$1" 2>/dev/null; then
+    guest 'codesign --verify --deep --strict ~/st/app/*.app' || die "the copy in the guest does not verify"
+  fi
 }
 
 send_tests() {

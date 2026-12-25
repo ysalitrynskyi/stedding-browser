@@ -68,15 +68,17 @@ Removable when: never; this is Stedding's own setting.
  chrome/browser/ui/stedding/stedding_prefs.cc  |   2 +
  chrome/browser/ui/stedding/stedding_prefs.h   |   4 +
  .../ui/stedding/stedding_prefs_unittest.cc    |   2 +-
+ .../ui/tabs/public/tab_dialog_manager.h       |   7 +
+ chrome/browser/ui/tabs/tab_dialog_manager.cc  |  12 +-
  chrome/browser/ui/views/peek/BUILD.gn         |   2 +
- chrome/browser/ui/views/peek/peek_overlay.cc  | 442 ++++++++++-
- chrome/browser/ui/views/peek/peek_overlay.h   | 159 +++-
+ chrome/browser/ui/views/peek/peek_overlay.cc  | 456 ++++++++++-
+ chrome/browser/ui/views/peek/peek_overlay.h   | 168 +++-
  chrome/browser/ui/views/peek/peek_press.cc    |   7 +
  chrome/browser/ui/views/peek/peek_press.h     |   8 +
  .../browser/ui/webui/settings/settings_ui.cc  |   8 +
  .../stedding/peek_over_page_browsertest.cc    | 748 +++++++++++++++++-
  .../stedding/settings_spaces_browsertest.cc   |   5 +-
- 15 files changed, 1384 insertions(+), 22 deletions(-)
+ 17 files changed, 1425 insertions(+), 23 deletions(-)
 
 diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
 index 5bd82f38e5ce6..7f1dc3a0e589f 100644
@@ -182,6 +184,61 @@ index b2b1deeab2cd7..1f03b6ab2a9e6 100644
      ASSERT_TRUE(service.FindPreference(name)) << name;
      EXPECT_FALSE(service.GetBoolean(name)) << name;
    }
+diff --git a/chrome/browser/ui/tabs/public/tab_dialog_manager.h b/chrome/browser/ui/tabs/public/tab_dialog_manager.h
+index 19dffde888c9b..d04ec057fa007 100644
+--- a/chrome/browser/ui/tabs/public/tab_dialog_manager.h
++++ b/chrome/browser/ui/tabs/public/tab_dialog_manager.h
+@@ -58,6 +58,13 @@ class TabDialogManager : public content::WebContentsObserver,
+     // dialog.
+     bool close_on_navigate = true;
+ 
++    // Stedding (docs/features/peek.md P20, BACKLOG S-751): the dialog holds
++    // nothing of the page under it, and stays, that page's input still off,
++    // when the tab gets new contents that load its page again: its Space got
++    // another session. Any other dialog closes as that page commits, a
++    // different site to contents that had none.
++    bool stay_over_new_contents = false;
++
+     // If the tab is detached, close the dialog.
+     bool close_on_detach = true;
+ 
+diff --git a/chrome/browser/ui/tabs/tab_dialog_manager.cc b/chrome/browser/ui/tabs/tab_dialog_manager.cc
+index 54a5ed0a80b4a..7ea093037cf81 100644
+--- a/chrome/browser/ui/tabs/tab_dialog_manager.cc
++++ b/chrome/browser/ui/tabs/tab_dialog_manager.cc
+@@ -22,6 +22,7 @@
+ #include "components/web_modal/web_contents_modal_dialog_host.h"
+ #include "content/public/browser/back_forward_cache.h"
+ #include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/restore_type.h"
+ #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+ #include "ui/base/base_window.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+@@ -561,7 +562,12 @@ void TabDialogManager::DidFinishNavigation(
+           navigation_handle->GetPreviousPrimaryMainFrameURL(),
+           navigation_handle->GetURL(),
+           net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+-  if (params_->close_on_navigate && different_site_navigation) {
++  // Stedding (docs/features/peek.md P20): the page of new contents, wherever
++  // it leads now, is no navigation of the user's.
++  const bool loads_again =
++      params_->stay_over_new_contents &&
++      navigation_handle->GetRestoreType() == content::RestoreType::kRestored;
++  if (params_->close_on_navigate && different_site_navigation && !loads_again) {
+     CloseDialog();
+   }
+ }
+@@ -609,6 +615,10 @@ void TabDialogManager::OnDiscardContents(TabInterface* tab,
+                                          content::WebContents* new_contents) {
+   CHECK_EQ(tab, tab_interface_);
+   Observe(new_contents);
++  // Stedding (docs/features/peek.md P20).
++  if (widget_ && params_->stay_over_new_contents && params_->disable_input) {
++    scoped_ignore_input_events_ = new_contents->IgnoreInputEvents(std::nullopt);
++  }
+ }
+ 
+ bool TabDialogManager::GetDialogWidgetVisibility() {
 diff --git a/chrome/browser/ui/views/peek/BUILD.gn b/chrome/browser/ui/views/peek/BUILD.gn
 index af704c3846ffd..dc02c69dafab4 100644
 --- a/chrome/browser/ui/views/peek/BUILD.gn
@@ -196,7 +253,7 @@ index af704c3846ffd..dc02c69dafab4 100644
      "//ui/base",
      "//ui/content_accelerators",
 diff --git a/chrome/browser/ui/views/peek/peek_overlay.cc b/chrome/browser/ui/views/peek/peek_overlay.cc
-index 295e159ac4b0b..1ec5c7e28ae87 100644
+index 295e159ac4b0b..620fc2a8cebcf 100644
 --- a/chrome/browser/ui/views/peek/peek_overlay.cc
 +++ b/chrome/browser/ui/views/peek/peek_overlay.cc
 @@ -12,6 +12,7 @@
@@ -475,7 +532,19 @@ index 295e159ac4b0b..1ec5c7e28ae87 100644
  
    // The page's own dialogs -- alert(), "Leave site?", a site's sign-in
    // sheet -- show over the peek.
-@@ -947,6 +1103,7 @@ void PeekOverlay::Close() {
+@@ -881,6 +1037,11 @@ bool PeekOverlay::Show() {
+   auto dialog = std::make_unique<tabs::TabDialogManager::Params>();
+   dialog->disable_input = true;
+   dialog->close_on_navigate = true;
++  // The page under it that loads again in another session takes nothing from
++  // the peek, which would close without "Leave site?" (BACKLOG S-751).
++  dialog->stay_over_new_contents = true;
++  contents_of_tab_ = source->RegisterWillDiscardContents(base::BindRepeating(
++      &PeekOverlay::OnTabGetsContents, base::Unretained(this)));
+   dialog->get_dialog_bounds = base::BindRepeating(
+       &PeekOverlay::PageBoundsInScreen, base::Unretained(this));
+   // tabs R67 (GitHub issue 82): a close while the widget shows is synchronous,
+@@ -947,6 +1108,7 @@ void PeekOverlay::Close() {
    if (destroying_) {
      return;
    }
@@ -483,7 +552,7 @@ index 295e159ac4b0b..1ec5c7e28ae87 100644
    // P13: "Leave site?" first, when the page asks; Stay keeps the peek.
    if (page_ && page_->NeedToFireBeforeUnloadOrUnloadEvents()) {
      // Its answer comes to BeforeUnloadFired, which closes the peek on Leave.
-@@ -968,6 +1125,17 @@ bool PeekOverlay::Promote(bool split) {
+@@ -968,6 +1130,17 @@ bool PeekOverlay::Promote(bool split) {
    if (!source->GetBrowserWindowInterface()) {
      return false;
    }
@@ -501,10 +570,24 @@ index 295e159ac4b0b..1ec5c7e28ae87 100644
    const bool pair = split && CanSplit();
    std::unique_ptr<content::WebContents> page = std::move(page_);
    // P20 (BACKLOG S-696): a tab shows a crash page only for a crash it saw. A
-@@ -1026,6 +1194,12 @@ void PeekOverlay::Destroy() {
+@@ -1021,11 +1194,26 @@ void PeekOverlay::OnWidgetClosed(views::Widget::ClosedReason reason) {
+   Erase(this);
+ }
+ 
++void PeekOverlay::OnTabGetsContents(tabs::TabInterface* tab,
++                                    content::WebContents* before,
++                                    content::WebContents* fresh) {
++  // P26: the peek's page is the window's active tab to extensions still, not
++  // the page now under it. They know it already, and hear nothing of this.
++  ExtensionVisiblePage::ShowOver(*page_, *fresh);
++}
++
+ void PeekOverlay::Destroy() {
+   if (destroying_) {
      return;
    }
    destroying_ = true;
++  contents_of_tab_ = {};
 +  escape_hold_.Stop();
 +  if (focus_manager_) {
 +    focus_manager_->RemoveFocusChangeListener(this);
@@ -514,7 +597,7 @@ index 295e159ac4b0b..1ec5c7e28ae87 100644
    download_watch_.reset();
    sad_tab_.reset();
    for (web_modal::ModalDialogHostObserver& observer : modal_observers_) {
-@@ -1135,6 +1309,14 @@ void PeekOverlay::BeforeUnloadFired(content::WebContents* source,
+@@ -1135,6 +1323,14 @@ void PeekOverlay::BeforeUnloadFired(content::WebContents* source,
    // Only the answer to Close's question closes the peek; Stay keeps it open
    // for another close.
    const bool closing = std::exchange(closing_, false);
@@ -529,7 +612,7 @@ index 295e159ac4b0b..1ec5c7e28ae87 100644
    if (proceed && closing) {
      // Leave: the peek closes, once the page's call has returned.
      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-@@ -1170,6 +1352,18 @@ void PeekOverlay::NavigationStateChanged(
+@@ -1170,6 +1366,18 @@ void PeekOverlay::NavigationStateChanged(
  content::KeyboardEventProcessingResult PeekOverlay::PreHandleKeyboardEvent(
      content::WebContents* source,
      const input::NativeWebKeyboardEvent& event) {
@@ -548,7 +631,7 @@ index 295e159ac4b0b..1ec5c7e28ae87 100644
    return content::KeyboardEventProcessingResult::NOT_HANDLED;
  }
  
-@@ -1179,12 +1373,24 @@ bool PeekOverlay::HandleKeyboardEvent(
+@@ -1179,12 +1387,24 @@ bool PeekOverlay::HandleKeyboardEvent(
    // The page did not take it. The peek's own keys first, whether or not the
    // peek's widget is the active window; any other is the window's, whose
    // shortcuts work from the peek as from its page.
@@ -573,7 +656,7 @@ index 295e159ac4b0b..1ec5c7e28ae87 100644
      if (const std::optional<PeekCommand> command = CommandFor(key)) {
        RunSoon(GetWeakPtr(), *command);
        return true;
-@@ -1255,6 +1461,19 @@ bool PeekOverlay::CanEnterFullscreenModeForTab(
+@@ -1255,6 +1475,19 @@ bool PeekOverlay::CanEnterFullscreenModeForTab(
    return false;
  }
  
@@ -593,7 +676,7 @@ index 295e159ac4b0b..1ec5c7e28ae87 100644
  // content::WebContentsObserver ------------------------------------------------
  
  void PeekOverlay::TitleWasSet(content::NavigationEntry* entry) {
-@@ -1269,6 +1488,209 @@ void PeekOverlay::PrimaryPageChanged(content::Page& page) {
+@@ -1269,6 +1502,209 @@ void PeekOverlay::PrimaryPageChanged(content::Page& page) {
    }
  }
  
@@ -804,16 +887,17 @@ index 295e159ac4b0b..1ec5c7e28ae87 100644
  
  web_modal::WebContentsModalDialogHost*
 diff --git a/chrome/browser/ui/views/peek/peek_overlay.h b/chrome/browser/ui/views/peek/peek_overlay.h
-index 2273adaab4a66..1653e6d30af5b 100644
+index 2273adaab4a66..b4356dc6a3f78 100644
 --- a/chrome/browser/ui/views/peek/peek_overlay.h
 +++ b/chrome/browser/ui/views/peek/peek_overlay.h
-@@ -6,10 +6,16 @@
+@@ -6,10 +6,17 @@
  #define CHROME_BROWSER_UI_VIEWS_PEEK_PEEK_OVERLAY_H_
  
  #include <memory>
 +#include <optional>
  
 +#include "base/auto_reset.h"
++#include "base/callback_list.h"
  #include "base/memory/raw_ptr.h"
  #include "base/memory/weak_ptr.h"
  #include "base/observer_list.h"
@@ -824,7 +908,7 @@ index 2273adaab4a66..1653e6d30af5b 100644
  #include "components/prefs/pref_change_registrar.h"
  #include "components/web_modal/web_contents_modal_dialog_host.h"
  #include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
-@@ -18,10 +24,14 @@
+@@ -18,10 +25,14 @@
  #include "ui/base/metadata/metadata_header_macros.h"
  #include "ui/gfx/animation/animation_delegate.h"
  #include "ui/gfx/animation/linear_animation.h"
@@ -839,7 +923,7 @@ index 2273adaab4a66..1653e6d30af5b 100644
  class SadTabController;
  
  namespace tabs {
-@@ -29,7 +39,6 @@ class TabInterface;
+@@ -29,7 +40,6 @@ class TabInterface;
  }  // namespace tabs
  
  namespace views {
@@ -847,7 +931,7 @@ index 2273adaab4a66..1653e6d30af5b 100644
  class Label;
  class WebView;
  class WidgetDelegate;
-@@ -37,7 +46,48 @@ class WidgetDelegate;
+@@ -37,7 +47,48 @@ class WidgetDelegate;
  
  namespace stedding {
  
@@ -896,7 +980,7 @@ index 2273adaab4a66..1653e6d30af5b 100644
  
  // P20: what a peek over the page draws, across its tab's page: the card,
  // with its bar and the page under it, and around it the pinned page, dimmed
-@@ -65,10 +115,13 @@ class PeekOverlayView : public views::View {
+@@ -65,10 +116,13 @@ class PeekOverlayView : public views::View {
    views::ImageButton* copy_link_button() { return copy_link_; }
    views::ImageButton* split_button() { return split_; }
    views::ImageButton* open_as_tab_button() { return open_as_tab_; }
@@ -911,7 +995,7 @@ index 2273adaab4a66..1653e6d30af5b 100644
    // Shows Open in Split View when the pinned tab can take a split.
    void UpdateSplit(bool can_split);
  
-@@ -87,7 +140,7 @@ class PeekOverlayView : public views::View {
+@@ -87,7 +141,7 @@ class PeekOverlayView : public views::View {
    raw_ptr<views::ImageButton> copy_link_ = nullptr;
    raw_ptr<views::ImageButton> split_ = nullptr;
    raw_ptr<views::ImageButton> open_as_tab_ = nullptr;
@@ -920,7 +1004,7 @@ index 2273adaab4a66..1653e6d30af5b 100644
    raw_ptr<views::WebView> web_view_ = nullptr;
    PrefChangeRegistrar edge_pref_;
  };
-@@ -110,7 +163,9 @@ class PeekOverlay : public content::WebContentsDelegate,
+@@ -110,7 +164,9 @@ class PeekOverlay : public content::WebContentsDelegate,
                      public content::WebContentsObserver,
                      public web_modal::WebContentsModalDialogManagerDelegate,
                      public web_modal::WebContentsModalDialogHost,
@@ -931,7 +1015,7 @@ index 2273adaab4a66..1653e6d30af5b 100644
   public:
    // The peek over `source`'s page, or null.
    static PeekOverlay* ForSource(const tabs::TabInterface* source);
-@@ -130,12 +185,25 @@ class PeekOverlay : public content::WebContentsDelegate,
+@@ -130,12 +186,25 @@ class PeekOverlay : public content::WebContentsDelegate,
    // leaves, and stays if they stay.
    void Close();
    // P7, P9: the page into a tab of the window, or a split beside the pinned
@@ -958,7 +1042,7 @@ index 2273adaab4a66..1653e6d30af5b 100644
    // motion O10 (GitHub issue 91): the card comes in when the peek opens,
    // from nothing over kAppearMs, eased out, so it is on screen while the page
    // paints its first frame. Not when motion is off (O1). Closing is not
-@@ -147,6 +215,26 @@ class PeekOverlay : public content::WebContentsDelegate,
+@@ -147,6 +216,26 @@ class PeekOverlay : public content::WebContentsDelegate,
    // The opacity the peek's widget was last given.
    float opacity_for_testing() const { return opacity_; }
  
@@ -985,7 +1069,7 @@ index 2273adaab4a66..1653e6d30af5b 100644
    base::WeakPtr<PeekOverlay> GetWeakPtr() {
      return weak_factory_.GetWeakPtr();
    }
-@@ -194,12 +282,30 @@ class PeekOverlay : public content::WebContentsDelegate,
+@@ -194,12 +283,30 @@ class PeekOverlay : public content::WebContentsDelegate,
                                    const url::Origin& security_origin,
                                    blink::mojom::MediaStreamType type) override;
    bool ShouldFocusLocationBarByDefault(content::WebContents* source) override;
@@ -1016,7 +1100,17 @@ index 2273adaab4a66..1653e6d30af5b 100644
  
    // web_modal::WebContentsModalDialogManagerDelegate:
    web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHost(
-@@ -240,6 +346,23 @@ class PeekOverlay : public content::WebContentsDelegate,
+@@ -236,10 +343,33 @@ class PeekOverlay : public content::WebContentsDelegate,
+   // The widget's synchronous close: the widget goes, then the peek.
+   void OnWidgetClosed(views::Widget::ClosedReason reason);
+ 
++  // P20 (BACKLOG S-751): the tab gets `fresh` in the place of its contents, as
++  // when its Space gets another session. The peek stays over them.
++  void OnTabGetsContents(tabs::TabInterface* tab,
++                         content::WebContents* before,
++                         content::WebContents* fresh);
++
+   // Takes the widget down and lets the peek go; the page goes with it unless
    // it was taken first.
    void Destroy();
  
@@ -1040,7 +1134,7 @@ index 2273adaab4a66..1653e6d30af5b 100644
    base::WeakPtr<tabs::TabInterface> source_;
    std::unique_ptr<content::WebContents> page_;
    std::unique_ptr<views::WidgetDelegate> widget_delegate_;
-@@ -250,15 +373,41 @@ class PeekOverlay : public content::WebContentsDelegate,
+@@ -250,15 +380,43 @@ class PeekOverlay : public content::WebContentsDelegate,
    bool destroying_ = false;
    // Close asked the page "Leave site?" and waits for its answer.
    bool closing_ = false;
@@ -1079,6 +1173,8 @@ index 2273adaab4a66..1653e6d30af5b 100644
 +  // open, as a tab's features do. What a site was allowed this time only, and
 +  // its access to a file, end with its last page.
 +  std::unique_ptr<OneTimePermissionsTrackerHelper> open_page_;
++  // P20 (BACKLOG S-751): hears of the tab's new contents.
++  base::CallbackListSubscription contents_of_tab_;
    base::WeakPtrFactory<PeekOverlay> weak_factory_{this};
  };
  

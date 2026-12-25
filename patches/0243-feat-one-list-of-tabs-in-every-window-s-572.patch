@@ -39,9 +39,9 @@ Removable when: Chromium shares one tab across windows itself.
  chrome/browser/ui/spaces/BUILD.gn             |  38 ++
  chrome/browser/ui/spaces/pin_mirror.cc        |   4 +
  .../spaces/space_jar_navigation_throttle.cc   |  19 +-
- chrome/browser/ui/spaces/space_model.cc       |  16 +-
- .../ui/spaces/space_storage_partition.cc      | 151 ++++-
- .../ui/spaces/space_storage_partition.h       |   9 +
+ chrome/browser/ui/spaces/space_model.cc       |  27 +-
+ .../ui/spaces/space_storage_partition.cc      | 159 ++++-
+ .../ui/spaces/space_storage_partition.h       |  15 +
  chrome/browser/ui/spaces/stand_ins.cc         | 250 +++++++
  chrome/browser/ui/spaces/stand_ins.h          |  79 +++
  chrome/browser/ui/stedding/BUILD.gn           |  30 +
@@ -49,6 +49,7 @@ Removable when: Chromium shares one tab across windows itself.
  chrome/browser/ui/stedding/page_left_behind.h |  58 ++
  chrome/browser/ui/stedding/page_stand_in.cc   |  72 ++
  chrome/browser/ui/stedding/page_stand_in.h    |  70 ++
+ chrome/browser/ui/stedding/pin_lifecycle.cc   |   4 +
  .../browser/ui/stedding/screenshot/BUILD.gn   |   2 +
  .../stedding/screenshot/screenshot_capture.cc |   5 +-
  chrome/browser/ui/stedding/startup_load.cc    |   6 +
@@ -66,9 +67,10 @@ Removable when: Chromium shares one tab across windows itself.
  .../ui/views/spaces/stand_in_picture_view.h   |  90 +++
  chrome/test/stedding/BUILD.gn                 |  10 +
  .../test/stedding/shared_tabs_browsertest.cc  | 621 ++++++++++++++++++
+ .../stedding/sidebar_click_browsertest.cc     |  47 ++
  .../test/stedding/sidebar_sync_browsertest.cc | 375 ++++++++++-
  .../test/stedding/sleep_timer_browsertest.cc  |  51 ++
- 41 files changed, 2468 insertions(+), 38 deletions(-)
+ 43 files changed, 2539 insertions(+), 43 deletions(-)
  create mode 100644 chrome/browser/ui/spaces/stand_ins.cc
  create mode 100644 chrome/browser/ui/spaces/stand_ins.h
  create mode 100644 chrome/browser/ui/stedding/page_left_behind.cc
@@ -390,7 +392,7 @@ index 395a145997ab7..710143a1dd91a 100644
      load->referrer = content::Referrer(referrer.url, referrer.policy);
      load->transition_type = handle->GetPageTransition();
 diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
-index 35313cb02a3ff..d27e437b125ae 100644
+index 35313cb02a3ff..a73c9a6038872 100644
 --- a/chrome/browser/ui/spaces/space_model.cc
 +++ b/chrome/browser/ui/spaces/space_model.cc
 @@ -2944,7 +2944,7 @@ void SpaceModel::ReloadTabsInSpace(const SpaceId& id) {
@@ -437,8 +439,28 @@ index 35313cb02a3ff..d27e437b125ae 100644
      stedding::SetAgentSession(tab->GetBrowserWindowInterface(), tab, held);
    }
    return true;
+@@ -5979,13 +5977,14 @@ int SpaceModel::CountPagesAJarChangeReloads(const SpaceId& id) const {
+     for (int i = 0; i < tabs->count(); ++i) {
+       tabs::TabInterface* const tab = tabs->GetTabAtIndex(i);
+       content::WebContents* const contents = tab->GetContents();
+-      // A new-tab page reloads too, but holds nothing to tell anyone. An
+-      // agent's tab in a session chosen for it stays there (agents Ag20).
++      // A new-tab page reloads too, but holds nothing to tell anyone, unless
++      // it is a web page an administrator gives new tabs. An agent's tab in a
++      // session chosen for it stays there (agents Ag20).
++      const GURL page = AddressOfPage(contents);
+       if (!model.IsSharedEssential(tab) && contents &&
+           !contents->WasDiscarded() && model.FindSpaceForTab(tab) == id &&
+-          model.AgentSessionOfTab(tab).empty() &&
+-          PageBelongsInSpaceJar(contents->GetVisibleURL()) &&
+-          !IsFreshTabUrl(contents->GetVisibleURL())) {
++          model.AgentSessionOfTab(tab).empty() && PageBelongsInSpaceJar(page) &&
++          !IsFreshTabUrl(page)) {
+         ++pages;
+       }
+     }
 diff --git a/chrome/browser/ui/spaces/space_storage_partition.cc b/chrome/browser/ui/spaces/space_storage_partition.cc
-index f949554cde005..f21fda094f3fd 100644
+index f949554cde005..74e53051c9fb0 100644
 --- a/chrome/browser/ui/spaces/space_storage_partition.cc
 +++ b/chrome/browser/ui/spaces/space_storage_partition.cc
 @@ -26,6 +26,9 @@
@@ -475,7 +497,7 @@ index f949554cde005..f21fda094f3fd 100644
  // The browser's own pages, which keep the profile's jar where their data
  // lives (PLAN.md SPC-9, sessions S20): WebUI, the new tab page, DevTools and
  // extension pages.
-@@ -134,6 +145,25 @@ bool PageBelongsInSpaceJar(const GURL& url) {
+@@ -134,6 +145,38 @@ bool PageBelongsInSpaceJar(const GURL& url) {
    return false;
  }
  
@@ -498,10 +520,23 @@ index f949554cde005..f21fda094f3fd 100644
 +  return entry && IsNewTabAddress(shown) ? entry->GetURL() : shown;
 +}
 +
++bool CloseDialogsOfPage(TabStripModel* tabs, tabs::TabInterface* tab) {
++  content::WebContents* const contents = tab->GetContents();
++  web_modal::WebContentsModalDialogManager* const dialogs =
++      web_modal::WebContentsModalDialogManager::FromWebContents(contents);
++  if (!dialogs) {
++    return true;
++  }
++  const tabs::TabHandle handle = tab->GetHandle();
++  dialogs->CloseAllDialogs();
++  return handle.Get() == tab && tab->GetContents() == contents &&
++         tabs->GetIndexOfTab(tab) != TabStripModel::kNoTab;
++}
++
  bool PageStaysInItsJar(const GURL& url) {
    // Moved to the profile's jar, a blob: page was cancelled and loaded again
    // where its blob is not, and the page that made it was gone; a mailto:
-@@ -230,11 +260,12 @@ scoped_refptr<content::SiteInstance> SiteInstanceForSpaceTab(
+@@ -230,11 +273,12 @@ scoped_refptr<content::SiteInstance> SiteInstanceForSpaceTab(
    if (!browser_context) {
      return nullptr;
    }
@@ -516,7 +551,7 @@ index f949554cde005..f21fda094f3fd 100644
      }
    }
    Profile* const profile = Profile::FromBrowserContext(browser_context);
-@@ -311,6 +342,70 @@ content::StoragePartitionConfig StoragePartitionConfigForRestoredTab(
+@@ -311,6 +355,70 @@ content::StoragePartitionConfig StoragePartitionConfigForRestoredTab(
  
  namespace {
  
@@ -587,7 +622,7 @@ index f949554cde005..f21fda094f3fd 100644
  // RebindTabToSpaceJar, RebindTabToSpaceJarForNavigation and
  // RebindTabToSpaceJarForHistoryStep: `load` is the navigation the page began,
  // run in the new contents, and a `history_offset` other than 0 the step back
-@@ -355,9 +450,9 @@ void RebindTab(
+@@ -355,9 +463,9 @@ void RebindTab(
    // A navigation goes by where it leads. A step whose page needs no other jar
    // is dropped, not taken again here: the throttle cancelled it for its jar,
    // and taken again it could be cancelled again, without end.
@@ -600,7 +635,7 @@ index f949554cde005..f21fda094f3fd 100644
    if (!NeedsOtherJar(old_contents, leads_to, registry, jar, essential)) {
      return;
    }
-@@ -392,6 +487,13 @@ void RebindTab(
+@@ -392,6 +500,13 @@ void RebindTab(
    GURL url = load ? load->url
                    : (navigations.empty() ? old_contents->GetVisibleURL()
                                           : navigations[selected].virtual_url());
@@ -614,7 +649,7 @@ index f949554cde005..f21fda094f3fd 100644
    if (url.is_empty()) {
      url = GURL("about:blank");
    }
-@@ -453,6 +555,12 @@ void RebindTab(
+@@ -453,6 +568,12 @@ void RebindTab(
    stedding::CarryAgentMark(old_contents, fresh.get());
    stedding::CarryTabSeparator(old_contents, fresh.get());
    stedding::CarryTabParent(old_contents, fresh.get());
@@ -627,7 +662,7 @@ index f949554cde005..f21fda094f3fd 100644
    if (asleep) {
      fresh->SetWasDiscarded(true);
    }
-@@ -462,8 +570,14 @@ void RebindTab(
+@@ -462,8 +583,14 @@ void RebindTab(
    // asks for autofill's as its page is made, and begun before the contents
    // took the tab's place it ended the browser. It starts before the window
    // shows them: the window reloads restored contents that come on screen, and
@@ -643,27 +678,18 @@ index f949554cde005..f21fda094f3fd 100644
    base::OnceCallback<void(content::WebContents*)> start;
    if (load) {
      start = base::BindOnce(
-@@ -481,6 +595,19 @@ void RebindTab(
+@@ -481,6 +608,10 @@ void RebindTab(
          },
          url);
    }
-+  // sessions S9: a dialog over the old page goes with it, closed while the page
-+  // is still the tab's. Closed as the contents went, it found no tab to give
-+  // back, which stayed dimmed.
-+  if (web_modal::WebContentsModalDialogManager* const dialogs =
-+          web_modal::WebContentsModalDialogManager::FromWebContents(
-+              old_contents)) {
-+    const tabs::TabHandle handle = tab->GetHandle();
-+    dialogs->CloseAllDialogs();
-+    if (handle.Get() != tab || tab->GetContents() != old_contents ||
-+        tabs->GetIndexOfTab(tab) == TabStripModel::kNoTab) {
-+      return;
-+    }
++  // sessions S9: a dialog over the old page goes with it.
++  if (!CloseDialogsOfPage(tabs, tab)) {
++    return;
 +  }
    content::WebContents* const raw_fresh = fresh.get();
    // DiscardWebContents gives the contents the tab's helpers and tells the
    // observers the contents were replaced.
-@@ -574,7 +701,8 @@ bool NeedsOtherJar(content::WebContents* contents,
+@@ -574,7 +705,8 @@ bool NeedsOtherJar(content::WebContents* contents,
      return false;
    }
    const std::optional<content::StoragePartitionConfig> target =
@@ -673,7 +699,18 @@ index f949554cde005..f21fda094f3fd 100644
            ? std::nullopt
            : StoragePartitionConfigForJar(contents->GetBrowserContext(),
                                           registry, jar);
-@@ -612,6 +740,15 @@ bool MoveFreshTabToSpaceJar(TabStripModel* tabs,
+@@ -600,6 +732,10 @@ bool MoveFreshTabToSpaceJar(TabStripModel* tabs,
+                      IsSharedEssentialTab(tab))) {
+     return false;
+   }
++  // As RebindTab.
++  if (!CloseDialogsOfPage(tabs, tab)) {
++    return false;
++  }
+   content::BrowserContext* const context = old_contents->GetBrowserContext();
+   content::WebContents::CreateParams params(
+       context, SiteInstanceForSpaceTab(context, url, registry, jar,
+@@ -612,6 +748,15 @@ bool MoveFreshTabToSpaceJar(TabStripModel* tabs,
    stedding::CarryAgentMark(old_contents, fresh.get());
    stedding::CarryTabSeparator(old_contents, fresh.get());
    stedding::CarryTabParent(old_contents, fresh.get());
@@ -690,10 +727,10 @@ index f949554cde005..f21fda094f3fd 100644
    // before the address loads in their place, and are deleted a turn later:
    // the address may come from their own page, chrome://new-tab-page's search
 diff --git a/chrome/browser/ui/spaces/space_storage_partition.h b/chrome/browser/ui/spaces/space_storage_partition.h
-index 385d69ad6940e..1910e686cd332 100644
+index 385d69ad6940e..dfab3eac24d8f 100644
 --- a/chrome/browser/ui/spaces/space_storage_partition.h
 +++ b/chrome/browser/ui/spaces/space_storage_partition.h
-@@ -74,6 +74,15 @@ std::optional<content::StoragePartitionConfig> StoragePartitionConfigForSpace(
+@@ -74,6 +74,21 @@ std::optional<content::StoragePartitionConfig> StoragePartitionConfigForSpace(
  // profile's jar in every Space (PLAN.md SPC-9).
  bool PageBelongsInSpaceJar(const GURL& url);
  
@@ -705,6 +742,12 @@ index 385d69ad6940e..1910e686cd332 100644
 +// The address that decides the jar of the page `contents` shows: the one shown,
 +// but under chrome://newtab the page's own, since the policy may have changed.
 +GURL AddressOfPage(content::WebContents* contents);
++
++// Closes the dialogs of the page `tab` shows (an alert, a server's sign-in),
++// before the tab gets other contents: closed as the contents went, a dialog
++// found no tab to give back, which stayed dimmed and took no input. False when
++// the tab has left `tabs`, or has other contents, after that.
++bool CloseDialogsOfPage(TabStripModel* tabs, tabs::TabInterface* tab);
 +
  // Ag20: the partition the web pages of a tab in `jar` live in: its session's
  // while the registry knows it (nullopt for "shared"), else its Space's
@@ -1399,6 +1442,21 @@ index 0000000000000..f381459d73c95
 +}  // namespace stedding
 +
 +#endif  // CHROME_BROWSER_UI_STEDDING_PAGE_STAND_IN_H_
+diff --git a/chrome/browser/ui/stedding/pin_lifecycle.cc b/chrome/browser/ui/stedding/pin_lifecycle.cc
+index 229a3f96069c6..0b9232d757f87 100644
+--- a/chrome/browser/ui/stedding/pin_lifecycle.cc
++++ b/chrome/browser/ui/stedding/pin_lifecycle.cc
+@@ -187,6 +187,10 @@ std::u16string TitleOfHome(content::NavigationController& controller,
+ void ReplaceWithHomeAsleep(TabStripModel* tabs,
+                            tabs::TabInterface* tab,
+                            const GURL& home) {
++  // A dialog of the page left goes with it.
++  if (!spaces::CloseDialogsOfPage(tabs, tab)) {
++    return;
++  }
+   content::WebContents* const old_contents = tab->GetContents();
+   content::BrowserContext* const context = old_contents->GetBrowserContext();
+   // The jar the pin is in, a Space's own or the profile's (spaces B26).
 diff --git a/chrome/browser/ui/stedding/screenshot/BUILD.gn b/chrome/browser/ui/stedding/screenshot/BUILD.gn
 index dc1a891169629..7fa6d50133ef8 100644
 --- a/chrome/browser/ui/stedding/screenshot/BUILD.gn
@@ -2855,6 +2913,76 @@ index 0000000000000..0c896a12eb28c
 +}
 +
 +}  // namespace
+diff --git a/chrome/test/stedding/sidebar_click_browsertest.cc b/chrome/test/stedding/sidebar_click_browsertest.cc
+index 94e6f9c99f7ef..0f86092f22e70 100644
+--- a/chrome/test/stedding/sidebar_click_browsertest.cc
++++ b/chrome/test/stedding/sidebar_click_browsertest.cc
+@@ -25,11 +25,13 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <tuple>
+ #include <utility>
+ #include <vector>
+ 
+ #include "base/command_line.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/notreached.h"
+ #include "base/run_loop.h"
+ #include "base/strings/string_number_conversions.h"
+@@ -2394,6 +2396,51 @@ IN_PROC_BROWSER_TEST_F(SidebarClickTest,
+   }();
+ }
+ 
++// pins H3 (BACKLOG S-751): a pin closed while its page shows a dialog of its
++// own -- an alert, a server's sign-in -- leaves the dialog behind with the
++// page. The dialog went without giving the tab back: shown again, the pin's
++// home was dimmed and took no input.
++IN_PROC_BROWSER_TEST_F(SidebarClickTest, AClosedPinLeavesItsPagesDialogBehind) {
++  const GURL home = embedded_test_server()->GetURL("home.test", "/title1.html");
++  const GURL away = embedded_test_server()->GetURL("away.test", "/title2.html");
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  ASSERT_TRUE(model);
++  TabStripModel* const tabs = tab_strip_model();
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), away));
++  for (const auto& [name, dialog, at_home] :
++       {std::tuple("an alert", "alert('Hello');", false),
++        std::tuple("a server's sign-in", "fetch('/auth-basic');", false),
++        // Its page is put to sleep where it is, in the same contents.
++        std::tuple("an alert of its home page", "alert('Hello');", true)}) {
++    SCOPED_TRACE(name);
++    ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++        browser(), home, WindowOpenDisposition::kNewForegroundTab,
++        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++    tabs::TabInterface* const pin = tabs->GetActiveTab();
++    model->SetSpacePinned(pin, true);
++    if (!at_home) {
++      ASSERT_TRUE(content::NavigateToURL(pin->GetContents(), away));
++    }
++
++    content::ExecuteScriptAsync(pin->GetContents(), dialog);
++    ASSERT_TRUE(base::test::RunUntil([&]() { return pin->IsBlocked(); }))
++        << "no dialog";
++    const base::WeakPtr<content::WebContents> before =
++        pin->GetContents()->GetWeakPtr();
++    chrome::ExecuteCommand(browser(), IDC_CLOSE_TAB);
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      return at_home ? pin->GetContents()->WasDiscarded() : !before;
++    })) << "the pin was not sent home";
++    ASSERT_NE(TabStripModel::kNoTab, tabs->GetIndexOfTab(pin));
++    EXPECT_FALSE(pin->IsBlocked()) << "asleep at its home, the pin is dimmed";
++
++    tabs->ActivateTabAt(tabs->GetIndexOfTab(pin));
++    ASSERT_TRUE(content::WaitForLoadStop(pin->GetContents()));
++    EXPECT_EQ(home, pin->GetContents()->GetLastCommittedURL());
++    EXPECT_FALSE(pin->IsBlocked()) << "shown again, the pin is dimmed";
++  }
++}
++
+ // Closing a pin, whichever way, unloads it at its home by one rule: its row
+ // shows its home and no sound, and outside a window with Spaces a pinned tab
+ // closes as Chromium's does.
 diff --git a/chrome/test/stedding/sidebar_sync_browsertest.cc b/chrome/test/stedding/sidebar_sync_browsertest.cc
 index b295619989aff..e27eadc079529 100644
 --- a/chrome/test/stedding/sidebar_sync_browsertest.cc

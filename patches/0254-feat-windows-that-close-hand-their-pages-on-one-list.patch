@@ -123,7 +123,7 @@ Seen red: SharedTabsTest.AWindowBroughtForwardOnAPictureFocusesShowHere: no focu
  chrome/browser/ui/stedding/tab_parents.h      |   10 +
  chrome/browser/ui/unload_controller.cc        |   62 +
  chrome/browser/ui/unload_controller.h         |   28 +
- chrome/browser/ui/views/frame/browser_view.cc |   70 +-
+ chrome/browser/ui/views/frame/browser_view.cc |  129 +-
  .../ui/views/frame/scrim_view_controller.cc   |    4 +-
  chrome/browser/ui/views/spaces/BUILD.gn       |    2 +
  .../ui/views/spaces/stand_in_picture_view.cc  |  207 +-
@@ -134,11 +134,12 @@ Seen red: SharedTabsTest.AWindowBroughtForwardOnAPictureFocusesShowHere: no focu
  chrome/browser/win/jumplist.cc                |    6 +
  chrome/test/stedding/app_jar_browsertest.cc   |   38 +
  chrome/test/stedding/audit_b06_browsertest.cc |   65 +
+ .../stedding/peek_over_page_browsertest.cc    |  212 +-
  chrome/test/stedding/restore_browsertest.cc   |   50 +
  .../test/stedding/shared_tabs_browsertest.cc  | 3206 ++++++++++++++++-
  components/sessions/core/live_tab_context.h   |    4 +
  .../core/tab_restore_service_helper.cc        |   35 +
- 45 files changed, 6115 insertions(+), 203 deletions(-)
+ 46 files changed, 6361 insertions(+), 228 deletions(-)
 
 diff --git a/chrome/browser/extensions/api/sessions/sessions_api.cc b/chrome/browser/extensions/api/sessions/sessions_api.cc
 index daab83ffc4ff2..b74eed092025a 100644
@@ -900,7 +901,7 @@ index f304eb7958d27..020990c949045 100644
    ]
  }
 diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
-index e4bf11e0f18a3..2e75350fe4323 100644
+index 9d630531c512a..e84c40760fccf 100644
 --- a/chrome/browser/ui/spaces/space_model.cc
 +++ b/chrome/browser/ui/spaces/space_model.cc
 @@ -39,27 +39,29 @@
@@ -3875,7 +3876,7 @@ index d28b2af06830f..1c317ba484baa 100644
  
    // For custom confirmation callbacks, which must stay valid when
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index 7823695297026..703cd8256a6eb 100644
+index 7823695297026..2643e6b235d94 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
 @@ -385,6 +385,7 @@
@@ -3908,7 +3909,7 @@ index 7823695297026..703cd8256a6eb 100644
    // Update various elements that are interested in knowing the current
    // WebContents.
  
-@@ -2258,7 +2274,20 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+@@ -2258,7 +2274,30 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
      // stand-in's focus goes to its picture's Show Here.
      if (!multi_contents_view_->GetActiveContentsContainerView()
               ->FocusSteddingStandIn()) {
@@ -3924,13 +3925,23 @@ index 7823695297026..703cd8256a6eb 100644
 +        if (change_tab_contents &&
 +            (reason & TabStripModelObserver::CHANGE_REASON_REPLACED) &&
 +            !GetFocusManager()->GetFocusedView()) {
-+          GetActiveContentsWebView()->RequestFocus();
++          if (const tabs::TabInterface* const shown =
++                  tabs::TabInterface::MaybeGetFromContents(new_contents);
++              shown && shown->IsBlocked()) {
++            // A dialog over the page took it, a peek for one (peek P20): asked
++            // for here, it went to the page behind. The page has it back with
++            // the window.
++            GetFocusManager()->SetStoredFocusView(nullptr);
++            restore_focus_on_activation_ = true;
++          } else {
++            GetActiveContentsWebView()->RequestFocus();
++          }
 +        }
 +      }
      }
    } else if (!GetWidget()->IsActive()) {
      // When the window is inactive during tab switch, restore focus for the
-@@ -2395,6 +2424,13 @@ bool BrowserView::IsFullscreen() const {
+@@ -2395,6 +2434,13 @@ bool BrowserView::IsFullscreen() const {
  }
  
  void BrowserView::RestoreFocus() {
@@ -3944,7 +3955,68 @@ index 7823695297026..703cd8256a6eb 100644
    WebContents* selected_web_contents = GetActiveWebContents();
    if (selected_web_contents) {
      selected_web_contents->RestoreFocus();
-@@ -3255,6 +3291,18 @@ void BrowserView::FocusAppMenu() {
+@@ -2878,32 +2924,39 @@ void BrowserView::ReleaseSteddingPageHold() {
+   if (model) {
+     model->HoldRecency(false);
+   }
+-  if (!std::exchange(stedding_active_changed_while_held_, false) ||
+-      strip->empty()) {
+-    return;
+-  }
+-  content::WebContents* const active = strip->GetActiveWebContents();
++  const bool active_changed =
++      std::exchange(stedding_active_changed_while_held_, false);
++  content::WebContents* const active =
++      strip->empty() ? nullptr : strip->GetActiveWebContents();
+   if (!active) {
+     return;
+   }
+-  // BACKLOG S-350: the drop left another page on screen than the one held.
+-  // That page leaves full screen and its locks now, and the side panel
+-  // follows the page shown, as a switch of tabs does
+-  // (Browser::OnTabStripModelChanged held both back during the hold).
+-  content::WebContents* const held = page ? page->GetContents() : nullptr;
+-  if (held != active) {
+-    if (held) {
+-      ExclusiveAccessManager::From(browser())->OnTabDeactivated(held);
+-    }
+-    if (SidePanelUI* const side_panel = SidePanelUI::From(browser())) {
+-      side_panel->OnActiveTabChanged(held, active,
+-                                     /*tab_removed_for_deletion=*/!held);
++  if (active_changed) {
++    // BACKLOG S-350: the drop left another page on screen than the one held.
++    // That page leaves full screen and its locks now, and the side panel
++    // follows the page shown, as a switch of tabs does
++    // (Browser::OnTabStripModelChanged held both back during the hold).
++    content::WebContents* const held = page ? page->GetContents() : nullptr;
++    if (held != active) {
++      if (held) {
++        ExclusiveAccessManager::From(browser())->OnTabDeactivated(held);
++      }
++      if (SidePanelUI* const side_panel = SidePanelUI::From(browser())) {
++        side_panel->OnActiveTabChanged(held, active,
++                                       /*tab_removed_for_deletion=*/!held);
++      }
+     }
++    OnActiveTabChanged(GetActiveContentsWebView()->web_contents(), active,
++                       strip->active_index(),
++                       TabStripModelObserver::CHANGE_REASON_NONE);
++    UpdateToolbar(active);
++  }
++  // sessions S9 (BACKLOG S-751): a pane beside the active one whose tab got new
++  // contents meanwhile (OnTabStripModelChanged) shows them now. The other panes
++  // hold what they are given already.
++  if (IsInSplitView() && strip->GetActiveTab()->IsSplit()) {
++    ShowSplitView(/*focus_active_view=*/false);
+   }
+-  OnActiveTabChanged(GetActiveContentsWebView()->web_contents(), active,
+-                     strip->active_index(),
+-                     TabStripModelObserver::CHANGE_REASON_NONE);
+-  UpdateToolbar(active);
+ }
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -3255,6 +3308,18 @@ void BrowserView::FocusAppMenu() {
    } else {
      CHECK(!ImmersiveModeController::From(browser())->IsEnabled(),
            base::NotFatalUntil::M162);
@@ -3963,7 +4035,7 @@ index 7823695297026..703cd8256a6eb 100644
      toolbar_->SetPaneFocusAndFocusAppMenu();
    }
  }
-@@ -4258,6 +4306,21 @@ void BrowserView::OnTabStripModelChanged(
+@@ -4258,6 +4323,21 @@ void BrowserView::OnTabStripModelChanged(
      }
    }
  
@@ -3985,7 +4057,7 @@ index 7823695297026..703cd8256a6eb 100644
    if (change.type() != TabStripModelChange::kInserted) {
      return;
    }
-@@ -6181,6 +6244,11 @@ void BrowserView::OnThemeChanged() {
+@@ -6181,6 +6261,11 @@ void BrowserView::OnThemeChanged() {
      return;
    }
  
@@ -4630,6 +4702,266 @@ index fb624b8f6b3f6..f14e6b69ced80 100644
 +}
 +
  }  // namespace
+diff --git a/chrome/test/stedding/peek_over_page_browsertest.cc b/chrome/test/stedding/peek_over_page_browsertest.cc
+index 50383cb94f817..46c2f3b51b5d1 100644
+--- a/chrome/test/stedding/peek_over_page_browsertest.cc
++++ b/chrome/test/stedding/peek_over_page_browsertest.cc
+@@ -11,6 +11,7 @@
+ #include <ios>
+ #include <memory>
+ #include <optional>
++#include <set>
+ #include <string>
+ #include <utility>
+ #include <variant>
+@@ -21,6 +22,7 @@
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_temp_dir.h"
++#include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/run_loop.h"
+ #include "base/scoped_observation.h"
+@@ -65,6 +67,7 @@
+ #include "chrome/browser/ui/stedding/extension_visible_page.h"
+ #include "chrome/browser/ui/stedding/little_window.h"
+ #include "chrome/browser/ui/stedding/peek.h"
++#include "chrome/browser/ui/stedding/pin_lifecycle.h"
+ #include "chrome/browser/ui/stedding/screenshot/screenshot_capture.h"
+ #include "chrome/browser/ui/stedding/stedding_command_ids.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+@@ -138,7 +141,10 @@
+ #include "extensions/common/extension.h"
+ #include "extensions/test/test_extension_dir.h"
+ #include "net/dns/mock_host_resolver.h"
++#include "net/http/http_status_code.h"
+ #include "net/test/embedded_test_server/embedded_test_server.h"
++#include "net/test/embedded_test_server/http_request.h"
++#include "net/test/embedded_test_server/http_response.h"
+ #include "third_party/blink/public/common/input/web_input_event.h"
+ #include "third_party/blink/public/common/web_preferences/web_preferences.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+@@ -276,11 +282,11 @@ class PeekOverPageTest : public InProcessBrowserTest {
+     return embedded_test_server()->GetURL(host, path);
+   }
+ 
+-  // The pinned page at a.test, in a tab of its own, with one link, to `to`;
+-  // an essential, or with `in_space` pinned in its Space.
+-  void OpenPin(const GURL& to, bool in_space = false) {
++  // The pinned page at a.test, or at `at`, in a tab of its own, with one link,
++  // to `to`; an essential, or with `in_space` pinned in its Space.
++  void OpenPin(const GURL& to, bool in_space = false, const GURL& at = GURL()) {
+     ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+-        browser(), Url("a.test", "/title1.html"),
++        browser(), at.is_empty() ? Url("a.test", "/title1.html") : at,
+         WindowOpenDisposition::kNewForegroundTab,
+         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+     ASSERT_TRUE(content::ExecJs(
+@@ -4131,6 +4137,204 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, AReleaseThePageTookIsStillATap) {
+   EXPECT_FALSE(peek->view()->close_button()->holding());
+ }
+ 
++// The peek while its tab gets new contents, with the activation emulated where
++// a test may not have the real one.
++class PeekOtherSessionTest : public PeekOverPageTest {
++ protected:
++  void SetUp() override {
++#if defined(USE_MOCK_ACTIVATION_CONTROLLER)
++    activation_ = std::make_unique<views::test::MockActivationController>();
++#endif
++    PeekOverPageTest::SetUp();
++  }
++
++  // Gone before the windows close, as in PeekOverPageActivationTest.
++  void TearDownOnMainThread() override {
++#if defined(USE_MOCK_ACTIVATION_CONTROLLER)
++    activation_.reset();
++#endif
++    PeekOverPageTest::TearDownOnMainThread();
++  }
++
++  // Gives `widget` the activation, as a click on it does; whether it holds it.
++  static bool Activate(views::Widget* widget) {
++    widget->Activate();
++    return base::test::RunUntil([&]() { return widget->IsActive(); });
++  }
++
++ private:
++#if defined(USE_MOCK_ACTIVATION_CONTROLLER)
++  std::unique_ptr<views::test::MockActivationController> activation_;
++#endif
++};
++
++// P20, sessions S9 (BACKLOG S-751): the pinned tab's Space gets another session
++// while the peek shows. The pinned page loads again under it, in new contents
++// that take no input, and the peek stays, with what its page holds and the
++// keyboard: also when the pinned page, signed out now, leads to another site,
++// and when its tab was off screen meanwhile. It closed once that page had
++// loaded, though its page would have asked "Leave site?". So it did over a pin
++// sent home and shown again.
++IN_PROC_BROWSER_TEST_F(PeekOtherSessionTest,
++                       ThePeekStaysAsItsTabTakesAnotherSession) {
++  const GURL sign_in = Url("c.test", "/title2.html");
++  net::EmbeddedTestServer members;
++  members.RegisterRequestHandler(base::BindRepeating(
++      [](const GURL& sign_in, const net::test_server::HttpRequest& request)
++          -> std::unique_ptr<net::test_server::HttpResponse> {
++        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
++        const auto cookie = request.headers.find("Cookie");
++        if (cookie == request.headers.end() ||
++            cookie->second.find("member=1") == std::string::npos) {
++          response->set_code(net::HTTP_FOUND);
++          response->AddCustomHeader("Location", sign_in.spec());
++        } else {
++          response->set_content_type("text/html");
++          response->set_content("<title>Members</title><body>Members</body>");
++        }
++        return response;
++      },
++      sign_in));
++  ASSERT_TRUE(members.Start());
++  const GURL members_page = members.GetURL("a.test", "/members");
++  ASSERT_TRUE(
++      content::SetCookie(browser()->GetProfile(), members_page, "member=1"));
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  const spaces::SpaceId space = model->active_id();
++
++  struct Case {
++    const char* name;
++    GURL at;
++    GURL then;
++    enum { kOnScreen, kOffScreen, kSentHome } tab;
++  };
++  const GURL page_of_pin = Url("a.test", "/title1.html");
++  for (const Case& each :
++       {Case{"its page comes back", page_of_pin, page_of_pin, Case::kOnScreen},
++        Case{"its page leads to a sign-in", members_page, sign_in,
++             Case::kOnScreen},
++        Case{"its tab is off screen", page_of_pin, page_of_pin,
++             Case::kOffScreen},
++        // pins H3: the close button on its row, on a page it went to.
++        Case{"its pin is sent home", page_of_pin, page_of_pin,
++             Case::kSentHome}}) {
++    SCOPED_TRACE(each.name);
++    model->SetSpaceIsolated(space, false);
++    base::RunLoop().RunUntilIdle();
++    ASSERT_NO_FATAL_FAILURE(
++        OpenPin(Url("b.test", "/title3.html"), /*in_space=*/true, each.at));
++    tabs::TabInterface* const pin = tab();
++    ClickLink();
++    stedding::PeekOverlay* const peek = WaitForPeek(pin);
++    ASSERT_TRUE(peek);
++    content::WebContents* const page = peek->page();
++    ASSERT_TRUE(content::ExecJs(
++        page,
++        "window.typed = 'words';"
++        "window.onbeforeunload = (e) => { e.preventDefault(); };"));
++    if (each.tab == Case::kOffScreen) {
++      ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++          browser(), Url("d.test", "/title1.html"),
++          WindowOpenDisposition::kNewForegroundTab,
++          ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++      ASSERT_FALSE(peek->widget()->IsVisible());
++    } else {
++      ASSERT_TRUE(Activate(peek->widget()));
++    }
++
++    const content::WebContents* const before = pin->GetContents();
++    if (each.tab == Case::kSentHome) {
++      ASSERT_TRUE(content::ExecJs(pin->GetContents(),
++                                  "history.pushState(0, '', '/title2.html');"));
++      ASSERT_TRUE(stedding::SleepInsteadOfClosingRow(browser(), pin));
++    } else {
++      model->SetSpaceIsolated(space, true);
++    }
++    ASSERT_TRUE(
++        base::test::RunUntil([&]() { return pin->GetContents() != before; }));
++    tabs().ActivateTabAt(tabs().GetIndexOfTab(pin));
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      return pin->GetContents()->GetLastCommittedURL() == each.then &&
++             !pin->GetContents()->IsLoading() &&
++             !pin->GetContents()->GetController().IsInitialNavigation();
++    })) << pin->GetContents()->GetLastCommittedURL();
++
++    ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin))
++        << "the peek closed and asked nothing";
++    ASSERT_EQ(page, peek->page());
++    EXPECT_EQ("words", content::EvalJs(page, "window.typed"));
++    EXPECT_TRUE(peek->widget()->IsVisible());
++    EXPECT_TRUE(peek->widget()->IsActive());
++    EXPECT_TRUE(pin->IsBlocked());
++    EXPECT_TRUE(pin->GetContents()->ShouldIgnoreInputEventsForTesting())
++        << "the page under the peek takes input";
++    EXPECT_EQ(page,
++              stedding::ExtensionVisiblePage::PageShownOver(pin->GetContents()))
++        << "the page under the peek is the active tab to extensions";
++
++    ASSERT_TRUE(content::ExecJs(page, "window.onbeforeunload = null;"));
++    peek->Close();
++    ASSERT_TRUE(WaitForNoPeek(pin));
++    EXPECT_FALSE(pin->GetContents()->ShouldIgnoreInputEventsForTesting());
++  }
++}
++
++// P20, sessions S9 (BACKLOG S-751): the same while the pinned page still loads.
++// The keyboard is the peek's, whether it was in the peek or in the window as
++// the session changed, as from the Space's menu.
++IN_PROC_BROWSER_TEST_F(PeekOtherSessionTest,
++                       TheKeyboardIsThePeeksWhileItsTabLoadsAgain) {
++  // A page that comes once and then never.
++  net::EmbeddedTestServer once;
++  once.RegisterRequestHandler(base::BindRepeating(
++      [](std::set<std::string>& seen,
++         const net::test_server::HttpRequest& request)
++          -> std::unique_ptr<net::test_server::HttpResponse> {
++        if (!seen.insert(request.relative_url).second) {
++          return std::make_unique<net::test_server::HungResponse>();
++        }
++        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
++        response->set_content_type("text/html");
++        response->set_content("<title>Once</title><body><input></body>");
++        return response;
++      },
++      base::OwnedRef(std::set<std::string>())));
++  ASSERT_TRUE(once.Start());
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  const spaces::SpaceId space = model->active_id();
++  for (const bool in_the_window : {false, true}) {
++    SCOPED_TRACE(in_the_window ? "from the window" : "from the peek");
++    model->SetSpaceIsolated(space, false);
++    base::RunLoop().RunUntilIdle();
++    ASSERT_NO_FATAL_FAILURE(
++        OpenPin(Url("b.test", "/title3.html"), /*in_space=*/true,
++                once.GetURL("a.test", in_the_window ? "/window" : "/peek")));
++    tabs::TabInterface* const pin = tab();
++    ClickLink();
++    stedding::PeekOverlay* const peek = WaitForPeek(pin);
++    ASSERT_TRUE(peek);
++    ASSERT_TRUE(Activate(peek->widget()));
++    if (in_the_window) {
++      ASSERT_TRUE(Activate(
++          BrowserView::GetBrowserViewForBrowser(browser())->GetWidget()));
++    }
++
++    const content::WebContents* const before = pin->GetContents();
++    model->SetSpaceIsolated(space, true);
++    ASSERT_TRUE(
++        base::test::RunUntil([&]() { return pin->GetContents() != before; }));
++    ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
++    EXPECT_TRUE(peek->widget()->IsActive())
++        << "the keyboard is with the page behind the peek";
++    EXPECT_TRUE(pin->GetContents()->ShouldIgnoreInputEventsForTesting())
++        << "the page under the peek takes input";
++
++    pin->GetContents()->Stop();
++    peek->Close();
++    ASSERT_TRUE(WaitForNoPeek(pin));
++  }
++}
++
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ // P28 with the activation emulated (views::test::MockActivationController):
+ // the window, its peek and another window take it as the test gives it,
 diff --git a/chrome/test/stedding/restore_browsertest.cc b/chrome/test/stedding/restore_browsertest.cc
 index 4165277d3d4cb..9d1b7a1c96d8c 100644
 --- a/chrome/test/stedding/restore_browsertest.cc

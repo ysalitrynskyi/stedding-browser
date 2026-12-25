@@ -97,6 +97,14 @@ capture "$WORK/4.out" "$repo/tooling/seen-red" --unit FooTest.Bar "$WORK/breaks.
 has "$WORK/4.out" 'stale\.diff does not apply' || fail "the diff that does not apply is not named"
 same_code || fail "a diff went in although another did not apply"
 
+# 4b. A diff whose files stand under a/, as `git diff -R` writes them: refused before
+# anything goes in, with the way to write it. It died of an unbound variable, and with exit 0, before.
+sed -e 's|^--- a/|--- b/|' -e 's|^+++ b/|+++ a/|' "$WORK/breaks.diff" > "$WORK/turned.diff"
+capture "$WORK/4b.out" "$repo/tooling/seen-red" --unit FooTest.Bar "$WORK/turned.diff"
+[ "$RC" -eq 2 ] || fail "a diff with its prefixes turned round did not stop the run (exit $RC)"
+has "$WORK/4b.out" 'turned\.diff names no file after' || fail "the turned diff is not named: $(tail -1 "$WORK/4b.out")"
+same_code || fail "a turned diff went in"
+
 # 5. The build fails with the diffs in: they come out.
 diff_of nobuild 'return 42;' 'BUILD_BREAK'
 capture "$WORK/5.out" "$repo/tooling/seen-red" --unit FooTest.Bar "$WORK/nobuild.diff"

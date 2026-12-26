@@ -53,6 +53,13 @@ stood on the page for the last steps to icons (motion O11); and with a contrast 
 their icons, and the thin row the site's name, under the pointer (sidebar Y69). With DevTools beside the
 page the line between them still moves once at each end (S-774).
 
+A second look, at the build with those fixes, found two more. A click on the sidebar's empty ground with a
+peek open gave the window the keyboard and left the focus with the page under the peek, which takes no
+input, so every key was lost until a click in the peek; minimised and restored, the same. The peek has the
+keys again a tenth of a second later, unless the focus was put somewhere else (peek P20). And the thin row's
+name was still lost under a contrast theme's fill: the test had asked whether it had a layer, not which one
+is on top (sidebar Y69).
+
 ## 2026-12-24 -- 0.7.12: Settings in a tab of a Space with its own session (S-751)
 
 The series is 0.7.11's, 260 patches on Chromium 159.0.8154.113, with one fix folded into patch 0232;

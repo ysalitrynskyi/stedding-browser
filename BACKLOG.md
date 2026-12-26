@@ -24,27 +24,10 @@ spec rows, patches and `docs/PROJECT-LOG.md` entries it names, and in this file'
 37), on Chromium 159's newest point release. Chromium 160 is a step of its own (decision 50) and not
 part of it.
 
-The plan, drawn up on 2026-12-22, in its order. All of it is the release, and there is no fixed date.
-An item leaves it only with the owner's word.
-
-1. **A clean start.** The test of S-734 correct, so that a sweep has no known failure, and S-735.
-2. **Faults, the ones people meet first.**
-   - Important: S-685 (high contrast).
-   - Seen every day: S-694 with S-732, S-662, S-671.
-3. **Decided on 2026-12-18 and not built** (decision 54): S-241,
-   S-100, S-497.
-4. **Asked for on GitHub** (decision 54): S-644 (164).
-5. **The other faults of audits 2 to 4, by area,** so that each area's patches are opened once:
-   - sync and live folders: S-688;
-   - peeks and splits: S-691;
-   - Spaces, sessions, import and closing: S-689;
-   - Boosts and translation: S-663, S-666, S-681, S-684;
-   - keys, screen readers and right to left: S-701;
-   - extensions and agents: S-665;
-   - the updaters and the packages: S-667, S-679.
-6. **Looks owed that need no choice,** in the Mac's virtual machine, on the PC and on the Linux VM: S-607,
-   S-655, S-770, S-771, S-772.
-7. **Freeze, then the gate below, once** (`docs/AGENT-LOOP.md`, "A release round").
+**Frozen on 2026-12-26: commit `9602a6f`, 309 patches, tree `28fb884b00`.** Everything the plan of
+2026-12-22 named is built, tested and looked at on the three systems; what a row below still says is
+left waits for a later release. The gate runs on this code, once (`docs/AGENT-LOOP.md`, "A release
+round"): what it finds changes the code only if it is a fault in the product, lost data or security.
 
 **What waits for the owner's pick:** S-57's two questions, from captures: whether only the tab on
 screen and the one under the pointer show a close button along the top, and whether the right-click
@@ -217,7 +200,7 @@ build, and a review of the code that was not finished.
 | S-770 | The glide beside the camera, looked at | `docs/features/motion.md` O11, `docs/features/toolbar.md` T56 | Looked at on the three systems on 2026-12-26, filmed: no gap beside a slow page or one loading, at 150% too, and none with the toolbar under the page. What was wrong is fixed for 0.8.0 (O11) or is S-774. Left: a Mac whose screen has the camera in it, in full screen. |
 | S-773 | Windows: a long list of kept switches and an update's restart | `docs/features/settings.md`; `docs/features/updates.md` Up30 | Found 2026-12-26 by reading, not tried: Windows takes at most 1,024 characters for the command that starts a program again, and switches kept in Settings are on that line. Left: see what happens with a longer list; likely the kept ones can stay off the line, as the browser reads them again as it starts. |
 | S-774 | The glide with DevTools beside the page | `docs/features/motion.md` O11 | Found 2026-12-26 on Windows, filmed ten times slower. The page and DevTools are laid out as one piece and kept centred, so the line between them moves half the sidebar's width at once as the motion starts to close, and back as it ends to open. Better than 0.7.12, where both were laid out at every step. Left: DevTools stays where it is and the page alone is centred in its own part, which needs the page cut at DevTools' edge on every system. And, with the thin strip on and a page of a strong colour, the row changes from the page's colour to the Space's at once in the last step (toolbar T73). |
-| S-775 | Windows: a peek and a window changed from behind | `docs/features/peek.md` P20 | Found 2026-12-26 on Windows, both only when an extension or an agent changes the tab: a window minimised from a peek, its tab changed and restored has the focus nowhere until a click; and a peek whose tab is chosen while another program is in front asks Windows for the foreground, which Windows gives only if that program was not clicked last. Left: the page focused as the window is restored; the peek shown without asking (`TabDialogManager::UpdateDialogVisibility`). |
+| S-775 | Windows: a peek and a window changed from behind | `docs/features/peek.md` P20 | Found 2026-12-26 on Windows, both only when an extension or an agent changes the tab: a window minimised from a peek, its tab changed and restored has the focus nowhere until a click; and a peek whose tab is chosen while another program is in front asks Windows for the foreground, which Windows gives only if that program was not clicked last. Left: the page focused as the window is restored; the peek shown without asking (`TabDialogManager::UpdateDialogVisibility`). Also seen: a peek lies over the address field's suggestions, so only the first shows. |
 | S-140 | Folder header, by hand | `docs/features/folders.md` F4, F12, F31 | The code is in (a move skips hidden rows; the header's keys, colour and order; Expand and Collapse). Left, with the owner's yes to real input: VoiceOver or Narrator on a folder header, the header by keyboard with Full Keyboard Access on, a real middle click. |
 | S-146 | The other half of the Space slide, the owner's look | `docs/features/spaces.md` B32, B35 | The outgoing rows slide out, with tests. Left: the owner's look, Reduce Motion off and on. |
 | S-234 | The Windows network sandbox, on hardware the PC lacks | `docs/features/windows.md` N15 | `NetworkServiceSandbox` is on by default (patch 0072), and `chrome://sandbox` lists it sandboxed; a local server, ws and wss to 127.0.0.1, a Tailscale peer and the internet connect. On 2026-12-10 the sandboxed network service also reached a server inside WSL (its vEthernet adapter) and the Linux VM on Hyper-V's Default Switch, `chrome://sandbox` showing it in the Network sandbox with an AppContainer SID. Left: a VMware adapter, and a network Windows has not seen. |

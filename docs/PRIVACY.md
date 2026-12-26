@@ -316,8 +316,8 @@ it, for any time range. A site from a private window is kept in memory for that 
 ## Dark pages
 
 **Dark pages** (`features/dark-pages.md`) makes no network request and sends nothing. The
-profile's `Preferences` file holds the switch, whether the address-row button is shown, the
-mode and the two site lists (Chromium's content setting `AUTO_DARK_WEB_CONTENT`, which
+profile's `Preferences` file holds the switch, whether the address-row button is shown,
+whether only a dark window darkens pages, the mode and the two site lists (Chromium's content setting `AUTO_DARK_WEB_CONTENT`, which
 Stedding registers on desktop). The lists name sites the user chose, as bookmarks do.
 Delete browsing data with "Site settings" ticked, and Reset settings, clear them (read in
 the code, not yet run). A site chosen from a private window is kept in memory for that
@@ -352,7 +352,8 @@ the page is built into the browser. Site icons come from the profile's favicon c
 from a favicon server; a site with no icon there shows the default globe. File icons come
 from the system. The History panel reads local history through Chromium's own handler,
 which could read Google's web history only for a profile signed in with history sync, and
-Stedding does not offer that ("Sync"). Copy File puts a downloaded file on the clipboard
+Stedding does not offer that ("Sync"). A page read in a peek is in History, as one in a
+tab is; up to 0.7.12 it was not. Copy File puts a downloaded file on the clipboard
 only when the user chooses it. Move to Trash moves a file to the system's Trash or Recycle
 Bin rather than deleting it outright.
 

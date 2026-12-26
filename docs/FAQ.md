@@ -423,7 +423,7 @@ window, to read and close. It opens over your window, most of its size; resize o
 the next opens at your size. **Open in Stedding**, ⌘O (Ctrl+O on Windows), or the
 page’s right-click menu moves the page into a tab of your window without reloading it.
 ⇧⌘O (Ctrl+Shift+O) puts it in a split with the tab on screen, or in a tab of its own
-when that tab is already split, pinned, or outside the active Space. Settings → Stedding
+when that tab is already split, an essential, or outside the active Space. Settings → Stedding
 → Peek and little windows turns little windows off. On Windows the little window keeps
 Windows’ own title bar.
 

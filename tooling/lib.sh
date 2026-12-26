@@ -83,8 +83,6 @@ rebuild_site() {
 [ -n "${warn_pending_local:-}" ] && warn "$warn_pending_local"
 unset warn_pending_local
 
-# Put depot_tools first on PATH. Chromium's build requires its bundled python,
-# ninja, gn and git wrappers to shadow any system copies.
 # Makes a draft release public: publish_draft REPO TAG [flag of `gh release edit`]... The edit
 # can arrive while its answer is lost, so GitHub is asked how the release stands, and the edit is
 # sent again only while it is a draft (BACKLOG S-766).
@@ -100,6 +98,8 @@ publish_draft() {
   return 1
 }
 
+# Put depot_tools first on PATH. Chromium's build requires its bundled python,
+# ninja, gn and git wrappers to shadow any system copies.
 add_depot_tools_to_path() {
   [ -d "$DEPOT_TOOLS_DIR" ] || die "depot_tools not found at $DEPOT_TOOLS_DIR — run tooling/bootstrap-depot-tools"
   case ":$PATH:" in

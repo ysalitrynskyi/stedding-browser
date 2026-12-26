@@ -418,6 +418,8 @@ still open is a BACKLOG row naming its id.
     - Site and film:
       - The report form files its issues as a GitHub App of the project's own (S-737).
       - The film of the split view is made again (S-740).
+61. Decided on 2026-12-26: 0.8.0 is finished, tested and looked at on every platform, and then
+    released, with no further word needed.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

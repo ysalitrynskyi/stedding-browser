@@ -81,30 +81,37 @@ TabDialogManager for the peek with a button held.
  chrome/browser/ui/stedding/address_row.cc     |  35 +-
  chrome/browser/ui/stedding/address_row.h      |  21 +
  .../ui/stedding/address_row_unittest.cc       |  32 +
- chrome/browser/ui/tabs/tab_dialog_manager.cc  |   6 +-
+ chrome/browser/ui/tabs/tab_dialog_manager.cc  |  54 +-
  chrome/browser/ui/views/frame/browser_view.cc |   7 +-
- .../ui/views/frame/contents_container_view.cc | 121 ++-
- .../ui/views/frame/contents_container_view.h  |  12 +
- .../ui/views/frame/contents_web_view.cc       |  85 ++-
+ .../ui/views/frame/contents_container_view.cc | 236 ++++-
+ .../ui/views/frame/contents_container_view.h  |  36 +
+ .../ui/views/frame/contents_web_view.cc       |  85 +-
  .../ui/views/frame/contents_web_view.h        |  27 +
- .../layout/browser_view_tabbed_layout_impl.cc |  78 +-
+ .../layout/browser_view_tabbed_layout_impl.cc |  85 +-
  .../layout/browser_view_tabbed_layout_impl.h  |  10 +
- .../layout/stedding_browser_view_layout.cc    |  76 +-
+ .../layout/stedding_browser_view_layout.cc    |  82 +-
  .../layout/stedding_browser_view_layout.h     |   8 +
- .../ui/views/frame/multi_contents_view.cc     |  37 +-
+ .../ui/views/frame/multi_contents_view.cc     |  39 +-
  .../ui/views/frame/multi_contents_view.h      |  17 +
+ .../views/frame/stedding_window_background.cc |  13 +
+ .../frame/vertical_tab_strip_region_view.cc   |  44 +-
  chrome/browser/ui/views/peek/peek_find.cc     |   3 +-
- chrome/browser/ui/views/peek/peek_overlay.cc  | 119 ++-
- chrome/browser/ui/views/peek/peek_overlay.h   |  23 +
+ chrome/browser/ui/views/peek/peek_overlay.cc  | 138 ++-
+ chrome/browser/ui/views/peek/peek_overlay.h   |  28 +
  chrome/test/stedding/BUILD.gn                 |   2 +
- .../stedding/motion_frames_browsertest.cc     | 699 +++++++++++++++++-
- .../stedding/peek_over_page_browsertest.cc    |  79 ++
+ .../stedding/motion_frames_browsertest.cc     | 816 +++++++++++++++++-
+ .../stedding/peek_over_page_browsertest.cc    | 292 +++++++
  chrome/test/stedding/sidebar_test_util.cc     |  53 ++
  chrome/test/stedding/sidebar_test_util.h      |  28 +
+ .../stedding/window_buttons_browsertest.mm    |  54 +-
+ .../app_shim/native_widget_mac_nswindow.h     |   6 +
+ .../app_shim/native_widget_mac_nswindow.mm    |   4 +
  ui/views/controls/native/native_view_host.h   |   9 +
  .../controls/native/native_view_host_aura.cc  |   4 +-
  .../native/native_view_host_aura_unittest.cc  |  30 +
- 26 files changed, 1537 insertions(+), 84 deletions(-)
+ ui/views/test/mock_activation_controller.cc   |   2 +-
+ ui/views/test/mock_activation_controller.h    |   5 +
+ 33 files changed, 2207 insertions(+), 98 deletions(-)
 
 diff --git a/chrome/browser/ui/stedding/address_row.cc b/chrome/browser/ui/stedding/address_row.cc
 index 14c7a52916631..c95d426869943 100644
@@ -269,10 +276,76 @@ index 0437092ab3efd..df8d2c22abcd7 100644
  // localhost page on screen keeps it. While a drag holds a page on screen,
  // that page decides, not the row the drag selected: dragging an ordinary
 diff --git a/chrome/browser/ui/tabs/tab_dialog_manager.cc b/chrome/browser/ui/tabs/tab_dialog_manager.cc
-index 089191bcb21c9..17cb3b04b9137 100644
+index 089191bcb21c9..8c0c6a2f2451e 100644
 --- a/chrome/browser/ui/tabs/tab_dialog_manager.cc
 +++ b/chrome/browser/ui/tabs/tab_dialog_manager.cc
-@@ -465,7 +465,11 @@ void TabDialogManager::UpdateModalDialogBounds() {
+@@ -10,7 +10,10 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/ptr_util.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
++#include "base/task/single_thread_task_runner.h"
++#include "build/build_config.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
+@@ -42,6 +45,13 @@
+ #include "ui/ozone/public/ozone_platform.h"
+ #endif
+ 
++#if BUILDFLAG(IS_WIN)
++#include <windows.h>
++
++#include "ui/views/widget/widget_activation_delegate.h"
++#include "ui/views/win/hwnd_util.h"
++#endif
++
+ namespace constrained_window {
+ extern const void* kConstrainedWindowWidgetIdentifier;
+ }  // namespace constrained_window
+@@ -81,6 +91,40 @@ void TabDialogWidgetObserver::OnWidgetDestroyed(views::Widget* widget) {
+ 
+ namespace {
+ 
++#if BUILDFLAG(IS_WIN)
++// Whether Windows sends the keys to `widget`'s window, on screen or not. A
++// hidden widget says it is not active, whatever Windows does.
++bool HasTheKeys(views::Widget* widget) {
++  if (auto* const in_test = views::WidgetActivationDelegate::Get()) {
++    return in_test->IsActive(widget);
++  }
++  return ::GetActiveWindow() == views::HWNDForWidget(widget);
++}
++#endif
++
++// Stedding (docs/features/peek.md P20): Windows leaves a window that is hidden
++// the active one, and every key went to a peek no one saw after a Ctrl-Tab away
++// from it. Its browser window takes them, once the tab change is done: before
++// it, the page that leaves would have the focus.
++void LetWindowTakeTheKeys(views::Widget* dialog, views::Widget* window) {
++#if BUILDFLAG(IS_WIN)
++  if (!dialog || !window || !HasTheKeys(dialog)) {
++    return;
++  }
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(
++                     [](base::WeakPtr<views::Widget> hidden,
++                        base::WeakPtr<views::Widget> shown) {
++                       if (hidden && shown && !hidden->IsVisible() &&
++                           HasTheKeys(hidden.get()) && shown->IsVisible() &&
++                           !shown->IsMinimized()) {
++                         shown->Activate();
++                       }
++                     },
++                     dialog->GetWeakPtr(), window->GetWeakPtr()));
++#endif
++}
++
+ bool SupportsGlobalScreenCoordinates() {
+ #if !BUILDFLAG(IS_OZONE)
+   return true;
+@@ -465,7 +509,11 @@ void TabDialogManager::UpdateModalDialogBounds() {
    }
  
    // Do not forcibly update the dialog widget position if it is being dragged.
@@ -285,6 +358,24 @@ index 089191bcb21c9..17cb3b04b9137 100644
      return;
    }
  
+@@ -524,6 +572,9 @@ bool TabDialogManager::UpdateDialogVisibility(
+     } else {
+       widget_->SetVisible(visible);
+     }
++    if (!visible) {
++      LetWindowTakeTheKeys(widget_.get(), GetHostWidget());
++    }
+     // Stedding (docs/features/tabs.md R67, GitHub issue 82): the show may close
+     // the dialog, which clears `widget_` (WidgetDestroyed).
+     return widget_ && widget_->IsVisible();
+@@ -602,6 +653,7 @@ void TabDialogManager::TabWillEnterBackground(TabInterface* tab_interface) {
+       bounds_animation_->Stop();
+     }
+     widget_->SetVisible(false);
++    LetWindowTakeTheKeys(widget_.get(), GetHostWidget());
+     web_contents_modal_dialog_host_observer_.reset();
+   }
+ }
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
 index 31c62dcdbb747..23a8539551f6f 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
@@ -304,10 +395,20 @@ index 31c62dcdbb747..23a8539551f6f 100644
        const BrowserLayoutParams params = frame_view->GetBrowserLayoutParams();
        bool over_row = !params.trailing_exclusion.IsEmpty();
 diff --git a/chrome/browser/ui/views/frame/contents_container_view.cc b/chrome/browser/ui/views/frame/contents_container_view.cc
-index 65904b7a88297..71d23ee39df84 100644
+index 65904b7a88297..5cf79460ecb48 100644
 --- a/chrome/browser/ui/views/frame/contents_container_view.cc
 +++ b/chrome/browser/ui/views/frame/contents_container_view.cc
-@@ -80,6 +80,10 @@ ContentsContainerView::ContentsContainerView(BrowserView* browser_view)
+@@ -38,6 +38,9 @@
+ #include "chrome/browser/ui/views/stedding/contrast_look.h"
+ #include "chrome/common/chrome_features.h"
+ #include "components/search/ntp_features.h"
++#include "content/public/browser/render_process_host.h"
++#include "content/public/browser/render_widget_host.h"
++#include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/accessibility/accessibility_features.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -80,6 +83,10 @@ ContentsContainerView::ContentsContainerView(BrowserView* browser_view)
    devtools_web_view->SetID(VIEW_ID_DEV_TOOLS_DOCKED);
    devtools_web_view->SetVisible(false);
    devtools_web_view_ = AddChildView(std::move(devtools_web_view));
@@ -318,7 +419,7 @@ index 65904b7a88297..71d23ee39df84 100644
  
    devtools_scrim_view_ = AddChildView(std::make_unique<ScrimView>());
    devtools_scrim_view_->layer()->SetName(
-@@ -102,6 +106,8 @@ ContentsContainerView::ContentsContainerView(BrowserView* browser_view)
+@@ -102,6 +109,8 @@ ContentsContainerView::ContentsContainerView(BrowserView* browser_view)
          AddChildView(std::make_unique<new_tab_footer::NewTabFooterWebView>(
              browser_view->browser()));
      new_tab_footer_view_->SetVisible(false);
@@ -327,7 +428,7 @@ index 65904b7a88297..71d23ee39df84 100644
    }
  
    data_protection_overlay_view_ =
-@@ -364,6 +370,14 @@ void ContentsContainerView::Layout(PassKey pass_key) {
+@@ -364,6 +373,14 @@ void ContentsContainerView::Layout(PassKey pass_key) {
    LayoutSuperclass<views::View>(this);
  
    UpdateContentsClip();
@@ -342,7 +443,105 @@ index 65904b7a88297..71d23ee39df84 100644
  }
  
  views::View::Views ContentsContainerView::GetChildrenInZOrder() {
-@@ -409,7 +423,12 @@ void ContentsContainerView::ApplyWatermarkSettings(
+@@ -394,9 +411,97 @@ void ContentsContainerView::SetContentsResizingStrategy(
+   }
+ 
+   strategy_.CopyFrom(strategy);
++  if (strategy_size_) {
++    strategy_size_ = devtools_web_view_->size();
++  }
++  InvalidateLayout();
++}
++
++std::optional<gfx::Rect> ContentsContainerView::GetPagePlaceFor(
++    const gfx::Size& size) const {
++  if (!strategy_size_ || *strategy_size_ == size ||
++      strategy_.hide_inspected_contents()) {
++    return std::nullopt;
++  }
++  // Only where the page has all that DevTools leaves: as a phone's screen it
++  // lies in the middle of that, under a bar of DevTools' own.
++  gfx::Rect bounds = strategy_.bounds();
++  const bool whole_width =
++      bounds.x() == 0 && bounds.width() == strategy_size_->width();
++  const bool whole_height =
++      bounds.y() == 0 && bounds.height() == strategy_size_->height();
++  switch (strategy_.dock_side()) {
++    case devtools::DockSide::kLeft:
++      if (!whole_height || bounds.right() != strategy_size_->width()) {
++        return std::nullopt;
++      }
++      break;
++    case devtools::DockSide::kRight:
++      if (!whole_height || bounds.x() != 0) {
++        return std::nullopt;
++      }
++      break;
++    case devtools::DockSide::kBottom:
++      if (!whole_width || bounds.y() != 0) {
++        return std::nullopt;
++      }
++      break;
++    case devtools::DockSide::kNone:
++      return std::nullopt;
++  }
++  bounds.set_width(
++      std::max(1, bounds.width() + size.width() - strategy_size_->width()));
++  bounds.set_height(
++      std::max(1, bounds.height() + size.height() - strategy_size_->height()));
++  return bounds;
++}
++
++void ContentsContainerView::ForgetStrategySize() {
++  strategy_size_.reset();
+   InvalidateLayout();
+ }
+ 
++void ContentsContainerView::SetDevToolsWaitsForSize(bool waits) {
++  content::WebContents* const devtools =
++      devtools_web_view_->GetVisible() ? devtools_web_view_->web_contents()
++                                       : nullptr;
++  content::RenderWidgetHostView* const view =
++      devtools ? devtools->GetRenderWidgetHostView() : nullptr;
++  if (!waits || !view) {
++    // The layout that ends the motion says so before it places DevTools, whose
++    // last size is waited for too.
++    if (devtools_waiting_widget_ && !devtools_wait_timer_.IsRunning()) {
++      devtools_wait_timer_.Start(FROM_HERE, base::TimeDelta(), this,
++                                 &ContentsContainerView::StopDevToolsWait);
++    }
++    return;
++  }
++  devtools_wait_timer_.Stop();
++  content::RenderWidgetHost* const widget = view->GetRenderWidgetHost();
++  const auto id = std::make_pair(widget->GetProcess()->GetDeprecatedID(),
++                                 widget->GetRoutingID());
++  if (devtools_waiting_widget_ == id) {
++    return;
++  }
++  StopDevToolsWait();
++  view->SetShouldUseDefaultDeadlineOnResize(/*enable=*/true);
++  devtools_waiting_widget_ = id;
++}
++
++void ContentsContainerView::StopDevToolsWait() {
++  if (!devtools_waiting_widget_) {
++    return;
++  }
++  // DevTools may be closed by now.
++  if (content::RenderWidgetHost* const widget =
++          content::RenderWidgetHost::FromID(devtools_waiting_widget_->first,
++                                            devtools_waiting_widget_->second);
++      widget && widget->GetView()) {
++    widget->GetView()->SetShouldUseDefaultDeadlineOnResize(/*enable=*/false);
++  }
++  devtools_waiting_widget_.reset();
++}
++
+ void ContentsContainerView::ApplyWatermarkSettings(
+     const std::string& watermark_text,
+     SkColor fill_color,
+@@ -409,7 +514,12 @@ void ContentsContainerView::ApplyWatermarkSettings(
  void ContentsContainerView::UpdateDevToolsDockedPlacement() {
    DevToolsDockedPlacement placement = DevToolsDockedPlacement::kUnknown;
    gfx::Rect contents_view_bounds = GetContentsViewBounds();
@@ -356,7 +555,23 @@ index 65904b7a88297..71d23ee39df84 100644
  
    // If contents_webview has the same bounds as webview_container, it either
    // means that devtools are not open or devtools are open in a separate
-@@ -480,6 +499,15 @@ void ContentsContainerView::SetTargetContentBounds(
+@@ -476,10 +586,31 @@ void ContentsContainerView::SetTargetContentBounds(
+     return;
+   }
+ 
++  if (!target_content_bounds) {
++    if (strategy_size_) {
++      strategy_size_timer_.Start(FROM_HERE, base::Milliseconds(500), this,
++                                 &ContentsContainerView::ForgetStrategySize);
++    }
++  } else if (!target_content_bounds_) {
++    strategy_size_timer_.Stop();
++    if (!strategy_size_ && devtools_web_view_->GetVisible()) {
++      strategy_size_ = devtools_web_view_->size();
++    }
++  }
++
+   target_content_bounds_ = target_content_bounds;
    InvalidateLayout(/*avoid_propagate_during_layout=*/true);
  }
  
@@ -372,7 +587,7 @@ index 65904b7a88297..71d23ee39df84 100644
  void ContentsContainerView::SetRoundedCorners(
      const gfx::RoundedCornersF& corner_radii) {
    if (corner_radii == rounded_corner_radii_) {
-@@ -516,16 +544,23 @@ bool ContentsContainerView::FocusSteddingStandIn() {
+@@ -516,16 +647,23 @@ bool ContentsContainerView::FocusSteddingStandIn() {
  }
  
  void ContentsContainerView::UpdateContentsClip() {
@@ -405,7 +620,7 @@ index 65904b7a88297..71d23ee39df84 100644
    }
  }
  
-@@ -546,6 +581,20 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+@@ -546,15 +684,42 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
    }
  
    gfx::Rect full_contents_bounds = GetContentsBounds();
@@ -426,9 +641,20 @@ index 65904b7a88297..71d23ee39df84 100644
    gfx::Rect devtools_bounds;
    // The area contents excluding devtools is drawn (ie |contents_view_|,
    // |new_tab_footer_view_|, etc).
-@@ -555,6 +604,13 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
-                                         &devtools_bounds,
-                                         &non_devtools_contents_bounds);
+   gfx::Rect non_devtools_contents_bounds;
+ 
+-  ApplyDevToolsContentsResizingStrategy(strategy_, full_contents_bounds,
+-                                        &devtools_bounds,
+-                                        &non_devtools_contents_bounds);
++  if (const auto page = GetPagePlaceFor(full_contents_bounds.size())) {
++    ApplyDevToolsContentsResizingStrategy(
++        DevToolsContentsResizingStrategy(strategy_.dock_side(), *page),
++        full_contents_bounds, &devtools_bounds, &non_devtools_contents_bounds);
++  } else {
++    ApplyDevToolsContentsResizingStrategy(strategy_, full_contents_bounds,
++                                          &devtools_bounds,
++                                          &non_devtools_contents_bounds);
++  }
    gfx::Rect contents_view_bounds = non_devtools_contents_bounds;
 +  gfx::Rect footer_bounds;
 +  const auto on_screen = [&](const gfx::Rect& bounds) {
@@ -440,7 +666,7 @@ index 65904b7a88297..71d23ee39df84 100644
  
    // DevTools cares about the specific position, so we have to compensate RTL
    // layout here.
-@@ -564,14 +620,14 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+@@ -564,14 +729,14 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
        views::SizeBounds(full_contents_bounds.size()));
    layouts.child_layouts.emplace_back(
        devtools_scrim_view_.get(), devtools_scrim_view_->GetVisible(),
@@ -457,7 +683,7 @@ index 65904b7a88297..71d23ee39df84 100644
                                        kNewTabFooterHeight -
                                        kNewTabFooterSeparatorHeight);
        footer_separator_rect =
-@@ -580,23 +636,28 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+@@ -580,23 +745,28 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
        footer_rect =
            gfx::Rect(contents_view_bounds.x(), contents_view_bounds.bottom(),
                      contents_view_bounds.width(), kNewTabFooterHeight);
@@ -489,7 +715,7 @@ index 65904b7a88297..71d23ee39df84 100644
  
    // Stedding (windows G24): the stand-in's picture takes the page's place.
    layouts.child_layouts.emplace_back(
-@@ -614,12 +675,12 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+@@ -614,12 +784,12 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
    CHECK(contents_scrim_view_);
    layouts.child_layouts.emplace_back(contents_scrim_view_.get(),
                                       contents_scrim_view_->GetVisible(),
@@ -504,7 +730,7 @@ index 65904b7a88297..71d23ee39df84 100644
  
    // Actor Overlay view bounds are the same as the contents view.
    if (actor_overlay_web_view_) {
-@@ -708,6 +769,7 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+@@ -708,6 +878,7 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
      } else {
        rect = contents_view_bounds;
      }
@@ -512,7 +738,7 @@ index 65904b7a88297..71d23ee39df84 100644
  
  #if BUILDFLAG(IS_CHROMEOS)
      // Immersive top container might overlap with the blue border in fullscreen
-@@ -735,20 +797,19 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+@@ -735,20 +906,19 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
                                         views::SizeBounds(rect.size()));
    }
  
@@ -546,10 +772,22 @@ index 65904b7a88297..71d23ee39df84 100644
    layouts.host_size = gfx::Size(width, height);
    return layouts;
 diff --git a/chrome/browser/ui/views/frame/contents_container_view.h b/chrome/browser/ui/views/frame/contents_container_view.h
-index dcb539840995f..e7bdcc0896241 100644
+index dcb539840995f..aa8e36c754350 100644
 --- a/chrome/browser/ui/views/frame/contents_container_view.h
 +++ b/chrome/browser/ui/views/frame/contents_container_view.h
-@@ -144,6 +144,12 @@ class ContentsContainerView : public views::View,
+@@ -7,9 +7,11 @@
+ 
+ #include <memory>
+ #include <optional>
++#include <utility>
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
++#include "base/timer/timer.h"
+ #include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
+ #include "chrome/browser/ui/views/frame/tab_modal_dialog_host.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+@@ -144,6 +146,17 @@ class ContentsContainerView : public views::View,
    void SetTargetContentBounds(
        std::optional<gfx::Outsets> target_contents_bounds);
  
@@ -559,10 +797,15 @@ index dcb539840995f..e7bdcc0896241 100644
 +  // the page (peek P20) lays its own page out for it.
 +  std::optional<gfx::Size> GetSizeInMotion() const;
 +
++  // Stedding (docs/features/motion.md O11): the pane's edges move, or no longer
++  // do. A docked DevTools' new size and its new place are shown together, as
++  // the page's are (ContentsWebView::SetIsAnimatingBounds).
++  void SetDevToolsWaitsForSize(bool waits);
++
    // Stedding (docs/features/toolbar.md T54, BACKLOG S-654): how far the bar
    // under the page rises over this pane's bottom edge, in DIPs. The mini
    // toolbar grows by it, so what it shows stands above the bar.
-@@ -263,11 +269,17 @@ class ContentsContainerView : public views::View,
+@@ -263,16 +276,39 @@ class ContentsContainerView : public views::View,
  
    // See `SetTargetContentSize()`.
    std::optional<gfx::Outsets> target_content_bounds_;
@@ -580,6 +823,28 @@ index dcb539840995f..e7bdcc0896241 100644
  
    // This is rounded corner radii that will be used.
    gfx::RoundedCornersF rounded_corner_radii_;
+ 
++  // Stedding (docs/features/motion.md O11): the page's place beside a docked
++  // DevTools in a pane `size` big, where `strategy_` is still for another size.
++  // DevTools says where the page is in it a frame or two after it has a new
++  // size itself; until then, in a motion, the page takes the place it will be
++  // given: DevTools keeps its own width or height, and the page has the rest.
++  std::optional<gfx::Rect> GetPagePlaceFor(const gfx::Size& size) const;
++  void ForgetStrategySize();
++  void StopDevToolsWait();
++
+   DevToolsContentsResizingStrategy strategy_;
++  // The size of DevTools `strategy_` was given for, in a motion and until
++  // DevTools has had time to answer its last size. It does not answer when the
++  // page's place is the same in both.
++  std::optional<gfx::Size> strategy_size_;
++  base::OneShotTimer strategy_size_timer_;
++  // The process and the routing id of the DevTools widget that waits.
++  std::optional<std::pair<int, int>> devtools_waiting_widget_;
++  base::OneShotTimer devtools_wait_timer_;
+   base::ScopedObservation<View, ViewObserver> view_bounds_observer_{this};
+ };
+ 
 diff --git a/chrome/browser/ui/views/frame/contents_web_view.cc b/chrome/browser/ui/views/frame/contents_web_view.cc
 index 5c5e370c2d0db..6855dba9029eb 100644
 --- a/chrome/browser/ui/views/frame/contents_web_view.cc
@@ -793,7 +1058,7 @@ index 332b79886e869..b5a86bfd1dc06 100644
  
  #endif  // CHROME_BROWSER_UI_VIEWS_FRAME_CONTENTS_WEB_VIEW_H_
 diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-index 6e212f3fec11b..2af1d296a21bc 100644
+index 6e212f3fec11b..e8113a2e762de 100644
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 @@ -957,6 +957,9 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
@@ -872,7 +1137,7 @@ index 6e212f3fec11b..2af1d296a21bc 100644
        (side_panel_is_animating && !views().side_panel->IsRightAligned()) ||
        (vertical_tab_strip_animation.is_expanding_or_collapsing() &&
         !(views().vertical_tab_strip_region_view
-@@ -1405,9 +1429,38 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1405,9 +1429,45 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
                                  content_right - content_left,
                                  params.visual_client_area.height()));
  
@@ -900,6 +1165,13 @@ index 6e212f3fec11b..2af1d296a21bc 100644
 +    if (row_then && row_now) {
 +      top += *row_then - row_now->bounds.bottom();
 +    }
++    // With the address in the sidebar (toolbar T50) no row is there until the
++    // sidebar is closed: the page's top goes up with the gutter to the window's
++    // own, and comes down for the row at the end. It is given the taller size
++    // from the start.
++    if (to_nothing && row_now && row_now->bounds.height() == gutter) {
++      top = std::min(top, contents_layout.bounds.y() - gutter);
++    }
 +    const int bottom = contents_layout.bounds.bottom() + room_for_bar(gutter) -
 +                       room_for_bar(closed_gutter);
 +    MultiContentsView::TargetContentBounds target(
@@ -914,7 +1186,7 @@ index 6e212f3fec11b..2af1d296a21bc 100644
      if (clip_content_for_animation) {
        // Vertical span is whatever it is, minus any shadow overlay insets.
        unclipped_contents_region.set_y(contents_layout.bounds.y());
-@@ -1445,6 +1498,10 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1445,6 +1505,10 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
      } else {
        views().multi_contents_view->SetTargetContentBounds(std::nullopt);
      }
@@ -925,7 +1197,7 @@ index 6e212f3fec11b..2af1d296a21bc 100644
    }
  
    // Make final visual adjustments required for child views to paint.
-@@ -1615,6 +1672,13 @@ gfx::Rect BrowserViewTabbedLayoutImpl::CalculateTopContainerLayout(
+@@ -1615,6 +1679,13 @@ gfx::Rect BrowserViewTabbedLayoutImpl::CalculateTopContainerLayout(
                     params.visual_client_area.y() - original_top);
  }
  
@@ -968,7 +1240,7 @@ index 6de32368bd2cc..bd2028496f674 100644
    struct HorizontalLayout;
    struct SeparatorInfo;
 diff --git a/chrome/browser/ui/views/frame/layout/stedding_browser_view_layout.cc b/chrome/browser/ui/views/frame/layout/stedding_browser_view_layout.cc
-index a9b2cb381ee85..e6b82928bf91b 100644
+index a9b2cb381ee85..ab986331c590a 100644
 --- a/chrome/browser/ui/views/frame/layout/stedding_browser_view_layout.cc
 +++ b/chrome/browser/ui/views/frame/layout/stedding_browser_view_layout.cc
 @@ -2,7 +2,6 @@
@@ -1102,6 +1374,20 @@ index a9b2cb381ee85..e6b82928bf91b 100644
        views::AsViewClass<BrowserView>(views().browser_view.get());
    if (DrawsVerticalStrip(delegate()) && browser_view &&
        browser_view->SteddingWindowButtonsAtCorner()) {
+@@ -639,10 +697,10 @@ gfx::Rect SteddingBrowserViewLayout::CalculateTopContainerLayout(
+     }
+   }
+ #endif
++  bool clears_exclusion = needs_exclusion && (!DrawsVerticalStrip(delegate()) ||
++                                              hidden || lights_over_row);
+   gfx::Rect result = BrowserViewTabbedLayoutImpl::CalculateTopContainerLayout(
+-      layout, std::move(params),
+-      needs_exclusion &&
+-          (!DrawsVerticalStrip(delegate()) || hidden || lights_over_row));
++      layout, std::move(params), clears_exclusion);
+   result.set_x(result.x() - kCardSideInset - lights_inset -
+                full_screen_lights_inset);
+   result.set_width(result.width() + 2 * kCardSideInset + lights_inset +
 @@ -664,8 +722,16 @@ gfx::Rect SteddingBrowserViewLayout::CalculateTopContainerLayout(
    // button over the row's column: over the page they hide (Y55), as they do
    // at the leading edge, and the page runs to the window's top. The strip of
@@ -1153,10 +1439,19 @@ index 2cc384b31f7e8..ee9a5292601ec 100644
    // the lights' vertical centre -- from the last layout that had one. Full
    // screen reports no width for it, and with the address row sliding in on
 diff --git a/chrome/browser/ui/views/frame/multi_contents_view.cc b/chrome/browser/ui/views/frame/multi_contents_view.cc
-index 5fa0e492ebbbb..4fd474b18402b 100644
+index 5fa0e492ebbbb..3f07c9a6f11e5 100644
 --- a/chrome/browser/ui/views/frame/multi_contents_view.cc
 +++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
-@@ -848,8 +848,8 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
+@@ -625,6 +625,8 @@ void MultiContentsView::SetIsAnimatingContent(bool is_animating,
+   for (auto& contents_container_view : contents_container_views_) {
+     contents_container_view->contents_view()->SetIsAnimatingBounds(
+         is_animating, is_origin_changing);
++    contents_container_view->SetDevToolsWaitsForSize(is_animating &&
++                                                     is_origin_changing);
+   }
+ }
+ 
+@@ -848,8 +850,8 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
      // SteddingWindowBackground).
      // None while the sidebar is hidden completely: the page takes the
      // window edge to edge (sidebar Y19).
@@ -1167,7 +1462,7 @@ index 5fa0e492ebbbb..4fd474b18402b 100644
      available_space.Inset(gfx::Insets::TLBR(0, gutter, gutter, gutter));
    } else if (IsInSplitView()) {
      available_space.Inset(split_view_insets_);
-@@ -953,6 +953,39 @@ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
+@@ -953,6 +955,39 @@ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
      return;
    }
  
@@ -1247,6 +1542,108 @@ index 83bd99bde5bd4..4fa126d72a017 100644
  
    bool active_contents_view_highlighted_ = false;
  
+diff --git a/chrome/browser/ui/views/frame/stedding_window_background.cc b/chrome/browser/ui/views/frame/stedding_window_background.cc
+index d6969cb14a7a7..91cc21773228e 100644
+--- a/chrome/browser/ui/views/frame/stedding_window_background.cc
++++ b/chrome/browser/ui/views/frame/stedding_window_background.cc
+@@ -12,6 +12,7 @@
+ 
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/i18n/rtl.h"
+ #include "base/trace_event/trace_event.h"
+ #include "cc/paint/paint_flags.h"
+ #include "cc/paint/paint_shader.h"
+@@ -701,6 +702,18 @@ gfx::Rect OverlayPageBarBounds(views::View* top_container,
+       toolbar.set_width(toolbar.right() - std::max(0, card_left.x()));
+       toolbar.set_x(std::max(0, card_left.x()));
+     }
++    // Right to left the lights are at the row's other end.
++    if (base::i18n::IsRTL()) {
++      gfx::Point card_right =
++          browser_view->multi_contents_view()->GetBoundsInScreen().top_right();
++      card_right.Offset(
++          -VerticalTabStripRegionView::SteddingCardGutter(browser_view), 0);
++      views::View::ConvertPointFromScreen(top_container, &card_right);
++      const int right = std::min(card_right.x(), top_container->width());
++      if (right > toolbar.right()) {
++        toolbar.set_width(right - toolbar.x());
++      }
++    }
+   }
+   return toolbar;
+ }
+diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+index f37a9a93739f3..1a2cbbf5a6f1d 100644
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -4456,8 +4456,13 @@ VerticalTabStripRegionView::SteddingSidePadding(const views::View* view,
+   // The card is on the strip's trailing side, or its leading side with the
+   // strip at the window's trailing edge (Y35). The sides are logical: views
+   // mirrors them in a right-to-left layout.
+-  const int toward_card =
+-      std::max(0, padding - SteddingCardGutter(region->browser_view()));
++  // The rows keep their place in the sidebar while it closes and opens.
++  const int gutter =
++      region->ClosesOrOpens()
++          ? (IsPageFlush(region->browser_view()) ? 0
++                                                 : stedding::kCardGutter.Get())
++          : SteddingCardGutter(region->browser_view());
++  const int toward_card = std::max(0, padding - gutter);
+   if (region->IsAtTrailingEdge()) {
+     sides.leading = toward_card;
+   } else {
+@@ -4524,7 +4529,35 @@ int VerticalTabStripRegionView::SteddingCardGutter(
+       return 0;
+     }
+   }
+-  return stedding::kCardGutter.Get();
++  const int gutter = stedding::kCardGutter.Get();
++  // motion O11: a sidebar that closes to nothing takes the gutter with it, a
++  // little at every step, and brings it back as it opens. It went at once in
++  // the last step, and the page and its row jumped by it.
++  const VerticalTabStripRegionView* const strip = StripOf(browser_view);
++  if (strip && strip->CollapsedWidthNow() == 0 && strip->ClosesOrOpens()) {
++    return base::ClampRound(
++        gutter *
++        std::clamp(BrowserAnimationController::From(browser_view->browser())
++                       ->GetCurrentValue(TabStripAnimations::kVerticalTabStrip,
++                                         TabStripAnimations::kTabStripWidth)
++                       .value_or(1.0),
++                   0.0, 1.0));
++  }
++  return gutter;
++}
++
++bool VerticalTabStripRegionView::ClosesOrOpens() const {
++  const BrowserAnimationController* const animations =
++      browser_view() && browser_view()->browser()
++          ? BrowserAnimationController::From(browser_view()->browser())
++          : nullptr;
++  if (!animations) {
++    return false;
++  }
++  const BrowserAnimationMotion motion =
++      animations->GetCurrentMotion(TabStripAnimations::kVerticalTabStrip);
++  return motion == TabStripAnimations::kCollapse ||
++         motion == TabStripAnimations::kExpand;
+ }
+ 
+ // static
+@@ -4874,10 +4907,11 @@ void VerticalTabStripRegionView::UpdateHiddenClip(bool animating) {
+   // on layers of their own, which its bounds do not clip -- painted past its
+   // edge over the page. It clips them while it is closed and while it slides
+   // in or out; resting open over the page it does not, so the shadow at its
+-  // edge shows.
++  // edge shows. Closing to icons or opening from them it clips them too: the
++  // foot's last buttons stood on the page until the rail had its own column.
+   if (layer()) {
+     layer()->SetMasksToBounds(
+-        space_slide_clipped_ ||
++        space_slide_clipped_ || (animating && ClosesOrOpens()) ||
+         (CollapsedWidthNow() == 0 &&
+          (animating ||
+           (state_controller_->IsCollapsed() && !is_expanded_on_hover_))));
 diff --git a/chrome/browser/ui/views/peek/peek_find.cc b/chrome/browser/ui/views/peek/peek_find.cc
 index aa2441371c45d..150d022160c36 100644
 --- a/chrome/browser/ui/views/peek/peek_find.cc
@@ -1269,10 +1666,18 @@ index aa2441371c45d..150d022160c36 100644
    gfx::Rect GetFindBarClippingBox() override {
      return gfx::Rect(widget_->GetWindowBoundsInScreen().size());
 diff --git a/chrome/browser/ui/views/peek/peek_overlay.cc b/chrome/browser/ui/views/peek/peek_overlay.cc
-index a3bde4d1c1e8a..ff38cdeb69a8f 100644
+index aa00a9bcade3e..e786c5de080cc 100644
 --- a/chrome/browser/ui/views/peek/peek_overlay.cc
 +++ b/chrome/browser/ui/views/peek/peek_overlay.cc
-@@ -21,6 +21,7 @@
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/views/peek/peek_overlay.h"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <optional>
+ #include <string>
+ #include <utility>
+@@ -22,6 +23,7 @@
  #include "base/strings/strcat.h"
  #include "base/strings/string_util.h"
  #include "base/strings/utf_string_conversions.h"
@@ -1280,7 +1685,7 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
  #include "base/task/single_thread_task_runner.h"
  #include "build/build_config.h"
  #include "cc/paint/paint_flags.h"
-@@ -105,6 +106,9 @@
+@@ -107,6 +109,9 @@
  #include "content/public/browser/keyboard_event_processing_result.h"
  #include "content/public/browser/navigation_controller.h"
  #include "content/public/browser/navigation_handle.h"
@@ -1290,7 +1695,7 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
  #include "content/public/browser/web_contents.h"
  #include "content/public/common/content_constants.h"
  #include "content/public/common/page_zoom.h"
-@@ -132,6 +136,7 @@
+@@ -135,6 +140,7 @@
  #include "ui/gfx/canvas.h"
  #include "ui/gfx/color_utils.h"
  #include "ui/gfx/geometry/insets.h"
@@ -1298,7 +1703,7 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
  #include "ui/gfx/geometry/rounded_corners_f.h"
  #include "ui/gfx/shadow_value.h"
  #include "ui/gfx/skia_paint_util.h"
-@@ -897,6 +902,7 @@ PeekOverlayView::PeekOverlayView(PeekOverlay* overlay,
+@@ -902,6 +908,7 @@ PeekOverlayView::PeekOverlayView(PeekOverlay* overlay,
    // corners are rounded where it draws.
    web_view_->holder()->SetNativeViewCornerRadii(
        gfx::RoundedCornersF(0, 0, kCardRadius, kCardRadius));
@@ -1306,7 +1711,7 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
  
    // P28: Esc's release too, while the bar has the focus; from the page it
    // comes through PeekOverlay::HandleKeyboardEvent.
-@@ -1030,12 +1036,39 @@ void PeekOverlayView::UpdateSplit(bool can_split) {
+@@ -1035,12 +1042,52 @@ void PeekOverlayView::UpdateSplit(bool can_split) {
    split_->SetVisible(can_split);
  }
  
@@ -1318,6 +1723,14 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
 +  InvalidateLayout();
 +}
 +
++void PeekOverlayView::SetPlaceSize(const gfx::Size& size) {
++  if (place_size_ == size) {
++    return;
++  }
++  place_size_ = size;
++  InvalidateLayout();
++}
++
 +// static
 +gfx::Rect PeekOverlayView::PageOnCard(const views::View* page) {
 +  return page->parent()->ConvertRectToWidget(page->parent()->GetMirroredRect(
@@ -1325,7 +1738,13 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
 +}
 +
  void PeekOverlayView::Layout(PassKey) {
-   card_->SetBoundsRect(CardBoundsIn(GetLocalBounds()));
+-  card_->SetBoundsRect(CardBoundsIn(GetLocalBounds()));
++  gfx::Rect bounds = GetLocalBounds();
++  if (std::abs(bounds.width() - place_size_.width()) <= 1 &&
++      std::abs(bounds.height() - place_size_.height()) <= 1) {
++    bounds.set_size(place_size_);
++  }
++  card_->SetBoundsRect(CardBoundsIn(bounds));
    FitSecurityText();
    bar_->SetBounds(0, 0, card_->width(), kBarHeight);
 -  web_view_->SetBounds(0, kBarHeight, card_->width(),
@@ -1348,7 +1767,7 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
    overlay_->OnPageLaidOut();
  }
  
-@@ -1384,8 +1417,8 @@ bool PeekOverlay::Show() {
+@@ -1427,8 +1474,8 @@ bool PeekOverlay::Show() {
    dialog->stay_over_new_contents = true;
    contents_of_tab_ = source->RegisterWillDiscardContents(base::BindRepeating(
        &PeekOverlay::OnTabGetsContents, base::Unretained(this)));
@@ -1359,7 +1778,7 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
    // tabs R67 (GitHub issue 82): a close while the widget shows is synchronous,
    // and takes this with it (OnWidgetClosed). Such a peek did open.
    const base::WeakPtr<PeekOverlay> alive = weak_factory_.GetWeakPtr();
-@@ -1449,15 +1482,62 @@ gfx::Rect PeekOverlay::PageBoundsInScreen() const {
+@@ -1492,15 +1539,65 @@ gfx::Rect PeekOverlay::PageBoundsInScreen() const {
    if (!browser_view) {
      return widget_ ? widget_->GetWindowBoundsInScreen() : gfx::Rect();
    }
@@ -1392,6 +1811,9 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
 +    const ContentsContainerView* const container = PageHolder();
 +    view_->SetSizeInMotion(container ? container->GetSizeInMotion()
 +                                     : std::nullopt);
++    if (container) {
++      view_->SetPlaceSize(container->size());
++    }
 +    if (view_->in_motion()) {
 +      SetWaitsForPage(true);
 +    }
@@ -1427,7 +1849,7 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
  bool PeekOverlay::CanSplit() const {
    return PeekSourceCanSplit(source_.get());
  }
-@@ -1538,6 +1618,18 @@ void PeekOverlay::OnPageLaidOut() {
+@@ -1581,6 +1678,18 @@ void PeekOverlay::OnPageLaidOut() {
    if (find_) {
      find_->FollowPage();
    }
@@ -1446,7 +1868,7 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
  }
  
  void PeekOverlay::Close() {
-@@ -1581,6 +1673,8 @@ bool PeekOverlay::Promote(bool split) {
+@@ -1624,6 +1733,8 @@ bool PeekOverlay::Promote(bool split) {
    // P20 (BACKLOG S-741): the Find bar is the card's, and goes with it. The tab
    // has the window's, with the same words in it.
    find_.reset();
@@ -1455,7 +1877,7 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
    std::unique_ptr<content::WebContents> page = std::move(page_);
    // P20 (BACKLOG S-696): a tab shows a crash page only for a crash it saw. A
    // page that crashed in the peek loads again in its tab, as Reload would.
-@@ -2221,15 +2315,14 @@ gfx::Point PeekOverlay::GetDialogPosition(const gfx::Size& size) {
+@@ -2265,15 +2376,14 @@ gfx::Point PeekOverlay::GetDialogPosition(const gfx::Size& size) {
    if (!view_) {
      return gfx::Point();
    }
@@ -1475,7 +1897,7 @@ index a3bde4d1c1e8a..ff38cdeb69a8f 100644
  
  void PeekOverlay::AddObserver(web_modal::ModalDialogHostObserver* observer) {
 diff --git a/chrome/browser/ui/views/peek/peek_overlay.h b/chrome/browser/ui/views/peek/peek_overlay.h
-index 0878516af9a84..4dd255e027a8d 100644
+index efb39a78422b7..1987a57cb764f 100644
 --- a/chrome/browser/ui/views/peek/peek_overlay.h
 +++ b/chrome/browser/ui/views/peek/peek_overlay.h
 @@ -7,6 +7,7 @@
@@ -1503,7 +1925,7 @@ index 0878516af9a84..4dd255e027a8d 100644
  class OneTimePermissionsTrackerHelper;
  class SadTabController;
  
-@@ -131,6 +135,14 @@ class PeekOverlayView : public views::View {
+@@ -131,6 +135,18 @@ class PeekOverlayView : public views::View {
    void UpdateCloseTooltip();
    // Shows Open in Split View when the pinned tab can take a split.
    void UpdateSplit(bool can_split);
@@ -1512,21 +1934,26 @@ index 0878516af9a84..4dd255e027a8d 100644
 +  // there, once, and glides behind this one. Nothing with no such motion.
 +  void SetSizeInMotion(std::optional<gfx::Size> size);
 +  bool in_motion() const { return size_in_motion_.has_value(); }
++  // The size of the page's place in the window. At a scale such as 150% the
++  // peek's own window is that in whole pixels, which can be a DIP more; the
++  // card is laid out for this one, as the size in a motion is.
++  void SetPlaceSize(const gfx::Size& size);
 +  // What the card shows of `page`, its page's view, in the widget's
 +  // coordinates: all of it but in such a motion, when the page is larger.
 +  static gfx::Rect PageOnCard(const views::View* page);
  
    // views::View:
    void Layout(PassKey) override;
-@@ -160,6 +172,7 @@ class PeekOverlayView : public views::View {
+@@ -160,6 +176,8 @@ class PeekOverlayView : public views::View {
    raw_ptr<views::ImageButton> open_as_tab_ = nullptr;
    raw_ptr<PeekCloseButton> close_ = nullptr;
    raw_ptr<views::WebView> web_view_ = nullptr;
 +  std::optional<gfx::Size> size_in_motion_;
++  gfx::Size place_size_;
    PrefChangeRegistrar edge_pref_;
  };
  
-@@ -363,6 +376,13 @@ class PeekOverlay : public content::WebContentsDelegate,
+@@ -365,6 +383,13 @@ class PeekOverlay : public content::WebContentsDelegate,
    // The bounds TabDialogManager gives the peek's widget: its tab's page, in
    // screen coordinates.
    gfx::Rect PageBoundsInScreen() const;
@@ -1540,7 +1967,7 @@ index 0878516af9a84..4dd255e027a8d 100644
  
    // Gives the peek's widget the opacity it has now.
    void ApplyOpacity();
-@@ -409,6 +429,9 @@ class PeekOverlay : public content::WebContentsDelegate,
+@@ -411,6 +436,9 @@ class PeekOverlay : public content::WebContentsDelegate,
    bool closing_ = false;
    // P7: how the user kept the page while it was being asked, if they did.
    std::optional<PeekCommand> keep_when_answered_;
@@ -1551,7 +1978,7 @@ index 0878516af9a84..4dd255e027a8d 100644
    // the widget, so it stops before the widget goes.
    std::unique_ptr<gfx::LinearAnimation> appear_;
 diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
-index aad9bf23f0ed3..499714d4458da 100644
+index a9dc823f5d84c..39793af11ad98 100644
 --- a/chrome/test/stedding/BUILD.gn
 +++ b/chrome/test/stedding/BUILD.gn
 @@ -303,6 +303,8 @@ test("stedding_browser_tests") {
@@ -1564,18 +1991,20 @@ index aad9bf23f0ed3..499714d4458da 100644
      "//url",
      "//components/payments/core",
 diff --git a/chrome/test/stedding/motion_frames_browsertest.cc b/chrome/test/stedding/motion_frames_browsertest.cc
-index 906202e453fa8..64d752e361aa4 100644
+index 906202e453fa8..408833e38b97c 100644
 --- a/chrome/test/stedding/motion_frames_browsertest.cc
 +++ b/chrome/test/stedding/motion_frames_browsertest.cc
-@@ -16,6 +16,7 @@
+@@ -15,7 +15,9 @@
+ // they compare one run with another, not with a user's machine.
  
  #include <algorithm>
++#include <array>
  #include <cstdlib>
 +#include <initializer_list>
  #include <map>
  #include <memory>
  #include <optional>
-@@ -26,8 +27,11 @@
+@@ -26,8 +28,11 @@
  #include <vector>
  
  #include "base/command_line.h"
@@ -1587,15 +2016,18 @@ index 906202e453fa8..64d752e361aa4 100644
  #include "base/memory/raw_ptr.h"
  #include "base/pending_task.h"
  #include "base/run_loop.h"
-@@ -39,7 +43,6 @@
+@@ -37,9 +42,9 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/stringprintf.h"
  #include "base/task/current_thread.h"
++#include "base/task/sequenced_task_runner.h"
  #include "base/task/task_observer.h"
  #include "base/test/bind.h"
 -#include "base/dcheck_is_on.h"
  #include "base/test/run_until.h"
  #include "base/test/tracing/trace_event_analyzer.h"
  #include "base/time/time.h"
-@@ -53,20 +56,30 @@
+@@ -53,20 +58,31 @@
  #include "cc/paint/paint_op_buffer.h"
  #include "cc/paint/paint_op_buffer_iterator.h"
  #include "cc/paint/paint_record.h"
@@ -1621,12 +2053,13 @@ index 906202e453fa8..64d752e361aa4 100644
  #include "chrome/browser/ui/stedding/sleep_tabs.h"
  #include "chrome/browser/ui/stedding/stedding_prefs.h"
  #include "chrome/browser/ui/stedding/theme/page_theme_color_controller.h"
++#include "chrome/browser/ui/stedding_ui_metrics.h"
 +#include "chrome/browser/ui/tabs/split_tab_metrics.h"
 +#include "chrome/browser/ui/tabs/stedding_split_panes.h"
  #include "chrome/browser/ui/tabs/tab_enums.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
-@@ -76,11 +89,16 @@
+@@ -76,11 +92,16 @@
  #include "chrome/browser/ui/views/animations/tab_strip_animations.h"
  #include "chrome/browser/ui/views/commandbar/command_bar_view.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -1643,7 +2076,7 @@ index 906202e453fa8..64d752e361aa4 100644
  #include "chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.h"
  #include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
  #include "chrome/browser/ui/views/tabs/common/tab_view.h"
-@@ -89,13 +107,19 @@
+@@ -89,13 +110,20 @@
  #include "chrome/test/base/in_process_browser_test.h"
  #include "chrome/test/base/ui_test_utils.h"
  #include "chrome/test/stedding/sidebar_test_util.h"
@@ -1660,10 +2093,20 @@ index 906202e453fa8..64d752e361aa4 100644
  #include "content/public/test/browser_test.h"
  #include "content/public/test/browser_test_utils.h"
 +#include "content/public/test/no_renderer_crashes_assertion.h"
++#include "testing/gmock/include/gmock/gmock.h"
  #include "third_party/skia/include/core/SkBitmap.h"
  #include "third_party/skia/include/core/SkColor.h"
  #include "third_party/skia/include/core/SkRect.h"
-@@ -116,13 +140,16 @@
+@@ -109,6 +137,8 @@
+ #include "ui/compositor/layer_animator.h"
+ #include "ui/compositor/layer_delegate.h"
+ #include "ui/compositor/paint_context.h"
++#include "ui/display/display.h"
++#include "ui/display/screen.h"
+ #include "ui/events/base_event_utils.h"
+ #include "ui/events/event.h"
+ #include "ui/gfx/animation/animation.h"
+@@ -116,13 +146,16 @@
  #include "ui/gfx/geometry/insets.h"
  #include "ui/gfx/geometry/point.h"
  #include "ui/gfx/geometry/rect.h"
@@ -1680,7 +2123,7 @@ index 906202e453fa8..64d752e361aa4 100644
  #include "ui/views/widget/native_widget.h"
  #include "ui/views/widget/root_view.h"
  #include "ui/views/widget/widget.h"
-@@ -659,6 +686,134 @@ class BoundsChangeCounter : public views::WidgetObserver {
+@@ -659,6 +692,134 @@ class BoundsChangeCounter : public views::WidgetObserver {
    std::map<views::Widget*, Seen> seen_;
  };
  
@@ -1815,7 +2258,7 @@ index 906202e453fa8..64d752e361aa4 100644
  class MotionFramesTest
      : public VerticalTabsBrowserTestMixin<InProcessBrowserTest> {
   protected:
-@@ -675,6 +830,11 @@ class MotionFramesTest
+@@ -675,6 +836,11 @@ class MotionFramesTest
      widget()->Activate();
    }
  
@@ -1827,7 +2270,7 @@ index 906202e453fa8..64d752e361aa4 100644
    BrowserView* browser_view() {
      return BrowserView::GetBrowserViewForBrowser(browser());
    }
-@@ -748,12 +908,174 @@ class MotionFramesTest
+@@ -748,12 +914,176 @@ class MotionFramesTest
      return base::test::RunUntil([&]() { return meter.steps() >= until; });
    }
  
@@ -1885,11 +2328,13 @@ index 906202e453fa8..64d752e361aa4 100644
 +  }
 +
 +  // Moves the sidebar's motion on to its end, a look at every step.
-+  void PlayToTheEnd(GlideWatch& watch) {
++  void PlayToTheEnd(GlideWatch& watch,
++                    const base::RepeatingClosure& look = base::DoNothing()) {
 +    // Twice the time of the longest one.
 +    for (int step = 0; step < 40 && clock_->IsMoving(); ++step) {
 +      clock_->Advance(base::Milliseconds(20));
 +      watch.Look();
++      look.Run();
 +    }
 +    ASSERT_FALSE(clock_->IsMoving());
 +    // The frame gives its buttons up, or takes them back, a turn later.
@@ -2002,7 +2447,7 @@ index 906202e453fa8..64d752e361aa4 100644
    void Log(const FrameMeter& meter, std::string_view name) {
      LOG(INFO) << meter.Summary(name);
    }
-@@ -931,6 +1253,381 @@ IN_PROC_BROWSER_TEST_F(MotionFramesTest, SidebarCollapseAndExpand) {
+@@ -931,6 +1261,490 @@ IN_PROC_BROWSER_TEST_F(MotionFramesTest, SidebarCollapseAndExpand) {
    }
  }
  
@@ -2155,39 +2600,148 @@ index 906202e453fa8..64d752e361aa4 100644
 +  }
 +}
 +
-+// motion O11 with DevTools docked beside the page: the two glide together, and
-+// a sidebar that closes gives the page one size.
++// motion O11 with DevTools docked under the page or beside it: the two glide
++// together, and a sidebar that closes gives the page one size.
 +IN_PROC_BROWSER_TEST_F(MotionFramesTest, ThePageAndDevToolsGlideTogether) {
 +  HoldTheClock();
++  // Wide enough for both: in less DevTools gives some of its width to the page,
++  // and takes it back as the sidebar leaves.
++  gfx::Rect wide = display::Screen::Get()
++                       ->GetDisplayNearestView(widget()->GetNativeView())
++                       .work_area();
++  wide.set_width(std::min(wide.width(), 1500));
++  widget()->SetBounds(wide);
 +  ASSERT_NO_FATAL_FAILURE(OpenTitledTabs(1));
-+  const gfx::Size alone = Panes().front()->contents_view()->size();
-+  DevToolsWindow* const devtools =
++  // Beside it first, where a new profile has it: the side is remembered.
++  for (const bool beside : {true, false}) {
++    SCOPED_TRACE(beside ? "beside the page" : "under the page");
++    content::WebContents* const page =
++        browser()->tab_strip_model()->GetActiveWebContents();
++    if (beside) {
++      DevToolsWindow::OpenDevToolsWindow(page, DevToolsToggleAction::Show(),
++                                         DevToolsOpenedByAction::kUnknown);
++    } else {
++      // Under test DevTools docks there.
 +      DevToolsWindowTesting::OpenDevToolsWindowSync(browser(),
 +                                                    /*is_docked=*/true);
-+  ASSERT_TRUE(devtools);
-+  // DevTools gives the page its place once it is up.
-+  ASSERT_TRUE(base::test::RunUntil([&]() {
-+    views::test::RunScheduledLayout(widget());
-+    return Panes().front()->contents_view()->size() != alone;
-+  }));
++    }
++    // What DevTools has of the pane: its width, or its height.
++    const auto tools_of = [&]() {
++      ContentsContainerView* const container = Panes().front();
++      const gfx::Size all = container->devtools_web_view()->size();
++      const gfx::Size shown = container->contents_view()->size();
++      return beside ? all.width() - shown.width()
++                    : all.height() - shown.height();
++    };
++    // DevTools gives the page its place once it is up.
++    ASSERT_TRUE(base::test::RunUntil([&]() {
++      views::test::RunScheduledLayout(widget());
++      return tools_of() > 0;
++    })) << Panes().front()->contents_view()->bounds().ToString()
++        << " in " << Panes().front()->devtools_web_view()->bounds().ToString();
++    for (const bool collapse : {true, false}) {
++      SCOPED_TRACE(collapse ? "closing" : "opening");
++      GlideWatch watch(Panes());
++      const gfx::Size before = Panes().front()->contents_view()->size();
++      // DevTools keeps its size from the first step to the last: its answer to
++      // a new size, where the page is in it, comes a frame or two later, and
++      // the page had its old size till then, with the line between them far
++      // off.
++      const int tools = tools_of();
++      int steps = 0;
++      const auto look = base::BindLambdaForTesting([&]() {
++        ++steps;
++        EXPECT_EQ(tools, tools_of()) << "step " << steps;
++      });
++      vertical_tab_strip_state_controller()->RequestCollapse(collapse);
++      ASSERT_NO_FATAL_FAILURE(PlayToTheEnd(watch, look));
++      look.Run();
++      EXPECT_GT(steps, 2);
++      EXPECT_TRUE(base::test::RunUntil([&]() {
++        return Panes().front()->contents_view()->size() != before;
++      })) << "DevTools did not follow";
++      const GlideWatch::Pane& pane = watch.panes().front();
++      EXPECT_EQ("", pane.wrong);
++      EXPECT_GT(pane.gliding, 0);
++      if (collapse) {
++        EXPECT_EQ(2u, pane.sizes.size()) << "the one before, and one more";
++      }
++      ExpectNothingLeft();
++    }
++    DevToolsWindow* const devtools =
++        DevToolsWindow::GetInstanceForInspectedWebContents(page);
++    ASSERT_TRUE(devtools);
++    DevToolsWindowTesting::CloseDevToolsWindowSync(devtools);
++  }
++}
++
++// motion O11: closing to nothing the sidebar takes the card's gutter with it, a
++// little at every step. It went at once in the last one, and the page and the
++// row over it jumped by it.
++IN_PROC_BROWSER_TEST_F(MotionFramesTest, TheGutterGoesWithTheSidebar) {
++  HoldTheClock();
++  ASSERT_NO_FATAL_FAILURE(OpenTitledTabs(1));
++  prefs()->SetInteger(stedding::prefs::kSidebarClosedForm,
++                      stedding::prefs::kSidebarClosedHidden);
++  views::test::RunScheduledLayout(widget());
++  // Under the page and at its right, and over the row.
++  const auto gutters = [&]() {
++    const gfx::Rect window = browser_view()->GetBoundsInScreen();
++    const gfx::Rect card = Panes().front()->GetBoundsInScreen();
++    const gfx::Rect row = browser_view()->toolbar()->GetBoundsInScreen();
++    return std::array<int, 3>{window.bottom() - card.bottom(),
++                              window.right() - card.right(),
++                              row.y() - window.y()};
++  };
 +  for (const bool collapse : {true, false}) {
 +    SCOPED_TRACE(collapse ? "closing" : "opening");
++    std::vector<std::array<int, 3>> seen = {gutters()};
 +    GlideWatch watch(Panes());
-+    const gfx::Size before = Panes().front()->contents_view()->size();
 +    vertical_tab_strip_state_controller()->RequestCollapse(collapse);
-+    ASSERT_NO_FATAL_FAILURE(PlayToTheEnd(watch));
-+    EXPECT_TRUE(base::test::RunUntil([&]() {
-+      return Panes().front()->contents_view()->size() != before;
-+    })) << "DevTools did not follow";
-+    const GlideWatch::Pane& pane = watch.panes().front();
-+    EXPECT_EQ("", pane.wrong);
-+    EXPECT_GT(pane.gliding, 0);
-+    if (collapse) {
-+      EXPECT_EQ(2u, pane.sizes.size()) << "the one before, and one more";
++    ASSERT_NO_FATAL_FAILURE(PlayToTheEnd(
++        watch,
++        base::BindLambdaForTesting([&]() { seen.push_back(gutters()); })));
++    seen.push_back(gutters());
++    for (size_t side = 0; side < 3; ++side) {
++      SCOPED_TRACE(side);
++      EXPECT_EQ(collapse ? stedding::kCardGutter.Get() : 0, seen.front()[side]);
++      EXPECT_EQ(collapse ? 0 : stedding::kCardGutter.Get(), seen.back()[side]);
++      int most = 0;
++      for (size_t i = 1; i < seen.size(); ++i) {
++        most = std::max(most, std::abs(seen[i][side] - seen[i - 1][side]));
++      }
++      EXPECT_LT(most, stedding::kCardGutter.Get() / 2) << "in one step";
 +    }
-+    ExpectNothingLeft();
 +  }
-+  DevToolsWindowTesting::CloseDevToolsWindowSync(devtools);
++}
++
++// sidebar Y19: the sidebar clips its rows and buttons, several on layers of
++// their own, while it closes to icons and opens from them. The Space's chip and
++// the "+" at its foot stood on the page's edge for the last steps.
++IN_PROC_BROWSER_TEST_F(MotionFramesTest, TheFootStaysInTheSidebar) {
++  HoldTheClock();
++  ASSERT_NO_FATAL_FAILURE(OpenTitledTabs(1));
++  prefs()->SetInteger(stedding::prefs::kSidebarClosedForm,
++                      stedding::prefs::kSidebarClosedToIcons);
++  views::test::RunScheduledLayout(widget());
++  const ui::Layer* const sidebar =
++      browser_view()->vertical_tab_strip_region_view_for_testing()->layer();
++  ASSERT_TRUE(sidebar);
++  for (const bool collapse : {true, false}) {
++    SCOPED_TRACE(collapse ? "closing" : "opening");
++    int steps = 0;
++    int clipped = 0;
++    GlideWatch watch(Panes());
++    vertical_tab_strip_state_controller()->RequestCollapse(collapse);
++    ASSERT_NO_FATAL_FAILURE(
++        PlayToTheEnd(watch, base::BindLambdaForTesting([&]() {
++                       ++steps;
++                       clipped += sidebar->GetMasksToBounds();
++                     })));
++    EXPECT_GT(steps, 2);
++    EXPECT_GE(clipped, steps - 1);
++    EXPECT_FALSE(sidebar->GetMasksToBounds()) << "at rest";
++  }
 +}
 +
 +// motion O11: a motion turned round half way. The page is laid out for the
@@ -2385,10 +2939,22 @@ index 906202e453fa8..64d752e361aa4 100644
  // collapse or an expand of the sidebar has moved it, not at every frame. Each
  // was moved and resized, its hidden page laid out again, at every frame: 32
 diff --git a/chrome/test/stedding/peek_over_page_browsertest.cc b/chrome/test/stedding/peek_over_page_browsertest.cc
-index 8689145c50e86..0fa14cc816625 100644
+index 8689145c50e86..a9c1cf4bc8183 100644
 --- a/chrome/test/stedding/peek_over_page_browsertest.cc
 +++ b/chrome/test/stedding/peek_over_page_browsertest.cc
-@@ -76,6 +76,7 @@
+@@ -63,6 +63,7 @@
+ #include "chrome/browser/ui/find_bar/find_bar_controller.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_router.h"
++#include "chrome/browser/ui/spaces/space_storage_partition.h"
+ #include "chrome/browser/ui/stedding/boosts.h"
+ #include "chrome/browser/ui/stedding/boosts_tab_helper.h"
+ #include "chrome/browser/ui/stedding/dark_pages.h"
+@@ -73,15 +74,18 @@
+ #include "chrome/browser/ui/stedding/screenshot/screenshot_capture.h"
+ #include "chrome/browser/ui/stedding/stedding_command_ids.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
++#include "chrome/browser/ui/stedding/tab_numbers.h"
  #include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
  #include "chrome/browser/ui/tabs/split_tab_metrics.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -2396,7 +2962,14 @@ index 8689145c50e86..0fa14cc816625 100644
  #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
  #include "chrome/browser/ui/views/commandbar/command_bar_view.h"
  #include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
-@@ -100,6 +101,7 @@
+ #include "chrome/browser/ui/views/find_bar_host.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/contents_container_view.h"
++#include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/global_media_controls/media_dialog_view.h"
+ #include "chrome/browser/ui/views/media_router/cast_dialog_coordinator.h"
+ #include "chrome/browser/ui/views/media_router/media_router_dialog_controller_views.h"
+@@ -100,6 +104,7 @@
  #include "chrome/test/base/search_test_utils.h"
  #include "chrome/test/base/ui_test_utils.h"
  #include "chrome/test/permissions/permission_request_manager_test_api.h"
@@ -2404,7 +2977,98 @@ index 8689145c50e86..0fa14cc816625 100644
  #include "components/autofill/content/browser/content_autofill_client.h"
  #include "components/autofill/core/browser/country_type.h"
  #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
-@@ -2413,6 +2415,83 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ThePeekGoesWhereItsPageGoes) {
+@@ -141,6 +146,7 @@
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/visibility.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_delegate.h"
+@@ -1107,6 +1113,82 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ACtrlTabRunOverThePeekEndsWithCtrl) {
+       << "the peek waits with its tab";
+ }
+ 
++// tabs R11, R10 (BACKLOG S-694): the numbers' key held in a peek numbers the
++// sidebar's rows, and they go as it is let go or as a chord follows. The peek's
++// window has the keyboard, and the sidebar listened at its own alone. A number
++// pressed in the peek's page shows that row's tab: the peek waits with its own
++// (P20) and is back with it.
++IN_PROC_BROWSER_TEST_F(PeekOverPageTest, HoldingTheKeyInAPeekNumbersTheRows) {
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  BrowserView* const window = BrowserView::GetBrowserViewForBrowser(browser());
++  // Drawn as active whatever other tests' windows do, as under a peek that has
++  // the activation.
++  const auto active = window->GetWidget()->LockPaintAsActive();
++  const VerticalTabStripRegionView* const sidebar =
++      window->vertical_tab_strip_region_view_for_testing();
++  ASSERT_TRUE(sidebar);
++#if BUILDFLAG(IS_MAC)
++  constexpr ui::KeyboardCode kNumbersKey = ui::VKEY_COMMAND;
++  constexpr int kNumbersFlag = ui::EF_COMMAND_DOWN;
++#else
++  constexpr ui::KeyboardCode kNumbersKey = ui::VKEY_CONTROL;
++  constexpr int kNumbersFlag = ui::EF_CONTROL_DOWN;
++#endif
++  const auto hold = [&]() {
++    KeyInPeek(peek, ui::EventType::kKeyPressed, kNumbersKey, kNumbersFlag);
++    return base::test::RunUntil(
++        [&]() { return sidebar->number_badges_showing_for_testing(); });
++  };
++
++  ASSERT_FALSE(sidebar->number_badges_showing_for_testing());
++  ASSERT_TRUE(hold()) << "the key held in the peek numbered no row";
++  KeyInPeek(peek, ui::EventType::kKeyReleased, kNumbersKey, ui::EF_NONE);
++  EXPECT_FALSE(sidebar->number_badges_showing_for_testing())
++      << "the numbers stayed as the key was let go in the peek";
++
++  // The pin is row 1, on screen already: the chord changes no tab.
++  const std::vector<tabs::TabInterface*> rows = stedding::NumberedTabs(&tabs());
++  ASSERT_EQ(2u, rows.size());
++  ASSERT_EQ(pin, rows[0]);
++  ASSERT_TRUE(hold());
++  KeyInPeek(peek, ui::EventType::kKeyPressed, ui::VKEY_1, kNumbersFlag);
++  EXPECT_FALSE(sidebar->number_badges_showing_for_testing())
++      << "the numbers stayed through a chord";
++  KeyInPeek(peek, ui::EventType::kKeyReleased, kNumbersKey, ui::EF_NONE);
++  ASSERT_EQ(pin, tab());
++  ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
++
++#if BUILDFLAG(IS_MAC)
++  // The window's keys are read from the system's own event there, which a
++  // test's key does not carry.
++  chrome::ExecuteCommand(browser(), IDC_SELECT_TAB_1);
++#else
++  // As the page hands back a key it did not take.
++  input::NativeWebKeyboardEvent two(blink::WebInputEvent::Type::kRawKeyDown,
++                                    blink::WebInputEvent::kControlKey,
++                                    base::TimeTicks::Now());
++  two.windows_key_code = ui::VKEY_2;
++  two.dom_key = ui::DomKey::FromCharacter('2');
++  two.dom_code = static_cast<int>(ui::DomCode::DIGIT2);
++  EXPECT_TRUE(
++      peek->page()->GetDelegate()->HandleKeyboardEvent(peek->page(), two));
++#endif
++  EXPECT_EQ(rows[1], tab()) << "the number's key did not show its row's tab";
++  ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return !peek->widget()->IsVisible();
++  })) << "the peek stayed over another tab's page";
++  chrome::ExecuteCommand(browser(), IDC_SELECT_TAB_0);
++  ASSERT_EQ(pin, tab());
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return peek->widget()->IsVisible();
++  })) << "the peek did not come back with its tab";
++}
++
+ // P20, switcher X3 (BACKLOG S-694): the strip of a Ctrl-Tab run is not covered
+ // by a peek's card: the peek, its Find bar with it, is out of sight while the
+ // strip shows, and keeps the keyboard and its page as they are. It is back as
+@@ -2413,6 +2495,87 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ThePeekGoesWhereItsPageGoes) {
    EXPECT_TRUE(over_page(peek));
  }
  
@@ -2475,7 +3139,11 @@ index 8689145c50e86..0fa14cc816625 100644
 +    look();
 +    EXPECT_TRUE(glided);
 +    EXPECT_FALSE(peek->view()->in_motion()) << "the peek missed the end";
-+    EXPECT_EQ(2u, sizes.size()) << "the one before, and one more";
++    std::string taken;
++    for (const gfx::Size& size : sizes) {
++      taken += " " + size.ToString();
++    }
++    EXPECT_EQ(2u, sizes.size()) << "the one before, and one more:" << taken;
 +    EXPECT_NE(before, page->size());
 +    EXPECT_EQ("", gap);
 +    EXPECT_EQ(shown(), page->bounds());
@@ -2488,6 +3156,156 @@ index 8689145c50e86..0fa14cc816625 100644
  // P20: the peek is the pinned tab's: another tab on screen hides it, and it
  // comes back with its tab; the window's Cmd-O keeps it.
  IN_PROC_BROWSER_TEST_F(PeekOverPageTest, ThePeekGoesAndComesWithItsTab) {
+@@ -4716,6 +4879,80 @@ IN_PROC_BROWSER_TEST_F(PeekOtherSessionTest,
+   }
+ }
+ 
++// sessions S13, S17: the page of a peek is a page of the Space's session, in no
++// tab strip. Clearing the session loads it again too, signed out, and a session
++// whose Space went is not deleted under it. Both passed it over.
++IN_PROC_BROWSER_TEST_F(PeekOtherSessionTest, AClearedSessionIsClearedInAPeek) {
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  const spaces::SpaceId space = model->active_id();
++  model->SetSpaceIsolated(space, true);
++  ASSERT_NO_FATAL_FAILURE(
++      OpenPin(Url("b.test", "/echoheader?Cookie"), /*in_space=*/true));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  content::WebContents* const page = peek->page();
++  ASSERT_TRUE(spaces::IsSpaceStoragePartition(
++      page->GetPrimaryMainFrame()->GetStoragePartition()->GetConfig()));
++  ASSERT_TRUE(content::ExecJs(page, "document.cookie = 'member=1';"));
++  {
++    content::TestNavigationObserver signed_in(page);
++    page->GetController().Reload(content::ReloadType::NORMAL, false);
++    signed_in.Wait();
++  }
++  ASSERT_EQ("member=1", content::EvalJs(page, "document.body.innerText"));
++
++  content::TestNavigationObserver again(page);
++  ASSERT_TRUE(model->WipeIsolatedSession(space));
++  again.Wait();
++  ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
++  EXPECT_EQ("None", content::EvalJs(page, "document.body.innerText"))
++      << "the page in the peek is still signed in";
++  peek->Close();
++  ASSERT_TRUE(WaitForNoPeek(pin));
++}
++
++IN_PROC_BROWSER_TEST_F(PeekOtherSessionTest, ASessionIsNotDeletedUnderAPeek) {
++  spaces::SpaceModel* const model = spaces::SpaceModel::From(browser());
++  const std::string session = model->MakeSession("Short");
++  ASSERT_FALSE(session.empty());
++  const spaces::SpaceId space = model->active_id();
++  model->SetSpaceSession(space, session);
++  ASSERT_NO_FATAL_FAILURE(
++      OpenPin(Url("b.test", "/title3.html"), /*in_space=*/true));
++  tabs::TabInterface* const pin = tab();
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++  const content::StoragePartitionConfig in_the_peek =
++      peek->page()->GetPrimaryMainFrame()->GetStoragePartition()->GetConfig();
++  ASSERT_TRUE(spaces::IsSpaceStoragePartition(in_the_peek));
++
++  // The Space goes to another session: every tab leaves this one, and the page
++  // in the peek stays as it is.
++  const content::WebContents* const before = pin->GetContents();
++  model->SetSpaceSession(space, model->MakeSession("Other"));
++  ASSERT_TRUE(
++      base::test::RunUntil([&]() { return pin->GetContents() != before; }));
++  ASSERT_EQ(peek, stedding::PeekOverlay::ForSource(pin));
++  bool deleted = false;
++  ASSERT_TRUE(model->DeleteUnusedSession(
++      session, base::BindLambdaForTesting([&deleted] { deleted = true; })));
++  // Left alone, the delete ends within a few turns: asked for the time a wait
++  // is retried in (three seconds).
++  base::RunLoop wait;
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, wait.QuitClosure(), base::Seconds(4));
++  wait.Run();
++  EXPECT_FALSE(deleted) << "the session went from under the page in the peek";
++
++  peek->Close();
++  ASSERT_TRUE(WaitForNoPeek(pin));
++  EXPECT_TRUE(base::test::RunUntil([&]() { return deleted; }))
++      << "the session was never deleted";
++}
++
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ // P28 with the activation emulated (views::test::MockActivationController):
+ // the window, its peek and another window take it as the test gives it,
+@@ -4740,6 +4977,8 @@ class PeekOverPageActivationTest : public PeekOverPageTest {
+     return BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
+   }
+ 
++  views::test::MockActivationController& activation() { return *activation_; }
++
+   // Gives the peek the activation, as a click on it does; whether it holds
+   // it.
+   static bool ActivatePeek(stedding::PeekOverlay* peek) {
+@@ -5050,6 +5289,59 @@ IN_PROC_BROWSER_TEST_F(PeekOverPageActivationTest,
+   })) << "nobody has the keyboard";
+ }
+ 
++// P20: a tab chosen by a key while the peek has the keyboard, as Ctrl-Tab
++// chooses one: the window has the keyboard with the tab, and its page. Windows
++// leaves a hidden window the active one, and every key went to the peek no one
++// saw until a click.
++IN_PROC_BROWSER_TEST_F(PeekOverPageActivationTest,
++                       TheWindowHasTheKeyboardAsThePeeksTabIsLeft) {
++#if BUILDFLAG(IS_WIN)
++  activation().KeepHiddenWindowsActive();
++#endif
++  ASSERT_NO_FATAL_FAILURE(OpenPin(Url("b.test", "/title3.html")));
++  tabs::TabInterface* const pin = tab();
++  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++      browser(), Url("c.test", "/title1.html"),
++      WindowOpenDisposition::kNewForegroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++  tabs::TabInterface* const other = tabs().GetActiveTab();
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(pin));
++  ClickLink();
++  stedding::PeekOverlay* const peek = WaitForPeek(pin);
++  ASSERT_TRUE(peek);
++
++  for (const bool with_the_strip : {false, true}) {
++    SCOPED_TRACE(with_the_strip ? "from Ctrl-Tab's strip" : "at once");
++    ASSERT_EQ(pin, tab());
++    ASSERT_TRUE(
++        base::test::RunUntil([&]() { return peek->widget()->IsVisible(); }));
++    ASSERT_TRUE(ActivatePeek(peek));
++    if (with_the_strip) {
++      // The peek is there under the strip, unseen, with the keyboard, until
++      // Ctrl is let go.
++      chrome::ExecuteCommand(browser(), IDC_CYCLE_TO_NEXT_TAB);
++      auto* const strip =
++          stedding::RecentTabsSwitcherView::GetOpenForTesting(browser());
++      ASSERT_TRUE(strip) << "no run began";
++      strip->FireHoldTimerForTesting();
++      strip->OnKeyEventForTesting(ui::KeyEvent(ui::EventType::kKeyReleased,
++                                               ui::VKEY_CONTROL, ui::EF_NONE));
++    } else {
++      tabs().ActivateTabAt(tabs().GetIndexOfTab(other));
++    }
++    ASSERT_EQ(other, tab());
++    ASSERT_TRUE(
++        base::test::RunUntil([&]() { return !peek->widget()->IsVisible(); }));
++    EXPECT_TRUE(base::test::RunUntil([&]() { return window()->IsActive(); }))
++        << "the hidden peek has the keyboard";
++    EXPECT_FALSE(peek->widget()->IsActive());
++    EXPECT_TRUE(base::test::RunUntil([&]() {
++      return other->GetContents()->GetRenderWidgetHostView()->HasFocus();
++    })) << "the page has no keyboard";
++    tabs().ActivateTabAt(tabs().GetIndexOfTab(pin));
++  }
++}
++
+ #if BUILDFLAG(IS_MAC)
+ // P20 (BACKLOG S-764): a dialog that leaves the page usable, as a site's
+ // sign-in bubble does, does not take the keyboard from it as the tab comes
 diff --git a/chrome/test/stedding/sidebar_test_util.cc b/chrome/test/stedding/sidebar_test_util.cc
 index 884d97db76b17..7cc5d233bcd4e 100644
 --- a/chrome/test/stedding/sidebar_test_util.cc
@@ -2636,6 +3454,126 @@ index a564e3bcd17d5..49274c6946442 100644
  // Off the Mac, runs the test's windows at a display scale of 1. A located
  // event from ui::test::EventGenerator reaches the window with its point
  // already in DIPs, and aura scales it by the display's scale once more on its
+diff --git a/chrome/test/stedding/window_buttons_browsertest.mm b/chrome/test/stedding/window_buttons_browsertest.mm
+index 40ed6c68d2f3c..933cc016d8152 100644
+--- a/chrome/test/stedding/window_buttons_browsertest.mm
++++ b/chrome/test/stedding/window_buttons_browsertest.mm
+@@ -20,11 +20,13 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/command_line.h"
++#include "base/i18n/base_i18n_switches.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/run_loop.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/sys_string_conversions.h"
+-#include "base/run_loop.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/test/run_until.h"
+ #include "base/time/time.h"
+@@ -68,6 +70,7 @@
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/models/image_model.h"
+ #include "ui/base/test/scoped_fake_nswindow_fullscreen.h"
++#include "ui/base/ui_base_switches.h"
+ #include "ui/base/window_open_disposition.h"
+ #include "ui/events/event.h"
+ #include "ui/events/event_constants.h"
+@@ -1740,4 +1743,53 @@ IN_PROC_BROWSER_TEST_F(WindowButtonsTest, TheLightsInRealFullScreen) {
+   Run("FullScreenTitleBarDrawsNoDivider", &WindowButtonsTest::FullScreenTitleBarDrawsNoDivider);
+ }
+ 
++class WindowButtonsRtlTest : public WindowButtonsTest {
++ protected:
++  void SetUpCommandLine(base::CommandLine* command_line) override {
++    WindowButtonsTest::SetUpCommandLine(command_line);
++    command_line->AppendSwitchASCII(switches::kForceUIDirection,
++                                    switches::kForceDirectionRTL);
++  }
++};
++
++// sidebar Y19, Y41 right to left: the lights are at the window's right, and
++// with the sidebar hidden the row's bar runs under them to the page's edge in
++// full screen too. It ended with the row's own buttons, and the lights sat on a
++// square of the window's ground beside a row in the page's colour.
++IN_PROC_BROWSER_TEST_F(WindowButtonsRtlTest,
++                       InFullScreenTheRowsBarRunsUnderTheLights) {
++  ui::test::ScopedFakeNSWindowFullscreen fake_fullscreen;
++  BrowserView* const browser_view =
++      BrowserView::GetBrowserViewForBrowser(browser());
++  views::Widget* const widget = browser_view->GetWidget();
++  stedding::test::KeepAboveOtherWindows(widget);
++  tabs::VerticalTabStripStateController* const sidebar =
++      tabs::VerticalTabStripStateController::From(browser());
++  ASSERT_TRUE(sidebar);
++  sidebar->SetExpandOnHoverEnabled(false);
++  browser()->GetProfile()->GetPrefs()->SetInteger(
++      stedding::prefs::kSidebarClosedForm,
++      stedding::prefs::kSidebarClosedHidden);
++  sidebar->RequestCollapse(true);
++  ASSERT_TRUE(EnterFullScreen(browser(), browser_view));
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    views::test::RunScheduledLayout(widget);
++    return !BrowserAnimationController::From(browser())->IsAnimating(
++        TabStripAnimations::kVerticalTabStrip);
++  }));
++  views::View* const top = browser_view->top_container();
++  ASSERT_NE(top->GetWidget(), widget) << "the row is not in the overlay";
++  const gfx::Rect row = browser_view->toolbar()->GetBoundsInScreen();
++  gfx::Rect bar = stedding::OverlayPageBarBounds(top, browser_view);
++  ASSERT_FALSE(bar.IsEmpty()) << "no bar";
++  views::View::ConvertRectToScreen(top, &bar);
++  const gfx::Rect page =
++      browser_view->multi_contents_view()->GetBoundsInScreen();
++  EXPECT_LT(row.right(), page.right() - 20)
++      << "the premise: the row stops short of the lights";
++  EXPECT_NEAR(page.right(), bar.right(), 1);
++  EXPECT_NEAR(page.x(), bar.x(), 1);
++  ASSERT_TRUE(LeaveFullScreen(browser(), browser_view));
++}
++
+ }  // namespace
+diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.h b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.h
+index 0d95f8ff0a909..91076a4dc99a3 100644
+--- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.h
++++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.h
+@@ -54,6 +54,12 @@ REMOTE_COCOA_APP_SHIM_EXPORT
+ // window's owner took it, as its own full screen.
+ - (void)setSteddingFullScreenOverride:(BOOL (^)(void))handler;
+ 
++// Stedding (docs/features/motion.md O11): while set, AppKit does not keep the
++// window's frame within the screen. It limits the frame as the style mask
++// changes, and in a window as tall as the screen the page got shorter by the
++// title bar and its height back at once.
++@property(assign, nonatomic) BOOL steddingKeepsFrame;
++
+ // Enforce that this window never be made visible. In the event that it is made
+ // visible, it will log a crash report.
+ // https://crbug.com/960904
+diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
+index 39023a702740b..f1d4ace18cc66 100644
+--- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
++++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
+@@ -235,6 +235,7 @@ struct NSEdgeAndCornerThicknesses {
+ @synthesize bridgedNativeWidgetId = _bridgedNativeWidgetId;
+ @synthesize bridge = _bridge;
+ @synthesize isTooltip = _isTooltip;
++@synthesize steddingKeepsFrame = _steddingKeepsFrame;
+ @synthesize isShufflingForOrdering = _isShufflingForOrdering;
+ @synthesize preventKeyWindow = _preventKeyWindow;
+ @synthesize childWindowAddedHandler = _childWindowAddedHandler;
+@@ -574,6 +575,9 @@ struct NSEdgeAndCornerThicknesses {
+ // respect the menu bar while avoiding AppKit's horizontal snapping across
+ // display boundaries.
+ - (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen*)screen {
++  if (self.steddingKeepsFrame) {
++    return frameRect;
++  }
+   if (self.isHeadless || self.parentWindow) {
+     // AppKit's default implementation moves child windows down to avoid
+     // the menu bar. We don't want that behavior, because widgets like the
 diff --git a/ui/views/controls/native/native_view_host.h b/ui/views/controls/native/native_view_host.h
 index ce43ca7dde0c8..f0beca7c62987 100644
 --- a/ui/views/controls/native/native_view_host.h
@@ -2719,3 +3657,39 @@ index 1f886681a2319..b361f8fae21f9 100644
  TEST_F(NativeViewHostAuraTest, WindowHiddenWhenAttached) {
    std::unique_ptr<aura::Window> window =
        std::make_unique<aura::Window>(nullptr);
+diff --git a/ui/views/test/mock_activation_controller.cc b/ui/views/test/mock_activation_controller.cc
+index 64b1082b8f95c..bb0d9dd00c74a 100644
+--- a/ui/views/test/mock_activation_controller.cc
++++ b/ui/views/test/mock_activation_controller.cc
+@@ -166,7 +166,7 @@ void MockActivationController::OnWidgetVisibilityChanged(Widget* widget,
+   if (iter == widgets_.end()) {
+     widgets_.push_back(widget);
+   }
+-  if (!visible && IsActive(widget)) {
++  if (!visible && IsActive(widget) && !keeps_hidden_active_) {
+     Deactivate(widget);
+   }
+ }
+diff --git a/ui/views/test/mock_activation_controller.h b/ui/views/test/mock_activation_controller.h
+index 08a262ea0294c..288a123751fcd 100644
+--- a/ui/views/test/mock_activation_controller.h
++++ b/ui/views/test/mock_activation_controller.h
+@@ -56,6 +56,10 @@ class MockActivationController : public views::WidgetObserver,
+   bool IsActive(const Widget* widget) override;
+   bool IsTrackedForTesting(const Widget* widget) const;
+ 
++  // Stedding: a window that is hidden stays the active one, as Windows leaves
++  // it.
++  void KeepHiddenWindowsActive() { keeps_hidden_active_ = true; }
++
+  private:
+   // WidgetObserver:
+   void OnWidgetDestroying(Widget* widget) override;
+@@ -67,6 +71,7 @@ class MockActivationController : public views::WidgetObserver,
+ 
+   WidgetList widgets_;
+   raw_ptr<Widget> active_widget_ = nullptr;
++  bool keeps_hidden_active_ = false;
+ };
+ 
+ }  // namespace test

@@ -7,6 +7,52 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-26 -- 0.8.0: what the reviews and the looks found
+
+Six reviews of the series since 0.7.12, by area, found nothing that must be fixed and nine things
+worth fixing before the freeze. The looks, with a pointer on Linux and on the Mac, found more:
+
+- With the tabs in the address row and more of them than fit, the last ones were not drawn, the tab on
+  screen among them. The tabs take more of the row for their icons, and then a row of their own (toolbar T75).
+- With DevTools docked, the page and DevTools jerked for two or three frames as the sidebar began to
+  close and as it had opened: DevTools says where the page lies in its new size a frame or two late. The
+  page takes that place at once, and DevTools' picture is waited for as the page's is (motion O11).
+- Right to left in full screen on the Mac, the traffic lights stood on a square of the window's
+  colour at the end of a row in the page's colour (sidebar Y41).
+- The thin strip's way back to the sidebar pointed out of the window right to left (toolbar T73).
+- In high contrast the globe of a page without an icon was lost on the highlight (1.1:1 to 2.6:1),
+  Archived and History did not change under the pointer, Find's box had no outline, and a menu's
+  chosen row and a toolbar button under the pointer were a faint grey (sidebar Y69).
+- An essential's ring was the browser's own blue whatever colour the Space had (pins H34).
+- Holding the key over a peek did not number the sidebar's rows (peek P20).
+- On Windows and Linux a new window took the system's accent for a tint, brown-red on Ubuntu, where a
+  Space never given a colour has the plain ground (spaces B31).
+- The welcome's search step did not show DuckDuckGo, the engine in use, where the chooser's list
+  lacks it (welcome W2).
+- Settings' Shortcuts named a keyboard's browser keys "VKA6" and the like, left AltGr out, and put a
+  wrapped row's switch at the row's start (shortcuts Z16, Z26). "Tabs and the bar" stood there twice.
+- With the thin strip on, the page jumped up by 10 DIP as the sidebar had closed: the row stayed whole
+  until the last step. Its height goes with the sidebar's edge (toolbar T73).
+- On Windows at 125, 150 and 175 percent a peek's page was laid out once more as a motion ended: the
+  peek's window is its place in whole pixels, a DIP larger (motion O11).
+- Pins that 0.7.12 had saved under the line (S-768) are above it again as 0.8.0 starts (pins H14).
+
+The fixes were read once more before they were folded, and two of them were wrong. In high contrast on
+the Mac and Linux the new fill of a toolbar button lay over its text, so a bookmark lost its title under
+the pointer: the fill is translucent (sidebar Y69). Whether the tabs fit the address row was asked of
+every Space's tabs, so three tabs beside a Space with many had a row of their own (toolbar T75). Also
+found: Find's outline kept the ordinary border's colour when high contrast was turned on in a running
+browser; a menu of a window in GTK's colours kept GTK's fill under the look's text; the Mac's lights
+were placed for the strip as the sidebar opened (toolbar T73); and an important update that followed an
+ordinary one was said as an ordinary one (updates Up3).
+
+A look at Windows, filmed at a tenth of the speed, found the last: after Ctrl-Tab away from a peek every
+key went to the hidden peek until a click, as Windows leaves a hidden window the active one (peek P20);
+a page closed to the window's edges jumped by the card's gutter in the last step, and the sidebar's foot
+stood on the page for the last steps to icons (motion O11); and with a contrast theme three rows lost
+their icons, and the thin row the site's name, under the pointer (sidebar Y69). With DevTools beside the
+page the line between them still moves once at each end (S-774).
+
 ## 2026-12-24 -- 0.7.12: Settings in a tab of a Space with its own session (S-751)
 
 The series is 0.7.11's, 260 patches on Chromium 159.0.8154.113, with one fix folded into patch 0232;

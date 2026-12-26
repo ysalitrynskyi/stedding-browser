@@ -311,7 +311,13 @@ function Drive-PointIsBrowser([int]$x, [int]$y) {
 }
 function Drive-GuardPoint([int]$x, [int]$y) {
   if (Drive-PointIsBrowser $x $y) { return $true }
-  Drive-Log "REFUSED: $x,$y is not over the browser under test"
+  # What is there, by its program, never its title: a click that did not land
+  # otherwise reads as a row that did not answer.
+  $pt = New-Object StedDrive+POINT; $pt.X = $x; $pt.Y = $y
+  $owner = 0; $h = [StedDrive]::WindowFromPoint($pt)
+  [void][StedDrive]::GetWindowThreadProcessId($h, [ref]$owner)
+  $name = (Get-Process -Id $owner -ErrorAction SilentlyContinue).Name
+  Drive-Log "REFUSED: $x,$y is not over the browser under test but over $name"
   return $false
 }
 
@@ -580,10 +586,16 @@ function Drive-Eval([string]$WsUrl, [string]$Expr, [int]$TimeoutMs = 3000) {
 }
 # The pages DevTools lists, each with its debugger's address; none when DevTools has not answered in
 # five seconds. Invoke-RestMethod's -TimeoutSec does not bound reading the answer; these timeouts do.
+# Each question has a connection of its own and gives it up: .NET keeps two for an address, a request
+# that timed out holds its one, and two of those left every later question to this port unanswered, the
+# next browser's too (2026-12-26: read as a browser that had frozen, while it drew and took keys).
 function Drive-Pages {
   if ($script:Drive.Trace) { Drive-Log '  wait: DevTools page list' }
+  $request = $null
   try {
     $request = [Net.HttpWebRequest]::Create("http://127.0.0.1:$($script:Drive.Port)/json/list")
+    $request.KeepAlive = $false
+    $request.ConnectionGroupName = [guid]::NewGuid().ToString()
     $request.Timeout = 5000
     $request.ReadWriteTimeout = 5000
     $request.Proxy = $null
@@ -598,6 +610,8 @@ function Drive-Pages {
   } catch {
     Drive-Log "DevTools gave no page list: $($_.Exception.Message)"
     return @()
+  } finally {
+    if ($request) { try { $request.Abort() } catch {} }
   }
 }
 function Drive-Visible {

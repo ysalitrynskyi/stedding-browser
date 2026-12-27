@@ -86,8 +86,12 @@ wanted one tab where the closed window's tabs now come back with it (little E14)
 its group. `MotionFramesTest.ASpaceSwitchAfterTheSidebarsMotionsSlides` is over its limit when the Mac is busy and
 passes otherwise (S-372). `mac-checks` (DCHECKs, the dangling-pointer detector): the unit tests pass, and of 2,615 browser tests two failed that pass alone, 25 times of 25 (S-778); no DCHECK and no dangling pointer. `MotionFramesTest.ASpaceSwitchAfterTheSidebarsMotionsSlides`, on the release build with the Mac left alone, passed three times of five: once a frame took 103 ms against a limit of 100, and once, on the first run after the VM's start, the switch to a sleeping Space stood still for 298 ms, the stall S-372 already named. It goes to 0.8.1.
 
-The two corrected tests go into the series after the release: they change no program, and an installer is tied to the
-exact series it was built from. Checksums are in the release notes.
+The two corrected tests went into the series after the release (patches 0279 and 0303): they change no program, and an
+installer is tied to the exact series it was built from. Checksums are in the release notes.
+
+The ARM check failed once on Windows: it closed the browser before the installer had finished, so the update was not
+taken over. It waits for the installer's last record now, and passed. After publishing, an installed 0.7.12 took 0.8.0
+from the live feeds and repositories: on Windows with its tabs, and on Linux by apt, dnf and Flatpak.
 
 ## 2026-12-24 -- 0.7.12: Settings in a tab of a Space with its own session (S-751)
 

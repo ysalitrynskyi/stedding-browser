@@ -23,8 +23,7 @@ spec rows, patches and `docs/PROJECT-LOG.md` entries it names, and in this file'
 0.8.1, the next patch number (`PLAN.md` decision 28), on macOS, Windows and Linux, x64 and ARM64 alike
 (decisions 33, 35 and 37). Chromium 160 is a step of its own (decision 50). Decided on 2026-12-27: S-776,
 an extension's popup that is slow to open, and S-372, the stall as a Space switches, are in it. Work on it
-starts when the owner says so. The two tests 0.8.0's gate corrected
-(`docs/PROJECT-LOG.md`) go into the series first.
+starts when the owner says so.
 
 **What waits for the owner's pick:** S-57's two questions, from captures: whether only the tab on
 screen and the one under the pointer show a close button along the top, and whether the right-click

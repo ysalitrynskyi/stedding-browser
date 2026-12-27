@@ -91,7 +91,7 @@ installer is tied to the exact series it was built from. Checksums are in the re
 
 The ARM check failed once on Windows: it closed the browser before the installer had finished, so the update was not
 taken over. It waits for the installer's last record now, and passed. After publishing, an installed 0.7.12 took 0.8.0
-from the live feeds and repositories: on Windows with its tabs, and on Linux by apt, dnf and Flatpak.
+from the live feeds and repositories: on the Mac in its VM, on Windows with its tabs, and on Linux by apt, dnf and Flatpak.
 
 ## 2026-12-24 -- 0.7.12: Settings in a tab of a Space with its own session (S-751)
 

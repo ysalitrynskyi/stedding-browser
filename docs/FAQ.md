@@ -1,6 +1,6 @@
 # Frequently asked questions
 
-Menu rows and commands are named here as the Mac writes them. From 0.8.0 Windows and Linux
+Menu rows and commands are named here as the Mac writes them. Windows and Linux
 write them in sentence case (“Pin to this Space”).
 
 ## About the project
@@ -46,7 +46,8 @@ A haven. It is shaped on “steading”, a farmstead, from “stead”, an old w
 ([how it was chosen](VISION.md#the-name)).
 
 **Who makes it?**
-One maintainer, in the open. Bug reports go to GitHub.
+One maintainer, in the open. Bug reports go to GitHub: **Report a Problem**, in the app menu
+(on the Mac also in Help), opens the form there with your version and system filled in.
 
 **Is there a warranty?**
 No. Stedding comes as is under its [BSD-3-Clause license](../LICENSE): its authors and
@@ -121,6 +122,35 @@ buttons with it, so the page has the window’s top. Rest the pointer on the win
 edge and the row slides in over the page; move off it and it goes. ⇧⌘D (Ctrl+Shift+D)
 shows it in that window until the sidebar opens.
 
+**Can the address row be thinner?**
+Settings → Stedding → Sidebar → **Thin address row while the sidebar is hidden**. With the
+sidebar hidden completely, the row becomes a thin strip in the Space’s colour with the
+site’s name in the middle. Click the name to search or to change the address.
+
+**Can the tabs along the top share a row with the address?**
+Yes. With the tabs along the top, turn on Settings → Stedding → Sidebar → **Tabs and
+address in one row**. The page gets one row more. In a narrow window, and in full screen
+on a Mac, they stay two rows.
+
+**How do I change how groups, folders and essentials look?**
+Settings → Stedding → Sidebar → **Tab group style** gives a tab group a line, a tint
+behind its name, or one filled block. **Folder Colour** on a folder’s menu gives the folder
+a colour. The essential whose page is on screen has a ring in the Space’s colour. **Show the
+Space’s name and Clear**, in the same section, takes away the row above the tabs.
+
+**Can the sidebar be see-through on Windows 11?**
+Settings → Stedding → Appearance → **Window material** puts Windows’ own Mica or Acrylic
+behind the sidebar. It needs Windows 11 22H2 or later, with Transparency effects on in
+Windows.
+
+**Can pages be dark only while the window is dark?**
+Yes. With Dark pages on, turn on **Only while the window is dark** under it in Settings →
+Stedding. Pages then turn with the window, without a reload.
+
+**Does it follow high contrast?**
+Yes. A contrast theme on Windows, and Increase contrast on the Mac, reach the sidebar,
+the address row and the command bar.
+
 **What does closing a pinned tab do?**
 ⌘W (Ctrl+W), a middle click on its sidebar row, or **Close** on its menu unloads it and
 puts it back on the page you pinned, in its place, so it costs nothing until you open it
@@ -180,7 +210,7 @@ tab. **Open links from pinned tabs in a peek**, a switch further up, stops links
 pinned tabs and essentials from peeking. Shift-click on a link opens a peek from any
 tab; **Shift-click a link to peek at it** turns that off. While a peek is open, ⇧⌘C
 (Ctrl+Shift+C) and the link button on its bar copy the peek's page, not the pinned
-tab's. From 0.8.0, which is not out yet, ⌘F (Ctrl+F) finds in it.
+tab's. ⌘F (Ctrl+F) finds in it.
 
 **Can ⌘Q quit at once?**
 Yes. By default a tap of ⌘Q shows a reminder and holding the keys quits, as in Chrome.
@@ -241,10 +271,9 @@ always shows its own note.
 **Can full screen use the row beside the camera?**
 On a Mac whose screen has a camera housing, yes: turn on Settings → Stedding → Pages and
 menus → **Use the row beside the camera in full screen**. Full screen then puts the
-address row beside the camera, and the page gets that row’s height. From 0.8.0, which is
-not out yet, a window that is in full screen when you turn it on changes over; before, turn full
-screen off and on again. The window stays on its desktop instead of taking a Space of its own, so there is no swipe to it and no
-tiling; the menu bar and the Dock come in when the pointer reaches the screen’s edge.
+address row beside the camera, and the page gets that row’s height. A window that is
+in full screen when you turn it on changes over. The window stays on its desktop instead
+of taking a Space of its own, so there is no swipe to it and no tiling; the menu bar and the Dock come in when the pointer reaches the screen’s edge.
 ⌃⌘F, the green button or View → Exit Full Screen leave it; holding Esc does not. A
 video’s own full screen is still macOS’s. If nothing changes, look at System Settings →
 Displays: a resolution that leaves out the strip beside the camera has no row to use.
@@ -445,7 +474,7 @@ Stedding when Arc is not running. ⌃⌘N splits either way, and so does the tab
 Settings → Stedding → Pages and menus → turn off **Short context menus**.
 
 **Can I keep a Chromium command-line switch on?**
-From 0.8.0, which is not out yet; up to 0.7.12 a switch has to be given at each start.
+Yes, from 0.8.0.
 Settings → Stedding → **Command-line switches**: one to a line, as you would type them in a
 terminal (`--disable-smooth-scrolling`). They apply from the next start, and the card offers
 the relaunch. A switch that can make Stedding less safe or less stable, such as
@@ -475,11 +504,11 @@ one.
 No telemetry, crash reports or experiments, and no Google sign-in.
 Chromium itself still contacts Google for component updates, Safe Browsing lists and
 network time. Up to 0.7.12 a component's update check carries a random number kept for that
-component; from 0.8.0, which is not out yet, nothing in it counts your copy. The Safe Browsing list requests carry no API key and are refused, so Safe
+component; from 0.8.0 nothing in it counts your copy. The Safe Browsing list requests carry no API key and are refused, so Safe
 Browsing’s warning pages are not active yet (`S-75`). On Linux, and for some languages on
 Windows, spell check’s dictionaries come from Google once you ask for them. Google’s
 checks of downloads and sign-ins, voice input, enhanced spell check, image descriptions and
-location service need a key Stedding does not carry. From 0.8.0, which is not out yet, nothing
+location service need a key Stedding does not carry. From 0.8.0 nothing
 is sent to them; up to 0.7.12 they are asked, and refuse
 ([what else those versions send](PRIVACY.md#what-0712-and-earlier-also-send)).
 Installing an extension talks to the Web Store, and while one is installed Google is asked
@@ -531,7 +560,7 @@ pictures off.
 
 **How can I help?**
 Use the latest release for a day and open an issue for each thing that is worse than
-what you use now. See [CONTRIBUTING.md](../CONTRIBUTING.md).
+what you use now; **Report a Problem** in the app menu opens the form. See [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 **I found a security problem.**
 Use private vulnerability reporting on the repository’s Security tab

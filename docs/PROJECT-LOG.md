@@ -60,6 +60,35 @@ keys again a tenth of a second later, unless the focus was put somewhere else (p
 name was still lost under a contrast theme's fill: the test had asked whether it had a layer, not which one
 is on top (sidebar Y69).
 
+The gates, all on tree `28fb884b` (309 patches on Chromium 159.0.8154.113). No fault of the product came out of
+them, so the code is as it was frozen on 2026-12-26. Three tests were at fault themselves (below).
+
+On Windows, `win-release`: 2,417 unit tests pass, and of the 3,054 browser tests one failed,
+`MotionFramesTest.TheSlideNeverStopsWhereTheSpaceChanges`, with a Linux build beside it. On a quiet PC it passes five times
+of five, 25.8 to 30.6 ms against a limit of 33.3. The installer took an installed 0.7.12 to 0.8.0 and kept its pins;
+uninstalled and installed again it starts. `win-checks` (DCHECKs, the dangling-pointer detector): no dangling pointer.
+Six unit tests, five of `FindWordsTest` and that same motion test failed beside other builds and pass on a quiet PC. Three of `ContrastTest`
+stopped at a DCHECK in the test's own helper, which painted a view as the root of a canvas that is not one of pixels.
+`win-asan`: AddressSanitizer reported nothing in Stedding or Chromium. Its only reports are of its own memory running out
+(error 1455), in seven minutes in which the second Linux builds took what the PC had. One unit test and 32 browser tests
+failed; alone all pass but `ScreenshotCaptureTest.ThePolicyTurnsCapturesOff`, whose picture did not come in time, as in the
+sweeps of 0.7.11 and 0.7.12. There it passed alone; now it fails alone too. A capture gives up when the page has
+drawn nothing for five seconds, and this build is slower than that: with a longer limit, in a trial build, it passes three
+times of three, and it passes on `win-release` and `win-checks` as it is (S-777).
+
+On Linux, `linux-release`: the Stedding suites pass, some browser tests on a second run alone. The programs were built
+twice from nothing and compared: x86_64, 824 files and 47,814 objects; ARM64, 798 files and 47,650 objects; none differ.
+The signed `.deb`, the tarball, the AppImage and the Flatpak were each taken from 0.7.12 to 0.8.0 in a GNOME VM.
+
+On the Mac, `release`: the unit tests pass. Of the browser tests in the Mac's own VM 33 failed, 27 of them in its first
+minutes, on a busy Mac; alone 31 pass. `LittleWindowPromoteTest.WithNoNormalWindowEveryCommandOpensOne` still
+wanted one tab where the closed window's tabs now come back with it (little E14); corrected, it passes with the rest of
+its group. `MotionFramesTest.ASpaceSwitchAfterTheSidebarsMotionsSlides` is over its limit when the Mac is busy and
+passes otherwise (S-372). `mac-checks` (DCHECKs, the dangling-pointer detector): the unit tests pass, and of 2,615 browser tests two failed that pass alone, 25 times of 25 (S-778); no DCHECK and no dangling pointer. `MotionFramesTest.ASpaceSwitchAfterTheSidebarsMotionsSlides`, on the release build with the Mac left alone, passed three times of five: once a frame took 103 ms against a limit of 100, and once, on the first run after the VM's start, the switch to a sleeping Space stood still for 298 ms, the stall S-372 already named. It goes to 0.8.1.
+
+The two corrected tests go into the series after the release: they change no program, and an installer is tied to the
+exact series it was built from. Checksums are in the release notes.
+
 ## 2026-12-24 -- 0.7.12: Settings in a tab of a Space with its own session (S-751)
 
 The series is 0.7.11's, 260 patches on Chromium 159.0.8154.113, with one fix folded into patch 0232;

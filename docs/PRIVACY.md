@@ -15,7 +15,7 @@ Stedding comes as is, without warranty, under its BSD-3-Clause licence
 pick, and services such as GitHub, Google's update servers, or a sync tool or storage you
 choose are run by others, under their own terms. Using them is your choice.
 
-**This page is written for 0.8.0, which is not out yet.** 0.7.12 and earlier send more than
+**This page is written for 0.8.0.** 0.7.12 and earlier send more than
 it says: [What 0.7.12 and earlier also send](#what-0712-and-earlier-also-send).
 
 ## Principles

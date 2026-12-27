@@ -420,6 +420,9 @@ still open is a BACKLOG row naming its id.
       - The film of the split view is made again (S-740).
 61. Decided on 2026-12-26: 0.8.0 is finished, tested and looked at on every platform, and then
     released, with no further word needed.
+62. Decided on 2026-12-27: 0.8.0 goes out with S-372 open. S-776 (an extension's popup that is slow to
+    open) and S-372 (the stall as a Space switches) are for 0.8.1, and work on 0.8.1 waits for the
+    owner's word.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

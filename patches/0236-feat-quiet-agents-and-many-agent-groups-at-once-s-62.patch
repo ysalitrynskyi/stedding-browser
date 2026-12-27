@@ -19,7 +19,7 @@ agent running five groups beside a second agent.
 An agent's script or message wakes an asleep tab of its own, three at
 once at most, and none of the person's: an agent that looks for a page
 speaks to every tab, and a restart with hundreds of tabs loaded them all
-(S-780). The person's own DevTools is not the agent working.
+(S-780). A page that never comes gives its place up after 30 seconds. The person's own DevTools is not the agent working.
 
 Why: agents Ag25-Ag31, menus M19, settings T90
 (docs/features/agents.md; BACKLOG S-629; PLAN.md decision 46).
@@ -45,9 +45,9 @@ design.
  chrome/browser/ui/spaces/space_model.cc       |  90 +-
  chrome/browser/ui/spaces/space_model.h        |  11 +
  chrome/browser/ui/stedding/BUILD.gn           |  21 +
- chrome/browser/ui/stedding/agent_driving.cc   | 380 ++++++++
+ chrome/browser/ui/stedding/agent_driving.cc   | 387 ++++++++
  chrome/browser/ui/stedding/agent_driving.h    | 186 ++++
- .../ui/stedding/agent_driving_unittest.cc     | 244 +++++
+ .../ui/stedding/agent_driving_unittest.cc     | 289 ++++++
  chrome/browser/ui/stedding/agent_tabs.cc      |   4 +-
  .../browser/ui/stedding/private_extensions.cc |  20 +
  chrome/browser/ui/stedding/stedding_prefs.cc  |   3 +
@@ -81,7 +81,7 @@ design.
  .../browser/api/scripting/scripting_api.h     |   8 +
  .../browser/extensions_browser_client.cc      |   7 +
  .../browser/extensions_browser_client.h       |   9 +
- 55 files changed, 5657 insertions(+), 73 deletions(-)
+ 55 files changed, 5709 insertions(+), 73 deletions(-)
  create mode 100644 chrome/browser/ui/stedding/agent_driving.cc
  create mode 100644 chrome/browser/ui/stedding/agent_driving.h
  create mode 100644 chrome/browser/ui/stedding/agent_driving_unittest.cc
@@ -1505,10 +1505,10 @@ index 3a42aa1beac95..e2b1c6edc1971 100644
      ":copy_link",
 diff --git a/chrome/browser/ui/stedding/agent_driving.cc b/chrome/browser/ui/stedding/agent_driving.cc
 new file mode 100644
-index 0000000000000..7e7789b4f6f7d
+index 0000000000000..22bdc3ee57102
 --- /dev/null
 +++ b/chrome/browser/ui/stedding/agent_driving.cc
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,387 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1573,6 +1573,10 @@ index 0000000000000..7e7789b4f6f7d
 +// The tabs that may wake for agents at once (BACKLOG S-780). An agent works in
 +// one or two; a script in every tab, as one runs to find a page, asks for all.
 +constexpr int kWakesAtOnce = 3;
++// A page that is still loading by then keeps nobody waiting: its calls go on,
++// and another tab may wake. A server that never answers would take a place for
++// good.
++constexpr base::TimeDelta kWakeLimit = base::Seconds(30);
 +constinit int g_wakes = 0;
 +
 +// Ag32: a tab an agent's call woke, and the calls that wait for its page.
@@ -1613,6 +1617,8 @@ index 0000000000000..7e7789b4f6f7d
 +      : content::WebContentsObserver(contents),
 +        content::WebContentsUserData<AgentWake>(*contents) {
 +    ++g_wakes;
++    limit_.Start(FROM_HERE, kWakeLimit,
++                 base::BindOnce(&AgentWake::Finish, base::Unretained(this)));
 +  }
 +
 +  // Deletes this.
@@ -1640,6 +1646,7 @@ index 0000000000000..7e7789b4f6f7d
 +
 +  std::vector<base::OnceClosure> waiting_;
 +  base::OneShotTimer idle_scripts_;
++  base::OneShotTimer limit_;
 +  bool finished_ = false;
 +  base::WeakPtrFactory<AgentWake> weak_factory_{this};
 +
@@ -2083,10 +2090,10 @@ index 0000000000000..79ad7c92ef912
 +#endif  // CHROME_BROWSER_UI_STEDDING_AGENT_DRIVING_H_
 diff --git a/chrome/browser/ui/stedding/agent_driving_unittest.cc b/chrome/browser/ui/stedding/agent_driving_unittest.cc
 new file mode 100644
-index 0000000000000..1ef8e5338bd9d
+index 0000000000000..29a79f0f50b7e
 --- /dev/null
 +++ b/chrome/browser/ui/stedding/agent_driving_unittest.cc
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,289 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2101,6 +2108,8 @@ index 0000000000000..1ef8e5338bd9d
 +#include "base/functional/callback_helpers.h"
 +#include "base/run_loop.h"
 +#include "base/test/bind.h"
++#include "base/test/task_environment.h"
++#include "base/time/time.h"
 +#include "base/values.h"
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/browser/ui/stedding/agent_marks.h"
@@ -2164,6 +2173,11 @@ index 0000000000000..1ef8e5338bd9d
 +}
 +
 +class AgentDrivingSessionsTest : public ChromeRenderViewHostTestHarness {
++ public:
++  AgentDrivingSessionsTest()
++      : ChromeRenderViewHostTestHarness(
++            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
++
 + protected:
 +  void TearDown() override {
 +    SetQuietDrivingShownCheck(nullptr);
@@ -2234,6 +2248,44 @@ index 0000000000000..1ef8e5338bd9d
 +
 +// Ag32 (BACKLOG S-780): an agent wakes a tab of its own, or one a debugger is
 +// on, and no other: not the person's, and not another agent's.
++// Ag32 (BACKLOG S-780): three tabs wake at once. A page that is there, a tab
++// that closes and a page that never comes each give their place up.
++TEST_F(AgentDrivingSessionsTest, AWakeGivesItsPlaceBack) {
++  PrefService* const prefs = profile()->GetPrefs();
++  See(prefs, kAgent, "Agent");
++  std::vector<std::unique_ptr<content::WebContents>> tabs;
++  int went_on = 0;
++  const auto wakes = [&](content::WebContents& tab) {
++    return WakeForAgent(tab, prefs, kAgent,
++                        base::BindLambdaForTesting([&]() { ++went_on; }));
++  };
++  for (int i = 0; i < 6; ++i) {
++    tabs.push_back(CreateTestWebContents());
++    content::WebContentsTester::For(tabs.back().get())
++        ->NavigateAndCommit(GURL("https://a.test/"));
++    SetAgentMarkOnContents(tabs.back().get(), kAgent);
++    tabs.back()->SetWasDiscarded(true);
++  }
++  for (int i = 0; i < 3; ++i) {
++    EXPECT_TRUE(wakes(*tabs[i]));
++  }
++  EXPECT_FALSE(wakes(*tabs[3])) << "a fourth";
++  EXPECT_EQ(0, went_on);
++
++  content::WebContentsTester::For(tabs[0].get())->TestSetIsLoading(false);
++  tabs[1].reset();
++  task_environment()->RunUntilIdle();
++  EXPECT_EQ(2, went_on);
++  EXPECT_TRUE(wakes(*tabs[3])) << "one page is there";
++  EXPECT_TRUE(wakes(*tabs[4])) << "one tab closed";
++  EXPECT_FALSE(wakes(*tabs[5]));
++
++  // The three pages never come.
++  task_environment()->FastForwardBy(base::Seconds(31));
++  EXPECT_EQ(5, went_on);
++  EXPECT_TRUE(wakes(*tabs[5]));
++}
++
 +TEST_F(AgentDrivingSessionsTest, AnAgentWakesOnlyATabItHasToDoWith) {
 +  PrefService* const prefs = profile()->GetPrefs();
 +  See(prefs, kAgent, "Agent");

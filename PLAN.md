@@ -429,6 +429,8 @@ still open is a BACKLOG row naming its id.
     because of S-780: with an AI extension that speaks to every tab, a restart loads every tab at once.
     0.7.12 is the newest release again until 0.8.1. The leaning is that 0.8.1 carries everything planned
     for it, S-780 first, and not that fix alone; work on it starts on the owner's word.
+65. Decided on 2026-12-27: 0.8.1 carries everything planned for it, and is released once its checks
+    pass, with no further word needed.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

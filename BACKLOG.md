@@ -23,11 +23,9 @@ spec rows, patches and `docs/PROJECT-LOG.md` entries it names, and in this file'
 0.8.1, the next patch number (`PLAN.md` decision 28), on macOS, Windows and Linux, x64 and ARM64 alike
 (decisions 33, 35 and 37). Chromium 160 is a step of its own (decision 50). Decided on 2026-12-27: S-776,
 an extension's popup that is slow to open, S-372, the stall as a Space switches, and S-779, a tab group as
-one block by default, are in it. Work on it starts when the owner says so.
+one block by default, are in it. Started on 2026-12-27 (decision 65): the six are built, and the gates are next.
 
-**0.8.0 is paused** since 2026-12-27 (`PLAN.md` decision 64): 0.8.1 replaces it and takes S-780 first. In
-order: S-780; S-776, whose remedy is known; S-779; S-372, whose cause is not, traced beside the others and
-let go to the next release if the trace finds nothing; then S-777 and S-778, which are tests. While 0.7.12
+**0.8.0 is paused** since 2026-12-27 (`PLAN.md` decision 64): 0.8.1 replaces it. While 0.7.12
 is GitHub's latest, `tooling/publish-release` takes 0.8.1 only as `STEDDING_OWNER_VERSION=0.8.1`. Do not
 resume 0.8.0: 0.8.1 goes into the feeds above it.
 

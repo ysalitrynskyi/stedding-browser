@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Sun, 27 Dec 2026 13:31:05 -0500
+Subject: fix: an extension's popup loads at a visible page's priority (S-776)
+
+A popup is shown once its page has loaded, and until then the page counts as
+hidden, so its process ran at background priority: on a busy computer it
+waited for everything else, half a minute and more. Chromium has a voter for
+such a page, kPMWithheldFromViewVoter (crbug.com/549552319), which Chrome
+turns on from a server Stedding does not ask. It is on by default here, and
+the side panel's own voter, which it takes the place of, off.
+
+Why: docs/features/toolbar.md T76
+Removable when: Chromium turns kPMWithheldFromViewVoter on in its code
+Test: ExtensionPopupTest.APopupLoadsAtAVisiblePagesPriority (red with the
+features as Chromium has them)
+---
+ chrome/test/stedding/BUILD.gn                 |  3 +
+ .../stedding/extension_popup_browsertest.cc   | 91 +++++++++++++++++++
+ components/performance_manager/features.cc    |  7 +-
+ 3 files changed, 99 insertions(+), 2 deletions(-)
+ create mode 100644 chrome/test/stedding/extension_popup_browsertest.cc
+
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index e41023d5ca5be..21bd7c2ba317c 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -114,6 +114,7 @@ test("stedding_browser_tests") {
+     "group_spaces_browsertest.cc",
+     "group_style_browsertest.cc",
+     "extension_pages_browsertest.cc",
++    "extension_popup_browsertest.cc",
+     # windows G2, G28, G42-G44 (BACKLOG S-698): Chromium's own tests of the
+     # tabs API, in windows that share their pins and their tabs.
+     "extension_tabs_api_browsertest.cc",
+@@ -672,6 +673,8 @@ test("stedding_browser_tests") {
+     "//chrome/browser/ui/stedding:tab_menu_verbs",
+     "//chrome/browser/ui/tabs:tab_strip_impl",
+     "//chrome/browser/ui/views/download",
++    "//chrome/browser/ui/extensions:test_support",
++    "//chrome/browser/ui/views/extensions:extension_popup",
+     "//chrome/browser/ui/views/extensions:extensions_menu_button",
+     "//chrome/browser/ui/views/extensions:extensions_menu_coordinator",
+     "//chrome/browser/ui/views/extensions:extensions_menu_item_view",
+diff --git a/chrome/test/stedding/extension_popup_browsertest.cc b/chrome/test/stedding/extension_popup_browsertest.cc
+new file mode 100644
+index 0000000000000..2440f3e6592a0
+--- /dev/null
++++ b/chrome/test/stedding/extension_popup_browsertest.cc
+@@ -0,0 +1,91 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Stedding (docs/features/toolbar.md T76, BACKLOG S-776): an extension's popup
++// is shown once its page has loaded. Until then the page counts as hidden, and
++// a hidden page's process runs at background priority: on a busy computer the
++// popup waited for everything else, for half a minute and more.
++
++#include <memory>
++#include <optional>
++
++#include "base/memory/scoped_refptr.h"
++#include "base/process/process.h"
++#include "base/test/run_until.h"
++#include "chrome/browser/extensions/chrome_test_extension_loader.h"
++#include "chrome/browser/extensions/extension_view_host.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/extensions/extension_action_test_helper.h"
++#include "chrome/browser/ui/views/extensions/extension_popup.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "components/performance_manager/public/graph/frame_node.h"
++#include "components/performance_manager/public/graph/page_node.h"
++#include "components/performance_manager/public/performance_manager.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "extensions/common/extension.h"
++#include "extensions/test/test_extension_dir.h"
++#include "net/test/embedded_test_server/controllable_http_response.h"
++#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "ui/views/widget/widget.h"
++
++namespace {
++
++class ExtensionPopupTest : public InProcessBrowserTest {
++ protected:
++  // The priority the performance manager gives the popup's page, or nothing
++  // while it has no frame.
++  static std::optional<base::Process::Priority> PriorityOf(
++      content::WebContents* contents) {
++    const base::WeakPtr<performance_manager::PageNode> page =
++        performance_manager::PerformanceManager::
++            GetPrimaryPageNodeForWebContents(contents);
++    if (!page || !page->GetPrimaryMainFrameNode()) {
++      return std::nullopt;
++    }
++    return page->GetPrimaryMainFrameNode()->GetPriorityAndReason().priority();
++  }
++};
++
++// T76: while the popup's page loads, unseen, it has the priority of a page on
++// screen. Its picture comes from a server that keeps it waiting.
++IN_PROC_BROWSER_TEST_F(ExtensionPopupTest, APopupLoadsAtAVisiblePagesPriority) {
++  net::test_server::ControllableHttpResponse picture(embedded_test_server(),
++                                                     "/slow.png");
++  ASSERT_TRUE(embedded_test_server()->Start());
++  extensions::TestExtensionDir dir;
++  dir.WriteManifest(R"({
++      "name": "A popup that takes its time",
++      "version": "1",
++      "manifest_version": 3,
++      "action": {"default_popup": "popup.html"}
++  })");
++  dir.WriteFile(FILE_PATH_LITERAL("popup.html"),
++                "<p>Hello</p><img src='" +
++                    embedded_test_server()->GetURL("/slow.png").spec() + "'>");
++  extensions::ChromeTestExtensionLoader loader(browser()->GetProfile());
++  const scoped_refptr<const extensions::Extension> extension =
++      loader.LoadExtension(dir.UnpackedPath());
++  ASSERT_TRUE(extension);
++
++  ExtensionActionTestHelper::Create(browser())->Press(extension->id());
++  picture.WaitForRequest();
++  ExtensionPopup* const popup = ExtensionPopup::last_popup_for_testing();
++  ASSERT_TRUE(popup);
++  ASSERT_FALSE(popup->GetWidget()->IsVisible()) << "shown before it loaded";
++  content::WebContents* const page = popup->host()->host_contents();
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return PriorityOf(page) == base::Process::Priority::kUserBlocking;
++  })) << "it loads as a page in the background";
++
++  picture.Send(net::HTTP_OK, "image/png", "");
++  picture.Done();
++  EXPECT_TRUE(
++      base::test::RunUntil([&]() { return popup->GetWidget()->IsVisible(); }))
++      << "it was never shown";
++}
++
++}  // namespace
+diff --git a/components/performance_manager/features.cc b/components/performance_manager/features.cc
+index ccad3f5cd2e51..058f690d1bc26 100644
+--- a/components/performance_manager/features.cc
++++ b/components/performance_manager/features.cc
+@@ -381,8 +381,11 @@ BASE_FEATURE(kUseLoadingStateToDetectBackgroundTitleOrFaviconUpdate,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kGlicActuationPriorityVoter, base::FEATURE_ENABLED_BY_DEFAULT);
+-BASE_FEATURE(kPMWithheldFromViewVoter, base::FEATURE_DISABLED_BY_DEFAULT);
+-BASE_FEATURE(kPMSidePanelLoadingVoter, base::FEATURE_ENABLED_BY_DEFAULT);
++// Stedding (docs/features/toolbar.md T76, BACKLOG S-776): on, and the voter it
++// takes the place of off. Chrome gets this from a server Stedding does not ask;
++// without it an extension's popup loads at background priority until it shows.
++BASE_FEATURE(kPMWithheldFromViewVoter, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kPMSidePanelLoadingVoter, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kIgnoreMediaQueryFaviconUpdates, base::FEATURE_ENABLED_BY_DEFAULT);
+ 

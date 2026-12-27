@@ -133,8 +133,8 @@ address in one row**. The page gets one row more. In a narrow window, and in ful
 on a Mac, they stay two rows.
 
 **How do I change how groups, folders and essentials look?**
-Settings → Stedding → Sidebar → **Tab group style** gives a tab group a line, a tint
-behind its name, or one filled block. **Folder Colour** on a folder’s menu gives the folder
+Settings → Stedding → Sidebar → **Tab group style** gives a tab group one filled block, as it
+is at first, a line, or a tint behind its name. **Folder Colour** on a folder’s menu gives the folder
 a colour. The essential whose page is on screen has a ring in the Space’s colour. **Show the
 Space’s name and Clear**, in the same section, takes away the row above the tabs.
 

@@ -423,6 +423,8 @@ still open is a BACKLOG row naming its id.
 62. Decided on 2026-12-27: 0.8.0 goes out with S-372 open. S-776 (an extension's popup that is slow to
     open) and S-372 (the stall as a Space switches) are for 0.8.1, and work on 0.8.1 waits for the
     owner's word.
+63. Decided on 2026-12-27: "Tab group style" is Filled block by default, from 0.8.1 (S-779). It was
+    Line (S-659).
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

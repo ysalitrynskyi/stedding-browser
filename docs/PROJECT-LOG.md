@@ -7,6 +7,16 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-27 -- 0.8.0 paused (S-780)
+
+An hour after 0.8.0 came out, a restart with hundreds of tabs loaded all of them: 0.8.0 wakes a sleeping
+tab for a script of an AI agent's extension (S-641), and Claude's extension runs one in every tab. Read in
+both codes; a test is still to be written. 0.8.0 was paused the same day (ADR 0042): out of the Mac's
+feed, marked in Windows', the apt and dnf indexes made again from 0.7.12, and 0.7.12 GitHub's latest
+release again, which the site and Homebrew follow. A copy already on 0.8.0 keeps it, and a Flatpak
+cannot be paused. For such a copy the way out until 0.8.1 is Settings › Stedding, "Not an agent" beside
+the extension.
+
 ## 2026-12-26 -- 0.8.0: what the reviews and the looks found
 
 Six reviews of the series since 0.7.12, by area, found nothing that must be fixed and nine things

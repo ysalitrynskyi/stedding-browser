@@ -425,6 +425,10 @@ still open is a BACKLOG row naming its id.
     owner's word.
 63. Decided on 2026-12-27: "Tab group style" is Filled block by default, from 0.8.1 (S-779). It was
     Line (S-659).
+64. Decided on 2026-12-27: 0.8.0 is no longer offered, on any platform where that can be done (ADR 0042),
+    because of S-780: with an AI extension that speaks to every tab, a restart loads every tab at once.
+    0.7.12 is the newest release again until 0.8.1. The leaning is that 0.8.1 carries everything planned
+    for it, S-780 first, and not that fix alone; work on it starts on the owner's word.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

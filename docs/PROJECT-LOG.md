@@ -7,6 +7,29 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-28 -- 0.8.1: an AI extension leaves sleeping tabs asleep
+
+0.8.0 was paused an hour after it came out (S-780). 0.8.1 is 0.8.0 with that mended, an extension's popup
+that opens in time on a busy computer (S-776), and a tab group as one filled block by default (S-779). The
+stall as a Space switches (S-372) is not in it: preparing the Mac's shaders after the start was built, and
+taken out again when a cold start still waited 349 ms.
+
+The fault was first made to happen on 0.8.0's own build: 60 sleeping tabs of the person's and 8 of the
+agent's, then one script to every tab, and all 68 loaded. On 0.8.1 none of the 60 did.
+
+The gates, on one frozen series (310 patches):
+
+- Windows: `win-release`, `win-checks` and `win-asan`. 2,419 unit tests and 3,060 browser tests in each; what
+  failed beside other tests passed alone, twice. No DCHECK, no dangling pointer. One report under ASan is a
+  test's own (S-781). In the shared leg under ASan the computer's memory ran out during two tests; both pass alone.
+- The Mac, in a guest: the release build and `mac-checks`, 2,620 browser tests in each. One test stops at a DCHECK
+  of Chromium's on `mac-checks`, not on the release build (S-782).
+- Linux: the unit tests pass, six component tests fail as they did in 0.8.0, and what the browser suite failed
+  beside other tests passes alone. The check of a frame's length as a Space switches ran 117 ms against its 100 beside other work, and passed five times of five on a quiet computer.
+- Both Linux builds were made twice from the same source, and every file and object is the same.
+- The installers: 0.7.12 to 0.8.1, removed, installed anew; the acceptance scripts on Windows (39 of 39) and on
+  the signed app on the Mac.
+
 ## 2026-12-27 -- 0.8.0 paused (S-780)
 
 An hour after 0.8.0 came out, a restart with hundreds of tabs loaded all of them: 0.8.0 wakes a sleeping

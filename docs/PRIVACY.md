@@ -15,7 +15,7 @@ Stedding comes as is, without warranty, under its BSD-3-Clause licence
 pick, and services such as GitHub, Google's update servers, or a sync tool or storage you
 choose are run by others, under their own terms. Using them is your choice.
 
-**This page is written for 0.8.0.** 0.7.12 and earlier send more than
+**This page is written for 0.8.0 and later.** 0.7.12 and earlier send more than
 it says: [What 0.7.12 and earlier also send](#what-0712-and-earlier-also-send).
 
 ## Principles
@@ -211,7 +211,7 @@ variable, gets these services as Chromium has them.
 
 ## What 0.7.12 and earlier also send
 
-The rest of this page is true of 0.8.0. Up to 0.7.12 Stedding is as Chromium is in these
+The rest of this page is true of 0.8.0 and later. Up to 0.7.12 Stedding is as Chromium is in these
 places, and each request goes to Google unless its line says otherwise.
 
 Sent, and then refused because Stedding has no key:

@@ -7,6 +7,41 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-28 -- 0.8.2's list built
+
+Everything planned for 0.8.2 is in the series; what is left before the release is in `BACKLOG.md`.
+
+- **Faults:** the menu bar no longer comes down over the row beside the camera (S-786, issue 172); the first
+  Space switch no longer waits for its shaders (S-372); Light and Dark can be chosen on Linux with the
+  system's theme in use (S-790).
+- **Asked for:** a clicked History row shows that it was taken (S-787, issue 177); a page of one's own for an
+  empty Space (S-788, issue 175); the address at the left or the right (S-789, issue 176).
+- **From Arc:** an essential's live page on its card (S-660, issue 171) and recent screenshots in the Downloads
+  panel (S-791), both off by default; Tidy Tabs into Folders, by site (S-792).
+- **Tests:** S-781 and S-782 mended (S-782: 20 of 20 on `mac-checks`, where 8 of 20 failed); the release gate writes down the memory in use through each leg (S-783).
+
+S-372's cause was named from a trace of a cold start: three Metal pipelines made on first use, which
+Chromium's own preparation does not cover. With the system's shader cache emptied before each run the
+switch passed 4 of 4 with them made ahead (longest wait 33 to 57 ms), and failed 4 of 4 without (283 to 332).
+
+Looking at the Mac's build found what no test had: macOS asked for the Desktop with the words of sidebar sync,
+then asked again for Downloads, a folder read only to find Stedding's own captures. The text covers both uses
+now, and on the Mac Stedding remembers what it saved in place of reading that folder. The screenshots also
+stood under the note that nothing was downloaded. And one new test passed with its feature taken out:
+Chromium's own capture follows a page for two seconds after a hover starts, which the test took for the live
+picture. It waits for that to end now.
+
+- Seen to fail without its code: every new test, on Linux or, where it is the Mac's own, on the Mac.
+- The tests of what changed and their neighbours pass on `linux-release`, `win-release`, and the Mac's release
+  build and `mac-checks` in a guest. On Windows some fail beside the others and pass alone:
+  `MotionFramesTest.{ASpaceSwitchAfterTheSidebarsMotionsSlides,TheSlideNeverStopsWhereTheSpaceChanges}`,
+  `MotionFramesTest.TheOmniboxDropdownOpensAtTheFieldAfterTheWindowChanges` and
+  `SidebarPanelsTest.APanelTakesTheFocusAndLetsItGo`.
+- `tooling/check-gn` found two dependencies of this round undeclared, added; eleven older ones are S-794.
+- Looked at on the Mac: the address, Tidy Tabs, the screenshots, the History row, the live card, an empty
+  Space's chosen page, and the rows in Settings for the last three. Not looked at by eye: Windows and Linux.
+- Not tried: the real pointer on a Mac with a camera housing, the build with ASan, and the whole suites.
+
 ## 2026-12-28 -- After 0.8.1: the side panel beside the page (S-784, S-785)
 
 With a side panel open the page was framed twice (GitHub issue 174): Chromium's box and shadow, and the 8 DIP

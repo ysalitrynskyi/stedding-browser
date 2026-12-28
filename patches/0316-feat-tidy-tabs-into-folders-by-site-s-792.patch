@@ -1,0 +1,612 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Mon, 28 Dec 2026 12:28:05 -0500
+Subject: feat: Tidy Tabs into Folders, by site (S-792)
+
+A Space's loose tabs pile up, and a folder for each site was made by hand. A
+command in the Space's menu and in the command bar puts each site with three
+loose tabs or more into a folder of its name, where its first tab was. It goes
+by the site's registered name, with no model and nothing sent.
+
+Essentials, pins, tabs in a folder, a split or a tab group and agents' tabs
+are left alone, and the tab on screen stays on screen. A note offers Undo,
+which puts each tab back where it was; a tab closed or moved since stays so.
+
+Why: docs/features/folders.md F54
+Removable when: never; folders are Stedding's own.
+
+Tests: SpaceWindowTest.TidyTabsFilesEachSiteAndUndoPutsItBack,
+SpaceWindowTest.UndoOfATidyLeavesLaterChanges,
+CommandBarViewTest.TidyTabsIsListedWhileASiteHasThree.
+---
+ chrome/app/stedding_strings.grdp              |   6 +
+ chrome/browser/ui/spaces/BUILD.gn             |   3 +
+ chrome/browser/ui/spaces/space_model.cc       | 134 ++++++++++++++++++
+ chrome/browser/ui/spaces/space_model.h        |  27 ++++
+ .../ui/spaces/space_model_window_unittest.cc  | 100 +++++++++++++
+ .../browser/ui/stedding/menu_text_unittest.cc |   1 +
+ chrome/browser/ui/toasts/api/toast_id.cc      |   2 +
+ chrome/browser/ui/toasts/api/toast_id.h       |   5 +-
+ chrome/browser/ui/toasts/toast_service.cc     |  18 +++
+ .../ui/views/commandbar/command_bar_view.cc   |  13 ++
+ .../commandbar/command_bar_view_unittest.cc   |  26 ++++
+ .../ui/views/spaces/space_switcher_view.cc    |  29 ++++
+ .../ui/views/spaces/space_switcher_view.h     |   1 +
+ 13 files changed, 364 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
+index 6a4f2540c023d..4f73a2aba1c6d 100644
+--- a/chrome/app/stedding_strings.grdp
++++ b/chrome/app/stedding_strings.grdp
+@@ -155,6 +155,12 @@
+   <message name="IDS_STEDDING_ROUTED_TOAST_BODY" desc="Toast text after a new tab was moved to the Space its site is routed to. SPACE is that Space's name.">
+     Opened in <ph name="SPACE">$1<ex>Work</ex></ph>
+   </message>
++  <message name="IDS_STEDDING_TABS_TIDIED_TOAST_BODY" desc="Toast text after the tabs of a Space were put into a folder for each site. COUNT is how many tabs moved.">
++    {COUNT, plural, =1 {1 tab put into a folder} other {# tabs put into folders by site}}
++  </message>
++  <message name="IDS_STEDDING_TABS_TIDIED_TOAST_BUTTON" desc="The toast button that takes the tabs out of those folders again, each back to its place.">
++    Undo
++  </message>
+   <message name="IDS_STEDDING_ROUTED_TOAST_BUTTON" desc="The toast button that moves the routed tab back to the Space it opened in.">
+     Undo
+   </message>
+diff --git a/chrome/browser/ui/spaces/BUILD.gn b/chrome/browser/ui/spaces/BUILD.gn
+index dd47c0a0e8e80..19a17fc70de29 100644
+--- a/chrome/browser/ui/spaces/BUILD.gn
++++ b/chrome/browser/ui/spaces/BUILD.gn
+@@ -216,6 +216,9 @@ source_set("spaces") {
+     # sessions S20: extension pages keep the profile's jar
+     # (space_storage_partition.cc).
+     "//extensions/common:common_constants",
++    # folders F54: a site's name, and how it is written.
++    "//components/url_formatter",
++    "//net",
+     "//services/network/public/mojom",
+     "//url",
+     # gn check (BACKLOG S-335): what this target's files include.
+diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
+index defe561cd1c98..b6d4f0daac345 100644
+--- a/chrome/browser/ui/spaces/space_model.cc
++++ b/chrome/browser/ui/spaces/space_model.cc
+@@ -79,11 +79,13 @@
+ #include "components/sessions/core/session_service_commands.h"
+ #include "components/split_tabs/split_tab_id.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
++#include "components/tabs/public/folder_tab_collection.h"
+ #include "components/tabs/public/split_tab_data.h"
+ #include "components/tabs/public/tab_collection.h"
+ #include "components/tabs/public/tab_collection_types.h"
+ #include "components/tabs/public/tab_group.h"
+ #include "components/tabs/public/tab_interface.h"
++#include "components/url_formatter/url_formatter.h"
+ #include "content/public/browser/back_forward_cache.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/devtools_agent_host.h"
+@@ -94,6 +96,7 @@
+ #include "content/public/browser/storage_partition_config.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/referrer.h"
++#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+ #include "ui/base/page_transition_types.h"
+ #include "url/gurl.h"
+ 
+@@ -2806,6 +2809,137 @@ void SpaceModel::CloseDuplicateTabs() {
+   }
+ }
+ 
++SpaceModel::LastTidy::LastTidy() = default;
++SpaceModel::LastTidy::~LastTidy() = default;
++
++std::vector<std::pair<std::string, std::vector<tabs::TabInterface*>>>
++SpaceModel::SitesToTidy() const {
++  std::vector<std::pair<std::string, std::vector<tabs::TabInterface*>>> sites;
++  if (!tab_strip_model_ || agents_shown()) {
++    return sites;
++  }
++  for (int i = 0; i < tab_strip_model_->count(); ++i) {
++    tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(i);
++    if (!IsTabInActiveSpace(tab) || IsAgentTab(tab) || tab->IsPinned() ||
++        IsSpacePinned(tab) || tab->IsSplit() || tab->GetGroup() ||
++        !stedding::FolderPathForTab(tab).empty()) {
++      continue;
++    }
++    content::WebContents* const contents = tab->GetContents();
++    const GURL committed = contents->GetLastCommittedURL();
++    const GURL url =
++        committed.is_valid() ? committed : contents->GetVisibleURL();
++    if (!url.SchemeIsHTTPOrHTTPS()) {
++      continue;
++    }
++    // mail.example.com and docs.example.com are one site; an address with no
++    // site of its own (localhost, a number) goes by host and port.
++    std::string site = net::registry_controlled_domains::GetDomainAndRegistry(
++        url, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
++    if (site.empty()) {
++      site = url.GetHost();
++      if (url.has_port()) {
++        base::StrAppend(&site, {":", url.GetPort()});
++      }
++    }
++    const auto known = std::ranges::find(
++        sites, site,
++        &std::pair<std::string, std::vector<tabs::TabInterface*>>::first);
++    if (known == sites.end()) {
++      sites.push_back({std::move(site), {tab}});
++    } else {
++      known->second.push_back(tab);
++    }
++  }
++  constexpr size_t kFewestTabs = 3;
++  std::erase_if(sites, [](const auto& site) {
++    return site.second.size() < kFewestTabs;
++  });
++  return sites;
++}
++
++void SpaceModel::TidyTabsIntoFolders() {
++  const auto sites = SitesToTidy();
++  if (sites.empty()) {
++    return;
++  }
++  auto tidy = std::make_unique<LastTidy>();
++  for (int i = 0; i < tab_strip_model_->count(); ++i) {
++    tidy->order.push_back(tab_strip_model_->GetTabAtIndex(i)->GetHandle());
++  }
++  size_t filed = 0;
++  for (const auto& [site, tabs] : sites) {
++    std::vector<int> indices;
++    std::vector<tabs::TabHandle> handles;
++    for (tabs::TabInterface* const tab : tabs) {
++      indices.push_back(tab_strip_model_->GetIndexOfTab(tab));
++      handles.push_back(tab->GetHandle());
++    }
++    std::ranges::sort(indices);
++    tabs::FolderTabCollection* const folder =
++        tab_strip_model_->AddToNewFolder(indices);
++    if (!folder) {
++      continue;
++    }
++    // An address in another script is written as the address field writes it.
++    folder->SetTitle(base::UTF16ToUTF8(url_formatter::IDNToUnicode(site)));
++    filed += tabs.size();
++    tidy->folders.emplace_back(folder->id(), std::move(handles));
++  }
++  if (tidy->folders.empty()) {
++    return;
++  }
++  const size_t folders = tidy->folders.size();
++  last_tidy_ = std::move(tidy);
++  observers_.Notify(&Observer::OnTabsTidied, filed, folders);
++}
++
++bool SpaceModel::UndoLastTidy() {
++  const std::unique_ptr<LastTidy> tidy = std::move(last_tidy_);
++  if (!tidy || !tab_strip_model_) {
++    return false;
++  }
++  std::set<tabs::TabHandle> loose;
++  for (const auto& [id, handles] : tidy->folders) {
++    for (const tabs::TabHandle& handle : handles) {
++      tabs::TabInterface* const tab = handle.Get();
++      // Only what the tidy made is undone: a tab still in this window, straight
++      // in its folder and not in a split since.
++      const tabs::TabCollection* const parent =
++          tab ? tab->GetParentCollection() : nullptr;
++      if (!parent ||
++          tab_strip_model_->GetIndexOfTab(tab) == TabStripModel::kNoTab ||
++          parent->type() != tabs::TabCollection::Type::FOLDER ||
++          static_cast<const tabs::FolderTabCollection*>(parent)->id() != id) {
++        continue;
++      }
++      tab_strip_model_->MoveTabOutOfFolders(
++          tab_strip_model_->GetIndexOfTab(tab));
++      loose.insert(handle);
++    }
++  }
++  // Each goes just after the tab it was after. The tabs are taken from the
++  // first on, so that one is in its own place by then.
++  int after = -1;
++  for (const tabs::TabHandle& handle : tidy->order) {
++    tabs::TabInterface* const tab = handle.Get();
++    const int index =
++        tab ? tab_strip_model_->GetIndexOfTab(tab) : TabStripModel::kNoTab;
++    if (index == TabStripModel::kNoTab) {
++      continue;
++    }
++    if (!loose.contains(handle)) {
++      after = std::max(after, index);
++      continue;
++    }
++    const int to = index > after ? after + 1 : after;
++    after = tab_strip_model_->MoveWebContentsAt(index, to,
++                                                /*select_after_move=*/false,
++                                                /*group=*/std::nullopt);
++  }
++  return !loose.empty();
++}
++
+ void SpaceModel::SetSpaceName(const SpaceId& id, std::string name) {
+   if (registry_) {
+     registry_->SetName(id, std::move(name));
+diff --git a/chrome/browser/ui/spaces/space_model.h b/chrome/browser/ui/spaces/space_model.h
+index 638c86b6afa26..ec8f861d1f549 100644
+--- a/chrome/browser/ui/spaces/space_model.h
++++ b/chrome/browser/ui/spaces/space_model.h
+@@ -134,6 +134,9 @@ class SpaceModel : public TabStripModelObserver,
+     virtual void OnTabRouted(tabs::TabInterface* tab,
+                              const SpaceId& from,
+                              const SpaceId& to) {}
++    // folders F54: Tidy Tabs into Folders put `tabs` tabs into `folders` new
++    // folders; the window shows a toast with Undo.
++    virtual void OnTabsTidied(size_t tabs, size_t folders) {}
+     // sidebar-file Sf18: `tab` was pinned in its Space or unpinned (the
+     // funnel of every pin and unpin, a folder's included). The folder sync
+     // reads an unpin as the user's removal of a pin.
+@@ -502,6 +505,20 @@ class SpaceModel : public TabStripModelObserver,
+   // The selected tab does not change. No-op without a window.
+   void CloseDuplicateTabs();
+ 
++  // folders F54 (BACKLOG S-792): the active Space's loose tabs by site, each
++  // site with three or more, in sidebar order: what Tidy Tabs into Folders
++  // files. Essentials, pins, tabs in a folder, a split or a tab group and
++  // agents' tabs are left alone, as are pages that are no site's.
++  std::vector<std::pair<std::string, std::vector<tabs::TabInterface*>>>
++  SitesToTidy() const;
++  // Puts each of those sites' tabs into a new folder of the site's name, where
++  // its first tab is. The selected tab does not change. No-op without any.
++  void TidyTabsIntoFolders();
++  // Takes the tabs the last tidy filed out again, each back to where it was
++  // among the tabs still here. A tab moved out of its folder since, and a
++  // folder given another tab, stay as they are. False with nothing to undo.
++  bool UndoLastTidy();
++
+   void SetSpaceName(const SpaceId& id, std::string name);
+   // spaces B43: one colour, which both looks take; it clears a pair.
+   void SetSpaceColor(const SpaceId& id, SkColor color);
+@@ -1405,6 +1422,16 @@ class SpaceModel : public TabStripModelObserver,
+                    SpaceId to,
+                    bool foreground);
+   std::optional<LastRoute> last_route_;
++  // folders F54: the strip as it read before the last tidy, and each folder
++  // made with the tabs it was given.
++  struct LastTidy {
++    LastTidy();
++    ~LastTidy();
++    std::vector<tabs::TabHandle> order;
++    std::vector<std::pair<tabs::FolderId, std::vector<tabs::TabHandle>>>
++        folders;
++  };
++  std::unique_ptr<LastTidy> last_tidy_;
+   int routing_paused_ = 0;
+   // ScopedNoTabKept's depth.
+   int no_tab_kept_ = 0;
+diff --git a/chrome/browser/ui/spaces/space_model_window_unittest.cc b/chrome/browser/ui/spaces/space_model_window_unittest.cc
+index f76bb896778ac..75b234eb07a26 100644
+--- a/chrome/browser/ui/spaces/space_model_window_unittest.cc
++++ b/chrome/browser/ui/spaces/space_model_window_unittest.cc
+@@ -20,6 +20,7 @@
+ #include "base/json/json_writer.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/run_loop.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/test/bind.h"
+ #include "base/test/run_until.h"
+ #include "base/test/scoped_run_loop_timeout.h"
+@@ -1924,6 +1925,105 @@ TEST_F(SpaceWindowTest, CloseDuplicateTabsKeepsTheSelectedTabPinsAndFolders) {
+   EXPECT_TRUE(model().DuplicateTabsInActiveSpace().empty());
+ }
+ 
++// folders F54 (BACKLOG S-792): each site with three loose tabs or more goes
++// into a folder of its name, where its first tab was; the rest stays, and Undo
++// puts every tab back where it was.
++TEST_F(SpaceWindowTest, TidyTabsFilesEachSiteAndUndoPutsItBack) {
++  const auto open = [this](const char* spec) {
++    AddTab(browser(), GURL(spec));
++    return tabs().GetActiveTab();
++  };
++  const auto index = [this](const tabs::TabInterface* tab) {
++    return tabs().GetIndexOfTab(tab);
++  };
++  const auto title_over = [](const tabs::TabInterface* tab) {
++    const tabs::TabCollection* const parent = tab->GetParentCollection();
++    return parent->type() == tabs::TabCollection::Type::FOLDER
++               ? static_cast<const tabs::FolderTabCollection*>(parent)->title()
++               : std::string();
++  };
++  EXPECT_TRUE(model().SitesToTidy().empty());
++
++  // Opened last is highest.
++  tabs::TabInterface* const mail = open("https://mail.example.com/");
++  tabs::TabInterface* const local_c = open("http://localhost:8080/c");
++  tabs::TabInterface* const two_b = open("https://two.test/b");
++  tabs::TabInterface* const docs = open("https://docs.example.com/");
++  tabs::TabInterface* const local_b = open("http://localhost:8080/b");
++  tabs::TabInterface* const two_a = open("https://two.test/a");
++  tabs::TabInterface* const local_a = open("http://localhost:8080/a");
++  tabs::TabInterface* const other_port = open("http://localhost:3000/");
++  tabs::TabInterface* const home = open("https://www.example.com/");
++  // Three more of example.com that are not to be touched.
++  tabs::TabInterface* const essential = open("https://example.com/essential");
++  tabs().SetTabPinned(index(essential), true);
++  tabs::TabInterface* const pin = open("https://example.com/pin");
++  model().SetSpacePinned(pin, true);
++  tabs::TabInterface* const filed = open("https://example.com/filed");
++  tabs::FolderTabCollection* const own =
++      tabs().AddToNewFolder({index(filed)});
++  ASSERT_TRUE(own);
++  own->SetTitle("Mine");
++  tabs().ActivateTabAt(index(two_b));
++  std::vector<tabs::TabInterface*> before;
++  for (int i = 0; i < tabs().count(); ++i) {
++    before.push_back(tabs().GetTabAtIndex(i));
++  }
++
++  ASSERT_EQ(2u, model().SitesToTidy().size());
++  model().TidyTabsIntoFolders();
++  for (const tabs::TabInterface* const tab : {home, docs, mail}) {
++    EXPECT_EQ("example.com", title_over(tab));
++  }
++  for (const tabs::TabInterface* const tab : {local_a, local_b, local_c}) {
++    EXPECT_EQ("localhost:8080", title_over(tab));
++  }
++  for (const tabs::TabInterface* const tab :
++       {two_a, two_b, other_port, essential, pin}) {
++    EXPECT_EQ("", title_over(tab));
++  }
++  EXPECT_EQ("Mine", title_over(filed));
++  EXPECT_EQ(two_b, tabs().GetActiveTab()) << "the selection never moves";
++  EXPECT_EQ(index(home) + 1, index(docs));
++  EXPECT_EQ(index(docs) + 1, index(mail));
++  EXPECT_TRUE(model().SitesToTidy().empty());
++
++  EXPECT_TRUE(model().UndoLastTidy());
++  std::vector<tabs::TabInterface*> after;
++  for (int i = 0; i < tabs().count(); ++i) {
++    after.push_back(tabs().GetTabAtIndex(i));
++  }
++  EXPECT_EQ(before, after);
++  for (const tabs::TabInterface* const tab : {home, docs, mail, local_a}) {
++    EXPECT_EQ("", title_over(tab));
++  }
++  EXPECT_EQ("Mine", title_over(filed));
++  EXPECT_FALSE(model().UndoLastTidy()) << "one tidy, one Undo";
++}
++
++// folders F54: what the person changed since stays: a tab closed is gone, and
++// one taken out of its folder stays where it was put.
++TEST_F(SpaceWindowTest, UndoOfATidyLeavesLaterChanges) {
++  std::vector<tabs::TabInterface*> site;
++  for (int i = 0; i < 4; ++i) {
++    AddTab(browser(), GURL("https://one.test/" + base::NumberToString(i)));
++    site.push_back(tabs().GetActiveTab());
++  }
++  AddTab(browser(), GURL("https://two.test/"));
++  tabs::TabInterface* const two = tabs().GetActiveTab();
++  model().TidyTabsIntoFolders();
++  tabs().CloseWebContentsAt(tabs().GetIndexOfTab(site[1]),
++                            TabCloseTypes::CLOSE_NONE);
++  tabs().MoveTabOutOfFolders(tabs().GetIndexOfTab(site[3]));
++  EXPECT_TRUE(model().UndoLastTidy());
++  ASSERT_EQ(4, tabs().count());
++  EXPECT_EQ(two, tabs().GetTabAtIndex(0));
++  for (tabs::TabInterface* const tab : {site[0], site[2], site[3]}) {
++    EXPECT_NE(tabs::TabCollection::Type::FOLDER,
++              tab->GetParentCollection()->type());
++  }
++}
++
+ // B21: Cmd-D pins the active tab in its Space and moves it under the Clear
+ // line; a second Cmd-D unpins it.
+ TEST_F(SpaceWindowTest, CmdDTogglesSpacePin) {
+diff --git a/chrome/browser/ui/stedding/menu_text_unittest.cc b/chrome/browser/ui/stedding/menu_text_unittest.cc
+index 4e38a9a3a841c..70ff1d72b6490 100644
+--- a/chrome/browser/ui/stedding/menu_text_unittest.cc
++++ b/chrome/browser/ui/stedding/menu_text_unittest.cc
+@@ -155,6 +155,7 @@ constexpr Row kRows[] = {
+     {u"Sleep Other Tabs", u"Sleep other tabs"},
+     {u"Go to Agents", u"Go to Agents"},
+     {u"Close Duplicate Tabs", u"Close duplicate tabs"},
++    {u"Tidy Tabs into Folders", u"Tidy tabs into folders"},
+     {u"Import from Another Browser", u"Import from another browser"},
+     {u"Sort Open Tabs by Routes", u"Sort open tabs by routes"},
+     {u"Where Everything from Arc Went", u"Where everything from Arc went"},
+diff --git a/chrome/browser/ui/toasts/api/toast_id.cc b/chrome/browser/ui/toasts/api/toast_id.cc
+index 5eaace92b2b2a..dea983fbe4766 100644
+--- a/chrome/browser/ui/toasts/api/toast_id.cc
++++ b/chrome/browser/ui/toasts/api/toast_id.cc
+@@ -167,6 +167,8 @@ std::string_view GetToastName(ToastId toast_id) {
+       return "SteddingEssentialNotSplit";
+     case ToastId::kSteddingNotZapped:
+       return "SteddingNotZapped";
++    case ToastId::kSteddingTabsTidied:
++      return "SteddingTabsTidied";
+   }
+ 
+   NOTREACHED();
+diff --git a/chrome/browser/ui/toasts/api/toast_id.h b/chrome/browser/ui/toasts/api/toast_id.h
+index c9f8d2461fa21..12dcdb00d8a67 100644
+--- a/chrome/browser/ui/toasts/api/toast_id.h
++++ b/chrome/browser/ui/toasts/api/toast_id.h
+@@ -126,7 +126,10 @@ enum class ToastId {
+   // An element picked for a zap that no rule was saved for
+   // (docs/features/boosts.md Bo5).
+   kSteddingNotZapped = 87,
+-  kMaxValue = kSteddingNotZapped,
++  // A Space's tabs put into a folder for each site (docs/features/folders.md
++  // F54); the button takes them out again.
++  kSteddingTabsTidied = 88,
++  kMaxValue = kSteddingTabsTidied,
+ };
+ // LINT.ThenChange(/tools/metrics/histograms/metadata/toasts/enums.xml:ToastId)
+ 
+diff --git a/chrome/browser/ui/toasts/toast_service.cc b/chrome/browser/ui/toasts/toast_service.cc
+index 671e1cad28a1f..cb1e11af53ec7 100644
+--- a/chrome/browser/ui/toasts/toast_service.cc
++++ b/chrome/browser/ui/toasts/toast_service.cc
+@@ -514,6 +514,24 @@ void ToastService::RegisterToasts() {
+                                }))
+           .Build());
+ 
++  // Stedding: a Space's tabs put into folders by site (folders F54), with
++  // Undo. Window-wide, as the tabs' close is: no page is concerned.
++  toast_registry_->RegisterToast(
++      ToastId::kSteddingTabsTidied,
++      ToastSpecification::Builder(kGridViewIcon,
++                                  IDS_STEDDING_TABS_TIDIED_TOAST_BODY)
++          .AddCloseButton()
++          .AddActionButton(IDS_STEDDING_TABS_TIDIED_TOAST_BUTTON,
++                           base::BindRepeating(
++                               [](BrowserWindowInterface* window) {
++                                 if (spaces::SpaceModel* const model =
++                                         spaces::SpaceModel::From(window)) {
++                                   model->UndoLastTidy();
++                                 }
++                               }))
++          .AddGlobalScoped()
++          .Build());
++
+   // Stedding: the site's cookies cleared and the page reloaded (commandbar
+   // K24). No button; it stays through the reload it comes with.
+   toast_registry_->RegisterToast(
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view.cc b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+index 6950a82a017a6..cb3afc9c5dcc6 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view.cc
+@@ -1276,6 +1276,19 @@ void CommandBarView::BuildActions() {
+                               },
+                               base::Unretained(browser_))});
+     }
++    // folders F54: only with a site to tidy (K16).
++    if (!spaces->SitesToTidy().empty()) {
++      actions_.push_back({stedding::MenuText(u"Tidy Tabs into Folders"),
++                          std::u16string(),
++                          base::BindRepeating(
++                              [](BrowserWindowInterface* browser) {
++                                if (spaces::SpaceModel* const model =
++                                        spaces::SpaceModel::From(browser)) {
++                                  model->TidyTabsIntoFolders();
++                                }
++                              },
++                              base::Unretained(browser_))});
++    }
+     // import I45: the welcome flow's import step -- Chrome, Edge, Brave,
+     // Vivaldi, Opera, Dia, Firefox, Safari, a bookmarks file -- over this
+     // window.
+diff --git a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+index 5d930a30dcdce..f4d61cb76eb6e 100644
+--- a/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
++++ b/chrome/browser/ui/views/commandbar/command_bar_view_unittest.cc
+@@ -1333,6 +1333,32 @@ TEST_F(CommandBarViewTest, CloseDuplicateTabsIsListedWhileThereIsACopy) {
+   EXPECT_TRUE(bar->closing_for_testing()) << "the bar closes once it has run";
+ }
+ 
++// folders F54 (BACKLOG S-792): "Tidy Tabs into Folders" is listed only while
++// a site has three loose tabs in the active Space (K16), and Enter files them.
++TEST_F(CommandBarViewTest, TidyTabsIsListedWhileASiteHasThree) {
++  AddTab(browser(), GURL("https://example.com/a"));
++  AddTab(browser(), GURL("https://docs.example.com/b"));
++  auto two = std::make_unique<CommandBarView>(browser());
++  two->SetModeForTesting(CommandBarView::Mode::kActions);
++  EXPECT_FALSE(HasTitle(*two, u"Tidy Tabs into Folders"));
++  two.reset();
++
++  AddTab(browser(), GURL("https://example.com/c"));
++  auto bar = std::make_unique<CommandBarView>(browser());
++  bar->SetModeForTesting(CommandBarView::Mode::kActions);
++  bar->ContentsChanged(bar->field_for_testing(), u"tidy tabs");
++  ASSERT_EQ(1u, bar->row_count_for_testing());
++  EXPECT_EQ(stedding::MenuText(u"Tidy Tabs into Folders"),
++            bar->row_title_for_testing(0));
++  EXPECT_TRUE(Enter(*bar));
++  EXPECT_TRUE(model().SitesToTidy().empty());
++  ASSERT_EQ(3, tabs().count());
++  for (int i = 0; i < 3; ++i) {
++    EXPECT_EQ(tabs::TabCollection::Type::FOLDER,
++              tabs().GetTabAtIndex(i)->GetParentCollection()->type());
++  }
++}
++
+ // commandbar K28 (BACKLOG S-116): actions mode has a row for each service's
+ // blank document, titled as the service names it and without a chord. Enter
+ // on one opens the service's new-document address in a new foreground tab,
+diff --git a/chrome/browser/ui/views/spaces/space_switcher_view.cc b/chrome/browser/ui/views/spaces/space_switcher_view.cc
+index 0fc273e7a08be..529377ffdb246 100644
+--- a/chrome/browser/ui/views/spaces/space_switcher_view.cc
++++ b/chrome/browser/ui/views/spaces/space_switcher_view.cc
+@@ -202,6 +202,8 @@ constexpr int kTogglePinsCollapsedCommand = 205;
+ // routing D15, D16: the list of routes, on this Space; and a sort by it.
+ constexpr int kRouteSitesHereCommand = 206;
+ constexpr int kSortTabsByRoutesCommand = 207;
++// folders F54: the Space's loose tabs into a folder for each site.
++constexpr int kTidyTabsCommand = 210;
+ 
+ // The colour choices live in space_colors.h: the welcome flow shows the same
+ // five (welcome W7).
+@@ -1434,6 +1436,14 @@ void SpaceSwitcherView::BuildMenu(const SpaceId& id, SpaceMenuOrigin origin) {
+         menu_model_->GetIndexOfCommandId(kTogglePinsCollapsedCommand).value(),
+         u"No pinned tabs");
+   }
++  // folders F54.
++  menu_model_->AddItem(kTidyTabsCommand,
++                       stedding::MenuText(u"Tidy Tabs into Folders"));
++  if (id == model_->active_id() && model_->SitesToTidy().empty()) {
++    menu_model_->SetMinorText(
++        menu_model_->GetIndexOfCommandId(kTidyTabsCommand).value(),
++        u"No site with three tabs");
++  }
+   menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
+   // routing D15, D16: no route moves a tab into a Blank Window, which has no
+   // Space registry.
+@@ -1541,6 +1551,10 @@ void SpaceSwitcherView::ExecuteCommand(int command_id, int event_flags) {
+     model_->SortOpenTabsByRoutes();
+     return;
+   }
++  if (command_id == kTidyTabsCommand) {
++    model_->TidyTabsIntoFolders();
++    return;
++  }
+   // sessions S39, S40: the session as Edit Space chooses it. PLAN.md SPC-9:
+   // open pages reload in the other jar, so it asks first; the choice the
+   // Space has already asks nothing.
+@@ -1638,6 +1652,11 @@ bool SpaceSwitcherView::IsCommandIdEnabled(int command_id) const {
+   if (command_id == kSortTabsByRoutesCommand) {
+     return model_->CountTabsRoutesWouldMove() > 0;
+   }
++  if (command_id == kTidyTabsCommand) {
++    // The tabs of the Space on screen: another Space's are not in sight.
++    return menu_space_ && *menu_space_ == model_->active_id() &&
++           !model_->SitesToTidy().empty();
++  }
+   if (command_id == kMoveTabHereCommand) {
+     // Pinned tabs are the essentials row and are in every Space already, so
+     // there is nowhere to move one to.
+@@ -2045,6 +2064,16 @@ void SpaceSwitcherView::OnTabRouted(tabs::TabInterface* tab,
+   toasts->MaybeShowToast(std::move(params));
+ }
+ 
++void SpaceSwitcherView::OnTabsTidied(size_t tabs, size_t folders) {
++  // folders F54: shown whatever the notices' setting says: the rows moved at
++  // the person's word, and this is the way back.
++  if (ToastController* const toasts = ToastController::From(&*browser_)) {
++    ToastParams params(ToastId::kSteddingTabsTidied);
++    params.body_string_cardinality_param = static_cast<int>(tabs);
++    toasts->MaybeShowToast(std::move(params));
++  }
++}
++
+ bool SpaceSwitcherView::ProfilePrefOn(const char* name) const {
+   const Profile* const profile = browser_->GetProfile();
+   return profile && profile->GetPrefs()->GetBoolean(name);
+diff --git a/chrome/browser/ui/views/spaces/space_switcher_view.h b/chrome/browser/ui/views/spaces/space_switcher_view.h
+index 219d71b19697c..3af1e822b4e5f 100644
+--- a/chrome/browser/ui/views/spaces/space_switcher_view.h
++++ b/chrome/browser/ui/views/spaces/space_switcher_view.h
+@@ -86,6 +86,7 @@ class SpaceSwitcherView : public views::View,
+   void OnTabRouted(tabs::TabInterface* tab,
+                    const SpaceId& from,
+                    const SpaceId& to) override;
++  void OnTabsTidied(size_t tabs, size_t folders) override;
+   void OnAgentsViewChanged() override;
+ 
+   // The Space a tab dragged to `point_in_screen` would be dropped on, if

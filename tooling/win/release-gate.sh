@@ -92,13 +92,27 @@ build() {  # <config> <jobs> <targets>
     return 1
   fi
 }
+# The memory in use through a leg, in gate-<version>-<config>-<leg>.memory, and its highest
+# line in the gate's log: ASan's browser leg has run Windows out of it (BACKLOG S-783).
+memory_log() {  # start|stop <file>
+  if [ "$1" = start ]; then
+    rm -f "$2" "$2.stop"
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(win "$ROOT/tooling/win/memory-log.ps1")" \
+      -Log "$(win "$2")" -Stop "$(win "$2.stop")" >/dev/null 2>&1 &
+  else
+    : >"$2.stop"
+    mark "most memory: $(tr -d '\r' <"$2" 2>/dev/null | sort -t= -k2,2nr | head -1)"
+  fi
+}
 legs() {  # <config> <leg>...
   local cfg="$1" leg
   shift
   for leg in "$@"; do
+    memory_log start "$D/gate-$version-$cfg-$leg.memory"
     STEDDING_TEST_OUT="$cfg" STEDDING_TEST_LOG="$D/gate-$version-$cfg-$leg" \
       tooling/dev test "$leg" --no-build >"$D/gate-$version-$cfg-$leg.out" 2>&1
     mark "$cfg $leg exit=$?"
+    memory_log stop "$D/gate-$version-$cfg-$leg.memory"
     grep -aE "$PICK" "$D/gate-$version-$cfg-$leg.out" | cut -c1-240 | tail -40
   done
 }

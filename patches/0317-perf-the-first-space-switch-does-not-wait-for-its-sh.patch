@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Mon, 28 Dec 2026 12:28:11 -0500
+Subject: perf: the first Space switch does not wait for its shaders (S-372)
+
+The first switch to a Space whose page sleeps could stand still for 0.3 to 1.4
+seconds with none to two frames drawn. A trace names what it waited for: with
+nothing in the system's shader cache, as after an install or an update of
+macOS, three Metal pipelines are made as the sidebar slides, on first use. They
+draw the faded end of a long title and an icon, both dimmed, and a picture
+under a rounded clip.
+
+A second after the start those three are made ahead, on a thread of their own,
+for both kinds of tile the sidebar is drawn into. Chromium's own preparation
+after the start covers its own drawing and not these, and
+--disable-skia-graphite-precompilation turns this one off as well.
+
+Why: docs/features/motion.md O12
+Removable when: Chromium keeps its Graphite pipelines ready across a start.
+
+Tests: MotionFramesTest.ASpaceSwitchAfterTheSidebarsMotionsSlides on the Mac,
+with the system's shader cache emptied before each run: 4 of 4 pass, the
+longest wait 33 to 57 ms; with the preparation off 4 of 4 fail, at 283 to 332
+ms.
+---
+ gpu/command_buffer/service/BUILD.gn           |  3 +
+ .../service/shared_context_state.cc           | 18 ++++++
+ .../service/stedding_shaders.cc               | 57 +++++++++++++++++++
+ gpu/command_buffer/service/stedding_shaders.h | 26 +++++++++
+ 4 files changed, 104 insertions(+)
+ create mode 100644 gpu/command_buffer/service/stedding_shaders.cc
+ create mode 100644 gpu/command_buffer/service/stedding_shaders.h
+
+diff --git a/gpu/command_buffer/service/BUILD.gn b/gpu/command_buffer/service/BUILD.gn
+index 914181b466088..7ab11a8525fae 100644
+--- a/gpu/command_buffer/service/BUILD.gn
++++ b/gpu/command_buffer/service/BUILD.gn
+@@ -193,6 +193,9 @@ target(link_target_type, "gles2_sources") {
+     "graphite_shared_context.h",
+     "graphite_utils.cc",
+     "graphite_utils.h",
++    # docs/features/motion.md O12 (BACKLOG S-372).
++    "stedding_shaders.cc",
++    "stedding_shaders.h",
+     "id_manager.cc",
+     "id_manager.h",
+     "indexed_buffer_binding_host.cc",
+diff --git a/gpu/command_buffer/service/shared_context_state.cc b/gpu/command_buffer/service/shared_context_state.cc
+index 17f1eb2c76f9e..f40009c1c2a51 100644
+--- a/gpu/command_buffer/service/shared_context_state.cc
++++ b/gpu/command_buffer/service/shared_context_state.cc
+@@ -5,6 +5,7 @@
+ #include "gpu/command_buffer/service/shared_context_state.h"
+ 
+ #include "base/atomic_sequence_num.h"
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/immediate_crash.h"
+@@ -35,8 +36,10 @@
+ #include "gpu/command_buffer/service/service_transfer_cache.h"
+ #include "gpu/command_buffer/service/service_utils.h"
+ #include "gpu/command_buffer/service/skia_utils.h"
++#include "gpu/command_buffer/service/stedding_shaders.h"
+ #include "gpu/config/gpu_driver_bug_workarounds.h"
+ #include "gpu/config/gpu_finch_features.h"
++#include "gpu/config/gpu_switches.h"
+ #include "gpu/config/skia_limits.h"
+ #include "gpu/ipc/common/gpu_client_ids.h"
+ #include "gpu/vulkan/buildflags.h"
+@@ -651,6 +654,21 @@ bool SharedContextState::InitializeGraphite(
+     return false;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  // docs/features/motion.md O12 (BACKLOG S-372): the few the sidebar needs, a
++  // second after the start as Chromium's own are; off with Chromium's switch.
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          switches::kDisableSkiaGraphitePrecompilation)) {
++    base::ThreadPool::PostDelayedTask(
++        FROM_HERE,
++        {base::TaskPriority::BEST_EFFORT,
++         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
++        base::BindOnce(&stedding::PrepareShaders,
++                       graphite_shared_context->makePrecompileContext()),
++        base::Seconds(1));
++  }
++#endif
++
+   if (gpu_preferences.perform_graphite_precompilation) {
+     InitiatePrecompilation(graphite_shared_context);
+ 
+diff --git a/gpu/command_buffer/service/stedding_shaders.cc b/gpu/command_buffer/service/stedding_shaders.cc
+new file mode 100644
+index 0000000000000..ba2209037b066
+--- /dev/null
++++ b/gpu/command_buffer/service/stedding_shaders.cc
+@@ -0,0 +1,57 @@
++// Copyright 2026 The Stedding Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "gpu/command_buffer/service/stedding_shaders.h"
++
++#include "third_party/skia/include/core/SkBlendMode.h"
++#include "third_party/skia/include/core/SkColorType.h"
++#include "third_party/skia/include/core/SkImageInfo.h"
++#include "third_party/skia/include/gpu/graphite/PrecompileContext.h"
++#include "third_party/skia/include/gpu/graphite/precompile/PaintOptions.h"
++#include "third_party/skia/include/gpu/graphite/precompile/Precompile.h"
++#include "third_party/skia/include/gpu/graphite/precompile/PrecompileShader.h"
++
++namespace stedding {
++
++void PrepareShaders(
++    std::unique_ptr<skgpu::graphite::PrecompileContext> context) {
++  using skgpu::graphite::DrawTypeFlags;
++  using skgpu::graphite::PaintOptions;
++  namespace shaders = skgpu::graphite::PrecompileShaders;
++
++  // A tile of the window's own layers: one of plain shapes, and one with a
++  // curve in it, which is drawn with more samples.
++  const skgpu::graphite::RenderPassProperties tiles[] = {
++      {skgpu::graphite::DepthStencilFlags::kDepth, kBGRA_8888_SkColorType,
++       /*fDstCS=*/nullptr, /*fRequiresMSAA=*/false},
++      {skgpu::graphite::DepthStencilFlags::kDepthStencil,
++       kBGRA_8888_SkColorType, /*fDstCS=*/nullptr, /*fRequiresMSAA=*/true}};
++
++  // The faded end of a title too long for its row, in a dimmed row.
++  PaintOptions faded_title;
++  faded_title.setShaders(
++      {shaders::LinearGradient(shaders::GradientShaderFlags::kSmall)});
++  faded_title.setBlendModes({SkBlendMode::kSrcOver});
++  faded_title.setPaintColorIsOpaque(false);
++  skgpu::graphite::Precompile(context.get(), faded_title,
++                              DrawTypeFlags::kBitmapText_Mask, tiles);
++
++  // An icon, dimmed as a sleeping tab's is; and one under a rounded clip.
++  const SkColorInfo pixels{kRGBA_8888_SkColorType, kPremul_SkAlphaType,
++                           nullptr};
++  PaintOptions icon;
++  icon.setShaders({shaders::Image(shaders::ImageShaderFlags::kExcludeCubic,
++                                  {&pixels, 1}, {})});
++  icon.setBlendModes({SkBlendMode::kSrcOver});
++  skgpu::graphite::Precompile(
++      context.get(), icon,
++      static_cast<DrawTypeFlags>(DrawTypeFlags::kNonAAFillRect |
++                                 DrawTypeFlags::kAnalyticClip),
++      tiles);
++  icon.setPaintColorIsOpaque(false);
++  skgpu::graphite::Precompile(context.get(), icon,
++                              DrawTypeFlags::kNonAAFillRect, tiles);
++}
++
++}  // namespace stedding
+diff --git a/gpu/command_buffer/service/stedding_shaders.h b/gpu/command_buffer/service/stedding_shaders.h
+new file mode 100644
+index 0000000000000..37d8bab36d57d
+--- /dev/null
++++ b/gpu/command_buffer/service/stedding_shaders.h
+@@ -0,0 +1,26 @@
++// Copyright 2026 The Stedding Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef GPU_COMMAND_BUFFER_SERVICE_STEDDING_SHADERS_H_
++#define GPU_COMMAND_BUFFER_SERVICE_STEDDING_SHADERS_H_
++
++#include <memory>
++
++namespace skgpu::graphite {
++class PrecompileContext;
++}  // namespace skgpu::graphite
++
++namespace stedding {
++
++// docs/features/motion.md O12 (BACKLOG S-372): makes the shaders the sidebar
++// first needs as a Space with a sleeping page slides in, so that no frame of
++// that slide waits for one. Made on first use they took 0.3 to 1.4 s, with
++// nothing in the system's own shader cache: after an install, an update of
++// the system or the browser's first start. For a thread that may wait.
++void PrepareShaders(
++    std::unique_ptr<skgpu::graphite::PrecompileContext> context);
++
++}  // namespace stedding
++
++#endif  // GPU_COMMAND_BUFFER_SERVICE_STEDDING_SHADERS_H_

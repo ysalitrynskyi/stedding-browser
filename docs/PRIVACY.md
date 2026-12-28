@@ -357,6 +357,12 @@ tab is; up to 0.7.12 it was not. Copy File puts a downloaded file on the clipboa
 only when the user chooses it. Move to Trash moves a file to the system's Trash or Recycle
 Bin rather than deleting it outright.
 
+**Show recent screenshots in the Downloads panel** (off by default; `features/sidebar-panels.md`
+Pn21) reads the folder the system saves screenshots to, and only while the panel is open.
+It looks at the names, dates and, on the Mac, the system's own mark of the pictures there,
+and shows the newest six of the last week. Nothing is copied, kept or sent. macOS may ask
+first whether Stedding can read that folder.
+
 ## Pictures of pages in hover cards
 
 Hovering a tab that is not on screen shows a small picture of its page (`features/pins.md`
@@ -367,6 +373,9 @@ memory: never written to disk, never put in the saved session, never sent. It go
 tab closes or the browser quits, so none comes back after a restart. A sleeping tab keeps a
 picture it already had; a tab not shown in this run has none. Private windows work the
 same way. Settings › Appearance › **Show tab preview images** turns the pictures off.
+With **Show an essential's page live when you point at it** on (off by default; H35), the
+picture of an awake essential is taken again about twice a second while its card is up, and
+is held in memory in the same way.
 
 ## Report a Problem
 

@@ -29,6 +29,8 @@ The gates, on one frozen series (310 patches):
 - Both Linux builds were made twice from the same source, and every file and object is the same.
 - The installers: 0.7.12 to 0.8.1, removed, installed anew; the acceptance scripts on Windows (39 of 39) and on
   the signed app on the Mac.
+- Live, after it was out: 0.7.12 updated itself on the Mac and on Windows, through apt, through dnf and as a
+  Flatpak. The ARM64 files ran on GitHub's ARM machines before any feed offered them.
 
 ## 2026-12-27 -- 0.8.0 paused (S-780)
 

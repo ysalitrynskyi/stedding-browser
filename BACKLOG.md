@@ -25,7 +25,7 @@ spec rows, patches and `docs/PROJECT-LOG.md` entries it names, and in this file'
 has not (`PLAN.md` decision 66). Chromium 160 is a step of its own, after it (decision 50). In this order:
 
 1. **Built already:** the side panel beside the page, S-784 (issue 174) and S-785; what is left is their run
-   on Linux and in the builds with DCHECKs and ASan.
+   in the builds with DCHECKs and ASan.
 2. **Faults a person meets:** S-786, the row beside the camera takes no clicks (issue 172); S-372, the stall
    as a Space switches; S-790, Linux's Dark theme that does nothing.
 3. **Small things asked for:** S-787, a click in History that shows it was taken (issue 177); S-788, a page of

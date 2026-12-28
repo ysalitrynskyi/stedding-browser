@@ -24,7 +24,8 @@ Windows, for the empty panel on the Mac, there in the two layouts with the sideb
   to left and full screen. The neighbouring browser tests pass.
 - Windows, `win-release`: the neighbouring browser tests pass, 12 of them only when run alone. Eight of
   Chromium's own browser tests and three of its unit tests fail, and fail at the same lines without the two fixes.
-- Not tried: Linux, and the builds with DCHECKs or ASan.
+- Linux, `linux-release` under Xvfb: the new test and its neighbours pass, 96 of 96. Not looked at on a desktop.
+- Not tried: the builds with DCHECKs or ASan.
 
 ## 2026-12-28 -- 0.8.1: an AI extension leaves sleeping tabs asleep
 

@@ -7,6 +7,20 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-28 -- 0.8.2 held, its faults first
+
+No release and no more features for now (`PLAN.md` decision 67). Two reviews of the new patches found fourteen
+faults, all fixed: seven in the page of an empty Space (S-788), among them what was typed in it lost as the
+Space was left; the rest in Tidy Tabs' Undo, the History row, the row beside the camera and the screenshots,
+where a picture whose bytes look like a template stopped the browser. None of that code had been released.
+
+S-714: a Space of 400 tabs took half a second to show. A profile named the cause: each row shown or hidden laid
+the whole list out again. The tool for it was there, made for a new window's pins (S-546), and now holds over a
+switch of Space and a window's restore too; loops that looked each tab up by its place walk the list instead.
+The figures are in the row.
+
+S-628's second suspect, the wait for a page with no frame, was measured and is out.
+
 ## 2026-12-28 -- 0.8.2's list built
 
 Everything planned for 0.8.2 is in the series; what is left before the release is in `BACKLOG.md`.

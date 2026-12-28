@@ -25,12 +25,14 @@ subscription. DevTools' Push button names the session looked at.
 Why: docs/features/sessions.md S56, BACKLOG S-699
 Removable when: Chromium's push messaging tells storage partitions apart
 ---
+ .../background_sync_delegate_impl.cc          |  23 +-
  chrome/browser/push_messaging/BUILD.gn        |   1 +
  .../push_messaging_notification_manager.cc    |  65 +++-
  .../push_messaging_service_impl.cc            |  69 +++-
  .../push_messaging_service_impl.h             |   9 +-
+ ...storage_access_grant_permission_context.cc |  12 +-
  chrome/test/stedding/BUILD.gn                 |   8 +
- .../background_sync_session_browsertest.cc    | 242 ++++++++++++
+ .../background_sync_session_browsertest.cc    | 336 ++++++++++++++++
  .../test/stedding/push_session_browsertest.cc | 362 ++++++++++++++++++
  .../background_sync_controller_impl.cc        |  46 ++-
  .../background_sync_controller_impl.h         |   5 +
@@ -42,10 +44,42 @@ Removable when: Chromium's push messaging tells storage partitions apart
  .../push_messaging/push_messaging_router.cc   |  20 +-
  .../public/browser/push_messaging_service.cc  | 164 ++++++--
  .../public/browser/push_messaging_service.h   |  38 ++
- 17 files changed, 991 insertions(+), 94 deletions(-)
+ 19 files changed, 1105 insertions(+), 109 deletions(-)
  create mode 100644 chrome/test/stedding/background_sync_session_browsertest.cc
  create mode 100644 chrome/test/stedding/push_session_browsertest.cc
 
+diff --git a/chrome/browser/background_sync/background_sync_delegate_impl.cc b/chrome/browser/background_sync/background_sync_delegate_impl.cc
+index ae0b81fec37f7..cb923519c074d 100644
+--- a/chrome/browser/background_sync/background_sync_delegate_impl.cc
++++ b/chrome/browser/background_sync/background_sync_delegate_impl.cc
+@@ -167,16 +167,15 @@ void BackgroundSyncDelegateImpl::OnEngagementEvent(
+ 
+   suspended_periodic_sync_origins_.erase(iter);
+ 
+-  // Engagement is always accumulated in the main frame.
+-  auto* storage_partition =
+-      web_contents->GetPrimaryMainFrame()->GetStoragePartition();
+-  if (!storage_partition)
+-    return;
+-
+-  auto* background_sync_context = storage_partition->GetBackgroundSyncContext();
+-  if (!background_sync_context)
+-    return;
+-
+-  background_sync_context->RevivePeriodicBackgroundSyncRegistrations(
+-      std::move(origin));
++  // Stedding (sessions S57, BACKLOG S-748): in every session. The engagement
++  // is the profile's, and so is the list the site was just taken off: a visit
++  // in one Space left the site's sync in another suspended until the next
++  // start.
++  profile_->ForEachLoadedStoragePartition(
++      [&origin](content::StoragePartition* partition) {
++        if (content::BackgroundSyncContext* const context =
++                partition->GetBackgroundSyncContext()) {
++          context->RevivePeriodicBackgroundSyncRegistrations(origin);
++        }
++      });
+ }
 diff --git a/chrome/browser/push_messaging/BUILD.gn b/chrome/browser/push_messaging/BUILD.gn
 index 74ec11f42a8fb..62cdb1d826161 100644
 --- a/chrome/browser/push_messaging/BUILD.gn
@@ -375,6 +409,29 @@ index 8523885c59688..075c001dc4371 100644
  
    // Testing methods -----------------------------------------------------------
  
+diff --git a/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc b/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc
+index cef7b2361df86..ebf92313dd6fb 100644
+--- a/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc
++++ b/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc
+@@ -668,9 +668,15 @@ void StorageAccessGrantPermissionContext::NotifyPermissionSetInternal(
+   // partition has updated and ack'd the update. This prevents a race where
+   // the renderer could initiate a network request based on the response to this
+   // request before the access grants have updated in the network service.
+-  browser_context()
+-      ->GetDefaultStoragePartition()
+-      ->GetCookieManagerForBrowserProcess()
++  // Stedding (sessions S57, BACKLOG S-748): the partition is the asking page's
++  // own. A Space with its own session has another than the profile's, and its
++  // page was told before the grant had reached it.
++  content::RenderFrameHost* const asking = content::RenderFrameHost::FromID(
++      request_data.id.global_render_frame_host_id());
++  content::StoragePartition* const partition =
++      asking ? asking->GetStoragePartition()
++             : browser_context()->GetDefaultStoragePartition();
++  partition->GetCookieManagerForBrowserProcess()
+       ->SetContentSettings(
+           ContentSettingsType::STORAGE_ACCESS, grants,
+           base::BindOnce(
 diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
 index 41e28a567c7aa..1937d3b399c97 100644
 --- a/chrome/test/stedding/BUILD.gn
@@ -403,10 +460,10 @@ index 41e28a567c7aa..1937d3b399c97 100644
      # BACKLOG S-236, S-237: the launched defaults, and the certificate checks
 diff --git a/chrome/test/stedding/background_sync_session_browsertest.cc b/chrome/test/stedding/background_sync_session_browsertest.cc
 new file mode 100644
-index 0000000000000..6ac3cb0749b6a
+index 0000000000000..34aeb7c6203d1
 --- /dev/null
 +++ b/chrome/test/stedding/background_sync_session_browsertest.cc
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,336 @@
 +// Copyright 2026 The Stedding Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -418,12 +475,20 @@ index 0000000000000..6ac3cb0749b6a
 +// included, and for good. It had ended in the profile's own storage alone, and
 +// until the next start.
 +
++#include <memory>
 +#include <optional>
 +#include <string>
 +#include <string_view>
 +
++#include "base/functional/bind.h"
 +#include "base/hash/hash.h"
++#include "base/location.h"
++#include "base/metrics/field_trial.h"
++#include "base/metrics/field_trial_params.h"
++#include "base/run_loop.h"
++#include "base/task/single_thread_task_runner.h"
 +#include "base/test/run_until.h"
++#include "base/time/time.h"
 +#include "base/values.h"
 +#include "build/build_config.h"
 +#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -440,12 +505,15 @@ index 0000000000000..6ac3cb0749b6a
 +#include "components/content_settings/core/browser/host_content_settings_map.h"
 +#include "components/content_settings/core/common/content_settings.h"
 +#include "components/content_settings/core/common/content_settings_types.h"
++#include "components/site_engagement/content/site_engagement_service.h"
 +#include "content/public/browser/storage_partition_config.h"
 +#include "content/public/browser/web_contents.h"
 +#include "content/public/test/browser_test.h"
 +#include "content/public/test/browser_test_utils.h"
 +#include "content/public/test/test_devtools_protocol_client.h"
 +#include "net/test/embedded_test_server/embedded_test_server.h"
++#include "net/test/embedded_test_server/http_request.h"
++#include "net/test/embedded_test_server/http_response.h"
 +#include "testing/gtest/include/gtest/gtest.h"
 +#include "third_party/skia/include/core/SkColor.h"
 +#include "ui/base/window_open_disposition.h"
@@ -602,6 +670,89 @@ index 0000000000000..6ac3cb0749b6a
 +
 +  Set(CONTENT_SETTING_BLOCK);
 +  EXPECT_TRUE(EndsSoon(work_page)) << "Work's sync goes on";
++}
++
++// With a second between a site's syncs, and a site whose worker notes one.
++class BackgroundSyncVisitTest : public BackgroundSyncSessionTest {
++ protected:
++  void SetUp() override {
++    // As BackgroundSyncControllerImpl reads it.
++    const base::FieldTrialParams params = {
++        {"min_periodic_sync_events_interval_sec", "1"}};
++    ASSERT_TRUE(
++        base::AssociateFieldTrialParams("BackgroundSync", "Quick", params));
++    base::FieldTrialList::CreateFieldTrial("BackgroundSync", "Quick");
++    BackgroundSyncSessionTest::SetUp();
++  }
++
++  void SetUpOnMainThread() override {
++    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
++        [](const net::test_server::HttpRequest& request)
++            -> std::unique_ptr<net::test_server::HttpResponse> {
++          const bool worker = request.relative_url == "/news/worker.js";
++          if (!worker && request.relative_url != "/news/") {
++            return nullptr;
++          }
++          auto response =
++              std::make_unique<net::test_server::BasicHttpResponse>();
++          response->set_content_type(worker ? "text/javascript" : "text/html");
++          response->set_content(worker ? R"(
++              addEventListener('periodicsync', e => e.waitUntil(
++                  caches.open('news').then(
++                      news => news.put('/news/came', new Response('')))));)"
++                                       : "<title>news</title>");
++          return response;
++        }));
++    BackgroundSyncSessionTest::SetUpOnMainThread();
++  }
++
++  GURL NewsUrl() {
++    return embedded_test_server()->GetURL("localhost", "/news/");
++  }
++};
++
++// A site no one visits has its sync suspended, in every session: how much a
++// site is used is the profile's. A visit in Home wakes Work's too, which stayed
++// suspended until the next start.
++IN_PROC_BROWSER_TEST_F(BackgroundSyncVisitTest, AVisitWakesItInEverySession) {
++  content::WebContents* const home_page = Open(model()->active_id());
++  content::WebContents* const page = Open(AddWork());
++  content::TestDevToolsProtocolClient devtools;
++  devtools.AttachToBrowserTarget();
++  ASSERT_TRUE(devtools.SendCommandSync(
++      "Browser.grantPermissions",
++      base::DictValue()
++          .Set("origin", NewsUrl().DeprecatedGetOriginAsURL().spec())
++          .Set("permissions",
++               base::ListValue().Append("periodicBackgroundSync"))));
++  ASSERT_TRUE(content::NavigateToURL(page, NewsUrl()));
++  ASSERT_EQ("ready", content::EvalJs(page, R"(
++      navigator.serviceWorker.register('worker.js')
++          .then(() => navigator.serviceWorker.ready)
++          .then(() => 'ready', error => String(error));)"));
++  site_engagement::SiteEngagementService* const visits =
++      site_engagement::SiteEngagementService::Get(profile());
++  visits->ResetBaseScoreForURL(NewsUrl(), 0);
++  ASSERT_EQ(0, visits->GetScore(NewsUrl()));
++  ASSERT_EQ("registered", content::EvalJs(page, R"(
++      navigator.serviceWorker.ready
++          .then(worker => worker.periodicSync.register('news',
++                                                       {minInterval: 1000}))
++          .then(() => 'registered', error => String(error));)"));
++  const auto came = [&]() {
++    return content::EvalJs(page, "caches.match('/news/came').then(r => !!r)")
++        .ExtractBool();
++  };
++  base::RunLoop wait;
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, wait.QuitClosure(), base::Seconds(2));
++  wait.Run();
++  ASSERT_FALSE(came()) << "the premise: suspended while no one visits";
++
++  ASSERT_TRUE(content::NavigateToURL(home_page, NewsUrl()));
++  ASSERT_GT(visits->GetScore(NewsUrl()), 0);
++  EXPECT_TRUE(base::test::RunUntil(came)) << "Work's sync stays suspended";
++  devtools.DetachProtocolClient();
 +}
 +
 +// Taken back, and given again after a restart: the sync that ended is not

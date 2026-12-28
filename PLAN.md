@@ -434,6 +434,9 @@ still open is a BACKLOG row naming its id.
 66. Decided on 2026-12-28: the next release, 0.8.2, takes from the backlog, from the GitHub issues and
     from new ideas alike. Its list and its order are in `BACKLOG.md`, "The next release". The whole of
     it is built, the new features too.
+67. Decided on 2026-12-28: 0.8.2 is held. Four releases came out in seven days, and 0.8.0 had to be
+    replaced the day after. No more features go into it: the faults still open in the code are fixed
+    first, its new code is reviewed, and it is used day to day before the code is frozen for the gate.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

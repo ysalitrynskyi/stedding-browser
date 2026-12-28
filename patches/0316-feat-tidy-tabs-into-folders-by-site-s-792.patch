@@ -20,19 +20,19 @@ SpaceWindowTest.UndoOfATidyLeavesLaterChanges,
 CommandBarViewTest.TidyTabsIsListedWhileASiteHasThree.
 ---
  chrome/app/stedding_strings.grdp              |   6 +
- chrome/browser/ui/spaces/BUILD.gn             |   3 +
- chrome/browser/ui/spaces/space_model.cc       | 134 ++++++++++++++++++
- chrome/browser/ui/spaces/space_model.h        |  27 ++++
- .../ui/spaces/space_model_window_unittest.cc  | 100 +++++++++++++
+ chrome/browser/ui/spaces/BUILD.gn             |   4 +
+ chrome/browser/ui/spaces/space_model.cc       | 205 ++++++++++++++++--
+ chrome/browser/ui/spaces/space_model.h        |  31 +++
+ .../ui/spaces/space_model_window_unittest.cc  | 182 +++++++++++++++-
  .../browser/ui/stedding/menu_text_unittest.cc |   1 +
  chrome/browser/ui/toasts/api/toast_id.cc      |   2 +
  chrome/browser/ui/toasts/api/toast_id.h       |   5 +-
- chrome/browser/ui/toasts/toast_service.cc     |  18 +++
+ chrome/browser/ui/toasts/toast_service.cc     |  18 ++
  .../ui/views/commandbar/command_bar_view.cc   |  13 ++
- .../commandbar/command_bar_view_unittest.cc   |  26 ++++
- .../ui/views/spaces/space_switcher_view.cc    |  29 ++++
+ .../commandbar/command_bar_view_unittest.cc   |  26 +++
+ .../ui/views/spaces/space_switcher_view.cc    |  29 +++
  .../ui/views/spaces/space_switcher_view.h     |   1 +
- 13 files changed, 364 insertions(+), 1 deletion(-)
+ 13 files changed, 499 insertions(+), 24 deletions(-)
 
 diff --git a/chrome/app/stedding_strings.grdp b/chrome/app/stedding_strings.grdp
 index 6a4f2540c023d..4f73a2aba1c6d 100644
@@ -52,7 +52,7 @@ index 6a4f2540c023d..4f73a2aba1c6d 100644
      Undo
    </message>
 diff --git a/chrome/browser/ui/spaces/BUILD.gn b/chrome/browser/ui/spaces/BUILD.gn
-index dd47c0a0e8e80..19a17fc70de29 100644
+index dd47c0a0e8e80..557165f610cb2 100644
 --- a/chrome/browser/ui/spaces/BUILD.gn
 +++ b/chrome/browser/ui/spaces/BUILD.gn
 @@ -216,6 +216,9 @@ source_set("spaces") {
@@ -65,8 +65,16 @@ index dd47c0a0e8e80..19a17fc70de29 100644
      "//services/network/public/mojom",
      "//url",
      # gn check (BACKLOG S-335): what this target's files include.
+@@ -362,6 +365,7 @@ source_set("sidebar_sync") {
+     "//components/prefs",
+   ]
+   deps = [
++    "//chrome/browser/ui/stedding:empty_space",
+     "//chrome/browser/lifetime",
+     # live-folders Lf9: a live folder's rows stay out of sync.
+     "//chrome/browser/ui/live_folders:note",
 diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
-index defe561cd1c98..b6d4f0daac345 100644
+index defe561cd1c98..d3fca91ab16c2 100644
 --- a/chrome/browser/ui/spaces/space_model.cc
 +++ b/chrome/browser/ui/spaces/space_model.cc
 @@ -79,11 +79,13 @@
@@ -91,7 +99,59 @@ index defe561cd1c98..b6d4f0daac345 100644
  #include "ui/base/page_transition_types.h"
  #include "url/gurl.h"
  
-@@ -2806,6 +2809,137 @@ void SpaceModel::CloseDuplicateTabs() {
+@@ -409,6 +412,11 @@ SpaceModel::SpaceModel(BrowserWindowInterface& browser) : SpaceModel() {
+         service->TabRestored(contents, /*pinned=*/false);
+       }
+     });
++    // A PDF always counts as holding work, and one no one touched is to close.
++    stedding::SetEmptySpaceHoldsWorkCheck([](tabs::TabInterface* tab) {
++      return tab->GetContents()->GetContentsMimeType() != "application/pdf" &&
++             stedding::PageHasUnsavedWork(tab);
++    });
+     return true;
+   }();
+   std::ignore = registered;
+@@ -1209,8 +1217,7 @@ bool SpaceModel::HasTabsOfItsOwn(const SpaceId& id) const {
+   if (!tab_strip_model_) {
+     return false;
+   }
+-  for (int i = 0; i < tab_strip_model_->count(); ++i) {
+-    tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(i);
++  for (tabs::TabInterface* const tab : *tab_strip_model_) {
+     // An agents' tab shows in no Space (agents Ag2).
+     if (tab->IsPinned() || IsAgentTab(tab)) {
+       continue;
+@@ -1247,6 +1254,9 @@ void SpaceModel::RefileTabs(const SpaceId& from, const SpaceId& to) {
+       moved.push_back(tab);
+     }
+   }
++  // BACKLOG S-714: the rows are drawn once, when all are filed. Drawn for each
++  // tab, a Space of 400 took a second to delete.
++  ScopedBulkFiling filing(this);
+   for (tabs::TabInterface* const tab : moved) {
+     observers_.Notify(&Observer::OnTabSpaceChanged, tab);
+     // A tab leaving an isolated Space leaves its jar (sessions S9), but an
+@@ -1422,8 +1432,7 @@ std::vector<tabs::TabInterface*> SpaceModel::SleepableTabsOf(
+   if (!tab_strip_model_) {
+     return out;
+   }
+-  for (int i = 0; i < tab_strip_model_->count(); ++i) {
+-    tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(i);
++  for (tabs::TabInterface* const tab : *tab_strip_model_) {
+     if (tab->IsPinned()) {
+       continue;  // Essentials live in every Space and stay awake.
+     }
+@@ -2629,8 +2638,7 @@ void SpaceModel::ClearUnpinnedTabs() {
+   // Collect first, close after: closing shifts every index behind it. Handles,
+   // not pointers: a close can take other tabs with it.
+   std::vector<tabs::TabHandle> doomed;
+-  for (int i = 0; i < tab_strip_model_->count(); ++i) {
+-    tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(i);
++  for (tabs::TabInterface* const tab : *tab_strip_model_) {
+     // agents Ag2: Clear never closes an agents' tab, the view on screen or
+     // not.
+     if (tab->IsPinned() || !IsTabInActiveSpace(tab) || IsSpacePinned(tab) ||
+@@ -2806,6 +2814,158 @@ void SpaceModel::CloseDuplicateTabs() {
    }
  }
  
@@ -108,7 +168,9 @@ index defe561cd1c98..b6d4f0daac345 100644
 +    tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(i);
 +    if (!IsTabInActiveSpace(tab) || IsAgentTab(tab) || tab->IsPinned() ||
 +        IsSpacePinned(tab) || tab->IsSplit() || tab->GetGroup() ||
-+        !stedding::FolderPathForTab(tab).empty()) {
++        !stedding::FolderPathForTab(tab).empty() ||
++        // tabs R77: the page of an empty Space is no row, a web page or not.
++        stedding::IsEmptySpaceStandIn(tab)) {
 +      continue;
 +    }
 +    content::WebContents* const contents = tab->GetContents();
@@ -150,16 +212,17 @@ index defe561cd1c98..b6d4f0daac345 100644
 +    return;
 +  }
 +  auto tidy = std::make_unique<LastTidy>();
-+  for (int i = 0; i < tab_strip_model_->count(); ++i) {
-+    tidy->order.push_back(tab_strip_model_->GetTabAtIndex(i)->GetHandle());
++  for (tabs::TabInterface* const tab : *tab_strip_model_) {
++    tidy->order.push_back({tab->GetHandle(), stedding::EnsureTabToken(tab)});
 +  }
 +  size_t filed = 0;
 +  for (const auto& [site, tabs] : sites) {
 +    std::vector<int> indices;
-+    std::vector<tabs::TabHandle> handles;
++    std::vector<LastTidy::Row> rows;
 +    for (tabs::TabInterface* const tab : tabs) {
 +      indices.push_back(tab_strip_model_->GetIndexOfTab(tab));
-+      handles.push_back(tab->GetHandle());
++      rows.push_back(
++          {tab->GetHandle(), stedding::TabToken(tab->GetContents())});
 +    }
 +    std::ranges::sort(indices);
 +    tabs::FolderTabCollection* const folder =
@@ -170,7 +233,7 @@ index defe561cd1c98..b6d4f0daac345 100644
 +    // An address in another script is written as the address field writes it.
 +    folder->SetTitle(base::UTF16ToUTF8(url_formatter::IDNToUnicode(site)));
 +    filed += tabs.size();
-+    tidy->folders.emplace_back(folder->id(), std::move(handles));
++    tidy->folders.emplace_back(folder->id(), std::move(rows));
 +  }
 +  if (tidy->folders.empty()) {
 +    return;
@@ -185,37 +248,55 @@ index defe561cd1c98..b6d4f0daac345 100644
 +  if (!tidy || !tab_strip_model_) {
 +    return false;
 +  }
-+  std::set<tabs::TabHandle> loose;
-+  for (const auto& [id, handles] : tidy->folders) {
-+    for (const tabs::TabHandle& handle : handles) {
-+      tabs::TabInterface* const tab = handle.Get();
++  // windows G23: a row whose page was brought from another window, or taken
++  // there, is another tab now, with the same token.
++  std::map<std::string, tabs::TabInterface*> by_token;
++  std::set<const tabs::TabInterface*> here;
++  for (tabs::TabInterface* const tab : *tab_strip_model_) {
++    here.insert(tab);
++    if (const std::string token = stedding::TabToken(tab->GetContents());
++        !token.empty()) {
++      by_token.emplace(token, tab);
++    }
++  }
++  const auto tab_of = [&](const LastTidy::Row& row) -> tabs::TabInterface* {
++    tabs::TabInterface* const tab = row.tab.Get();
++    if (tab && here.contains(tab)) {
++      return tab;
++    }
++    const auto it = by_token.find(row.token);
++    return it == by_token.end() ? nullptr : it->second;
++  };
++  std::set<const tabs::TabInterface*> loose;
++  for (const auto& [id, rows] : tidy->folders) {
++    for (const LastTidy::Row& row : rows) {
++      tabs::TabInterface* const tab = tab_of(row);
 +      // Only what the tidy made is undone: a tab still in this window, straight
-+      // in its folder and not in a split since.
++      // in its folder, not in a split since, and no pin: a folder pinned since
++      // is kept with what is in it.
 +      const tabs::TabCollection* const parent =
 +          tab ? tab->GetParentCollection() : nullptr;
-+      if (!parent ||
-+          tab_strip_model_->GetIndexOfTab(tab) == TabStripModel::kNoTab ||
++      if (!parent || IsSpacePinned(tab) ||
 +          parent->type() != tabs::TabCollection::Type::FOLDER ||
 +          static_cast<const tabs::FolderTabCollection*>(parent)->id() != id) {
 +        continue;
 +      }
 +      tab_strip_model_->MoveTabOutOfFolders(
 +          tab_strip_model_->GetIndexOfTab(tab));
-+      loose.insert(handle);
++      loose.insert(tab);
 +    }
 +  }
 +  // Each goes just after the tab it was after. The tabs are taken from the
 +  // first on, so that one is in its own place by then.
 +  int after = -1;
-+  for (const tabs::TabHandle& handle : tidy->order) {
-+    tabs::TabInterface* const tab = handle.Get();
-+    const int index =
-+        tab ? tab_strip_model_->GetIndexOfTab(tab) : TabStripModel::kNoTab;
-+    if (index == TabStripModel::kNoTab) {
++  for (const LastTidy::Row& row : tidy->order) {
++    tabs::TabInterface* const tab = tab_of(row);
++    if (!tab) {
 +      continue;
 +    }
-+    if (!loose.contains(handle)) {
-+      after = std::max(after, index);
++    const int index = tab_strip_model_->GetIndexOfTab(tab);
++    if (!loose.contains(tab)) {
++      after = index;
 +      continue;
 +    }
 +    const int to = index > after ? after + 1 : after;
@@ -229,8 +310,90 @@ index defe561cd1c98..b6d4f0daac345 100644
  void SpaceModel::SetSpaceName(const SpaceId& id, std::string name) {
    if (registry_) {
      registry_->SetName(id, std::move(name));
+@@ -3671,10 +3831,10 @@ void SpaceModel::MoveTabsToSpace(const std::vector<tabs::TabInterface*>& tabs,
+   if (tab_strip_model_) {
+     // Each lands just after its outermost folder, so the last goes first and
+     // the ones before it land ahead of it: the moved rows keep their order.
+-    std::ranges::sort(moving, [&](tabs::TabInterface* a, tabs::TabInterface* b) {
+-      return tab_strip_model_->GetIndexOfTab(a) >
+-             tab_strip_model_->GetIndexOfTab(b);
+-    });
++    std::ranges::sort(moving, std::ranges::greater(),
++                      [&](const tabs::TabInterface* tab) {
++                        return tab_strip_model_->GetIndexOfTab(tab);
++                      });
+     for (tabs::TabInterface* const tab : moving) {
+       const int index = tab_strip_model_->GetIndexOfTab(tab);
+       if (index != TabStripModel::kNoTab) {
+@@ -3682,8 +3842,12 @@ void SpaceModel::MoveTabsToSpace(const std::vector<tabs::TabInterface*>& tabs,
+       }
+     }
+   }
+-  for (tabs::TabInterface* const tab : moving) {
+-    SetSpaceForTab(tab, id);
++  {
++    // BACKLOG S-714: one redraw for all of them.
++    ScopedBulkFiling filing(this);
++    for (tabs::TabInterface* const tab : moving) {
++      SetSpaceForTab(tab, id);
++    }
+   }
+   for (const tab_groups::TabGroupId& group : whole_groups) {
+     MoveGroupToSpace(group, id);
+@@ -4286,8 +4450,9 @@ SpaceModel::TabsRoutesWouldMove() {
+   }
+   for (int i = 0; i < tab_strip_model_->count(); ++i) {
+     tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(i);
+-    // agents Ag2: an agents' tab is in no Space.
+-    if (IsAgentTab(tab)) {
++    // agents Ag2: an agents' tab is in no Space. Nor is the page of an empty
++    // Space a row of it (tabs R77).
++    if (IsAgentTab(tab) || stedding::IsEmptySpaceStandIn(tab)) {
+       continue;
+     }
+     bool in_a_folder = false;
+@@ -4529,8 +4694,7 @@ std::vector<tabs::TabInterface*> SpaceModel::AgentTabs() const {
+   if (!tab_strip_model_ || agent_tabs_.empty()) {
+     return out;
+   }
+-  for (int i = 0; i < tab_strip_model_->count(); ++i) {
+-    tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(i);
++  for (tabs::TabInterface* const tab : *tab_strip_model_) {
+     if (IsAgentTab(tab)) {
+       out.push_back(tab);
+     }
+@@ -4556,8 +4720,7 @@ void SpaceModel::RefreshAgentTabs() {
+       !prefs || prefs->GetBoolean(stedding::prefs::kSpacesAgentsPlace);
+   base::flat_set<tabs::TabHandle> now;
+   if (tab_strip_model_ && on) {
+-    for (int i = 0; i < tab_strip_model_->count(); ++i) {
+-      tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(i);
++    for (tabs::TabInterface* const tab : *tab_strip_model_) {
+       // An essential is the user's, in every Space (spaces B6).
+       if (!tab->IsPinned() && stedding::IsAgentContents(tab->GetContents())) {
+         now.insert(tab->GetHandle());
+@@ -6130,8 +6293,7 @@ int SpaceModel::CountPagesAJarChangeReloads(const SpaceId& id) const {
+     if (!tabs) {
+       return;
+     }
+-    for (int i = 0; i < tabs->count(); ++i) {
+-      tabs::TabInterface* const tab = tabs->GetTabAtIndex(i);
++    for (tabs::TabInterface* const tab : *tabs) {
+       content::WebContents* const contents = tab->GetContents();
+       // A new-tab page reloads too, but holds nothing to tell anyone, unless
+       // it is a web page an administrator gives new tabs. An agent's tab in a
+@@ -6167,8 +6329,7 @@ int SpaceModel::CountTabsOf(const SpaceId& id, bool every_window) const {
+     if (!strip) {
+       return;
+     }
+-    for (int i = 0; i < strip->count(); ++i) {
+-      tabs::TabInterface* const tab = strip->GetTabAtIndex(i);
++    for (tabs::TabInterface* const tab : *strip) {
+       // A shared essential is in every Space, and the Space's page is no tab
+       // of it: the sidebar does not list it, and it closes once another row
+       // shows (tabs R66).
 diff --git a/chrome/browser/ui/spaces/space_model.h b/chrome/browser/ui/spaces/space_model.h
-index 638c86b6afa26..ec8f861d1f549 100644
+index 638c86b6afa26..36d492a16b03c 100644
 --- a/chrome/browser/ui/spaces/space_model.h
 +++ b/chrome/browser/ui/spaces/space_model.h
 @@ -134,6 +134,9 @@ class SpaceModel : public TabStripModelObserver,
@@ -264,7 +427,7 @@ index 638c86b6afa26..ec8f861d1f549 100644
    void SetSpaceName(const SpaceId& id, std::string name);
    // spaces B43: one colour, which both looks take; it clears a pair.
    void SetSpaceColor(const SpaceId& id, SkColor color);
-@@ -1405,6 +1422,16 @@ class SpaceModel : public TabStripModelObserver,
+@@ -1405,6 +1422,20 @@ class SpaceModel : public TabStripModelObserver,
                     SpaceId to,
                     bool foreground);
    std::optional<LastRoute> last_route_;
@@ -273,16 +436,20 @@ index 638c86b6afa26..ec8f861d1f549 100644
 +  struct LastTidy {
 +    LastTidy();
 +    ~LastTidy();
-+    std::vector<tabs::TabHandle> order;
-+    std::vector<std::pair<tabs::FolderId, std::vector<tabs::TabHandle>>>
-+        folders;
++    // A tab, and the token its row keeps when the page changes windows.
++    struct Row {
++      tabs::TabHandle tab;
++      std::string token;
++    };
++    std::vector<Row> order;
++    std::vector<std::pair<tabs::FolderId, std::vector<Row>>> folders;
 +  };
 +  std::unique_ptr<LastTidy> last_tidy_;
    int routing_paused_ = 0;
    // ScopedNoTabKept's depth.
    int no_tab_kept_ = 0;
 diff --git a/chrome/browser/ui/spaces/space_model_window_unittest.cc b/chrome/browser/ui/spaces/space_model_window_unittest.cc
-index f76bb896778ac..75b234eb07a26 100644
+index f76bb896778ac..44e9f90fede0c 100644
 --- a/chrome/browser/ui/spaces/space_model_window_unittest.cc
 +++ b/chrome/browser/ui/spaces/space_model_window_unittest.cc
 @@ -20,6 +20,7 @@
@@ -293,7 +460,23 @@ index f76bb896778ac..75b234eb07a26 100644
  #include "base/test/bind.h"
  #include "base/test/run_until.h"
  #include "base/test/scoped_run_loop_timeout.h"
-@@ -1924,6 +1925,105 @@ TEST_F(SpaceWindowTest, CloseDuplicateTabsKeepsTheSelectedTabPinsAndFolders) {
+@@ -40,7 +41,6 @@
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_registry.h"
+ #include "chrome/browser/ui/spaces/space_registry_factory.h"
+-#include "chrome/browser/ui/spaces/space_registry_factory.h"
+ #include "chrome/browser/ui/spaces/space_router.h"
+ #include "chrome/browser/ui/spaces/space_storage_partition.h"
+ #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
+@@ -49,6 +49,7 @@
+ #include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/stedding_prefs.h"
+ #include "chrome/browser/ui/stedding/tab_names.h"
++#include "chrome/browser/ui/stedding/tab_parents.h"
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_model.h"
+@@ -1924,6 +1925,185 @@ TEST_F(SpaceWindowTest, CloseDuplicateTabsKeepsTheSelectedTabPinsAndFolders) {
    EXPECT_TRUE(model().DuplicateTabsInActiveSpace().empty());
  }
  
@@ -391,6 +574,86 @@ index f76bb896778ac..75b234eb07a26 100644
 +  ASSERT_EQ(4, tabs().count());
 +  EXPECT_EQ(two, tabs().GetTabAtIndex(0));
 +  for (tabs::TabInterface* const tab : {site[0], site[2], site[3]}) {
++    EXPECT_NE(tabs::TabCollection::Type::FOLDER,
++              tab->GetParentCollection()->type());
++  }
++}
++
++// The folder `row` is in; the strip's own folder calls take it as theirs.
++tabs::FolderTabCollection* FolderOfRow(tabs::TabInterface* row) {
++  return static_cast<tabs::FolderTabCollection*>(
++      const_cast<tabs::TabCollection*>(row->GetParentCollection()));
++}
++
++// folders F54: a folder pinned since keeps what is in it: its tabs are pins,
++// and among the loose tabs they would break the pinned run.
++TEST_F(SpaceWindowTest, UndoOfATidyLeavesAPinnedFolder) {
++  std::vector<tabs::TabInterface*> site;
++  for (int i = 0; i < 3; ++i) {
++    AddTab(browser(), GURL("https://one.test/" + base::NumberToString(i)));
++    site.push_back(tabs().GetActiveTab());
++  }
++  AddTab(browser(), GURL("https://two.test/"));
++  model().TidyTabsIntoFolders();
++  const tabs::TabCollection* const parent = site[0]->GetParentCollection();
++  ASSERT_EQ(tabs::TabCollection::Type::FOLDER, parent->type());
++  model().SetFolderSpacePinned(FolderOfRow(site[0]), true);
++  ASSERT_TRUE(model().IsSpacePinned(site[0]));
++  EXPECT_FALSE(model().UndoLastTidy());
++  for (tabs::TabInterface* const tab : site) {
++    EXPECT_EQ(parent, tab->GetParentCollection());
++  }
++}
++
++// folders F54: each tab goes after the one it was after, wherever that one was
++// put since.
++TEST_F(SpaceWindowTest, UndoOfATidyFollowsATabMovedSince) {
++  const auto open = [this](const char* spec) {
++    AddTab(browser(), GURL(spec));
++    return tabs().GetActiveTab();
++  };
++  // Opened last is highest: b, a1, c, a2, a3.
++  tabs::TabInterface* const a3 = open("https://one.test/3");
++  tabs::TabInterface* const a2 = open("https://one.test/2");
++  tabs::TabInterface* const c = open("https://three.test/");
++  tabs::TabInterface* const a1 = open("https://one.test/1");
++  tabs::TabInterface* const b = open("https://two.test/");
++  model().TidyTabsIntoFolders();
++  ASSERT_EQ(a1->GetParentCollection(), a3->GetParentCollection());
++  tabs().MoveWebContentsAt(tabs().GetIndexOfTab(b), tabs().count() - 1,
++                           /*select_after_move=*/false);
++  EXPECT_TRUE(model().UndoLastTidy());
++  std::vector<tabs::TabInterface*> after;
++  for (int i = 0; i < tabs().count(); ++i) {
++    after.push_back(tabs().GetTabAtIndex(i));
++  }
++  EXPECT_EQ((std::vector<tabs::TabInterface*>{c, a2, a3, b, a1}), after);
++}
++
++// folders F54, windows G23: a row whose page came from another window since is
++// another tab, with the same token.
++TEST_F(SpaceWindowTest, UndoOfATidyFindsARowWhosePageCameHere) {
++  std::vector<tabs::TabInterface*> site;
++  for (int i = 0; i < 3; ++i) {
++    AddTab(browser(), GURL("https://one.test/" + base::NumberToString(i)));
++    site.push_back(tabs().GetActiveTab());
++  }
++  model().TidyTabsIntoFolders();
++  // What the list in every window does as the page comes: its tab beside the
++  // row's, in the row's folder, and the row's tab gone.
++  tabs::TabInterface* const row = site[0];
++  const std::string token = stedding::TabToken(row->GetContents());
++  ASSERT_FALSE(token.empty());
++  AddTab(browser(), GURL("https://one.test/0"));
++  tabs::TabInterface* const page = tabs().GetActiveTab();
++  ASSERT_TRUE(tabs().MoveTabsToFolder({tabs().GetIndexOfTab(page)},
++                                      FolderOfRow(row)));
++  ASSERT_EQ(row->GetParentCollection(), page->GetParentCollection());
++  tabs().CloseWebContentsAt(tabs().GetIndexOfTab(row),
++                            TabCloseTypes::CLOSE_NONE);
++  stedding::SetTabToken(page, token);
++  EXPECT_TRUE(model().UndoLastTidy());
++  for (tabs::TabInterface* const tab : {page, site[1], site[2]}) {
 +    EXPECT_NE(tabs::TabCollection::Type::FOLDER,
 +              tab->GetParentCollection()->type());
 +  }

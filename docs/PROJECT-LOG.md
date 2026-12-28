@@ -7,6 +7,25 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-28 -- After 0.8.1: the side panel beside the page (S-784, S-785)
+
+With a side panel open the page was framed twice (GitHub issue 174): Chromium's box and shadow, and the 8 DIP
+inset that comes with them, stood round a page that is a card already. Stedding's window no longer has them.
+
+Looking at that fix in every layout found a worse fault, also in 0.8.1: with the sidebar on the right the panel's
+place opened empty, whichever side the panel was on. The clip that keeps a panel from sliding over the sidebar
+took the sidebar for one on the left, and cut the whole panel away.
+
+`AddressBandTest.ASidePanelStandsBesideThePagesCard` covers both, and was seen red for each: for the frame on
+Windows, for the empty panel on the Mac, there in the two layouts with the sidebar on the right and no other.
+
+- The Mac's release build, in a guest: looked at with an extension's panel in light and dark, the rail, the hidden
+  sidebar, a page with no gutter, the sidebar and the panel each on either side, tabs along the top, a split, right
+  to left and full screen. The neighbouring browser tests pass.
+- Windows, `win-release`: the neighbouring browser tests pass, 12 of them only when run alone. Eight of
+  Chromium's own browser tests and three of its unit tests fail, and fail at the same lines without the two fixes.
+- Not tried: Linux, and the builds with DCHECKs or ASan.
+
 ## 2026-12-28 -- 0.8.1: an AI extension leaves sleeping tabs asleep
 
 0.8.0 was paused an hour after it came out (S-780). 0.8.1 is 0.8.0 with that mended, an extension's popup

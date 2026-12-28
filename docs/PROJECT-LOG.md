@@ -7,6 +7,13 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-28 -- A wider search for 0.8.2
+
+No code changed. The code was read for faults in three parts, and the sidebar's collapse was filmed slowed down
+(`PLAN.md` decision 68). New rows: S-795 to S-802. All but the first come from reading the code and are to be
+reproduced before they are fixed. Not read: the rail and the hidden sidebar, the Space switcher, the essentials'
+container and tab group views. The other browsers were compared from their release notes and requests, not run.
+
 ## 2026-12-28 -- 0.8.2 held, its faults first
 
 No release and no more features for now (`PLAN.md` decision 67). Two reviews of the new patches found fourteen

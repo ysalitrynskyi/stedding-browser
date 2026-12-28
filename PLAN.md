@@ -437,6 +437,10 @@ still open is a BACKLOG row naming its id.
 67. Decided on 2026-12-28: 0.8.2 is held. Four releases came out in seven days, and 0.8.0 had to be
     replaced the day after. No more features go into it: the faults still open in the code are fixed
     first, its new code is reviewed, and it is used day to day before the code is frozen for the gate.
+68. Decided on 2026-12-28: 0.8.2 is in no hurry, and decision 67's "no more features" is lifted. A wider
+    search for faults and improvements comes first, with a comparison against the leading browsers of its
+    kind. The motion of the sidebar's own parts as it closes to icons is reworked (S-795). A feature found by
+    the comparison is built only once the owner has picked it.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

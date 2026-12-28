@@ -28,19 +28,31 @@ has not (`PLAN.md` decision 66). Chromium 160 is a step of its own, after it (de
    S-785), the stall as a Space switches (S-372), Linux's Dark (S-790), the clicked History row (S-787, issue
    177), a page of one's own for an empty Space (S-788, issue 175), the address at the left or the right (S-789,
    issue 176), an essential's live page (S-660, issue 171), recent screenshots (S-791) and Tidy Tabs (S-792).
-2. **Held (`PLAN.md` decision 67), no more features. The faults are fixed:** S-714 (a Space or a window of
-   hundreds of tabs), S-773, S-748, S-663, S-691 and S-794, and the fourteen a review of the new patches found.
+2. **The faults known before, fixed** (`PLAN.md` decision 67): S-714 (a Space or a window of hundreds of
+   tabs), S-773, S-748, S-663, S-691 and S-794, and the fourteen a review of the new patches found.
    S-628 has one suspect less and waits for a person's fingers; S-775 stays, as only an extension or an agent
    brings it about.
-3. **Then a time of daily use** of a build of it, before the code is frozen.
-4. **Before the release:** S-786 with the real pointer on a Mac with a camera housing (issue 172); a look by eye
+3. **Found by a wider search on 2026-12-28 (decision 68), to fix, each reproduced first:** S-796 (link rules
+   lost in the sync), S-797 (pins under the Clear line), S-800 (colours taken from the page), S-801, S-798,
+   S-799 and S-802.
+4. **The sidebar's own motion as it closes to icons and opens** (S-795): two versions built and filmed, the
+   owner picks.
+5. **Features from the comparison with other browsers,** only those the owner picks (below).
+6. **Then a time of daily use** of a build of it, before the code is frozen.
+7. **Before the release:** S-786 with the real pointer on a Mac with a camera housing (issue 172); a look by eye
    at all of it on Windows and Linux; the gates, the builds with DCHECKs and ASan among them; and S-783, read
    from the memory log of that ASan run.
 
 **GitHub issues, gone through on 2026-12-28:** 172 (its second half), 174, 175, 176, 177 and 171 are in the
 release above, and each gets its note when it is out. 130, 146 and 152 stay for later.
 
-**What waits for the owner's pick:** S-57's two questions, from captures: whether only the tab on
+**Proposed for 0.8.2, for the owner to pick from:** a switch that stops a hidden sidebar coming in at the
+window's edge; previous, next and seek on the player's card; a Space locked with Touch ID or Windows Hello
+(its tabs hidden, not encrypted); two-colour Space gradients; a translucent sidebar on the Mac, off by default.
+The last two are shown as renders first. A row is made for each one picked.
+
+**What waits for the owner's pick:** two rules of S-797 and S-798: whether a split pinned or unpinned moves to its side of
+the Clear line, and whether ⌘W on pins and loose tabs together puts the pins to sleep. Also S-57's two questions, from captures: whether only the tab on
 screen and the one under the pointer show a close button along the top, and whether the right-click
 menus of a tab and of a page keep their extra icons; and S-757's rail on Linux, which stays as it is
 unless the owner wants it wider. Every other pick is taken (`PLAN.md` decision 60).
@@ -154,6 +166,14 @@ Crashes and broken privacy promises first, then what a user sees.
 
 | Id | Item | Feature / spec | Notes |
 |---|---|---|---|
+| S-795 | The sidebar's parts jump into place as it closes to icons and opens | `docs/features/motion.md` O5, O6; `docs/features/sidebar.md` Y8 | Filmed twelve times slower on the Mac on 2026-12-28. The essentials go from one row to two and one, then to a column, and push every row down at each step; the toggle drops under the window's buttons in one step; the foot goes from two lines to a column in one frame at the end; titles are cut letter by letter. Each part picks its form by the width drawn, on its own. To build and film: the old form fading into the new, and the icons travelling to their places as the titles fade. Done when one is picked and no row's place jumps between two frames. |
+| S-796 | A rule of "Open links in Spaces" made on another computer can be lost everywhere | `docs/features/sidebar-file.md` Sf11, Sf22, Sf61 | Read in the code on 2026-12-28, not reproduced. While this computer has an open question about another one's Spaces, a rule to a Space not here yet is left out of the list; a rule changed here then sends that shorter list as the newer one. Also: a list over 64 KiB is written and never read. |
+| S-797 | Pins that end up under the Clear line, still pins | `docs/features/pins.md` H14, H32; `docs/features/splits.md` J4 | Read in the code on 2026-12-28, not reproduced. Pinning or unpinning a split does not move it (J4 and H14 disagree: the owner's pick). A row moved with the keys crosses the line and keeps its pin. A tab group moved among the pins stays there. A tab unpinned or pinned in a folder beside the line stays in the folder. A pin that leaves a loose folder lands among the loose tabs. One check after a move or a change of pin may cover them. |
+| S-798 | ⌘W on pins and loose tabs together closes the pins | `docs/features/pins.md` H3, H29 | Read in the code on 2026-12-28, not reproduced. One loose tab in the selection makes the whole of it a close, and the pins go from every window with no question. Proposed: the pins sleep, the loose tabs close. The owner's pick. |
+| S-799 | A pinned split removed with its x comes back as two pins | `docs/features/tabs.md` R27 | Read in the code on 2026-12-28, not reproduced. Its panes are closed one call at a time, so two entries are kept. With that mended, Undo would put the split at the end of the list, under the Clear line: both together. |
+| S-800 | The side panel's buttons and some sidebar icons take the page's colour | `docs/features/toolbar.md` T15; `docs/features/sidebar.md` Y21 | Read in the code on 2026-12-28, not seen on a build. Beside a white page in a dark window the panel's pin, more and close buttons are near-black on near-black, and the icons of Settings, History, Downloads and Bookmarks turn dark blue. Both read a toolbar colour that the page on screen sets. To try with it: a store theme with a dark frame and a light toolbar, whose active row's title may be dark on dark. |
+| S-801 | "Important Update" is white on pale pink in the dark look | `docs/features/updates.md` Up3 | Read in the code on 2026-12-28. The red is the one meant for text on a dark ground. Done at 4.5:1 or more in both looks. |
+| S-802 | With several Spaces, the move keys on a focused row can seem to do nothing | `docs/features/switcher.md` X4 | Read in the code on 2026-12-28, not reproduced. They step over the hidden tabs of other Spaces one at a time, which S-140 mended for Move Tab Up and Down only. |
 | S-599 | After an agent extension has used a page's login field, Bitwarden's inline suggestions stop in every tab until the browser restarts; its toolbar popup still fills | `docs/features/tabs.md` R69 (sleep); `docs/features/spaces.md` B51 | Bitwarden keeps the last focused tab's id and forgets it only on `tabs.onRemoved`; a sleep that replaced a tab's contents changed the id and ended its suggestions. Stedding's side is done: sleeps keep contents and id (patch 0219, tabs R69). Bitwarden's side: bitwarden/clients#25329 (beside #25298). Left: run the repro harness (`bitwarden-repro-harness.tgz`, side-session notes) on 0.7.6's build and on the patched Bitwarden. |
 | S-544 | Windows, a driven run at the PC's console: after a quit and a relaunch from a background task, the window is in front and takes no shortcut until a click | `docs/features/acceptance.md` (TST-6 steps 11, 12) | Seen at the PC console at 150%, and in the released 0.5.1: Alt+2, Alt+3 and Ctrl+T did nothing though the window held focus. Over Remote Desktop it passed, and no browser test reaches it. Not reproduced at 200%. Left: the console at 150%, which needs the display scale changed (the owner's setting). |
 | S-490 | Out of a full-screen pair, the window had no address row | `docs/features/toolbar.md` T8, T24 | A window in full screen beside another app was left with no address row when that app closed (macOS keeps it in full screen, widened, with no exit event). Not reproduced, with "Hide the address row with the sidebar" on, which by T8 hides the row when the sidebar is collapsed. Next: the exact steps or a capture. |

@@ -441,6 +441,9 @@ still open is a BACKLOG row naming its id.
     search for faults and improvements comes first, with a comparison against the leading browsers of its
     kind. The motion of the sidebar's own parts as it closes to icons is reworked (S-795). A feature found by
     the comparison is built only once the owner has picked it.
+69. Decided on 2026-12-28: 0.8.2 takes five features from the comparison: a switch for the hidden sidebar's
+    edge, previous, next and seek on the player's card, a Space that can be locked, two-colour Space
+    gradients, and a translucent sidebar on the Mac, off by default (S-803 to S-807).
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

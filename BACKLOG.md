@@ -37,7 +37,8 @@ has not (`PLAN.md` decision 66). Chromium 160 is a step of its own, after it (de
    S-799 and S-802.
 4. **The sidebar's own motion as it closes to icons and opens** (S-795): two versions built and filmed, the
    owner picks.
-5. **Features from the comparison with other browsers,** only those the owner picks (below).
+5. **Five features from the comparison with other browsers** (`PLAN.md` decision 69): S-803 to S-807. S-806 and
+   S-807 are shown as renders before they are finished.
 6. **Then a time of daily use** of a build of it, before the code is frozen.
 7. **Before the release:** S-786 with the real pointer on a Mac with a camera housing (issue 172); a look by eye
    at all of it on Windows and Linux; the gates, the builds with DCHECKs and ASan among them; and S-783, read
@@ -45,11 +46,6 @@ has not (`PLAN.md` decision 66). Chromium 160 is a step of its own, after it (de
 
 **GitHub issues, gone through on 2026-12-28:** 172 (its second half), 174, 175, 176, 177 and 171 are in the
 release above, and each gets its note when it is out. 130, 146 and 152 stay for later.
-
-**Proposed for 0.8.2, for the owner to pick from:** a switch that stops a hidden sidebar coming in at the
-window's edge; previous, next and seek on the player's card; a Space locked with Touch ID or Windows Hello
-(its tabs hidden, not encrypted); two-colour Space gradients; a translucent sidebar on the Mac, off by default.
-The last two are shown as renders first. A row is made for each one picked.
 
 **What waits for the owner's pick:** two rules of S-797 and S-798: whether a split pinned or unpinned moves to its side of
 the Clear line, and whether ⌘W on pins and loose tabs together puts the pins to sleep. Also S-57's two questions, from captures: whether only the tab on
@@ -289,6 +285,11 @@ do with no person: S-172, S-247, S-258, S-279.
 
 | Id | Item | Feature / spec | Notes |
 |---|---|---|---|
+| S-803 | A switch that stops a hidden sidebar coming in at the window's edge | `docs/features/sidebar.md` Y19, Y59; settings T37, T45 | For 0.8.2. The delays and the edge's width can be set, and there is no "Never". The shortcut and the button still bring it in. |
+| S-804 | Previous, next and seek on the player's card | `docs/features/player.md` Mp7 | For 0.8.2. The card has play, pause and stop. A button shows only where the page offers that action. |
+| S-805 | A Space locked with Touch ID or Windows Hello | `docs/features/spaces.md`; ADR to write | For 0.8.2. Its tabs are hidden, not encrypted, and the interface says so. The command bar, the switchers, the hover previews, search and the Space's notifications must not show them either. To settle: Linux, and a computer with neither. |
+| S-806 | Two-colour Space gradients | `docs/features/spaces.md` B43; `docs/PRODUCT.md` | For 0.8.2, renders first. Text keeps its contrast over both colours. |
+| S-807 | A translucent sidebar on the Mac, off by default | `docs/features/sidebar.md` Y67; S-96 | For 0.8.2, renders first, as Windows has with Mica and Acrylic. Its cost in frames is measured before it ships. |
 | S-602 | The agents' place: what its 0.7.6 review left | `docs/features/agents.md` | Left: a tab manager restoring the user's groups through `tabs.create` and `tabs.group` has them taken for an agent's (a per-extension choice or a narrower test; owner's pick). The other review faults are fixed in patch 0220, tests passing on the three platforms. |
 | S-581 | Mouse gestures, and paste with a middle click (GitHub issue 146) | — | Asked for on 2026-11-26. Chromium has no gestures of its own; extensions add them in pages but not on chrome:// pages, the Web Store or the sidebar. Middle-click paste is Linux's selection buffer in Chromium; on the Mac and Windows it would clash with autoscroll and paste the clipboard into a page on a stray click. Several days for gestures; about a day for the paste. Decided on 2026-12-18 (`PLAN.md` decision 54): stays in the backlog. |
 | S-793 | A live folder from an RSS or Atom feed | `docs/features/live-folders.md`; ADR 0036 | Not in 0.8.2. ADR 0036 leaves other sources to a decision each. Reads a feed's address on the live folder's timer, with no key |

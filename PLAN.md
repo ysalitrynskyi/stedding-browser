@@ -444,6 +444,10 @@ still open is a BACKLOG row naming its id.
 69. Decided on 2026-12-28: 0.8.2 takes five features from the comparison: a switch for the hidden sidebar's
     edge, previous, next and seek on the player's card, a Space that can be locked, two-colour Space
     gradients, and a translucent sidebar on the Mac, off by default (S-803 to S-807).
+70. Decided on 2026-12-29: as the sidebar closes to icons and opens from them, its old form fades out as
+    the new one fades in, and no icon travels (S-795). A split pinned or unpinned moves to its side of the
+    Clear line as one row (S-797). ⌘W on pins and loose tabs together puts the pins to sleep and closes
+    the loose tabs (S-798). The setup screens gain the choices of S-812, in 0.8.2.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

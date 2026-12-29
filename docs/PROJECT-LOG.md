@@ -7,6 +7,20 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-28 -- 0.8.2's second half written, not yet tested
+
+The code of S-795 to S-797, S-799 to S-808 is written and outside the series. Its C++ files were checked for syntax,
+an app with most of it was built on the Mac, and no test of it has run. S-795 has two versions to choose from.
+Left out: S-798 and one rule of S-797, which wait for the owner.
+
+Bitwarden, slow at a passkey request (S-808): the first `chrome.storage.managed.get()` after a start waits for the
+policies, loaded at the lowest priority. 1 to 2 seconds on an idle virtual Mac, no answer in 40 seconds on a busy
+one; Chrome for Testing waits too. Timed with a small extension; Bitwarden itself with the fix is still to time.
+
+Bitwarden's open pull requests (905, sorted by title, those on browser behaviour read) and the open reports of
+twelve other extensions gave S-809, reproduced once on the virtual Mac, and S-810, not tried. Slow popups (S-776),
+a passkey window in full screen (S-427) and the id of a tab that sleeps (S-599) were already mended here.
+
 ## 2026-12-28 -- A wider search for 0.8.2
 
 No code changed. The code was read for faults in three parts, and the sidebar's collapse was filmed slowed down

@@ -37,8 +37,7 @@ has not (`PLAN.md` decision 66). Chromium 160 is a step of its own, after it (de
    other browsers (S-803 to S-807; decision 69), an extension's slow start and its taking the front (S-808,
    S-809), and more choices in the setup screens (S-812).
 4. **Then a time of daily use** of a build of it, before the code is frozen.
-5. **Before the release:** the Mac's own picture of a page with no margin (S-812); S-807's cost to the
-   graphics chip; S-786 with the real pointer on a Mac with a camera housing (issue 172); a look by eye
+5. **Before the release:** S-807's cost to the graphics chip; S-786 with the real pointer on a Mac with a camera housing (issue 172); a look by eye
    at all of it on Windows and Linux; the gates, the builds with DCHECKs and ASan among them; and S-783, read
    from the memory log of that ASan run.
 

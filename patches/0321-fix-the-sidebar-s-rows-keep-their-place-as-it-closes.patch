@@ -1,0 +1,494 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Tue, 29 Dec 2026 17:21:34 -0500
+Subject: fix: the sidebar's rows keep their place as it closes to icons
+ (S-795)
+
+Each row, card and button chose its form by the width of the moment, so they
+jumped as the sidebar closed to icons or opened from them.
+
+They stand in the form the sidebar goes to from the first step to the last.
+The form it leaves is a picture over them, which fades out. On the Mac the
+strip has that form's top from the first step too.
+
+Why: docs/features/motion.md O13
+Removable when: never; the rail's forms are Stedding's own.
+
+Tests: MotionFramesTest.TheRowsKeepOnePlaceInAMotion,
+SidebarRailTest.TheFormFollowsTheWidthAndOneHoverHandler,
+SpaceSwitchTest.TheChipsStayTheSameViewsWhileTheSidebarAnimates.
+---
+ .../layout/browser_view_tabbed_layout_impl.cc |  12 ++
+ .../frame/vertical_tab_strip_region_view.cc   | 121 +++++++++++++++++-
+ .../frame/vertical_tab_strip_region_view.h    |  15 +++
+ .../browser/ui/views/tabs/common/tab_view.cc  |   7 +-
+ .../stedding/motion_frames_browsertest.cc     |  62 +++++++++
+ .../test/stedding/sidebar_rail_browsertest.cc |   9 +-
+ chrome/test/stedding/sidebar_test_util.cc     |  16 +++
+ chrome/test/stedding/sidebar_test_util.h      |   6 +
+ .../test/stedding/space_switch_browsertest.cc |   2 +-
+ 9 files changed, 239 insertions(+), 11 deletions(-)
+
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+index 6580f9f49a59c..5979d9c366173 100644
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -753,6 +753,18 @@ BrowserViewTabbedLayoutImpl::CalculateVerticalTabStripAnimation() {
+       leading_exclusion_height *
+       *controller->GetCurrentValue(TabStripAnimations::kVerticalTabStrip,
+                                    TabStripAnimations::kTabStripTop));
++  // Stedding (motion O13): the strip has the top of the form it goes to from
++  // the first step. It slid under the Mac's window buttons and out again on
++  // the way, and took its rows with it. One that closes to nothing keeps the
++  // open sidebar's top both ways (sidebar Y50).
++  if (base::FeatureList::IsEnabled(stedding::kArcStyleWindow) &&
++      animation.is_expanding_or_collapsing()) {
++    animation.top_offset =
++        animation.current_motion == TabStripAnimations::kCollapse &&
++                views().vertical_tab_strip_region_view->CollapsedWidthNow() > 0
++            ? leading_exclusion_height
++            : 0;
++  }
+   animation.expand_on_hover_width =
+       *controller->GetCurrentValue(TabStripAnimations::kVerticalTabStrip,
+                                    TabStripAnimations::kTabStripHoverWidth);
+diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+index 1a2cbbf5a6f1d..418adeda01601 100644
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -706,6 +706,19 @@ class VerticalTabStripRegionView::SpaceSlideSnapshot
+     layer_->SetBounds(bounds);
+   }
+ 
++  // Puts the layer over `strip`, its sibling, `x` from its left edge and at
++  // the height it was taken, cut at the strip's two sides. Not in the strip,
++  // whose top moves on the Mac and would take the picture with it.
++  void HangOver(ui::Layer* strip, int x) {
++    CHECK_EQ(layer_->parent(), strip->parent());
++    strip->parent()->StackAbove(layer_.get(), strip);
++    layer_->SetBounds(gfx::Rect(
++        gfx::Point(strip->bounds().x() + x, layer_->bounds().y()),
++        layer_->size()));
++    layer_->SetClipRect(
++        gfx::Rect(-x, 0, strip->bounds().width(), layer_->size().height()));
++  }
++
+   // Slides the layer to `transform` over `duration` with `tween`, as it is,
+   // unfaded (spaces B32: the Space left is pushed out by the one coming in,
+   // joined to it); `on_done` runs a turn after the slide ends or is cut
+@@ -1351,6 +1364,11 @@ void VerticalTabStripRegionView::OnAnimationProgressed(
+     BrowserAnimationUpdate status) {
+   switch (status) {
+     case BrowserAnimationUpdate::kStarted: {
++      // No scroll bar in the picture of the form it leaves or goes to.
++      if (tab_strip_view()) {
++        tab_strip_view()->SetIsAnimatingSize(true);
++      }
++      StartFormFade();
+       const auto motion =
+           controller->GetCurrentMotion(TabStripAnimations::kVerticalTabStrip);
+       if (motion == TabStripAnimations::kExpand) {
+@@ -1367,6 +1385,7 @@ void VerticalTabStripRegionView::OnAnimationProgressed(
+       InvalidateLayout();
+       break;
+     case BrowserAnimationUpdate::kEnded: {
++      EndFormFade();
+       hover_card_animation_lock_.reset();
+       if (tab_strip_view()) {
+         tab_strip_view()->SetIsAnimatingSize(false);
+@@ -1404,6 +1423,7 @@ void VerticalTabStripRegionView::OnAnimationProgressed(
+       break;
+     }
+     case BrowserAnimationUpdate::kCanceled:
++      EndFormFade();
+       hover_card_animation_lock_.reset();
+       if (tab_strip_view()) {
+         tab_strip_view()->SetIsAnimatingSize(false);
+@@ -1843,14 +1863,18 @@ views::ProposedLayout VerticalTabStripRegionView::CalculateProposedLayout(
+   // the sidebar slides: its rows are laid out at the open width and moved
+   // with the edge, so they leave and come as they are. Laid out at each
+   // frame's width, they squeezed and took the rail's form on the way.
++  // motion O13: closing to icons and opening from them, they are laid out in
++  // the form the sidebar is going to, at rest from the first frame to the
++  // last, against the window's edge.
+   if (const std::optional<int> open =
+-          SlideOpenWidth(size_bounds.width().value_or(width()))) {
++          MotionFormWidth(size_bounds.width().value_or(width()))) {
+     views::ProposedLayout slid = CalculateProposedLayout(
+         views::SizeBounds(*open, size_bounds.height()));
+     const int shown = size_bounds.width().value_or(width());
+     // Toward the window's edge it sits on: the leading edge moves the rows
+     // left, the trailing one keeps them where the shrinking strip starts.
+-    const int dx = IsAtTrailingEdge() ? 0 : shown - *open;
++    const bool slides = CollapsedWidthNow() == 0;
++    const int dx = IsAtTrailingEdge() == slides ? 0 : shown - *open;
+     for (views::ChildLayout& child : slid.child_layouts) {
+       child.bounds.Offset(dx, 0);
+     }
+@@ -1965,9 +1989,12 @@ void VerticalTabStripRegionView::Layout(PassKey) {
+   // and hover animations, so every one of them drew the wrong form for a
+   // while. Applied only when the answer changes.
+   // sidebar Y50: a slide to or from nothing keeps the open form throughout.
+-  const bool rail = IsRailWidth(SlideOpenWidth(width()).value_or(width()));
++  const int form_width = MotionFormWidth(width()).value_or(width());
++  const bool rail = IsRailWidth(form_width);
+   if (applied_rail_form_ != rail ||
+-      applied_side_padding_ != SteddingSidePadding(this, width())) {
++      applied_side_padding_ !=
++          SteddingSidePadding(
++              this, CollapsedWidthNow() == 0 ? width() : form_width)) {
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+     // sidebar Y42: Windows' (and Linux's) caption buttons take the sidebar
+     // ground's colours while they sit over the open sidebar at the window's
+@@ -1989,6 +2016,7 @@ void VerticalTabStripRegionView::Layout(PassKey) {
+   }
+ 
+   LayoutSuperclass<BaseTabStripRegionView>(this);
++  UpdateFormFade();
+ 
+   // sidebar panels Pn3: a strip that no longer shows a sidebar the panel
+   // can stay in closes it.
+@@ -2764,6 +2792,9 @@ void VerticalTabStripRegionView::UpdatePanelClipAndOpacity() {
+     organizer_panel_view_->layer()->SetOpacity(organizer_panel_show_percent_);
+   }
+   content_area_view_->layer()->SetOpacity(1.0 - organizer_panel_show_percent_);
++  // Stedding (motion O13): while the sidebar changes its form, the rows have
++  // the opacity of that motion.
++  UpdateFormFade();
+ }
+ 
+ VerticalTabStripRegionView::RegionViewFocusListener::RegionViewFocusListener(
+@@ -4422,6 +4453,83 @@ std::optional<int> VerticalTabStripRegionView::SlideOpenWidth(
+   return shown < open ? std::optional<int>(open) : std::nullopt;
+ }
+ 
++std::optional<int> VerticalTabStripRegionView::MotionFormWidth(
++    int shown) const {
++  if (CollapsedWidthNow() == 0) {
++    return SlideOpenWidth(shown);
++  }
++  if (!base::FeatureList::IsEnabled(stedding::kArcStyleWindow) ||
++      !ClosesOrOpens() || !IsAnimatingSize()) {
++    return std::nullopt;
++  }
++  const int form =
++      BrowserAnimationController::From(browser_view()->browser())
++                  ->GetCurrentMotion(TabStripAnimations::kVerticalTabStrip) ==
++              TabStripAnimations::kCollapse
++          ? CollapsedWidthNow()
++          : stedding::SidebarOpenWidth(
++                target_collapse_state_.uncollapsed_width,
++                sidebar_panel_view_ != nullptr);
++  return shown != form ? std::optional<int>(form) : std::nullopt;
++}
++
++void VerticalTabStripRegionView::StartFormFade() {
++  // A motion turned round starts here again, with the views still in the form
++  // the first one went to.
++  EndFormFade();
++  if (!base::FeatureList::IsEnabled(stedding::kArcStyleWindow) ||
++      CollapsedWidthNow() == 0 || !ClosesOrOpens() || !layer() ||
++      !layer()->parent() || bounds().IsEmpty() || !IsDrawn() ||
++      !stedding::ShouldAnimateSidebar(
++          browser_view()->GetProfile()->GetPrefs())) {
++    return;
++  }
++  left_form_open_ = !applied_rail_form_.value_or(false);
++  left_form_ = std::make_unique<SpaceSlideSnapshot>(*this);
++  if (!top_button_container_->layer()) {
++    top_button_container_->SetPaintToLayer();
++    top_button_container_->layer()->SetFillsBoundsOpaquely(false);
++  }
++  UpdateFormFade();
++}
++
++void VerticalTabStripRegionView::UpdateFormFade() {
++  if (!left_form_) {
++    return;
++  }
++  const double open =
++      BrowserAnimationController::From(browser_view()->browser())
++          ->GetCurrentValue(TabStripAnimations::kVerticalTabStrip,
++                            TabStripAnimations::kTabStripWidth)
++          .value_or(1.0);
++  // By how open the sidebar is, whichever way it goes, so a motion turned
++  // round goes on from the picture it had. The two forms' icons stand in
++  // different places: the one is nearly gone before the other shows.
++  const float open_form =
++      static_cast<float>(std::clamp((open - 0.35) / 0.55, 0.0, 1.0));
++  const float rail_form =
++      static_cast<float>(std::clamp((0.6 - open) / 0.5, 0.0, 1.0));
++  if (left_form_->layer()->parent() != layer()->parent()) {
++    return;
++  }
++  left_form_->HangOver(
++      layer(),
++      IsOnRight() ? width() - left_form_->layer()->size().width() : 0);
++  left_form_->layer()->SetOpacity(left_form_open_ ? open_form : rail_form);
++  const float coming = left_form_open_ ? rail_form : open_form;
++  content_area_view_->layer()->SetOpacity(coming);
++  top_button_container_->layer()->SetOpacity(coming);
++}
++
++void VerticalTabStripRegionView::EndFormFade() {
++  if (!left_form_) {
++    return;
++  }
++  left_form_.reset();
++  content_area_view_->layer()->SetOpacity(1.0f);
++  top_button_container_->DestroyLayer();
++}
++
+ int VerticalTabStripRegionView::CollapsedWidthNow() const {
+   if (!base::FeatureList::IsEnabled(stedding::kArcStyleWindow) ||
+       !browser_view() || !browser_view()->browser() ||
+@@ -5130,7 +5238,10 @@ void VerticalTabStripRegionView::ApplyRailForm(bool rail) {
+   // With the page flush against the window that margin is split across both
+   // sides (sidebar Y23), and the containers carry its trailing half too.
+   // sidebar Y62: open, the side toward the card gives up the card's gutter.
+-  const SidePadding sides = SteddingSidePadding(this, width());
++  const SidePadding sides = SteddingSidePadding(
++      this, CollapsedWidthNow() == 0
++                ? width()
++                : MotionFormWidth(width()).value_or(width()));
+   const bool sides_changed = applied_side_padding_ != sides;
+   applied_side_padding_ = sides;
+   // The essentials and the rows read the side padding in layouts of their
+diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+index 639418531d514..f3061177701b2 100644
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+@@ -347,6 +347,9 @@ class VerticalTabStripRegionView final
+   // that stepped a Space, once (BrowserWidget::OnMouseEvent).
+   bool TakeSideButtonRelease();
+ 
++  // motion O13: whether the form the sidebar leaves is still fading out.
++  bool form_fading_for_testing() const { return !!left_form_; }
++
+   // The name that floats above a hovered Space chip (sidebar Y14).
+   views::Label* space_hover_pill_for_testing() { return space_hover_pill_; }
+ 
+@@ -365,6 +368,10 @@ class VerticalTabStripRegionView final
+   // sidebar Y50: while the sidebar slides to or from nothing, the open width
+   // its rows are laid out at, when `shown` is narrower; nullopt otherwise.
+   std::optional<int> SlideOpenWidth(int shown) const;
++  // motion O13: the width the rows are laid out at while the sidebar moves,
++  // when it is not `shown`: SlideOpenWidth's, or, between the open sidebar
++  // and the rail, that of the form it is going to. nullopt otherwise.
++  std::optional<int> MotionFormWidth(int shown) const;
+   // The page card's gutter in `browser_view` now: the card_gutter parameter,
+   // or none while its sidebar is hidden completely (sidebar Y19), nothing
+   // but the page is drawn in full screen (toolbar T33), or the user chose the
+@@ -965,6 +972,14 @@ class VerticalTabStripRegionView final
+   void DropOutgoingSpaceAfterSlide(int generation);
+   class SpaceSlideSnapshot;
+   std::vector<std::unique_ptr<SpaceSlideSnapshot>> outgoing_space_;
++  // motion O13: closing to icons and opening from them, the form the sidebar
++  // leaves is a recording that fades out over the one it goes to.
++  void StartFormFade();
++  void UpdateFormFade();
++  void EndFormFade();
++  std::unique_ptr<SpaceSlideSnapshot> left_form_;
++  // Whether `left_form_` is the open form.
++  bool left_form_open_ = false;
+   // Counts DropOutgoingSpace, so a slide's end that comes late drops nothing
+   // a later switch made.
+   int outgoing_space_generation_ = 0;
+diff --git a/chrome/browser/ui/views/tabs/common/tab_view.cc b/chrome/browser/ui/views/tabs/common/tab_view.cc
+index 8bbb7e45225b8..f00741885fd7a 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -1685,8 +1685,13 @@ void TabView::OnAXNameChanged(ax::mojom::StringAttribute attribute,
+ 
+ void TabView::OnCollapseStateChanged(
+     tabs::VerticalTabStripCollapseState state) {
++  // motion O13: from the motion's start in the Stedding window. A row wider
++  // than the rail's is a row all the same (IsRailRow); told at the end, the
++  // rail's icons grew and moved to the column's middle after the motion.
+   const bool collapsed =
+-      state == tabs::VerticalTabStripCollapseState::kCollapsed;
++      state == tabs::VerticalTabStripCollapseState::kCollapsed ||
++      (state == tabs::VerticalTabStripCollapseState::kCollapsing &&
++       base::FeatureList::IsEnabled(stedding::kArcStyleWindow));
+   if (collapsed_ != collapsed) {
+     collapsed_ = collapsed;
+     InvalidateLayout();
+diff --git a/chrome/test/stedding/motion_frames_browsertest.cc b/chrome/test/stedding/motion_frames_browsertest.cc
+index e9bce2b8fc250..db1e7e7d9e6f0 100644
+--- a/chrome/test/stedding/motion_frames_browsertest.cc
++++ b/chrome/test/stedding/motion_frames_browsertest.cc
+@@ -21,6 +21,7 @@
+ #include <map>
+ #include <memory>
+ #include <optional>
++#include <set>
+ #include <string>
+ #include <string_view>
+ #include <tuple>
+@@ -33,12 +34,14 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/i18n/base_i18n_switches.h"
+ #include "base/i18n/rtl.h"
++#include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/pending_task.h"
+ #include "base/run_loop.h"
+ #include "base/scoped_multi_source_observation.h"
+ #include "base/scoped_observation.h"
+ #include "base/strings/strcat.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/task/current_thread.h"
+@@ -1262,6 +1265,65 @@ IN_PROC_BROWSER_TEST_F(MotionFramesTest, SidebarCollapseAndExpand) {
+   }
+ }
+ 
++// motion O13 (BACKLOG S-795): closing to icons and opening from them, the rows
++// stand in the form the sidebar goes to from its first step to its last, under
++// a picture of the form it leaves, which fades. Each picked its form by the
++// width of the moment, and they jumped on the way.
++IN_PROC_BROWSER_TEST_F(MotionFramesTest, TheRowsKeepOnePlaceInAMotion) {
++  if (!Animates()) {
++    GTEST_SKIP() << "the machine asks for reduced motion";
++  }
++  ASSERT_NO_FATAL_FAILURE(OpenTitledTabs(6));
++  std::map<const tabs::TabInterface*, std::set<std::string>> places;
++  // In the window, not in the sidebar, whose own top moves on the Mac.
++  const auto note = [&]() {
++    for (tabs::TabInterface* const tab : *browser()->GetTabStripModel()) {
++      if (const TabView* const row = stedding::test::FindDrawnRow(
++              widget()->GetRootView(), tab)) {
++        const gfx::Rect place = views::View::ConvertRectToTarget(
++            row, widget()->GetRootView(), row->GetLocalBounds());
++        places[tab].insert(
++            base::StrCat({base::NumberToString(place.y()), " ",
++                          base::NumberToString(place.width()), "x",
++                          base::NumberToString(place.height())}));
++      }
++    }
++  };
++  int steps = 0;
++  int faded = 0;
++  base::CallbackListSubscription subscription =
++      BrowserAnimationController::From(browser())->Subscribe(
++          TabStripAnimations::kVerticalTabStrip,
++          base::BindLambdaForTesting([&](const BrowserAnimationController*,
++                                         BrowserAnimationUpdate update) {
++            if (update != BrowserAnimationUpdate::kProgressed) {
++              return;
++            }
++            views::test::RunScheduledLayout(widget());
++            ++steps;
++            faded += region()->form_fading_for_testing();
++            note();
++          }));
++  for (const bool collapse : {true, false}) {
++    SCOPED_TRACE(collapse ? "collapse" : "expand");
++    places.clear();
++    steps = faded = 0;
++    vertical_tab_strip_state_controller()->RequestCollapse(collapse);
++    ASSERT_TRUE(base::test::RunUntil(
++        [&]() { return steps > 0 && !StripAnimating(); }));
++    // And at rest after it.
++    views::test::RunScheduledLayout(widget());
++    note();
++    EXPECT_GT(faded, 0) << "no picture of the form it left";
++    EXPECT_FALSE(region()->form_fading_for_testing()) << "the picture stayed";
++    ASSERT_FALSE(places.empty());
++    for (const auto& [tab, seen] : places) {
++      EXPECT_EQ(1u, seen.size()) << base::JoinString(
++          std::vector<std::string>(seen.begin(), seen.end()), " | ");
++    }
++  }
++}
++
+ // motion O11 (BACKLOG S-739): the page is laid out once as the sidebar closes
+ // and once as it opens, on every system, to icons or to nothing, on the
+ // window's left or its right, and glides with the sidebar's edge. A size for
+diff --git a/chrome/test/stedding/sidebar_rail_browsertest.cc b/chrome/test/stedding/sidebar_rail_browsertest.cc
+index a09c3df5df6aa..22d0a46925b34 100644
+--- a/chrome/test/stedding/sidebar_rail_browsertest.cc
++++ b/chrome/test/stedding/sidebar_rail_browsertest.cc
+@@ -166,13 +166,13 @@ class SidebarRailTest
+         TabStripAnimations::kVerticalTabStrip);
+   }
+ 
+-  // No drawn row shows a label in the rail, and every one keeps its label
+-  // outside it: a label then shows as soon as the row has room for it (in the
++  // No drawn row shows a label in the rail's form, and every one keeps its
++  // label outside it: a label then shows as soon as the row has room for it (in the
+   // middle of an animation a row can be too narrow for any).
+   void ExpectTheFormOfTheWidth() {
+     views::test::RunScheduledLayout(browser_view()->GetWidget());
+     const int width = region()->width();
+-    const bool rail = VerticalTabStripRegionView::IsRailWidth(width);
++    const bool rail = stedding::test::ExpectsRailForm(browser(), *region());
+     for (int i = 0; i < tab_strip_model()->count(); ++i) {
+       TabView* const row = stedding::test::FindDrawnRow(
+           browser_view()->GetWidget()->GetRootView(),
+@@ -257,7 +257,8 @@ class SidebarRailTest
+   }
+ };
+ 
+-// The rows' form follows the width being drawn, and hovering the rail again
++// The rows' form follows the width being drawn, or, closing to icons and
++// opening from them, the width the strip goes to (motion O13), and hovering the rail again
+ // and again leaves one click handler (sidebar Y8, Y11). Hover stays off
+ // until the second half. Expanded on hover the strip is opaque, and beside
+ // the page it is not (Y10): floating over the page with its ground invisible,
+diff --git a/chrome/test/stedding/sidebar_test_util.cc b/chrome/test/stedding/sidebar_test_util.cc
+index 7cc5d233bcd4e..8be73c739b7b2 100644
+--- a/chrome/test/stedding/sidebar_test_util.cc
++++ b/chrome/test/stedding/sidebar_test_util.cc
+@@ -459,4 +459,20 @@ gfx::Point ForTheEventGenerator(views::Widget* widget,
+ #endif
+ }
+ 
++bool ExpectsRailForm(BrowserWindowInterface* browser,
++                     const VerticalTabStripRegionView& region) {
++  auto* const animations = BrowserAnimationController::From(browser);
++  if (animations->IsAnimating(TabStripAnimations::kVerticalTabStrip)) {
++    const auto motion =
++        animations->GetCurrentMotion(TabStripAnimations::kVerticalTabStrip);
++    if (motion == TabStripAnimations::kCollapse) {
++      return true;
++    }
++    if (motion == TabStripAnimations::kExpand) {
++      return false;
++    }
++  }
++  return VerticalTabStripRegionView::IsRailWidth(region.width());
++}
++
+ }  // namespace stedding::test
+diff --git a/chrome/test/stedding/sidebar_test_util.h b/chrome/test/stedding/sidebar_test_util.h
+index 49274c6946442..1ee84f9a24d4e 100644
+--- a/chrome/test/stedding/sidebar_test_util.h
++++ b/chrome/test/stedding/sidebar_test_util.h
+@@ -251,6 +251,12 @@ void ForceScaleOneForEventGenerator(base::CommandLine* command_line);
+ gfx::Point ForTheEventGenerator(views::Widget* widget,
+                                 const gfx::Point& point_in_screen);
+ 
++// Whether `browser`'s sidebar, `region`, is to stand in the rail's form now:
++// while it closes to icons or opens from them, the form it goes to (motion
++// O13), and else its width's (sidebar Y8).
++bool ExpectsRailForm(BrowserWindowInterface* browser,
++                     const VerticalTabStripRegionView& region);
++
+ }  // namespace stedding::test
+ 
+ #endif  // CHROME_TEST_STEDDING_SIDEBAR_TEST_UTIL_H_
+diff --git a/chrome/test/stedding/space_switch_browsertest.cc b/chrome/test/stedding/space_switch_browsertest.cc
+index e01e4e1e786ce..9035f9d57bda8 100644
+--- a/chrome/test/stedding/space_switch_browsertest.cc
++++ b/chrome/test/stedding/space_switch_browsertest.cc
+@@ -3712,7 +3712,7 @@ IN_PROC_BROWSER_TEST_F(SpaceSwitchTest,
+         chips[0]->view()->GetBoundsInScreen().CenterPoint();
+     const gfx::Point second =
+         chips[1]->view()->GetBoundsInScreen().CenterPoint();
+-    if (VerticalTabStripRegionView::IsRailWidth(region->width())) {
++    if (stedding::test::ExpectsRailForm(browser(), *region)) {
+       EXPECT_EQ(first.x(), second.x())
+           << "a rail " << region->width() << " DIP wide, chips not stacked";
+     } else {

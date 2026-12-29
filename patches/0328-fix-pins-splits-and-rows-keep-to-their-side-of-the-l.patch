@@ -1,0 +1,1082 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Tue, 29 Dec 2026 17:29:54 -0500
+Subject: fix: pins, splits and rows keep to their side of the line (S-797,
+ S-798, S-799, S-802)
+
+A split whose pin changed stayed where it was and took a neighbour across the
+line, and so did a tab in a folder. It moves to its side now, whole. The keys
+that move a row stop at the line, and pass another Space's tabs and a closed
+folder's in one press. A tab group moved among the pins leaves them.
+
+The close shortcut on pins and loose tabs together closed the pins for good,
+in every window. The pins sleep and the loose tabs close. A pinned split
+removed with its x and undone comes back as a split and not as two pins.
+
+Why: docs/features/pins.md H3, H14, H32, docs/features/tabs.md R27,
+docs/features/switcher.md X4
+Removable when: never; the pins and the line are Stedding's own.
+
+Tests: PinnedRunTest.ASplitChangesSidesWithItsPin,
+.AMoveByKeyStopsAtTheClearLine, .APinChangeTakesATabOutOfAFolderAtTheLine,
+.APinThatLeavesALooseFolderJoinsThePins, .ARowsMoveKeyPassesAnotherSpacesTabs,
+PinGroupTest.AGroupMovedAmongThePinsLeavesThem,
+SpaceWindowTest.CloseOnPinsAndLooseTabsKeepsThePins,
+UndoCloseTest.ARemovedPinnedSplitComesBackASplit.
+---
+ chrome/browser/ui/archive/closed_tabs_undo.cc |   6 +
+ chrome/browser/ui/browser_commands.cc         |  12 ++
+ chrome/browser/ui/spaces/space_model.cc       | 147 +++++++++++--
+ chrome/browser/ui/spaces/space_model.h        |  15 ++
+ .../ui/spaces/space_model_window_unittest.cc  |  33 ++-
+ chrome/browser/ui/stedding/pin_lifecycle.cc   |  44 +++-
+ chrome/browser/ui/tabs/tab_strip_model.cc     |  74 +++++--
+ chrome/browser/ui/tabs/tab_strip_model.h      |  15 ++
+ .../common/tab_strip_collection_controller.cc |  64 +++++-
+ .../test/stedding/agent_groups_browsertest.cc |  32 +++
+ .../test/stedding/pinned_run_browsertest.cc   | 202 ++++++++++++++++++
+ chrome/test/stedding/restore_browsertest.cc   |  35 +++
+ 12 files changed, 641 insertions(+), 38 deletions(-)
+
+diff --git a/chrome/browser/ui/archive/closed_tabs_undo.cc b/chrome/browser/ui/archive/closed_tabs_undo.cc
+index 8bd99ebf71eff..69186fc96ec91 100644
+--- a/chrome/browser/ui/archive/closed_tabs_undo.cc
++++ b/chrome/browser/ui/archive/closed_tabs_undo.cc
+@@ -473,6 +473,12 @@ size_t ClosedTabsUndo::Undo() {
+         strip->RemoveFromGroup({strip->GetIndexOfTab(tab)});
+       }
+     }
++    // A pinned split goes back among the pins: at the strip's end it stood
++    // under the Clear line, still a pin (BACKLOG S-799).
++    if (spaces::SpaceModel* const model = spaces::SpaceModel::From(&*browser_);
++        model && tab->IsSplit() && model->IsSpacePinned(tab)) {
++      model->MoveSplitToSpacePinBoundary(tab);
++    }
+     if (step.on_screen && !shown) {
+       shown = tab->GetHandle();
+     }
+diff --git a/chrome/browser/ui/browser_commands.cc b/chrome/browser/ui/browser_commands.cc
+index 17357a081c38c..7a98cf4f5b364 100644
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1709,11 +1709,23 @@ void CycleToMruTab(BrowserWindowInterface* browser,
+ 
+ void MoveTabNext(BrowserWindowInterface* browser) {
+   base::RecordAction(UserMetricsAction("MoveTabNext"));
++  // Stedding pins H14 (BACKLOG S-797): the key stops at the Clear line.
++  if (const spaces::SpaceModel* const model = spaces::SpaceModel::From(browser);
++      model && model->KeyMoveCrossesPinLine(
++                   browser->GetTabStripModel()->GetActiveTab(), 1)) {
++    return;
++  }
+   browser->GetTabStripModel()->MoveTabNext();
+ }
+ 
+ void MoveTabPrevious(BrowserWindowInterface* browser) {
+   base::RecordAction(UserMetricsAction("MoveTabPrevious"));
++  // Stedding pins H14 (BACKLOG S-797): the key stops at the Clear line.
++  if (const spaces::SpaceModel* const model = spaces::SpaceModel::From(browser);
++      model && model->KeyMoveCrossesPinLine(
++                   browser->GetTabStripModel()->GetActiveTab(), -1)) {
++    return;
++  }
+   browser->GetTabStripModel()->MoveTabPrevious();
+ }
+ 
+diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
+index 8a66d2582e6a9..695536d0c2608 100644
+--- a/chrome/browser/ui/spaces/space_model.cc
++++ b/chrome/browser/ui/spaces/space_model.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/spaces/space_model.h"
+ 
+ #include <algorithm>
++#include <iterator>
+ #include <map>
+ #include <optional>
+ #include <set>
+@@ -3827,6 +3828,10 @@ void SpaceModel::LeaveAnotherSpacesFolder(tabs::TabHandle handle) {
+   }
+ }
+ 
++namespace {
++const tabs::TabCollection* OutermostFolderOf(const tabs::TabInterface* tab);
++}  // namespace
++
+ void SpaceModel::MoveTabsToSpace(const std::vector<tabs::TabInterface*>& tabs,
+                                  const SpaceId& id) {
+   if (!GetSpace(id)) {
+@@ -3890,6 +3895,7 @@ void SpaceModel::MoveTabsToSpace(const std::vector<tabs::TabInterface*>& tabs,
+       tab_strip_model_->RemoveFromGroup(leaving);
+     }
+   }
++  std::vector<tabs::TabHandle> pins_out_of_folders;
+   if (tab_strip_model_) {
+     // Each lands just after its outermost folder, so the last goes first and
+     // the ones before it land ahead of it: the moved rows keep their order.
+@@ -3900,6 +3906,9 @@ void SpaceModel::MoveTabsToSpace(const std::vector<tabs::TabInterface*>& tabs,
+     for (tabs::TabInterface* const tab : moving) {
+       const int index = tab_strip_model_->GetIndexOfTab(tab);
+       if (index != TabStripModel::kNoTab) {
++        if (OutermostFolderOf(tab) && IsSpacePinned(tab)) {
++          pins_out_of_folders.push_back(tab->GetHandle());
++        }
+         tab_strip_model_->MoveTabOutOfFolders(index);
+       }
+     }
+@@ -3911,6 +3920,15 @@ void SpaceModel::MoveTabsToSpace(const std::vector<tabs::TabInterface*>& tabs,
+       SetSpaceForTab(tab, id);
+     }
+   }
++  // folders F7, pins H14 (BACKLOG S-797): a pin kept in a loose folder stood
++  // among the loose tabs of the Space it came to, still a pin. Each joins the
++  // end of the pins, so the first goes first; they were taken out last first.
++  std::ranges::reverse(pins_out_of_folders);
++  for (const tabs::TabHandle handle : pins_out_of_folders) {
++    if (tabs::TabInterface* const tab = handle.Get()) {
++      MoveRowToSpacePinBoundary(tab);
++    }
++  }
+   for (const tab_groups::TabGroupId& group : whole_groups) {
+     MoveGroupToSpace(group, id);
+   }
+@@ -4055,12 +4073,7 @@ void SpaceModel::TabGroupedStateChanged(
+   // pins H32 (BACKLOG S-626): a group is no row of the pinned run. A turn
+   // later, outside this notification, a pin the group holds is let go and
+   // the group goes under the Clear line, once for the tabs joining together.
+-  if (!g_pins_join_groups_for_testing &&
+-      groups_to_keep_out_of_pin_run_.insert(*new_group).second) {
+-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+-        FROM_HERE, base::BindOnce(&SpaceModel::KeepGroupOutOfPinRun,
+-                                  weak_factory_.GetWeakPtr(), *new_group));
+-  }
++  PostKeepGroupOutOfPinRun(*new_group);
+   const std::optional<SpaceId> mine = FindSpaceForTab(tab);
+   const std::optional<SpaceId> theirs =
+       OtherSpaceOfGroup(*new_group, tab, mine);
+@@ -4097,6 +4110,23 @@ void SpaceModel::TabGroupedStateChanged(
+                                 *new_group, *theirs, mine));
+ }
+ 
++void SpaceModel::OnTabGroupChanged(const TabGroupChange& change) {
++  // pins H32 (BACKLOG S-797): a header dragged, or moved by its keys, among
++  // the pins stayed there, and the pins after it were drawn under the line.
++  if (change.type == TabGroupChange::kMoved) {
++    PostKeepGroupOutOfPinRun(change.group);
++  }
++}
++
++void SpaceModel::PostKeepGroupOutOfPinRun(const tab_groups::TabGroupId& group) {
++  if (!g_pins_join_groups_for_testing &&
++      groups_to_keep_out_of_pin_run_.insert(group).second) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&SpaceModel::KeepGroupOutOfPinRun,
++                                  weak_factory_.GetWeakPtr(), group));
++  }
++}
++
+ void SpaceModel::NoteFiledAsMade(tabs::TabInterface* tab, FiledAsMade how) {
+   filed_as_made_.insert_or_assign(tab->GetHandle(), how);
+   // For the turn that adds the tab only: a group it joins later, as an
+@@ -6476,11 +6506,21 @@ void SpaceModel::SetSpacePinned(tabs::TabInterface* tab, bool pinned) {
+   if (pinned) {
+     TakeFromAgents(SplitPeers(tab));
+   }
+-  // A split pins as a unit and stays where it is: the strip keeps its panes
+-  // together (splits J4).
+-  const bool move = !tab->IsSplit();
++  // A split pins as a unit (splits J4), and moves as one, once every pane has
++  // the pin: to the end of the pins, or to the top of the loose tabs (pins
++  // H14, BACKLOG S-797). Left where it was, an unpinned split took the pins
++  // under it below the Clear line.
++  if (!tab->IsSplit()) {
++    SetSpacePinnedOnOneTab(tab, pinned, /*move=*/true);
++    return;
++  }
++  const bool changes = IsSpacePinned(tab) != pinned;
+   for (tabs::TabInterface* const each : SplitPeers(tab)) {
+-    SetSpacePinnedOnOneTab(each, pinned, move);
++    SetSpacePinnedOnOneTab(each, pinned, /*move=*/false);
++  }
++  if (changes && tab_strip_model_) {
++    MoveRowToSpacePinBoundary(tab);
++    observers_.Notify(&Observer::OnTabSpaceChanged, tab);
+   }
+ }
+ 
+@@ -6671,6 +6711,80 @@ void SpaceModel::MoveToSpacePinBoundary(tabs::TabInterface* tab) {
+   }
+ }
+ 
++void SpaceModel::MoveRowToSpacePinBoundary(tabs::TabInterface* tab) {
++  if (!tab_strip_model_ || !tab ||
++      tab_strip_model_->GetIndexOfTab(tab) == TabStripModel::kNoTab) {
++    return;
++  }
++  // Out of its folders first: places are strip indices, and at the folder's
++  // edge the boundary is the index the tab already has.
++  tab_strip_model_->MoveTabOutOfFolders(tab_strip_model_->GetIndexOfTab(tab));
++  if (tab->IsSplit()) {
++    MoveSplitToSpacePinBoundary(tab);
++  } else {
++    MoveToSpacePinBoundary(tab);
++  }
++}
++
++bool SpaceModel::KeyMoveCrossesPinLine(const tabs::TabInterface* tab,
++                                       int delta) const {
++  if (!tab_strip_model_ || !tab || tab->IsPinned()) {
++    return false;
++  }
++  const tabs::TabCollection* parent = tab->GetParentCollection();
++  if (parent && parent->type() == tabs::TabCollection::Type::SPLIT) {
++    parent = parent->GetParentCollection();
++  }
++  if (!parent || parent->type() != tabs::TabCollection::Type::UNPINNED) {
++    return false;
++  }
++  const std::vector<tabs::TabInterface*> own =
++      SplitPeers(const_cast<tabs::TabInterface*>(tab));
++  for (int i = tab_strip_model_->GetIndexOfTab(tab) + delta;
++       tab_strip_model_->ContainsIndex(i); i += delta) {
++    tabs::TabInterface* const next = tab_strip_model_->GetTabAtIndex(i);
++    // Another Space's rows are passed over. A pin that is hidden in this
++    // Space, in a collapsed folder or a collapsed run, still counts.
++    if (std::ranges::contains(own, next) || !IsTabInActiveSpace(next)) {
++      continue;
++    }
++    if (next->IsPinned()) {
++      return false;
++    }
++    // A folder is one row, pinned when every tab of it is.
++    const tabs::TabCollection* const folder = OutermostFolderOf(next);
++    const bool pinned =
++        folder ? IsFolderSpacePinned(
++                     static_cast<const tabs::FolderTabCollection*>(folder))
++               : IsSpacePinned(next);
++    return pinned != IsSpacePinned(tab);
++  }
++  return false;
++}
++
++void SpaceModel::MoveTabsOutOfFolder(tabs::FolderTabCollection* folder) {
++  if (!tab_strip_model_ || !folder) {
++    return;
++  }
++  std::vector<tabs::TabHandle> pins;
++  if (!IsFolderSpacePinned(TopLevelFolder(folder)) &&
++      TopLevelFolder(folder) == folder) {
++    for (const tabs::TabInterface* const tab : folder->GetTabsRecursive()) {
++      if (IsSpacePinned(tab)) {
++        pins.push_back(tab->GetHandle());
++      }
++    }
++  }
++  tab_strip_model_->MoveTabsOutOfFolder(folder);
++  for (const tabs::TabHandle handle : pins) {
++    // A split's second pane finds the split in its place.
++    if (tabs::TabInterface* const tab = handle.Get()) {
++      MoveRowToSpacePinBoundary(tab);
++      observers_.Notify(&Observer::OnTabSpaceChanged, tab);
++    }
++  }
++}
++
+ void SpaceModel::MoveSplitToSpacePinBoundary(const tabs::TabInterface* pane) {
+   if (!pane || !pane->IsSplit() || pane->IsPinned()) {
+     return;
+@@ -6682,8 +6796,8 @@ void SpaceModel::MoveSplitToSpacePinBoundary(const tabs::TabInterface* pane) {
+   if (first == TabStripModel::kNoTab) {
+     return;
+   }
+-  // With the first pane aside, the run's end counts the other panes as
+-  // pins: a split already last ends the run and stays where it is.
++  // The split aside, whole: a loose pane of its own ends no run, and a split
++  // already last stays where it is.
+   const int end = EndOfSpacePinRun(panes.front());
+   const int count = static_cast<int>(panes.size());
+   const int to = first < end ? end - count : end;
+@@ -6734,13 +6848,15 @@ int SpaceModel::EndOfSpacePinRun(const tabs::TabInterface* tab) const {
+   // Space. Another Space's loose tab is no row here, and the pins may go on
+   // after it (pins H14, BACKLOG S-314): a split brings one up among them.
+   const std::optional<SpaceId> space = FindSpaceForTab(tab);
++  // A split leaves as one row: none of its panes ends the run (BACKLOG S-797).
++  const std::optional<split_tabs::SplitTabId> own_split = tab->GetSplit();
+   const int first = tab_strip_model_->IndexOfFirstNonPinnedTab();
+   int end = first;
+   for (int i = first; i < tab_strip_model_->count(); ++i) {
+     const tabs::TabInterface* const each = tab_strip_model_->GetTabAtIndex(i);
+     // Nor do the tabs let go of the essentials with it, on their way under the
+     // line, end the run (BACKLOG S-768).
+-    if (each == tab ||
++    if (each == tab || (own_split && each->GetSplit() == own_split) ||
+         std::ranges::contains(let_go_essentials_, each->GetHandle())) {
+       continue;
+     }
+@@ -7066,8 +7182,11 @@ void SpaceModel::SetSpacePinnedOnOneTab(tabs::TabInterface* tab,
+   // pushed the others down, and an unpin stayed where it was, which split the
+   // run: the sidebar lays out every row after the first unpinned one under
+   // the line, so the pins below it showed as unpinned tabs.
++  // A tab of a folder leaves it for either side of the line (BACKLOG S-797):
++  // at the folder's edge the strip index was right already, so an unpinned tab
++  // stayed in the pinned folder and took all of it under the line.
+   if (tab_strip_model_ && move && changes) {
+-    MoveToSpacePinBoundary(tab);
++    MoveRowToSpacePinBoundary(tab);
+   }
+   // The sidebar draws the Clear line under the Space-pinned run, so a pin
+   // change is a layout change.
+diff --git a/chrome/browser/ui/spaces/space_model.h b/chrome/browser/ui/spaces/space_model.h
+index c8ae0446e7e46..f6efbc30a2fef 100644
+--- a/chrome/browser/ui/spaces/space_model.h
++++ b/chrome/browser/ui/spaces/space_model.h
+@@ -832,6 +832,17 @@ class SpaceModel : public TabStripModelObserver,
+   // pins H14: moves `tab` to the boundary of the Space-pinned run: its end
+   // for a pin, the first place past it for an unpinned tab.
+   void MoveToSpacePinBoundary(tabs::TabInterface* tab);
++  // pins H14 (BACKLOG S-797): the same for a row, a split whole, that may be in
++  // a folder: it leaves the folder first.
++  void MoveRowToSpacePinBoundary(tabs::TabInterface* tab);
++  // pins H14 (BACKLOG S-797): whether moving `tab`'s row one row up (`delta`
++  // -1) or down (1) by a key takes it over the Clear line. The key stops
++  // there, as a folder header's does: a loose tab above a pin put that pin
++  // under the line. A tab in a folder or a group moves within it.
++  bool KeyMoveCrossesPinLine(const tabs::TabInterface* tab, int delta) const;
++  // folders F7, pins H14 (BACKLOG S-797): takes `folder`'s tabs out to where
++  // it stands. A pin that was kept in a loose folder joins the pinned run.
++  void MoveTabsOutOfFolder(tabs::FolderTabCollection* folder);
+   // pins H32 (BACKLOG S-626): `tab`, a pin of either tier, is to join a tab
+   // group -- an extension's chrome.tabs.group, as an agent extension groups
+   // the tab on screen -- or has joined one. A group is no row of the pinned
+@@ -962,6 +973,8 @@ class SpaceModel : public TabStripModelObserver,
+                               std::optional<tab_groups::TabGroupId> new_group,
+                               tabs::TabInterface* tab,
+                               int index) override;
++  // pins H32 (BACKLOG S-797): a group moved into the pinned run leaves it.
++  void OnTabGroupChanged(const TabGroupChange& change) override;
+ 
+   // tabs::TabCollectionObserver, on the strip's root: folders F3 (GitHub
+   // issue 76) -- a folder that opens forgets the pins it kept listed while
+@@ -1015,6 +1028,8 @@ class SpaceModel : public TabStripModelObserver,
+   // tabs among them do not end the run, and the end is never inside a split or
+   // a folder that has a loose tab.
+   int EndOfSpacePinRun(const tabs::TabInterface* tab) const;
++  // pins H32: asks for KeepGroupOutOfPinRun(`group`), once, a turn later.
++  void PostKeepGroupOutOfPinRun(const tab_groups::TabGroupId& group);
+   // pins H14 (PLAN.md TAB-24, SPC-34): whether `tab` is a tab of the unpinned
+   // block's own level, not a pin of either tier, with a Space pin of that
+   // level the next row of its Space: inside the run, or above it.
+diff --git a/chrome/browser/ui/spaces/space_model_window_unittest.cc b/chrome/browser/ui/spaces/space_model_window_unittest.cc
+index 44e9f90fede0c..4edeeeeb6b0b3 100644
+--- a/chrome/browser/ui/spaces/space_model_window_unittest.cc
++++ b/chrome/browser/ui/spaces/space_model_window_unittest.cc
+@@ -2553,7 +2553,7 @@ TEST_F(SpaceWindowTest, APinMadeOnTheNewTabPageTakesItsFirstWebPageAsHome) {
+ }
+ 
+ // pins H3, H9: Cmd-W on pins sleeps rather than closes, unless the setting
+-// is off; a mixed selection closes.
++// is off.
+ TEST_F(SpaceWindowTest, CloseOnPinnedTabSleepsIt) {
+   tabs::TabInterface* const other = OpenTab();
+   tabs::TabInterface* const pinned = OpenTab();
+@@ -2572,6 +2572,37 @@ TEST_F(SpaceWindowTest, CloseOnPinnedTabSleepsIt) {
+   EXPECT_FALSE(stedding::SleepInsteadOfClose(browser()));
+ }
+ 
++// pins H3 (BACKLOG S-798): Cmd-W on a pin and loose tabs together closes the
++// loose tabs and puts the pin to sleep, whichever of them is on screen. It
++// closed the pin too, in every window.
++TEST_F(SpaceWindowTest, CloseOnPinsAndLooseTabsKeepsThePins) {
++  for (const bool pin_on_screen : {true, false}) {
++    SCOPED_TRACE(pin_on_screen);
++    tabs::TabInterface* const stays = OpenTab();
++    tabs::TabInterface* const pinned = OpenTab();
++    model().SetSpacePinned(pinned, true);
++    tabs::TabInterface* const loose = OpenTab();
++    const tabs::TabHandle loose_handle = loose->GetHandle();
++    const int count = tabs().count();
++    ui::ListSelectionModel selection;
++    selection.AddIndexToSelection(tabs().GetIndexOfTab(pinned));
++    selection.AddIndexToSelection(tabs().GetIndexOfTab(loose));
++    selection.set_active(tabs().GetIndexOfTab(pin_on_screen ? pinned : loose));
++    selection.set_anchor(selection.active());
++    tabs().SetSelectionFromModel(selection);
++    ASSERT_EQ(2u, tabs().selection_model().size());
++
++    EXPECT_TRUE(stedding::SleepInsteadOfClose(browser()));
++    EXPECT_EQ(count - 1, tabs().count());
++    EXPECT_FALSE(loose_handle.Get()) << "the loose tab stayed";
++    ASSERT_NE(TabStripModel::kNoTab, tabs().GetIndexOfTab(pinned))
++        << "the pin closed";
++    EXPECT_TRUE(model().IsSpacePinned(pinned));
++    EXPECT_NE(pinned, tabs().GetActiveTab());
++    EXPECT_NE(TabStripModel::kNoTab, tabs().GetIndexOfTab(stays));
++  }
++}
++
+ // pins H11, tabs R66: with only pins left in the Space, closing the last one
+ // sleeps it and shows the Space with no page, so the user is not left on a
+ // sleeping page and no row is added.
+diff --git a/chrome/browser/ui/stedding/pin_lifecycle.cc b/chrome/browser/ui/stedding/pin_lifecycle.cc
+index 1dcab77b604da..e4d89229e6bed 100644
+--- a/chrome/browser/ui/stedding/pin_lifecycle.cc
++++ b/chrome/browser/ui/stedding/pin_lifecycle.cc
+@@ -460,6 +460,38 @@ bool SleepOrLeaveToClose(BrowserWindowInterface* browser,
+   return true;
+ }
+ 
++// Runs the rule for a selection. Of pins and loose tabs together the pins
++// sleep and the loose tabs alone close (BACKLOG S-798): the one loose tab made
++// the pins close with it, for good and in every window.
++bool SleepSelectionOrLeaveToClose(
++    BrowserWindowInterface* browser,
++    const std::vector<tabs::TabInterface*>& selected) {
++  std::vector<tabs::TabInterface*> pins;
++  std::vector<tabs::TabHandle> pin_handles;
++  std::vector<tabs::TabHandle> loose;
++  for (tabs::TabInterface* const tab : selected) {
++    if (IsPinnedAnywhere(browser, tab)) {
++      pins.push_back(tab);
++      pin_handles.push_back(tab->GetHandle());
++    } else {
++      loose.push_back(tab->GetHandle());
++    }
++  }
++  if (pins.empty() || loose.empty() ||
++      CloseActionForTabs(browser, browser->GetProfile()->GetPrefs(), pins) ==
++          CloseAction::kClose) {
++    return SleepOrLeaveToClose(browser, selected);
++  }
++  // The loose tabs first: the row a close brings on screen may be one of the
++  // pins, which then gives way to a row that stays.
++  browser->GetTabStripModel()->CloseTabsAsSelected(std::move(loose));
++  pins = StillPins(pin_handles);
++  if (!pins.empty()) {
++    SleepOrLeaveToClose(browser, pins);
++  }
++  return true;
++}
++
+ // folders F45: the end of a press on the - of the folder `handle` names.
+ void CollapseFolderAfterClose(tabs::TabCollection::Handle handle,
+                               BrowserWindowInterface* browser) {
+@@ -528,6 +560,14 @@ void RemovePinnedRow(BrowserWindowInterface* browser,
+     return;
+   }
+   TabStripModel* const strip = browser->GetTabStripModel();
++  // tabs R27 (BACKLOG S-799): a split removed whole comes back as one. Its
++  // panes closed one call at a time came back as two pins.
++  if (const std::optional<split_tabs::SplitTabId> split = tab->GetSplit()) {
++    strip->CloseSplitTabs(*split,
++                          TabCloseTypes::CLOSE_USER_GESTURE |
++                              TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
++    return;
++  }
+   std::vector<int> indices;
+   for (tabs::TabInterface* peer : model->SplitPeers(tab)) {
+     if (const int index = strip->GetIndexOfTab(peer);
+@@ -546,7 +586,7 @@ void RemovePinnedRow(BrowserWindowInterface* browser,
+ 
+ bool SleepInsteadOfClose(BrowserWindowInterface* browser) {
+   TabStripModel* const tabs = browser ? browser->GetTabStripModel() : nullptr;
+-  return tabs && SleepOrLeaveToClose(browser, Selection(tabs));
++  return tabs && SleepSelectionOrLeaveToClose(browser, Selection(tabs));
+ }
+ 
+ bool SleepInsteadOfClosingRow(BrowserWindowInterface* browser,
+@@ -803,7 +843,7 @@ void LetPinsGoForExtensionGroup(std::vector<tabs::TabInterface*> tabs) {
+ 
+ bool SleepInsteadOfClosingTabs(BrowserWindowInterface* browser,
+                                const std::vector<tabs::TabInterface*>& tabs) {
+-  return SleepOrLeaveToClose(browser, tabs);
++  return SleepSelectionOrLeaveToClose(browser, tabs);
+ }
+ 
+ std::vector<tabs::TabInterface*> OpenPinsInFolder(
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
+index 7457d6b8387a1..238e24b72c7aa 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -2215,6 +2215,14 @@ void TabStripModel::CloseSelectedTabs() {
+                           /*delete_groups=*/true);
+ }
+ 
++void TabStripModel::CloseTabsAsSelected(std::vector<tabs::TabHandle> tabs) {
++  ExecuteCloseTabsCommand(
++      base::BindRepeating(
++          [](const std::vector<tabs::TabHandle>& list) { return list; },
++          std::move(tabs)),
++      /*delete_groups=*/true);
++}
++
+ void TabStripModel::SelectNextTab(TabStripUserGestureDetails detail) {
+   SelectRelativeTab(TabRelativeDirection::kNext, detail);
+ }
+@@ -5175,6 +5183,34 @@ void TabStripModel::SelectRelativeTab(TabRelativeDirection direction,
+   }
+ }
+ 
++bool TabStripModel::MoveRowPastHiddenRows(int index, int delta) {
++  ReentrancyCheck reentrancy_check(&reentrancy_guard_);
++  return ContainsIndex(index) && MoveRowPastHiddenRowsImpl(index, delta);
++}
++
++bool TabStripModel::MoveRowPastHiddenRowsImpl(int index, int delta) {
++  const auto hidden = [this](const tabs::TabInterface* tab) {
++    return hidden_tab_predicate_ && hidden_tab_predicate_.Run(tab);
++  };
++  const std::optional<tabs::TabStripCollection::RelativeMove> plan =
++      contents_data_->PlanRelativeMoveInFolder(index, delta, hidden);
++  if (!plan) {
++    return false;
++  }
++  if (plan->moves) {
++    const tabs::TabInterface* const tab = GetTabAtIndex(index);
++    const gfx::Range row = tab->IsSplit()
++                               ? GetIndexRangeOfSplit(*tab->GetSplit())
++                               : gfx::Range(index, index + 1);
++    MoveTabsWithNotifications(
++        row.ToIntVector(), static_cast<int>(plan->destination),
++        base::BindOnce(&tabs::TabStripCollection::MoveTabRelativeInContainer,
++                       base::Unretained(contents_data_.get()), index, delta,
++                       plan->children));
++  }
++  return true;
++}
++
+ void TabStripModel::MoveTabRelative(TabRelativeDirection direction) {
+   ReentrancyCheck reentrancy_check(&reentrancy_guard_);
+ 
+@@ -5197,25 +5233,10 @@ void TabStripModel::MoveTabRelative(TabRelativeDirection direction) {
+   // passed over, so the row trades places with the next row on screen
+   // (BACKLOG S-140); the collapsed folder or group the user still sees as a
+   // header is not one of them.
+-  {
+-    const int delta = direction == TabRelativeDirection::kNext ? 1 : -1;
+-    const auto hidden = [this](const tabs::TabInterface* tab) {
+-      return hidden_tab_predicate_ && hidden_tab_predicate_.Run(tab);
+-    };
+-    if (const std::optional<tabs::TabStripCollection::RelativeMove> plan =
+-            contents_data_->PlanRelativeMoveInFolder(active_tab_index, delta,
+-                                                     hidden)) {
+-      if (plan->moves) {
+-        MoveTabsWithNotifications(
+-            moving_index_range.ToIntVector(),
+-            static_cast<int>(plan->destination),
+-            base::BindOnce(
+-                &tabs::TabStripCollection::MoveTabRelativeInContainer,
+-                base::Unretained(contents_data_.get()), active_tab_index,
+-                delta, plan->children));
+-      }
+-      return;
+-    }
++  if (MoveRowPastHiddenRowsImpl(
++          static_cast<int>(active_tab_index),
++          direction == TabRelativeDirection::kNext ? 1 : -1)) {
++    return;
+   }
+ 
+   // Calculate the target index the tabs needs to moved to. This will be the
+@@ -5932,6 +5953,21 @@ void TabStripModel::MoveTabOutOfFolders(int index) {
+                                /*pinned=*/false, /*folder=*/nullptr);
+ }
+ 
++void TabStripModel::CloseSplitTabs(split_tabs::SplitTabId split,
++                                   uint32_t close_types) {
++  if (!ContainsSplit(split)) {
++    return;
++  }
++  const std::vector<tabs::TabInterface*> tabs = GetSplitData(split)->ListTabs();
++  std::vector<content::WebContents*> panes;
++  for (tabs::TabInterface* const pane : tabs) {
++    panes.push_back(pane->GetContents());
++  }
++  // One entry for the split, which brings it back as one.
++  CreateHistoricalSplitIfClosing(tabs, close_types);
++  CloseTabs(panes, close_types);
++}
++
+ void TabStripModel::CloseFolderTabs(tabs::FolderTabCollection* folder) {
+   if (!folder || folder->TabCountRecursive() == 0) {
+     return;
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.h b/chrome/browser/ui/tabs/tab_strip_model.h
+index 4bb9d157c8fc3..11bbf6feb75a2 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.h
++++ b/chrome/browser/ui/tabs/tab_strip_model.h
+@@ -667,6 +667,10 @@ class TabStripModel {
+   // Closes the selected tabs.
+   void CloseSelectedTabs();
+ 
++  // Stedding (pins H3): closes `tabs` as CloseSelectedTabs() closes the
++  // selection.
++  void CloseTabsAsSelected(std::vector<tabs::TabHandle> tabs);
++
+   // Stedding (tabs R21): the tabs a context-menu verb on `index` acts on --
+   // the selection when the tab is part of it, else the tab alone. None when
+   // `index` is not in the strip: the tab a menu was opened on can leave the
+@@ -795,6 +799,16 @@ class TabStripModel {
+                           tabs::FolderTabCollection* folder,
+                           int slot);
+ 
++  // Stedding (switcher X4, BACKLOG S-802): moves the row of the tab at `index`
++  // past the next row on screen, `delta` -1 up or 1 down, when that takes it
++  // by a folder or by rows the embedder hides. False when it does neither, and
++  // the caller's own rules apply.
++  bool MoveRowPastHiddenRows(int index, int delta);
++
++  // Stedding (tabs R27, BACKLOG S-799): closes every pane of `split` in one
++  // close, which the recently closed list keeps as one split.
++  void CloseSplitTabs(split_tabs::SplitTabId split, uint32_t close_types);
++
+   // Stedding (docs/features/menus.md M7): moves every tab of `folder` out
+   // to where the folder sits, in order; the emptied folder leaves the tree.
+   // A nested folder's tabs come out with the rest.
+@@ -1443,6 +1457,7 @@ class TabStripModel {
+   // creates movement slots into and out of groups. Treats split tabs as a
+   // single slot.
+   void MoveTabRelative(TabRelativeDirection direction);
++  bool MoveRowPastHiddenRowsImpl(int index, int delta);
+ 
+   std::vector<int> GetSelectedPinnedTabs();
+   std::vector<int> GetSelectedUnpinnedTabs();
+diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc b/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
+index 34aff2fc9603e..234eae073271d 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.cc
+@@ -238,6 +238,18 @@ void TabStripCollectionController::ShiftGroupNext(
+ 
+ void TabStripCollectionController::MoveTabFirst(
+     const tabs::TabInterface* tab_interface) {
++  // pins H14 (BACKLOG S-797): under the line, at the top of the loose tabs.
++  if (spaces::SpaceModel* const space_model =
++          spaces::SpaceModel::From(browser_view_->browser());
++      space_model && !tab_interface->IsPinned() &&
++      !tab_interface->GetGroup() && !space_model->IsSpacePinned(tab_interface)) {
++    space_model->MoveRowToSpacePinBoundary(
++        const_cast<tabs::TabInterface*>(tab_interface));
++    browser_view_->GetViewAccessibility().AnnounceText(
++        l10n_util::GetStringUTF16(IDS_TAB_AX_ANNOUNCE_MOVED_FIRST));
++    return;
++  }
++
+   const std::optional<int> start_index = model_->GetIndexOfTab(tab_interface);
+   if (!start_index.has_value()) {
+     return;
+@@ -281,6 +293,18 @@ void TabStripCollectionController::MoveTabFirst(
+ 
+ void TabStripCollectionController::MoveTabLast(
+     const tabs::TabInterface* tab_interface) {
++  // pins H14 (BACKLOG S-797): above the line, at the end of the pins.
++  if (spaces::SpaceModel* const space_model =
++          spaces::SpaceModel::From(browser_view_->browser());
++      space_model && !tab_interface->IsPinned() &&
++      !tab_interface->GetGroup() && space_model->IsSpacePinned(tab_interface)) {
++    space_model->MoveRowToSpacePinBoundary(
++        const_cast<tabs::TabInterface*>(tab_interface));
++    browser_view_->GetViewAccessibility().AnnounceText(
++        l10n_util::GetStringUTF16(IDS_TAB_AX_ANNOUNCE_MOVED_LAST));
++    return;
++  }
++
+   const std::optional<int> maybe_start_index =
+       model_->GetIndexOfTab(tab_interface);
+   if (!maybe_start_index.has_value()) {
+@@ -667,6 +691,13 @@ bool TabStripCollectionController::IsContextMenuCommandVisible(
+ 
+ void TabStripCollectionController::MoveTabsOutOfFolder(
+     tabs::FolderTabCollection* folder) {
++  // folders F7: a pin the folder kept joins the pins (BACKLOG S-797).
++  if (spaces::SpaceModel* const model =
++          browser_view_ ? spaces::SpaceModel::From(browser_view_->browser())
++                        : nullptr) {
++    model->MoveTabsOutOfFolder(folder);
++    return;
++  }
+   model_->MoveTabsOutOfFolder(folder);
+ }
+ 
+@@ -1014,6 +1045,23 @@ void TabStripCollectionController::ShiftTabRelative(
+   const int start_index = maybe_start_index.value();
+   int target_index = start_index + offset;
+ 
++  // Stedding: the key stops at the Clear line (pins H14, BACKLOG S-797), and
++  // goes past what is not on screen -- another Space's tabs, a folder's -- in
++  // one press (switcher X4, BACKLOG S-802).
++  const spaces::SpaceModel* const space_model =
++      spaces::SpaceModel::From(browser_view_->browser());
++  if (space_model && space_model->KeyMoveCrossesPinLine(tab_interface, offset)) {
++    return;
++  }
++  if (space_model && model_->MoveRowPastHiddenRows(start_index, offset)) {
++    if (model_->GetIndexOfTab(tab_interface) != start_index) {
++      browser_view_->GetViewAccessibility().AnnounceText(
++          l10n_util::GetStringUTF16(offset > 0 ? IDS_TAB_AX_ANNOUNCE_MOVED_DOWN
++                                               : IDS_TAB_AX_ANNOUNCE_MOVED_UP));
++    }
++    return;
++  }
++
+   const auto old_group = tab_interface->GetGroup();
+   std::optional<tab_groups::TabGroupId> focused_group = GetFocusedGroup();
+   if (!model_->ContainsIndex(target_index) ||
+@@ -1153,8 +1201,19 @@ void TabStripCollectionController::ShiftGroupRelative(
+   gfx::Range tabs_in_group = tab_group->ListTabs();
+ 
+   const int start_index = tabs_in_group.start();
+-  const int index_of_skipped_over_tab =
++  // Stedding: tabs that are not on screen, another Space's, are passed over
++  // with the row beyond them (BACKLOG S-802).
++  int index_of_skipped_over_tab =
+       offset == 1 ? tabs_in_group.end() : start_index - 1;
++  int hidden_tabs = 0;
++  while (model_->ContainsIndex(index_of_skipped_over_tab) &&
++         !model_->IsTabPinned(index_of_skipped_over_tab) &&
++         !model_->GetTabGroupForTab(index_of_skipped_over_tab) &&
++         model_->IsTabHidden(
++             model_->GetTabAtIndex(index_of_skipped_over_tab))) {
++    index_of_skipped_over_tab += offset;
++    ++hidden_tabs;
++  }
+ 
+   if (!model_->ContainsIndex(start_index) ||
+       !model_->ContainsIndex(index_of_skipped_over_tab)) {
+@@ -1180,7 +1239,8 @@ void TabStripCollectionController::ShiftGroupRelative(
+                                          .length()
+                                    : 1;
+ 
+-  const int target_index = start_index + offset * num_skipped_tabs;
++  const int target_index =
++      start_index + offset * (num_skipped_tabs + hidden_tabs);
+   model_->MoveGroupTo(group, target_index);
+ }
+ 
+diff --git a/chrome/test/stedding/agent_groups_browsertest.cc b/chrome/test/stedding/agent_groups_browsertest.cc
+index 368c02fcb5b74..e7e939fae4406 100644
+--- a/chrome/test/stedding/agent_groups_browsertest.cc
++++ b/chrome/test/stedding/agent_groups_browsertest.cc
+@@ -749,6 +749,38 @@ IN_PROC_BROWSER_TEST_F(PinGroupTest, AnAgentsGroupOfAPinKeepsTheRunWhole) {
+   ExpectTheRunWhole(other, FiveHomes(), {});
+ }
+ 
++// pins H32 (BACKLOG S-797): a group moved into the pinned run, or above it, by
++// a drag or its header's keys goes back under it. It stayed, and the pins
++// after it were drawn under the Clear line.
++IN_PROC_BROWSER_TEST_F(PinGroupTest, AGroupMovedAmongThePinsLeavesThem) {
++  spaces::SpaceModel& model = Model(browser());
++  TabStripModel* const strip = browser()->GetTabStripModel();
++  const auto add = [&] {
++    EXPECT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
++        browser(), GURL(url::kAboutBlankURL),
++        WindowOpenDisposition::kNewForegroundTab,
++        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
++    return strip->GetActiveTab();
++  };
++  tabs::TabInterface* const pin_a = strip->GetActiveTab();
++  model.SetSpacePinned(pin_a, true);
++  tabs::TabInterface* const pin_b = add();
++  model.SetSpacePinned(pin_b, true);
++  tabs::TabInterface* const grouped = add();
++  const tab_groups::TabGroupId group =
++      strip->AddToNewGroup({strip->GetIndexOfTab(grouped)});
++  base::RunLoop().RunUntilIdle();
++  ASSERT_EQ(2, strip->GetIndexOfTab(grouped));
++
++  strip->MoveGroupTo(group, 0);
++  EXPECT_TRUE(base::test::RunUntil(
++      [&] { return strip->GetIndexOfTab(grouped) == 2; }))
++      << "the group stayed above the pins";
++  EXPECT_EQ(group, grouped->GetGroup());
++  EXPECT_EQ(0, strip->GetIndexOfTab(pin_a));
++  EXPECT_EQ(1, strip->GetIndexOfTab(pin_b));
++}
++
+ // H32, splits J4: the agent groups one pane of a pinned split. The split was
+ // one row; the pins made in its place are one split again, with the old
+ // panes' records, not two lone pins that the other windows, which still show
+diff --git a/chrome/test/stedding/pinned_run_browsertest.cc b/chrome/test/stedding/pinned_run_browsertest.cc
+index 4620fe326eab1..5d32932528962 100644
+--- a/chrome/test/stedding/pinned_run_browsertest.cc
++++ b/chrome/test/stedding/pinned_run_browsertest.cc
+@@ -32,6 +32,7 @@
+ #include "base/test/test_future.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
++#include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/prefs/session_startup_pref.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -103,6 +104,7 @@
+ #include "ui/base/window_open_disposition.h"
+ #include "ui/compositor/layer.h"
+ #include "ui/display/screen.h"
++#include "ui/events/event.h"
+ #include "ui/events/event_constants.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/events/keycodes/dom/dom_key.h"
+@@ -1094,6 +1096,44 @@ IN_PROC_BROWSER_TEST_F(PinnedRunTest, APinnedSplitSitsAboveTheClearLine) {
+             line->GetBoundsInScreen().bottom());
+ }
+ 
++// pins H14, splits J4 (BACKLOG S-797): a split moves to its side of the Clear
++// line as its pin changes. Unpinned where it was, it took the pin under it
++// below the line; pinned under a loose tab, it stayed below it.
++IN_PROC_BROWSER_TEST_F(PinnedRunTest, ASplitChangesSidesWithItsPin) {
++  tabs::TabInterface* const first = tabs().GetActiveTab();
++  tabs::TabInterface* const left = AddBlankTab();
++  tabs::TabInterface* const right = AddBlankTab();
++  tabs::TabInterface* const last = AddBlankTab();
++  tabs::TabInterface* const loose = AddBlankTab();
++  tabs().ActivateTabAt(tabs().GetIndexOfTab(left));
++  tabs().AddToNewSplit({tabs().GetIndexOfTab(right)},
++                       split_tabs::SplitTabVisualData(),
++                       split_tabs::SplitTabCreatedSource::kTabContextMenu);
++  for (tabs::TabInterface* const pin : {first, left, last}) {
++    model().SetSpacePinned(pin, true);
++  }
++  const auto order = [&] {
++    std::vector<tabs::TabInterface*> out;
++    for (tabs::TabInterface* const tab : tabs()) {
++      out.push_back(tab);
++    }
++    return out;
++  };
++  using Order = std::vector<tabs::TabInterface*>;
++  ASSERT_EQ((Order{first, left, right, last, loose}), order());
++
++  model().SetSpacePinned(left, false);
++  EXPECT_EQ((Order{first, last, left, right, loose}), order());
++  EXPECT_FALSE(model().IsSpacePinned(right));
++
++  model().SetSpacePinned(loose, false);
++  tabs().MoveWebContentsAt(tabs().GetIndexOfTab(loose), 2, false);
++  ASSERT_EQ((Order{first, last, loose, left, right}), order());
++  model().SetSpacePinned(right, true);
++  EXPECT_EQ((Order{first, last, left, right, loose}), order());
++  EXPECT_TRUE(model().IsSpacePinned(left));
++}
++
+ // pins H14, spaces B17 (PLAN.md TAB-24, SPC-34): every Space's tabs share the
+ // one strip (ADR 0015), so another Space's tab can sit between this Space's
+ // pins. It is no row here, and the pins after it stay above the Clear line.
+@@ -1396,6 +1436,168 @@ IN_PROC_BROWSER_TEST_F(PinnedRunTest, ATabOpenedFromAPinLandsUnderTheLine) {
+   }
+ }
+ 
++// pins H14 (BACKLOG S-797): the keys that move a row stop at the Clear line. A
++// loose tab moved above a pin put that pin under the line.
++IN_PROC_BROWSER_TEST_F(PinnedRunTest, AMoveByKeyStopsAtTheClearLine) {
++  tabs::TabInterface* const pin_a = tabs().GetActiveTab();
++  model().SetSpacePinned(pin_a, true);
++  tabs::TabInterface* const pin_b = AddBlankTab();
++  model().SetSpacePinned(pin_b, true);
++  tabs::TabInterface* const loose_a = AddBlankTab();
++  tabs::TabInterface* const loose_b = AddBlankTab();
++  const auto expect_order = [&](std::vector<tabs::TabInterface*> order) {
++    for (size_t i = 0; i < order.size(); ++i) {
++      EXPECT_EQ(static_cast<int>(i), Index(order[i])) << "row " << i;
++    }
++    EXPECT_TRUE(IsAboveTheLine(pin_a));
++    EXPECT_TRUE(IsAboveTheLine(pin_b));
++    EXPECT_FALSE(IsAboveTheLine(loose_a));
++    EXPECT_FALSE(IsAboveTheLine(loose_b));
++  };
++  const auto press = [&](tabs::TabInterface* tab, ui::KeyboardCode key,
++                         bool to_the_end) {
++    TabView* const row = const_cast<TabView*>(
++        stedding::test::FindDrawnRow(widget()->GetRootView(), tab));
++    ASSERT_TRUE(row);
++#if BUILDFLAG(IS_MAC)
++    const int modifier = ui::EF_COMMAND_DOWN;
++#else
++    const int modifier = ui::EF_CONTROL_DOWN;
++#endif
++    static_cast<views::View*>(row)->OnKeyPressed(ui::KeyEvent(
++        ui::EventType::kKeyPressed, key,
++        modifier | (to_the_end ? ui::EF_SHIFT_DOWN : ui::EF_NONE)));
++  };
++
++  {
++    SCOPED_TRACE("Move Tab Up on the first loose tab");
++    tabs().ActivateTabAt(Index(loose_a));
++    chrome::ExecuteCommand(browser(), IDC_MOVE_TAB_PREVIOUS);
++    expect_order({pin_a, pin_b, loose_a, loose_b});
++  }
++  {
++    SCOPED_TRACE("Move Tab Down on the last pin");
++    tabs().ActivateTabAt(Index(pin_b));
++    chrome::ExecuteCommand(browser(), IDC_MOVE_TAB_NEXT);
++    expect_order({pin_a, pin_b, loose_a, loose_b});
++  }
++  {
++    SCOPED_TRACE("the row's own keys");
++    press(loose_a, ui::VKEY_UP, /*to_the_end=*/false);
++    press(pin_b, ui::VKEY_DOWN, /*to_the_end=*/false);
++    expect_order({pin_a, pin_b, loose_a, loose_b});
++  }
++  {
++    SCOPED_TRACE("to the end of its own side");
++    press(loose_b, ui::VKEY_UP, /*to_the_end=*/true);
++    expect_order({pin_a, pin_b, loose_b, loose_a});
++    press(pin_a, ui::VKEY_DOWN, /*to_the_end=*/true);
++    expect_order({pin_b, pin_a, loose_b, loose_a});
++  }
++  {
++    SCOPED_TRACE("a move on one side still moves");
++    tabs().ActivateTabAt(Index(loose_a));
++    chrome::ExecuteCommand(browser(), IDC_MOVE_TAB_PREVIOUS);
++    expect_order({pin_b, pin_a, loose_a, loose_b});
++  }
++}
++
++// switcher X4 (BACKLOG S-802): the row's move key passes another Space's tabs
++// in one press. It stepped over them one at a time, with nothing to see.
++IN_PROC_BROWSER_TEST_F(PinnedRunTest, ARowsMoveKeyPassesAnotherSpacesTabs) {
++  const spaces::SpaceId work = model().active_id();
++  tabs::TabInterface* const first = tabs().GetActiveTab();
++  const spaces::SpaceId home = model().AddSpace("Home", SK_ColorBLUE)->id();
++  model().SetActiveSpace(home);
++  tabs::TabInterface* const home_a = AddBlankTab();
++  tabs::TabInterface* const home_b = AddBlankTab();
++  model().SetActiveSpace(work);
++  tabs::TabInterface* const last = AddBlankTab();
++  ASSERT_LT(Index(first), Index(home_a));
++  ASSERT_LT(Index(home_b), Index(last));
++  ASSERT_TRUE(RowShown(last));
++  TabView* const row = const_cast<TabView*>(
++      stedding::test::FindDrawnRow(widget()->GetRootView(), last));
++  ASSERT_TRUE(row);
++#if BUILDFLAG(IS_MAC)
++  const int modifier = ui::EF_COMMAND_DOWN;
++#else
++  const int modifier = ui::EF_CONTROL_DOWN;
++#endif
++  static_cast<views::View*>(row)->OnKeyPressed(
++      ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_UP, modifier));
++  EXPECT_LT(Index(last), Index(first)) << "one press, one row";
++}
++
++// pins H14 (BACKLOG S-797): a tab of a folder beside the Clear line leaves the
++// folder when its pin changes. Its place in the strip was right already, so it
++// stayed in the folder, and the folder changed sides with it.
++IN_PROC_BROWSER_TEST_F(PinnedRunTest, APinChangeTakesATabOutOfAFolderAtTheLine) {
++  tabs::TabInterface* const first = tabs().GetActiveTab();
++  tabs::TabInterface* const second = AddBlankTab();
++  tabs::TabInterface* const loose = AddBlankTab();
++  tabs::FolderTabCollection* const folder =
++      tabs().AddToNewFolder({Index(first), Index(second)});
++  ASSERT_TRUE(folder);
++  model().SetFolderSpacePinned(folder, true);
++  ASSERT_TRUE(model().IsFolderSpacePinned(folder));
++  tabs().ActivateTabAt(Index(loose));
++
++  model().SetSpacePinned(second, false);
++  EXPECT_NE(folder, second->GetParentCollection());
++  EXPECT_TRUE(model().IsFolderSpacePinned(folder))
++      << "the folder left the pins with the tab";
++  EXPECT_TRUE(HeaderAboveTheLine(folder));
++  EXPECT_FALSE(IsAboveTheLine(second));
++  EXPECT_LT(Index(second), Index(loose));
++
++  // The other way: the first tab of the folder right under the line.
++  model().SetFolderSpacePinned(folder, false);
++  tabs::FolderTabCollection* const loose_folder =
++      tabs().AddToNewFolder({Index(second), Index(loose)});
++  ASSERT_TRUE(loose_folder);
++  model().SetSpacePinned(first, true);
++  model().SetSpacePinned(second, true);
++  EXPECT_NE(loose_folder, second->GetParentCollection());
++  EXPECT_TRUE(IsAboveTheLine(first));
++  EXPECT_TRUE(IsAboveTheLine(second)) << "a pin inside a loose folder";
++}
++
++// folders F7, pins H14 (BACKLOG S-797): a pin kept in a loose folder joins the
++// pins when the folder's tabs are moved out, or when it goes to another Space.
++IN_PROC_BROWSER_TEST_F(PinnedRunTest, APinThatLeavesALooseFolderJoinsThePins) {
++  tabs::TabInterface* const loose = tabs().GetActiveTab();
++  tabs::TabInterface* const kept = AddBlankTab();
++  tabs::TabInterface* const beside = AddBlankTab();
++  tabs::FolderTabCollection* folder =
++      tabs().AddToNewFolder({Index(kept), Index(beside)});
++  ASSERT_TRUE(folder);
++  // A drop on the folder's header keeps the pin (folders F7).
++  model().SetSpacePinnedInPlace(kept, true);
++  ASSERT_EQ(folder, kept->GetParentCollection());
++  ASSERT_FALSE(model().IsFolderSpacePinned(folder));
++
++  model().MoveTabsOutOfFolder(folder);
++  EXPECT_LT(Index(kept), Index(loose));
++  EXPECT_TRUE(IsAboveTheLine(kept)) << "Move Tabs Out of Folder";
++  EXPECT_FALSE(IsAboveTheLine(beside));
++
++  const spaces::SpaceId work = model().active_id();
++  const spaces::SpaceId home = model().AddSpace("Home", SK_ColorBLUE)->id();
++  model().SetSpacePinned(kept, false);
++  // Home's loose tab first, then Work's folder.
++  model().MoveTabsToSpace({loose}, home);
++  folder = tabs().AddToNewFolder({Index(kept), Index(beside)});
++  ASSERT_TRUE(folder);
++  tabs().MoveWebContentsAt(Index(loose), 0, /*select_after_move=*/false);
++  model().SetSpacePinnedInPlace(kept, true);
++  ASSERT_EQ(folder, kept->GetParentCollection());
++  ASSERT_EQ(work, model().FindSpaceForTab(kept));
++  model().MoveTabsToSpace({kept}, home);
++  ASSERT_EQ(home, model().FindSpaceForTab(kept));
++  EXPECT_LT(Index(kept), Index(loose)) << "Move to Space";
++}
++
+ // pins H14 (BACKLOG S-768): Remove from Essentials leaves the pins and the
+ // pinned folder above the Clear line, and draws the tab let go under it.
+ IN_PROC_BROWSER_TEST_F(PinnedRunTest, AnEssentialLetGoLeavesThePinsAboveTheLine) {
+diff --git a/chrome/test/stedding/restore_browsertest.cc b/chrome/test/stedding/restore_browsertest.cc
+index c43b5517150c9..bc6d0b5635c21 100644
+--- a/chrome/test/stedding/restore_browsertest.cc
++++ b/chrome/test/stedding/restore_browsertest.cc
+@@ -77,6 +77,7 @@
+ #include "chrome/browser/ui/spaces/tab_space_restore_data.h"
+ #include "chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt.h"
+ #include "chrome/browser/ui/startup/startup_browser_creator_impl.h"
++#include "chrome/browser/ui/stedding/pin_lifecycle.h"
+ #include "chrome/browser/ui/stedding/sleep_tabs.h"
+ #include "chrome/browser/ui/stedding/stedding_command_ids.h"
+ #include "chrome/browser/ui/stedding/page_stand_in.h"
+@@ -3771,6 +3772,40 @@ IN_PROC_BROWSER_TEST_F(UndoCloseTest, AFolderTabAndASplitPaneComeBackInPlace) {
+   }
+ }
+ 
++// R27 (BACKLOG S-799): a pinned split removed with its x comes back as one
++// split, above the Clear line. It came back as two pins.
++IN_PROC_BROWSER_TEST_F(UndoCloseTest, ARemovedPinnedSplitComesBackASplit) {
++  spaces::SpaceModel* const m = model();
++  ASSERT_TRUE(m);
++  tabs::TabInterface* const loose = tabs()->GetTabAtIndex(0);
++  tabs::TabInterface* const left = OpenTitled("left.test");
++  tabs::TabInterface* const right = OpenTitled("right.test");
++  tabs()->AddToNewSplit({Index(left)}, split_tabs::SplitTabVisualData(),
++                        split_tabs::SplitTabCreatedSource::kTabContextMenu);
++  ASSERT_TRUE(right->IsSplit());
++  m->SetSpacePinned(right, true);
++  m->MoveSplitToSpacePinBoundary(right);
++  tabs()->ActivateTabAt(Index(loose));
++  ASSERT_LT(Index(right), Index(loose));
++
++  stedding::RemovePinnedRow(browser(), right);
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return !Find("left.test") && !Find("right.test"); }));
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    toasts::ToastView* const view = toasts()->GetToastViewForTesting();
++    return UndoToastShowing() && view && view->action_button_for_testing();
++  }));
++  toasts()->GetToastCloseTimerForTesting()->Stop();
++  ASSERT_NO_FATAL_FAILURE(PressUndo());
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return Find("left.test") && Find("right.test"); }));
++  tabs::TabInterface* const back = Find("right.test");
++  ASSERT_TRUE(back->IsSplit()) << "two pins, not a split";
++  EXPECT_EQ(Find("left.test")->GetSplit(), back->GetSplit());
++  EXPECT_TRUE(m->IsSpacePinned(back));
++  EXPECT_LT(Index(back), Index(loose)) << "a pin under the Clear line";
++}
++
+ // R25, S-467: assistive technology reads the toast's Undo as a button named
+ // by its text, so VoiceOver and Narrator call it one; the toast's window
+ // stays the alert that announces the line.

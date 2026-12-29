@@ -421,6 +421,14 @@ Windows. On Windows, tying that key to the browser itself (App-Bound Encryption)
 installed for every user, as in Chrome; in a copy installed for one user, any program that user
 runs can ask Windows for it.
 
+## A locked Space
+
+Locking a Space (ADR 0049) hides its tabs in Stedding's interface until the system has asked who
+is there. It encrypts nothing: history, downloads, the saved session, a backup and an extension
+allowed to see your tabs have the Space's pages as before. Stedding asks the system and hears yes
+or no; it never sees a fingerprint, a face or the password. That a Space was opened is not written
+down, and the lock does not travel in sync.
+
 ## Imports from Dia and from Safari's export file
 
 The welcome flow's first screen looks only at which browsers are on this computer: whether

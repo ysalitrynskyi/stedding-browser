@@ -7,6 +7,19 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-29 -- 0.8.2's second half is in the series
+
+Fourteen patches, 0319 to 0332: S-795 to S-809, S-812, and one small fix to a restart that was called off. Nine are
+features of their own; the five of fixes stand at the end, so that none of the 318 before them changed.
+
+Run on the same code before it was cut into patches: the whole Stedding browser suite on Linux (2,349 tests) and on
+Windows (2,654), where two tests still expected the old motion and one lost its network to a full socket buffer; the
+three pass since. On the virtual Mac 848 of 851 chosen tests, and the three that ran out of time pass alone.
+Not run: ASan, a build with DCHECKs, the whole suite on the Mac, a day of everyday use.
+
+Bitwarden itself was timed before and after on both systems (S-808, in the archive). Neither of S-810's two
+reports is in Stedding. S-811 waits for a second sighting.
+
 ## 2026-12-28 -- 0.8.2's second half written, not yet tested
 
 The code of S-795 to S-797, S-799 to S-808 is written and outside the series. Its C++ files were checked for syntax,

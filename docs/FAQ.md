@@ -113,7 +113,15 @@ Yes. Settings → Stedding → Sidebar → **When the sidebar closes: Hide it co
 ⌘S (Ctrl+S) then gives the page the whole window. Rest the pointer on the window’s edge
 on the sidebar’s side and the sidebar slides back. The same section sets row height,
 text size, width and **Page flush against the window**. **Sidebar on the right** moves
-the sidebar, and that edge, to the right.
+the sidebar, and that edge, to the right. To keep the pointer from bringing it back at all, set
+**Show a hidden sidebar** to **Never**: the shortcut and the button still do.
+
+**Can I lock a Space?**
+On the Mac and on Windows, yes: right-click the Space and choose **Lock Space**. Its tabs leave
+the sidebar, the command bar and the tab switcher until Touch ID, Windows Hello or your
+account’s password opens it. It locks again when the computer locks or sleeps and when
+Stedding quits. It hides the tabs from someone at your computer; it does not encrypt
+anything, and your history still lists the pages.
 
 **Can the address row hide with the sidebar too?**
 Yes. Settings → Stedding → Sidebar → **Show the address row only on hover**. With the

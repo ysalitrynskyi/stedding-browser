@@ -1,0 +1,834 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Tue, 29 Dec 2026 17:21:50 -0500
+Subject: feat: the player's card has Previous, Next and a line to move along
+ (S-804)
+
+The card of a tab that plays had play, pause and stop. It has the previous and
+the next track where the page takes them, and at its foot a line that shows how
+far the sound has played and moves it by a press, a drag or the keys. A page
+that takes none of them has the card as before.
+
+Why: docs/features/player.md Mp17, Mp18
+Removable when: never; the card is Stedding's own.
+
+Tests: AudioStripTest.TheCardMovesByTrackAndByPlace,
+MiniPlayerCardTest.TheCardsPlayPauseAndClose.
+---
+ chrome/browser/ui/stedding/audio_strip.cc     |  82 ++++-
+ chrome/browser/ui/stedding/audio_strip.h      |  22 ++
+ .../ui/views/frame/audio_strip_view.cc        | 291 ++++++++++++++++++
+ .../browser/ui/views/frame/audio_strip_view.h |  21 ++
+ .../test/stedding/audio_strip_browsertest.cc  |  72 ++++-
+ .../stedding/mini_player_card_browsertest.cc  |   6 +-
+ 6 files changed, 486 insertions(+), 8 deletions(-)
+
+diff --git a/chrome/browser/ui/stedding/audio_strip.cc b/chrome/browser/ui/stedding/audio_strip.cc
+index fbc0eb799a432..2c64240271bd2 100644
+--- a/chrome/browser/ui/stedding/audio_strip.cc
++++ b/chrome/browser/ui/stedding/audio_strip.cc
+@@ -8,6 +8,7 @@
+ #include <vector>
+ 
+ #include "base/callback_list.h"
++#include "base/containers/flat_set.h"
+ #include "base/functional/bind.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -98,6 +99,12 @@ class AudioStrip::TabWatch : public content::WebContentsObserver,
+   int id() const { return id_; }
+   bool playing() const { return playing_; }
+   void set_stopped() { stopped_ = true; }
++  bool Takes(media_session::mojom::MediaSessionAction action) const {
++    return controllable_ && actions_.contains(action);
++  }
++  const std::optional<media_session::MediaPosition>& position() const {
++    return position_;
++  }
+   // Mp11: hidden while the page plays what it plays now: at this address,
+   // under this title.
+   void set_hidden() {
+@@ -129,6 +136,8 @@ class AudioStrip::TabWatch : public content::WebContentsObserver,
+     // Mp11: another page plays something else.
+     hidden_ = false;
+     metadata_.reset();
++    actions_.clear();
++    position_.reset();
+     Observe(contents);
+     // GetIfExists: watching creates no session for a page that never played.
+     if (content::MediaSession* const session =
+@@ -234,13 +243,19 @@ class AudioStrip::TabWatch : public content::WebContentsObserver,
+   }
+   void MediaSessionActionsChanged(
+       const std::vector<media_session::mojom::MediaSessionAction>& actions)
+-      override {}
++      override {
++    actions_ = {actions.begin(), actions.end()};
++    strip_->OnControlsChanged(id_);
++  }
+   void MediaSessionImagesChanged(
+       const base::flat_map<media_session::mojom::MediaSessionImageType,
+                            std::vector<media_session::MediaImage>>& images)
+       override {}
+   void MediaSessionPositionChanged(
+-      const std::optional<media_session::MediaPosition>& position) override {}
++      const std::optional<media_session::MediaPosition>& position) override {
++    position_ = position;
++    strip_->OnControlsChanged(id_);
++  }
+ 
+   const raw_ref<AudioStrip> strip_;
+   const raw_ref<tabs::TabInterface> tab_;
+@@ -255,6 +270,8 @@ class AudioStrip::TabWatch : public content::WebContentsObserver,
+   std::optional<media_session::MediaMetadata> metadata_;
+   std::optional<media_session::MediaMetadata> hidden_metadata_;
+   uint64_t started_ = 0;
++  base::flat_set<media_session::mojom::MediaSessionAction> actions_;
++  std::optional<media_session::MediaPosition> position_;
+   base::CallbackListSubscription ui_changed_;
+   mojo::Receiver<media_session::mojom::MediaSessionObserver> receiver_{this};
+ };
+@@ -326,6 +343,57 @@ bool AudioStrip::can_play_or_pause() const {
+   return tab() != nullptr;
+ }
+ 
++bool AudioStrip::can_go_to_previous() const {
++  TabWatch* const watch = CardWatch();
++  return watch && watch->Takes(
++                      media_session::mojom::MediaSessionAction::kPreviousTrack);
++}
++
++bool AudioStrip::can_go_to_next() const {
++  TabWatch* const watch = CardWatch();
++  return watch &&
++         watch->Takes(media_session::mojom::MediaSessionAction::kNextTrack);
++}
++
++std::optional<media_session::MediaPosition> AudioStrip::position() const {
++  TabWatch* const watch = CardWatch();
++  if (!watch || !watch->position() ||
++      !watch->Takes(media_session::mojom::MediaSessionAction::kSeekTo)) {
++    return std::nullopt;
++  }
++  // A live stream's length is endless.
++  const base::TimeDelta length = watch->position()->duration();
++  return length.is_positive() && !length.is_max() ? watch->position()
++                                                  : std::nullopt;
++}
++
++content::MediaSession* AudioStrip::CardSession() const {
++  tabs::TabInterface* const card = tab();
++  return card ? content::MediaSession::GetIfExists(card->GetContents())
++              : nullptr;
++}
++
++void AudioStrip::GoToPrevious() {
++  if (content::MediaSession* const session = CardSession();
++      session && can_go_to_previous()) {
++    session->PreviousTrack();
++  }
++}
++
++void AudioStrip::GoToNext() {
++  if (content::MediaSession* const session = CardSession();
++      session && can_go_to_next()) {
++    session->NextTrack();
++  }
++}
++
++void AudioStrip::SeekTo(base::TimeDelta position) {
++  const std::optional<media_session::MediaPosition> now = this->position();
++  if (content::MediaSession* const session = CardSession(); session && now) {
++    session->SeekTo(std::clamp(position, base::TimeDelta(), now->duration()));
++  }
++}
++
+ std::u16string AudioStrip::title() const {
+   tabs::TabInterface* const card = tab();
+   const TabUIHelper* const helper = card ? TabUIHelper::From(card) : nullptr;
+@@ -368,9 +436,7 @@ void AudioStrip::PlayOrPause() {
+     }
+     return;
+   }
+-  tabs::TabInterface* const card = tab();
+-  content::MediaSession* const session =
+-      card ? content::MediaSession::GetIfExists(card->GetContents()) : nullptr;
++  content::MediaSession* const session = CardSession();
+   if (!session) {
+     return;
+   }
+@@ -492,6 +558,12 @@ void AudioStrip::OnTabUIChanged(int id) {
+   }
+ }
+ 
++void AudioStrip::OnControlsChanged(int id) {
++  if (card_ == id) {
++    Update(/*changed=*/true);
++  }
++}
++
+ void AudioStrip::Update(bool changed) {
+   std::optional<int> card;
+   Profile* const profile = browser_->GetProfile();
+diff --git a/chrome/browser/ui/stedding/audio_strip.h b/chrome/browser/ui/stedding/audio_strip.h
+index d2e7f925bb170..8beefbdeaa5da 100644
+--- a/chrome/browser/ui/stedding/audio_strip.h
++++ b/chrome/browser/ui/stedding/audio_strip.h
+@@ -17,14 +17,20 @@
+ #include "base/observer_list.h"
+ #include "base/observer_list_types.h"
+ #include "base/scoped_observation.h"
++#include "base/time/time.h"
+ #include "chrome/browser/ui/stedding/mini_player.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "components/prefs/pref_change_registrar.h"
++#include "services/media_session/public/cpp/media_position.h"
+ #include "ui/base/models/image_model.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ 
+ class BrowserWindowInterface;
+ 
++namespace content {
++class MediaSession;
++}
++
+ namespace tabs {
+ class TabInterface;
+ }
+@@ -108,6 +114,13 @@ class AudioStrip : public TabStripModelObserver, public MiniPlayer::Observer {
+   // Whether the card can play and pause its page: a video only where its
+   // page lets picture in picture play and pause it.
+   bool can_play_or_pause() const;
++  // Mp17 (BACKLOG S-804): whether the card's page takes a move to the previous
++  // or the next track, as a playlist's does.
++  bool can_go_to_previous() const;
++  bool can_go_to_next() const;
++  // Mp18: where the card's page is in what it plays, when it can be moved
++  // there: nullopt for a live stream, or a page that tells no length.
++  std::optional<media_session::MediaPosition> position() const;
+   // The card's title and favicon: its tab's row's.
+   std::u16string title() const;
+   ui::ImageModel favicon() const;
+@@ -117,6 +130,10 @@ class AudioStrip : public TabStripModelObserver, public MiniPlayer::Observer {
+   bool ShowTab();
+   // Mp7, Mp8: pauses the card's page, or plays it if paused.
+   void PlayOrPause();
++  // Mp17, Mp18: on the card's page, a video in picture in picture included.
++  void GoToPrevious();
++  void GoToNext();
++  void SeekTo(base::TimeDelta position);
+   // Mp7: stops the card's page; the card goes until the tab plays again. A
+   // video leaves picture in picture, paused where it can be.
+   void Stop();
+@@ -148,8 +165,13 @@ class AudioStrip : public TabStripModelObserver, public MiniPlayer::Observer {
+   void Unwatch(tabs::TabInterface* tab);
+   TabWatch* WatchOf(tabs::TabInterface* tab) const;
+   TabWatch* CardWatch() const;
++  // The media session of the card's page, or null.
++  content::MediaSession* CardSession() const;
+   // The row of the tab `id` changed its title or favicon.
+   void OnTabUIChanged(int id);
++  // Mp17, Mp18: what the page of the tab `id` can be asked to do, or where it
++  // is, changed.
++  void OnControlsChanged(int id);
+ 
+   // Chooses the card's tab again and tells the observers when anything they
+   // show changed. `changed`: what they show changed in any case.
+diff --git a/chrome/browser/ui/views/frame/audio_strip_view.cc b/chrome/browser/ui/views/frame/audio_strip_view.cc
+index f4572e202d868..f45a7b956a066 100644
+--- a/chrome/browser/ui/views/frame/audio_strip_view.cc
++++ b/chrome/browser/ui/views/frame/audio_strip_view.cc
+@@ -11,7 +11,12 @@
+ #include <utility>
+ 
+ #include "base/functional/bind.h"
++#include "base/i18n/rtl.h"
+ #include "base/strings/strcat.h"
++#include "base/strings/stringprintf.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
+ #include "cc/paint/paint_flags.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/stedding/menu_text.h"
+@@ -21,11 +26,17 @@
+ #include "chrome/browser/ui/views/stedding/contrast_look.h"
+ #include "chrome/browser/ui/views/tabs/common/sidebar_font.h"
+ #include "components/vector_icons/vector_icons.h"
++#include "services/media_session/public/cpp/media_position.h"
+ #include "skia/ext/image_operations.h"
++#include "ui/accessibility/ax_action_data.h"
+ #include "ui/accessibility/ax_enums.mojom.h"
++#include "ui/base/cursor/cursor.h"
++#include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/models/image_model.h"
+ #include "ui/color/color_provider.h"
++#include "ui/events/event.h"
++#include "ui/events/keycodes/keyboard_codes.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/font_list.h"
+ #include "ui/gfx/geometry/insets.h"
+@@ -34,6 +45,7 @@
+ #include "ui/gfx/geometry/vector2d.h"
+ #include "ui/gfx/image/image_skia_operations.h"
+ #include "ui/gfx/paint_vector_icon.h"
++#include "ui/gfx/vector_icon_types.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/animation/ink_drop.h"
+ #include "ui/views/background.h"
+@@ -41,8 +53,10 @@
+ #include "ui/views/controls/button/image_button.h"
+ #include "ui/views/controls/button/image_button_factory.h"
+ #include "ui/views/controls/button/label_button.h"
++#include "ui/views/controls/focus_ring.h"
+ #include "ui/views/controls/menu/menu_runner.h"
+ #include "ui/views/layout/box_layout.h"
++#include "ui/views/style/platform_style.h"
+ #include "ui/views/view_class_properties.h"
+ #include "ui/views/widget/widget.h"
+ 
+@@ -63,11 +77,19 @@ constexpr int kButtonGap = 4;
+ constexpr int kCardTrailingInset = 6;
+ // Mp8: the rail's card, under the rail's other icons' rhythm.
+ constexpr int kRailHeight = 36;
++// Mp18: the line of what has played, at the card's foot, in a band a press can
++// find; under the row's buttons, which end 7 DIP above the card's edge.
++constexpr int kSeekBandHeight = 7;
++constexpr int kSeekLine = 2;
++constexpr int kSeekLineHovered = 4;
++constexpr base::TimeDelta kSeekStep = base::Seconds(5);
+ 
+ // Mp11: the card's menu.
+ enum MenuCommand {
+   kGoToTabCommand = 1,
+   kPlayOrPauseCommand,
++  kPreviousCommand,
++  kNextCommand,
+   kStopCommand,
+   kHideCommand,
+ };
+@@ -112,6 +134,18 @@ class CardBody : public views::LabelButton {
+ BEGIN_METADATA(CardBody)
+ END_METADATA
+ 
++// "3:05", or "1:02:09" from an hour.
++std::u16string Clock(base::TimeDelta time) {
++  const int64_t seconds = std::max<int64_t>(0, time.InSeconds());
++  return base::UTF8ToUTF16(
++      seconds >= 3600
++          ? base::StringPrintf("%d:%02d:%02d", static_cast<int>(seconds / 3600),
++                               static_cast<int>(seconds / 60 % 60),
++                               static_cast<int>(seconds % 60))
++          : base::StringPrintf("%d:%02d", static_cast<int>(seconds / 60),
++                               static_cast<int>(seconds % 60)));
++}
++
+ std::u16string PlayOrPauseName(bool playing) {
+   return playing ? u"Pause" : u"Play";
+ }
+@@ -189,6 +223,166 @@ class AudioStripView::RailButton : public views::Button {
+ BEGIN_METADATA(AudioStripView, RailButton)
+ END_METADATA
+ 
++// Mp18 (BACKLOG S-804): how far the card's page has played, a line along the
++// card's foot. A press or a drag moves the page there when it is let go; with
++// the keyboard on it, the arrows move by five seconds, Home and End to the
++// ends. A page with no length, a live stream, has none.
++class AudioStripView::SeekBar : public views::View {
++  METADATA_HEADER(SeekBar, views::View)
++
++ public:
++  explicit SeekBar(AudioStrip& strip) : strip_(strip) {
++    SetFocusBehavior(views::PlatformStyle::kDefaultFocusBehavior);
++    GetViewAccessibility().SetRole(ax::mojom::Role::kSlider);
++    GetViewAccessibility().SetName(u"Position");
++    views::FocusRing::Install(this);
++  }
++
++  void Refresh() {
++    const std::optional<media_session::MediaPosition> position =
++        strip_->position();
++    SetVisible(position.has_value());
++    if (!position) {
++      timer_.Stop();
++      dragged_to_.reset();
++      return;
++    }
++    // The line moves with what plays; a sidebar that is not drawn needs none.
++    if (strip_->playing() && position->playback_rate() != 0) {
++      if (!timer_.IsRunning()) {
++        timer_.Start(FROM_HERE, base::Seconds(1), this, &SeekBar::Tick);
++      }
++    } else {
++      timer_.Stop();
++    }
++    Tick();
++  }
++
++  // views::View:
++  bool OnMousePressed(const ui::MouseEvent& event) override {
++    if (!event.IsOnlyLeftMouseButton()) {
++      return false;
++    }
++    DragTo(event.x());
++    return true;
++  }
++  bool OnMouseDragged(const ui::MouseEvent& event) override {
++    DragTo(event.x());
++    return true;
++  }
++  void OnMouseReleased(const ui::MouseEvent& event) override {
++    DragTo(event.x());
++    const std::optional<double> to = std::exchange(dragged_to_, std::nullopt);
++    if (const auto position = strip_->position(); position && to) {
++      strip_->SeekTo(position->duration() * *to);
++    }
++    SchedulePaint();
++  }
++  void OnMouseCaptureLost() override {
++    dragged_to_.reset();
++    SchedulePaint();
++  }
++  void OnMouseEntered(const ui::MouseEvent& event) override { SchedulePaint(); }
++  void OnMouseExited(const ui::MouseEvent& event) override { SchedulePaint(); }
++  ui::Cursor GetCursor(const ui::MouseEvent& event) override {
++    return ui::mojom::CursorType::kHand;
++  }
++  bool OnKeyPressed(const ui::KeyEvent& event) override {
++    const auto position = strip_->position();
++    if (!position || event.IsShiftDown() || event.IsControlDown() ||
++        event.IsAltDown() || event.IsCommandDown()) {
++      return false;
++    }
++    const bool rtl = base::i18n::IsRTL();
++    switch (event.key_code()) {
++      case ui::VKEY_LEFT:
++        StepBy(rtl ? kSeekStep : -kSeekStep);
++        return true;
++      case ui::VKEY_RIGHT:
++        StepBy(rtl ? -kSeekStep : kSeekStep);
++        return true;
++      case ui::VKEY_HOME:
++        strip_->SeekTo(base::TimeDelta());
++        return true;
++      case ui::VKEY_END:
++        strip_->SeekTo(position->duration());
++        return true;
++      default:
++        return false;
++    }
++  }
++  bool HandleAccessibleAction(const ui::AXActionData& action) override {
++    if (action.action == ax::mojom::Action::kIncrement) {
++      StepBy(kSeekStep);
++      return true;
++    }
++    if (action.action == ax::mojom::Action::kDecrement) {
++      StepBy(-kSeekStep);
++      return true;
++    }
++    return views::View::HandleAccessibleAction(action);
++  }
++  void OnPaint(gfx::Canvas* canvas) override {
++    views::View::OnPaint(canvas);
++    const auto position = strip_->position();
++    const ui::ColorProvider* const colors = GetColorProvider();
++    if (!position || !colors || width() <= 0) {
++      return;
++    }
++    const double played = dragged_to_.value_or(Played(*position));
++    const bool raised = IsMouseHovered() || HasFocus() || dragged_to_;
++    const float line = raised ? kSeekLineHovered : kSeekLine;
++    const SkColor ink = colors->GetColor(kCardText);
++    gfx::RectF track(0, height() - line - 1, width(), line);
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    flags.setColor(SkColorSetA(ink, 0x30));
++    canvas->DrawRoundRect(track, line / 2, flags);
++    const float done = static_cast<float>(width() * played);
++    track.set_x(base::i18n::IsRTL() ? width() - done : 0);
++    track.set_width(done);
++    flags.setColor(SkColorSetA(ink, raised ? 0xFF : 0xA0));
++    canvas->DrawRoundRect(track, line / 2, flags);
++  }
++
++ private:
++  static double Played(const media_session::MediaPosition& position) {
++    return std::clamp(position.GetPosition() / position.duration(), 0.0, 1.0);
++  }
++  void DragTo(int x) {
++    const double at = std::clamp(
++        static_cast<double>(x) / std::max(1, width()), 0.0, 1.0);
++    dragged_to_ = base::i18n::IsRTL() ? 1.0 - at : at;
++    Tick();
++  }
++  void StepBy(base::TimeDelta step) {
++    if (const auto position = strip_->position()) {
++      strip_->SeekTo(position->GetPosition() + step);
++    }
++  }
++  void Tick() {
++    const auto position = strip_->position();
++    if (!position || !IsDrawn()) {
++      return;
++    }
++    const std::u16string at = base::StrCat(
++        {Clock(dragged_to_ ? position->duration() * *dragged_to_
++                           : position->GetPosition()),
++         u" of ", Clock(position->duration())});
++    SetTooltipText(at);
++    GetViewAccessibility().SetValue(at);
++    SchedulePaint();
++  }
++
++  const raw_ref<AudioStrip> strip_;
++  // Where a drag holds the line, 0 to 1.
++  std::optional<double> dragged_to_;
++  base::RepeatingTimer timer_;
++};
++
++BEGIN_METADATA(AudioStripView, SeekBar)
++END_METADATA
++
+ AudioStripView::AudioStripView(AudioStrip& strip,
+                                Form form,
+                                int side_padding,
+@@ -238,10 +432,32 @@ AudioStripView::AudioStripView(AudioStrip& strip,
+       views::InkDrop::Get(button.get())->SetBaseColor(kCardText);
+       return row_->AddChildView(std::move(button));
+     };
++    // Mp17: the previous and the next track, where the page takes them.
++    const auto make_track_button = [&](base::RepeatingClosure pressed,
++                                       const gfx::VectorIcon& icon,
++                                       const std::u16string& name) {
++      views::ImageButton* const button = make_button(std::move(pressed));
++      button->SetProperty(views::kMarginsKey,
++                          gfx::Insets::TLBR(0, 0, 0, kButtonGap));
++      button->SetImageModel(
++          views::Button::STATE_NORMAL,
++          ui::ImageModel::FromVectorIcon(icon, kCardText, kPlayPauseGlyph));
++      button->SetTooltipText(name);
++      button->GetViewAccessibility().SetName(name);
++      button->SetVisible(false);
++      button->set_context_menu_controller(this);
++      return button;
++    };
++    previous_ = make_track_button(
++        base::BindRepeating(&AudioStrip::GoToPrevious, base::Unretained(&strip)),
++        vector_icons::kSkipPreviousFilledIcon, u"Previous");
+     play_pause_ = make_button(base::BindRepeating(&AudioStrip::PlayOrPause,
+                                                   base::Unretained(&strip)));
+     play_pause_->SetProperty(views::kMarginsKey,
+                              gfx::Insets::TLBR(0, 0, 0, kButtonGap));
++    next_ = make_track_button(
++        base::BindRepeating(&AudioStrip::GoToNext, base::Unretained(&strip)),
++        vector_icons::kSkipNextFilledIcon, u"Next");
+     stop_ = make_button(
+         base::BindRepeating(&AudioStrip::Stop, base::Unretained(&strip)));
+     stop_->SetProperty(views::kMarginsKey,
+@@ -251,6 +467,9 @@ AudioStripView::AudioStripView(AudioStrip& strip,
+                              vector_icons::kCloseIcon, kCardText, kStopGlyph));
+     stop_->SetTooltipText(u"Stop");
+     stop_->GetViewAccessibility().SetName(u"Stop");
++    seek_bar_ = AddChildView(std::make_unique<SeekBar>(strip));
++    seek_bar_->set_context_menu_controller(this);
++    SetNotifyEnterExitOnChild(true);
+   }
+   // Mp11: a right-click anywhere on the card, its buttons included, or the
+   // menu key on one of them, opens the card's menu.
+@@ -285,6 +504,12 @@ void AudioStripView::BuildMenu() {
+     menu_model_->AddItem(kPlayOrPauseCommand,
+                          PlayOrPauseName(strip_->playing()));
+   }
++  if (strip_->can_go_to_previous()) {
++    menu_model_->AddItem(kPreviousCommand, u"Previous");
++  }
++  if (strip_->can_go_to_next()) {
++    menu_model_->AddItem(kNextCommand, u"Next");
++  }
+   menu_model_->AddItem(kStopCommand, StopName(strip_->video()));
+   menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
+   menu_model_->AddItem(kHideCommand,
+@@ -316,6 +541,12 @@ void AudioStripView::ExecuteCommand(int command_id, int event_flags) {
+     case kPlayOrPauseCommand:
+       strip_->PlayOrPause();
+       break;
++    case kPreviousCommand:
++      strip_->GoToPrevious();
++      break;
++    case kNextCommand:
++      strip_->GoToNext();
++      break;
+     case kStopCommand:
+       strip_->Stop();
+       break;
+@@ -353,6 +584,58 @@ views::Button* AudioStripView::stop_for_testing() const {
+   return stop_;
+ }
+ 
++views::Button* AudioStripView::previous_for_testing() const {
++  return previous_;
++}
++
++views::Button* AudioStripView::next_for_testing() const {
++  return next_;
++}
++
++views::View* AudioStripView::seek_bar_for_testing() const {
++  return seek_bar_;
++}
++
++void AudioStripView::OnMouseEntered(const ui::MouseEvent& event) {
++  pointer_inside_ = true;
++  UpdateTrackButtons();
++}
++
++void AudioStripView::OnMouseExited(const ui::MouseEvent& event) {
++  pointer_inside_ = false;
++  UpdateTrackButtons();
++}
++
++void AudioStripView::AddedToWidget() {
++  if (views::FocusManager* const focus = GetFocusManager()) {
++    focus->AddFocusChangeListener(this);
++  }
++}
++
++void AudioStripView::RemovedFromWidget() {
++  if (views::FocusManager* const focus = GetFocusManager()) {
++    focus->RemoveFocusChangeListener(this);
++  }
++  pointer_inside_ = false;
++}
++
++void AudioStripView::OnDidChangeFocus(views::View* before, views::View* now) {
++  if ((before && Contains(before)) || (now && Contains(now))) {
++    UpdateTrackButtons();
++  }
++}
++
++void AudioStripView::UpdateTrackButtons() {
++  if (!previous_) {
++    return;
++  }
++  const views::FocusManager* const focus = GetFocusManager();
++  const views::View* const focused = focus ? focus->GetFocusedView() : nullptr;
++  const bool in_use = pointer_inside_ || (focused && Contains(focused));
++  previous_->SetVisible(in_use && strip_->can_go_to_previous());
++  next_->SetVisible(in_use && strip_->can_go_to_next());
++}
++
+ views::Button* AudioStripView::rail_button_for_testing() const {
+   return rail_button_;
+ }
+@@ -390,6 +673,12 @@ void AudioStripView::Layout(PassKey) {
+   const int row_height = kCardRowHeight - 2 * kCardInset;
+   row_->SetBounds(contents.x(), contents.bottom() - row_height,
+                   contents.width(), row_height);
++  // Mp18: within the card's corners.
++  const int corner = SidebarCornerRadius();
++  seek_bar_->SetBounds(contents.x() + corner,
++                       contents.bottom() - kSeekBandHeight,
++                       std::max(0, contents.width() - 2 * corner),
++                       kSeekBandHeight);
+   if (video_) {
+     video_->SetBounds(contents.x() + kCardInset, contents.y() + kCardInset,
+                       std::max(0, contents.width() - 2 * kCardInset),
+@@ -484,6 +773,8 @@ void AudioStripView::Refresh() {
+           kCardText, kPlayPauseGlyph));
+   play_pause_->SetTooltipText(PlayOrPauseName(playing));
+   play_pause_->GetViewAccessibility().SetName(PlayOrPauseName(playing));
++  UpdateTrackButtons();
++  seek_bar_->Refresh();
+   SchedulePaint();
+ }
+ 
+diff --git a/chrome/browser/ui/views/frame/audio_strip_view.h b/chrome/browser/ui/views/frame/audio_strip_view.h
+index 73ec1ce273b82..5740a8a03f48c 100644
+--- a/chrome/browser/ui/views/frame/audio_strip_view.h
++++ b/chrome/browser/ui/views/frame/audio_strip_view.h
+@@ -14,6 +14,7 @@
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/menus/simple_menu_model.h"
+ #include "ui/views/context_menu_controller.h"
++#include "ui/views/focus/focus_manager.h"
+ #include "ui/views/view.h"
+ 
+ namespace views {
+@@ -44,6 +45,7 @@ class MiniPlayerView;
+ class AudioStripView : public views::View,
+                        public AudioStrip::Observer,
+                        public views::ContextMenuController,
++                       public views::FocusChangeListener,
+                        public ui::SimpleMenuModel::Delegate {
+   METADATA_HEADER(AudioStripView, views::View)
+ 
+@@ -72,6 +74,10 @@ class AudioStripView : public views::View,
+   views::Button* body_for_testing() const;
+   views::Button* play_pause_for_testing() const;
+   views::Button* stop_for_testing() const;
++  // Mp17, Mp18.
++  views::Button* previous_for_testing() const;
++  views::Button* next_for_testing() const;
++  views::View* seek_bar_for_testing() const;
+   views::Button* rail_button_for_testing() const;
+   // Mp15: the video above the card's row; null in the rail's form and in a
+   // window with no player.
+@@ -84,6 +90,10 @@ class AudioStripView : public views::View,
+       const views::SizeBounds& available_size) const override;
+   void Layout(PassKey) override;
+   void OnPaint(gfx::Canvas* canvas) override;
++  void OnMouseEntered(const ui::MouseEvent& event) override;
++  void OnMouseExited(const ui::MouseEvent& event) override;
++  void AddedToWidget() override;
++  void RemovedFromWidget() override;
+ 
+  protected:
+   // views::View:
+@@ -91,6 +101,7 @@ class AudioStripView : public views::View,
+ 
+  private:
+   class RailButton;
++  class SeekBar;
+ 
+   // AudioStrip::Observer:
+   void OnAudioStripChanged() override;
+@@ -104,6 +115,12 @@ class AudioStripView : public views::View,
+   // ui::SimpleMenuModel::Delegate:
+   void ExecuteCommand(int command_id, int event_flags) override;
+ 
++  // views::FocusChangeListener:
++  void OnDidChangeFocus(views::View* before, views::View* now) override;
++
++  // Mp17: the track buttons show while the pointer or the keyboard is on the
++  // card, so its title keeps their room the rest of the time.
++  void UpdateTrackButtons();
+   void BuildMenu();
+   void Refresh();
+   // Mp15: the video's box's height in a card `card_width` wide.
+@@ -118,6 +135,10 @@ class AudioStripView : public views::View,
+   raw_ptr<views::LabelButton> body_ = nullptr;
+   raw_ptr<views::ImageButton> play_pause_ = nullptr;
+   raw_ptr<views::ImageButton> stop_ = nullptr;
++  raw_ptr<views::ImageButton> previous_ = nullptr;
++  raw_ptr<views::ImageButton> next_ = nullptr;
++  raw_ptr<SeekBar> seek_bar_ = nullptr;
++  bool pointer_inside_ = false;
+   // kRail.
+   raw_ptr<RailButton> rail_button_ = nullptr;
+   std::unique_ptr<ui::SimpleMenuModel> menu_model_;
+diff --git a/chrome/test/stedding/audio_strip_browsertest.cc b/chrome/test/stedding/audio_strip_browsertest.cc
+index 560290cd127a2..22972716bd50f 100644
+--- a/chrome/test/stedding/audio_strip_browsertest.cc
++++ b/chrome/test/stedding/audio_strip_browsertest.cc
+@@ -182,6 +182,75 @@ IN_PROC_BROWSER_TEST_F(AudioStripTest, ALeftTabThatPlaysShowsTheCard) {
+   EXPECT_EQ(u"Pause", card()->play_pause_for_testing()->GetTooltipText());
+ }
+ 
++// Mp17, Mp18 (BACKLOG S-804): the previous and next track show while the
++// pointer is on the card, where the page takes them, and ask the page; the line
++// at the card's foot moves the page to where it is pressed.
++IN_PROC_BROWSER_TEST_F(AudioStripTest, TheCardMovesByTrackAndByPlace) {
++  tabs::TabInterface* const video = PlayInTheBackground();
++  ASSERT_TRUE(base::test::RunUntil([&] { return strip()->position().has_value(); }));
++  views::Button* const previous = card()->previous_for_testing();
++  views::Button* const next = card()->next_for_testing();
++  const auto point = [&](bool inside) {
++    const ui::MouseEvent event(
++        inside ? ui::EventType::kMouseEntered : ui::EventType::kMouseExited,
++        gfx::Point(), gfx::Point(), ui::EventTimeForNow(), ui::EF_NONE,
++        ui::EF_NONE);
++    if (inside) {
++      card()->OnMouseEntered(event);
++    } else {
++      card()->OnMouseExited(event);
++    }
++  };
++  // The page takes both; first, as a page that has no tracks.
++  ASSERT_TRUE(content::ExecJs(video->GetContents(), R"(
++      navigator.mediaSession.setActionHandler('previoustrack', null);
++      navigator.mediaSession.setActionHandler('nexttrack', null);
++  )"));
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return !strip()->can_go_to_previous() && !strip()->can_go_to_next();
++  }));
++  point(true);
++  EXPECT_FALSE(previous->GetVisible()) << "the page has no tracks";
++  EXPECT_FALSE(next->GetVisible());
++
++  ASSERT_TRUE(content::ExecJs(video->GetContents(), R"(
++      window.went = '';
++      navigator.mediaSession.setActionHandler('previoustrack',
++                                              () => went += 'p');
++      navigator.mediaSession.setActionHandler('nexttrack', () => went += 'n');
++  )"));
++  ASSERT_TRUE(
++      base::test::RunUntil([&] { return next->GetVisible(); }));
++  EXPECT_TRUE(previous->GetVisible());
++  Click(next);
++  Click(previous);
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    return content::EvalJs(video->GetContents(), "went") == "np";
++  }));
++  point(false);
++  EXPECT_FALSE(next->GetVisible()) << "the title has their room again";
++
++  // A press three quarters along the line.
++  ASSERT_TRUE(content::ExecJs(video->GetContents(),
++                              "document.getElementById('video').pause()"));
++  Layout();
++  views::View* const bar = card()->seek_bar_for_testing();
++  ASSERT_TRUE(bar && bar->IsDrawn());
++  const gfx::Point at(bar->width() * 3 / 4, bar->height() / 2);
++  bar->OnMousePressed(ui::MouseEvent(
++      ui::EventType::kMousePressed, at, at, ui::EventTimeForNow(),
++      ui::EF_LEFT_MOUSE_BUTTON, ui::EF_LEFT_MOUSE_BUTTON));
++  bar->OnMouseReleased(ui::MouseEvent(
++      ui::EventType::kMouseReleased, at, at, ui::EventTimeForNow(),
++      ui::EF_LEFT_MOUSE_BUTTON, ui::EF_LEFT_MOUSE_BUTTON));
++  EXPECT_TRUE(base::test::RunUntil([&] {
++    return content::EvalJs(video->GetContents(), R"(
++        const v = document.getElementById('video');
++        Math.abs(v.currentTime / v.duration - 0.75) < 0.05)")
++        .ExtractBool();
++  })) << "the page did not move";
++}
++
+ // sidebar Y62, agents Ag3 (BACKLOG S-755): the card, and the agents' tray above
+ // it, end where the rows end, on both sides: beside the page's card, with the
+ // page flush against the window, with the sidebar on the right, and opened over
+@@ -435,7 +504,8 @@ IN_PROC_BROWSER_TEST_F(AudioStripTest, HideKeepsPlayingUntilSomethingElse) {
+     }
+   }
+   EXPECT_EQ(std::vector<std::u16string>(
+-                {stedding::MenuText(u"Go to Tab"), u"Pause", u"Stop",
++                {stedding::MenuText(u"Go to Tab"), u"Pause", u"Previous",
++                 u"Next", u"Stop",
+                  stedding::MenuText(u"Hide Until Something Else Plays")}),
+             items);
+   EXPECT_EQ(static_cast<views::ContextMenuController*>(card()),
+diff --git a/chrome/test/stedding/mini_player_card_browsertest.cc b/chrome/test/stedding/mini_player_card_browsertest.cc
+index 5068661d80745..db2de86ea4807 100644
+--- a/chrome/test/stedding/mini_player_card_browsertest.cc
++++ b/chrome/test/stedding/mini_player_card_browsertest.cc
+@@ -484,7 +484,8 @@ IN_PROC_BROWSER_TEST_F(MiniPlayerCardTest, TheCardsPlayPauseAndClose) {
+   stedding::AudioStripView* const audio = audio_card();
+   EXPECT_TRUE(audio->play_pause_for_testing()->GetVisible());
+   EXPECT_EQ(std::vector<std::u16string>(
+-                {stedding::MenuText(u"Go to Tab"), u"Pause", u"Close",
++                {stedding::MenuText(u"Go to Tab"), u"Pause", u"Previous",
++                 u"Next", u"Close",
+                  stedding::MenuText(kHide)}),
+             MenuItems());
+ 
+@@ -513,7 +514,8 @@ IN_PROC_BROWSER_TEST_F(MiniPlayerCardTest, TheCardsPlayPauseAndClose) {
+   Router(video)->SetPlayPauseButtonVisibility(false);
+   EXPECT_FALSE(audio->play_pause_for_testing()->GetVisible());
+   EXPECT_EQ(std::vector<std::u16string>(
+-                {stedding::MenuText(u"Go to Tab"), u"Close",
++                {stedding::MenuText(u"Go to Tab"), u"Previous", u"Next",
++                 u"Close",
+                  stedding::MenuText(kHide)}),
+             MenuItems());
+   strip()->PlayOrPause();

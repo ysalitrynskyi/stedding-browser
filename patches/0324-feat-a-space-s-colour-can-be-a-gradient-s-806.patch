@@ -1,0 +1,1123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Tue, 29 Dec 2026 17:22:02 -0500
+Subject: feat: a Space's colour can be a gradient (S-806)
+
+Edit Space has Gradient beside One colour and Light and dark, with a colour for
+the top and one for the foot. The window's ground runs from the first to the
+second, and text on it keeps 4.5:1 at both ends. It travels in sync and in a
+backup, and comes from Arc's own second colour on an import.
+
+Why: docs/features/spaces.md B54
+Removable when: never; Spaces are Stedding's own.
+
+Tests: SteddingGradientTest.TextReadsAtBothEnds,
+EditSpaceTest.AGradientRunsBetweenTwoColours.
+---
+ .../browser/ui/color/stedding_color_mixer.cc  |  46 +++++-
+ .../browser/ui/color/stedding_color_mixer.h   |  11 +-
+ .../ui/color/stedding_color_mixer_unittest.cc |  38 +++++
+ .../browser/ui/spaces/arc_sidebar_importer.cc |   3 +-
+ .../browser/ui/spaces/arc_sidebar_importer.h  |   2 +
+ chrome/browser/ui/spaces/sidebar_backup.cc    |   4 +
+ .../browser/ui/spaces/sidebar_sync_apply.cc   |   7 +-
+ chrome/browser/ui/spaces/sidebar_sync_file.cc |   1 +
+ .../browser/ui/spaces/sidebar_sync_service.cc |   2 +-
+ chrome/browser/ui/spaces/sidebar_sync_state.h |   3 +
+ .../browser/ui/spaces/sidebar_sync_tracker.cc |   2 +
+ chrome/browser/ui/spaces/space.h              |   7 +
+ chrome/browser/ui/spaces/space_model.cc       |  19 ++-
+ chrome/browser/ui/spaces/space_model.h        |   5 +-
+ chrome/browser/ui/spaces/space_registry.cc    |  10 +-
+ chrome/browser/ui/spaces/space_registry.h     |   5 +-
+ chrome/browser/ui/views/frame/BUILD.gn        |   2 +
+ .../browser/ui/views/frame/browser_widget.cc  |  17 +++
+ .../browser/ui/views/frame/browser_widget.h   |  11 ++
+ .../views/frame/stedding_window_background.cc |  40 ++++++
+ .../frame/vertical_tab_strip_region_view.cc   |  24 +++-
+ chrome/browser/ui/views/spaces/BUILD.gn       |   3 +
+ .../ui/views/spaces/edit_space_view.cc        | 135 +++++++++++++-----
+ .../browser/ui/views/spaces/edit_space_view.h |  28 +++-
+ .../test/stedding/edit_space_browsertest.cc   |  39 +++++
+ 25 files changed, 403 insertions(+), 61 deletions(-)
+
+diff --git a/chrome/browser/ui/color/stedding_color_mixer.cc b/chrome/browser/ui/color/stedding_color_mixer.cc
+index 3ab8bdbf509b5..678a6b6adb73c 100644
+--- a/chrome/browser/ui/color/stedding_color_mixer.cc
++++ b/chrome/browser/ui/color/stedding_color_mixer.cc
+@@ -598,12 +598,33 @@ SkColor ContrastHighlight(std::optional<SkColor> accent, bool dark) {
+   return away;
+ }
+ 
++SkColor SpaceGround(const WindowLook& look, bool dark, SkColor colour) {
++  // settings T42: as strongly as the user chose, or not at all.
++  const float tint = (dark ? kSpaceTintDark : kSpaceTintLight) *
++                     LookStrengthScale(look.space_tint);
++  return color_utils::AlphaBlend(colour, ChosenWindow(look, dark), tint);
++}
++
++SkColor SpaceFarGround(const WindowLook& look, bool dark, SkColor colour) {
++  const float tint = (dark ? kSpaceTintDark : kSpaceTintLight) *
++                     LookStrengthScale(look.space_tint);
++  const SkColor plain = ChosenWindow(look, dark);
++  return color_utils::AlphaBlend(
++      colour,
++      dark && look.colour == WindowColour::kStedding ? GradientEnd(plain)
++                                                     : plain,
++      tint);
++}
++
+ std::vector<SkColor> GroundsOver(SkColor window,
+                                  bool dark,
+                                  bool gradient,
+-                                 WindowMaterial material) {
++                                 WindowMaterial material,
++                                 std::optional<SkColor> far_end) {
+   std::vector<SkColor> grounds = {window};
+-  if (dark && gradient) {
++  if (far_end) {
++    grounds.push_back(*far_end);
++  } else if (dark && gradient) {
+     grounds.push_back(GradientEnd(window));
+   }
+   std::vector<SkColor> behind;
+@@ -710,6 +731,16 @@ void AddSteddingColorMixer(ui::ColorProvider* provider,
+   if (chosen && tint > 0.0f) {
+     window = color_utils::AlphaBlend(*chosen, window, tint);
+   }
++  // spaces B54 (BACKLOG S-806): the ground runs to the Space's second colour,
++  // which the key holds in the slot of an installed app's background
++  // (BrowserWidget::GetColorProviderKey). A Space's colour alone comes with the
++  // baseline palette.
++  std::optional<SkColor> far_end;
++  if (chosen && tint > 0.0f && key.app_background_color &&
++      key.user_color_source ==
++          ui::ColorProviderKey::UserColorSource::kBaseline) {
++    far_end = stedding::SpaceFarGround(look, dark, *key.app_background_color);
++  }
+   // settings T43: how strongly the active row, and a hovered or selected
+   // one, stands out.
+   const float highlight = stedding::LookStrengthScale(look.tab_highlight);
+@@ -844,10 +875,13 @@ void AddSteddingColorMixer(ui::ColorProvider* provider,
+         is_private ? stedding::WindowMaterial::kNone : look.material;
+     const std::vector<SkColor> grounds = stedding::GroundsOver(
+         window, dark, look.colour == stedding::WindowColour::kStedding,
+-        material);
+-    const auto over_material = [&mixer, material](ui::ColorId id,
+-                                                  std::vector<SkColor> on) {
+-      if (material != stedding::WindowMaterial::kNone) {
++        material, far_end);
++    // spaces B54: nor is a Space's gradient one colour.
++    const bool several =
++        material != stedding::WindowMaterial::kNone || far_end.has_value();
++    const auto over_material = [&mixer, several](ui::ColorId id,
++                                                 std::vector<SkColor> on) {
++      if (several) {
+         mixer[id] += KeepReadable(std::move(on), kTextContrast);
+       }
+     };
+diff --git a/chrome/browser/ui/color/stedding_color_mixer.h b/chrome/browser/ui/color/stedding_color_mixer.h
+index 7bf6908a6d410..265f78e51aa90 100644
+--- a/chrome/browser/ui/color/stedding_color_mixer.h
++++ b/chrome/browser/ui/color/stedding_color_mixer.h
+@@ -50,16 +50,23 @@ namespace stedding {
+ // colour reads on it at 7:1. A stand-in where the accent is not known.
+ SkColor ContrastHighlight(std::optional<SkColor> accent, bool dark);
+ 
++// The ground a window of `look` has where a Space of `colour` tints it, and,
++// spaces B54 (BACKLOG S-806), the far end of a ground that runs to `colour`.
++SkColor SpaceGround(const WindowLook& look, bool dark, SkColor colour);
++SkColor SpaceFarGround(const WindowLook& look, bool dark, SkColor colour);
++
+ // sidebar Y67 (BACKLOG S-644): every ground a text on the window can lie on
+ // while the system draws `material` behind it. `window` is the flat ground;
+ // `gradient` adds the far stop of the dark look's own. Each stands for itself,
+ // as a window without the material has it, and for kMaterialTint of it over the
+ // darkest and the lightest the material gets. Only `window` and its far stop
+-// with no material.
++// with no material. `far` is the far end of a Space's gradient (spaces B54), in
++// place of the look's own.
+ std::vector<SkColor> GroundsOver(SkColor window,
+                                  bool dark,
+                                  bool gradient,
+-                                 WindowMaterial material);
++                                 WindowMaterial material,
++                                 std::optional<SkColor> far_end = std::nullopt);
+ 
+ // `text` as it is where it keeps `contrast` with every one of `grounds`; else
+ // taken as little as it needs toward white or near-black, whichever reads
+diff --git a/chrome/browser/ui/color/stedding_color_mixer_unittest.cc b/chrome/browser/ui/color/stedding_color_mixer_unittest.cc
+index 45f2d06a4c8c6..268e7ac5c4b31 100644
+--- a/chrome/browser/ui/color/stedding_color_mixer_unittest.cc
++++ b/chrome/browser/ui/color/stedding_color_mixer_unittest.cc
+@@ -315,6 +315,44 @@ TEST(SteddingColorMixerTest, TextIsReadableOverTheSystemsMaterial) {
+   stedding::SetWindowLook(saved);
+ }
+ 
++// spaces B54 (BACKLOG S-806): with a gradient every text on the window's
++// ground keeps 4.5:1 at both of its ends, for any two of a Space's colours.
++TEST(SteddingGradientTest, TextReadsAtBothEnds) {
++  constexpr SkColor kSpaces[] = {
++      SkColorSetRGB(0x64, 0x74, 0x8B), SkColorSetRGB(0xDC, 0x3B, 0x5D),
++      SkColorSetRGB(0x05, 0x88, 0xF0), SkColorSetRGB(0x3E, 0x9B, 0x4F),
++      SkColorSetRGB(0xFF, 0xE0, 0x00), SkColorSetRGB(0x10, 0x10, 0x10)};
++  const stedding::WindowLook look;
++  for (const bool dark : {true, false}) {
++    for (const SkColor near_end : kSpaces) {
++      for (const SkColor far_end : kSpaces) {
++        ui::ColorProviderKey key;
++        key.color_mode = dark ? ui::ColorProviderKey::ColorMode::kDark
++                              : ui::ColorProviderKey::ColorMode::kLight;
++        key.user_color = near_end;
++        key.user_color_source = ui::ColorProviderKey::UserColorSource::kBaseline;
++        key.app_background_color = far_end;
++        ui::ColorProvider provider;
++        ui::AddColorMixers(&provider, key);
++        AddChromeColorMixers(&provider, key);
++        provider.GenerateColorMapForTesting();
++        for (const SkColor ground : {stedding::SpaceGround(look, dark, near_end),
++                                     stedding::SpaceFarGround(look, dark, far_end)}) {
++          for (const ui::ColorId id :
++               {kColorTabForegroundInactiveFrameActive, kColorToolbarText,
++                kColorOmniboxText, kColorOmniboxTextDimmed}) {
++            EXPECT_GE(
++                color_utils::GetContrastRatio(provider.GetColor(id), ground),
++                4.5f)
++                << "dark " << dark << ", id " << id << std::hex << ", from "
++                << near_end << " to " << far_end << ", ground " << ground;
++          }
++        }
++      }
++    }
++  }
++}
++
+ // The text gives way toward the end that reads better, and only as far as it
+ // must; where neither end can, it is the better end.
+ TEST(SteddingColorMixerTest, ReadableOverMovesTheTextOnlyAsFarAsItMust) {
+diff --git a/chrome/browser/ui/spaces/arc_sidebar_importer.cc b/chrome/browser/ui/spaces/arc_sidebar_importer.cc
+index da1744283d528..9fa3526744c5c 100644
+--- a/chrome/browser/ui/spaces/arc_sidebar_importer.cc
++++ b/chrome/browser/ui/spaces/arc_sidebar_importer.cc
+@@ -1445,6 +1445,7 @@ std::optional<ArcImportPlan> ParseArcSidebar(std::string_view json) {
+         space.color = color;
+       }
+       space.dark_color = ColorFromText(StringAt(*own, "darkColor"));
++      space.gradient_to = ColorFromText(StringAt(*own, "gradientTo"));
+       space.isolated = own->FindBool("isolated").value_or(false);
+       // sessions S50: a session goes by its id, and an id that is no token
+       // is none.
+@@ -2112,7 +2113,7 @@ ArcImportResult ApplyArcImport(BrowserWindowInterface* browser,
+         if (arc_space.color) {
+           // spaces B43: a pair comes back a pair (Sf2).
+           model->SetSpaceColors(space->id(), *arc_space.color,
+-                                arc_space.dark_color);
++                                arc_space.dark_color, arc_space.gradient_to);
+         }
+         // sessions S37: a Space "Give every new Space its own session" gave
+         // a jar has used it for nothing. Moved on, it must not leave a
+diff --git a/chrome/browser/ui/spaces/arc_sidebar_importer.h b/chrome/browser/ui/spaces/arc_sidebar_importer.h
+index c63b2794fa606..682eb4f1b9150 100644
+--- a/chrome/browser/ui/spaces/arc_sidebar_importer.h
++++ b/chrome/browser/ui/spaces/arc_sidebar_importer.h
+@@ -85,6 +85,8 @@ struct ArcImportPlan {
+     // spaces B43: the dark look's colour of a pair, from a file Stedding
+     // wrote; none for one colour.
+     std::optional<SkColor> dark_color;
++    // spaces B54: the colour its ground runs to, from the same.
++    std::optional<SkColor> gradient_to;
+     // sessions S32: the Space has its own session. A Space an import makes
+     // takes a jar of its own, empty: what was signed in does not travel.
+     bool isolated = false;
+diff --git a/chrome/browser/ui/spaces/sidebar_backup.cc b/chrome/browser/ui/spaces/sidebar_backup.cc
+index 3face2cfa0628..3e9589bd8e249 100644
+--- a/chrome/browser/ui/spaces/sidebar_backup.cc
++++ b/chrome/browser/ui/spaces/sidebar_backup.cc
+@@ -240,6 +240,7 @@ ArcImportPlan::Space SpaceEntry(const SpaceModel& model, const Space& space) {
+   entry.emoji = space.icon();
+   entry.color = space.color();
+   entry.dark_color = space.dark_color();
++  entry.gradient_to = space.gradient_to();
+   // Whether it has its own session, never the jar: sign-ins do not travel.
+   entry.isolated = model.SpaceIsIsolated(space.id());
+   // sessions S50: a session with a name of its own travels by its id, so that
+@@ -466,6 +467,9 @@ std::string PlanToJson(const ArcImportPlan& plan, base::DictValue extra) {
+     if (space.dark_color) {
+       stedding.Set("darkColor", ColorText(*space.dark_color));
+     }
++    if (space.gradient_to) {
++      stedding.Set("gradientTo", ColorText(*space.gradient_to));
++    }
+     if (space.isolated) {
+       stedding.Set("isolated", true);
+     }
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_apply.cc b/chrome/browser/ui/spaces/sidebar_sync_apply.cc
+index 2aa63445f6d3a..1534123be6c92 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_apply.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_apply.cc
+@@ -271,6 +271,8 @@ class Applier {
+       const std::string& icon = record.Get(kFieldIcon);
+       const std::optional<SkColor> dark =
+           ColorFromHex(record.Get(kFieldDarkColor));
++      const std::optional<SkColor> gradient_to =
++          ColorFromHex(record.Get(kFieldGradientTo));
+       const bool chosen = record.Get(kFieldColorChosen) == "1";
+       const bool isolated = record.Get(kFieldIsolated) == "1";
+       const SessionField session =
+@@ -282,6 +284,7 @@ class Applier {
+         made.icon = icon;
+         made.color_chosen = chosen;
+         made.dark_color = dark;
++        made.gradient_to = gradient_to;
+         registry_->AddExisting(made);
+         // Sf24: a Space made here with its own session takes a jar of its
+         // own, new and empty, before any tab is in it. sessions S51: a named
+@@ -311,8 +314,8 @@ class Applier {
+         changed = true;
+       }
+       if (entry.color != color || entry.dark_color != dark ||
+-          entry.color_chosen != chosen) {
+-        registry_->SetColor(*space, color, chosen, dark);
++          entry.gradient_to != gradient_to || entry.color_chosen != chosen) {
++        registry_->SetColor(*space, color, chosen, dark, gradient_to);
+         changed = true;
+       }
+       if (changed) {
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_file.cc b/chrome/browser/ui/spaces/sidebar_sync_file.cc
+index 1afa0d808ee66..971c84ef7fc41 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_file.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_file.cc
+@@ -563,6 +563,7 @@ ArcImportPlan LedgerToPlan(const State& state) {
+     space.emoji = record.Get(kFieldIcon);
+     space.color = ColorFromHex(record.Get(kFieldColor));
+     space.dark_color = ColorFromHex(record.Get(kFieldDarkColor));
++    space.gradient_to = ColorFromHex(record.Get(kFieldGradientTo));
+     space.isolated = record.Get(kFieldIsolated) == "1";
+     const SessionField session = ParseSessionField(record.Get(kFieldSession));
+     space.session_id = session.id;
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_service.cc b/chrome/browser/ui/spaces/sidebar_sync_service.cc
+index 3ac3a864afdf0..25107e874cb3f 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_service.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_service.cc
+@@ -2289,7 +2289,7 @@ void SidebarSyncService::FinishCombine(std::string shared, bool backed_up) {
+       for (const char* const field :
+            {sidebar_sync::kFieldName, sidebar_sync::kFieldIcon,
+             sidebar_sync::kFieldColor, sidebar_sync::kFieldDarkColor,
+-            sidebar_sync::kFieldColorChosen}) {
++            sidebar_sync::kFieldGradientTo, sidebar_sync::kFieldColorChosen}) {
+         seen->second.fields[field] = record->second.Get(field);
+       }
+     }
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_state.h b/chrome/browser/ui/spaces/sidebar_sync_state.h
+index bc3fca9082944..835298b69f3c9 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_state.h
++++ b/chrome/browser/ui/spaces/sidebar_sync_state.h
+@@ -35,6 +35,9 @@ inline constexpr char kFieldIcon[] = "icon";
+ // of that version keeps it unread.
+ inline constexpr char kFieldColor[] = "color";
+ inline constexpr char kFieldDarkColor[] = "dark_color";
++// spaces B54 (BACKLOG S-806): empty for a plain ground. A record from before it
++// has no such field, and a reader of that version keeps it unread.
++inline constexpr char kFieldGradientTo[] = "gradient_to";
+ inline constexpr char kFieldColorChosen[] = "color_chosen";
+ inline constexpr char kFieldIsolated[] = "isolated";
+ // sessions S51: a Space's named session, its id and name as one value so they
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_tracker.cc b/chrome/browser/ui/spaces/sidebar_sync_tracker.cc
+index e00d5ce3425a2..9037f9fc22208 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_tracker.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_tracker.cc
+@@ -139,6 +139,8 @@ LocalView BuildLocalView(Profile* profile,
+       item.fields[kFieldColor] = ColorToText(entry.color);
+       item.fields[kFieldDarkColor] =
+           entry.dark_color ? ColorToText(*entry.dark_color) : std::string();
++      item.fields[kFieldGradientTo] =
++          entry.gradient_to ? ColorToText(*entry.gradient_to) : std::string();
+       item.fields[kFieldColorChosen] = BoolText(entry.color_chosen);
+       item.fields[kFieldIsolated] = BoolText(entry.isolated);
+       // sessions S51: a Space's lone session syncs as it did, by the flag.
+diff --git a/chrome/browser/ui/spaces/space.h b/chrome/browser/ui/spaces/space.h
+index 32b5c5d205c6b..e4d15bb9dde97 100644
+--- a/chrome/browser/ui/spaces/space.h
++++ b/chrome/browser/ui/spaces/space.h
+@@ -55,6 +55,12 @@ class Space {
+     return dark && dark_color_ ? *dark_color_ : color_;
+   }
+ 
++  // spaces B54 (BACKLOG S-806): the colour the window's ground runs to from the
++  // Space's own, in both looks; none for a plain ground. A Space has this or a
++  // pair, not both.
++  const std::optional<SkColor>& gradient_to() const { return gradient_to_; }
++  void SetGradientTo(std::optional<SkColor> color) { gradient_to_ = color; }
++
+   // A short string the user picks to identify the Space in the switcher --
+   // typically one emoji. Empty until they choose one, in which case the
+   // switcher shows a dot in the Space's colour instead.
+@@ -73,6 +79,7 @@ class Space {
+   SkColor color_;
+   bool color_chosen_ = false;
+   std::optional<SkColor> dark_color_;
++  std::optional<SkColor> gradient_to_;
+   std::string icon_;
+   bool pins_collapsed_ = false;
+ };
+diff --git a/chrome/browser/ui/spaces/space_model.cc b/chrome/browser/ui/spaces/space_model.cc
+index d3fca91ab16c2..f7cca3ddf9571 100644
+--- a/chrome/browser/ui/spaces/space_model.cc
++++ b/chrome/browser/ui/spaces/space_model.cc
+@@ -215,6 +215,7 @@ RegistryEntry RegistryEntryFor(const Space& space) {
+   entry.icon = space.icon();
+   entry.color_chosen = space.color_chosen();
+   entry.dark_color = space.dark_color();
++  entry.gradient_to = space.gradient_to();
+   entry.pins_collapsed = space.pins_collapsed();
+   return entry;
+ }
+@@ -311,6 +312,9 @@ std::vector<std::unique_ptr<Space>> SpacesFromSessionList(
+     if (const std::optional<int> dark = entry.FindInt("dark_color")) {
+       space->SetDarkColor(static_cast<SkColor>(*dark));
+     }
++    if (const std::optional<int> to = entry.FindInt("gradient_to")) {
++      space->SetGradientTo(static_cast<SkColor>(*to));
++    }
+     // pins H17: a session from before the state existed is expanded.
+     space->set_pins_collapsed(
+         entry.FindBool("pins_collapsed").value_or(false));
+@@ -549,6 +553,7 @@ SpaceModel::SpaceModel(BrowserWindowInterface& browser) : SpaceModel() {
+             own.SetColor(from->color());
+             own.set_color_chosen(from->color_chosen());
+             own.SetDarkColor(from->dark_color());
++            own.SetGradientTo(from->gradient_to());
+             return false;
+           });
+     }
+@@ -865,12 +870,14 @@ void SpaceModel::SyncWithRegistry(bool seed) {
+       const bool differs = space->name() != entry.name ||
+                            space->icon() != entry.icon ||
+                            space->color() != entry.color ||
+-                           space->dark_color() != entry.dark_color;
++                           space->dark_color() != entry.dark_color ||
++                           space->gradient_to() != entry.gradient_to;
+       space->SetName(entry.name);
+       space->SetIcon(entry.icon);
+       space->SetColor(entry.color);
+       space->set_color_chosen(entry.color_chosen);
+       space->SetDarkColor(entry.dark_color);
++      space->SetGradientTo(entry.gradient_to);
+       if (differs) {
+         changed.push_back(entry.id);
+       }
+@@ -884,6 +891,7 @@ void SpaceModel::SyncWithRegistry(bool seed) {
+       space->SetIcon(entry.icon);
+       space->set_color_chosen(entry.color_chosen);
+       space->SetDarkColor(entry.dark_color);
++      space->SetGradientTo(entry.gradient_to);
+       space->set_pins_collapsed(entry.pins_collapsed);
+       spaces_.push_back(std::move(space));
+       added.push_back(entry.id);
+@@ -2986,9 +2994,10 @@ void SpaceModel::SetSpaceColor(const SpaceId& id, SkColor color) {
+ 
+ void SpaceModel::SetSpaceColors(const SpaceId& id,
+                                 SkColor color,
+-                                std::optional<SkColor> dark) {
++                                std::optional<SkColor> dark,
++                                std::optional<SkColor> gradient_to) {
+   if (registry_) {
+-    registry_->SetColor(id, color, /*chosen=*/true, dark);
++    registry_->SetColor(id, color, /*chosen=*/true, dark, gradient_to);
+     return;
+   }
+   Space* space = GetSpace(id);
+@@ -2997,6 +3006,7 @@ void SpaceModel::SetSpaceColors(const SpaceId& id,
+   }
+   space->SetColor(color);
+   space->SetDarkColor(dark);
++  space->SetGradientTo(gradient_to);
+   observers_.Notify(&Observer::OnSpaceMetadataChanged, id);
+   SaveToSession();
+ }
+@@ -7017,6 +7027,9 @@ std::string SpaceModel::Serialize() const {
+     if (space->dark_color()) {
+       entry.Set("dark_color", static_cast<int>(*space->dark_color()));
+     }
++    if (space->gradient_to()) {
++      entry.Set("gradient_to", static_cast<int>(*space->gradient_to()));
++    }
+     entry.Set("pins_collapsed", space->pins_collapsed());
+     // sessions S2 (BACKLOG S-338): the Space's jar goes with it, for a Space
+     // the registry has lost by the time this is read back (RestoreFrom).
+diff --git a/chrome/browser/ui/spaces/space_model.h b/chrome/browser/ui/spaces/space_model.h
+index 36d492a16b03c..b2e80a3e54e93 100644
+--- a/chrome/browser/ui/spaces/space_model.h
++++ b/chrome/browser/ui/spaces/space_model.h
+@@ -523,10 +523,11 @@ class SpaceModel : public TabStripModelObserver,
+   // spaces B43: one colour, which both looks take; it clears a pair.
+   void SetSpaceColor(const SpaceId& id, SkColor color);
+   // spaces B43: `color` for the light look and `dark` for the dark one; with
+-  // no `dark`, one colour.
++  // no `dark`, one colour. spaces B54: or `color` running to `gradient_to`.
+   void SetSpaceColors(const SpaceId& id,
+                       SkColor color,
+-                      std::optional<SkColor> dark);
++                      std::optional<SkColor> dark,
++                      std::optional<SkColor> gradient_to = std::nullopt);
+   void SetSpaceIcon(const SpaceId& id, std::string icon);
+ 
+   // sessions S2, S7: isolation is the registry's `profile_id`. No-op without
+diff --git a/chrome/browser/ui/spaces/space_registry.cc b/chrome/browser/ui/spaces/space_registry.cc
+index 558a366438217..fe7c815bfe209 100644
+--- a/chrome/browser/ui/spaces/space_registry.cc
++++ b/chrome/browser/ui/spaces/space_registry.cc
+@@ -168,11 +168,13 @@ void SpaceRegistry::SetIcon(const SpaceId& id, std::string icon) {
+ void SpaceRegistry::SetColor(const SpaceId& id,
+                              SkColor color,
+                              bool chosen,
+-                             std::optional<SkColor> dark) {
++                             std::optional<SkColor> dark,
++                             std::optional<SkColor> gradient_to) {
+   if (RegistryEntry* const entry = FindMutable(id)) {
+     entry->color = color;
+     entry->color_chosen = chosen;
+     entry->dark_color = dark;
++    entry->gradient_to = gradient_to;
+     Changed();
+   }
+ }
+@@ -533,6 +535,9 @@ base::ListValue SpaceRegistry::ToValue(
+     if (entry.dark_color) {
+       dict.Set("dark_color", static_cast<int>(*entry.dark_color));
+     }
++    if (entry.gradient_to) {
++      dict.Set("gradient_to", static_cast<int>(*entry.gradient_to));
++    }
+     dict.Set("profile", entry.profile_id);
+     dict.Set("isolated", entry.isolated);
+     dict.Set("pins_collapsed", entry.pins_collapsed);
+@@ -569,6 +574,9 @@ std::vector<RegistryEntry> SpaceRegistry::FromValue(
+     if (const std::optional<int> dark = dict->FindInt("dark_color")) {
+       entry.dark_color = static_cast<SkColor>(*dark);
+     }
++    if (const std::optional<int> to = dict->FindInt("gradient_to")) {
++      entry.gradient_to = static_cast<SkColor>(*to);
++    }
+     // pins H17: a registry from before the state existed is expanded.
+     entry.pins_collapsed = dict->FindBool("pins_collapsed").value_or(false);
+     if (const std::string* const profile = dict->FindString("profile")) {
+diff --git a/chrome/browser/ui/spaces/space_registry.h b/chrome/browser/ui/spaces/space_registry.h
+index 726119e55caef..fbec978c6231c 100644
+--- a/chrome/browser/ui/spaces/space_registry.h
++++ b/chrome/browser/ui/spaces/space_registry.h
+@@ -40,6 +40,8 @@ struct RegistryEntry {
+   bool color_chosen = false;
+   // spaces B43, B44: the dark look's colour of a pair; none for one colour.
+   std::optional<SkColor> dark_color;
++  // spaces B54: the colour the ground runs to; none for a plain one.
++  std::optional<SkColor> gradient_to;
+   std::string profile_id;
+   // sessions S2, S7: whether the Space's tabs use that partition right now.
+   // Off keeps the token, so on again reattaches the same jar (ADR 0019). A
+@@ -109,7 +111,8 @@ class SpaceRegistry : public KeyedService {
+   void SetColor(const SpaceId& id,
+                 SkColor color,
+                 bool chosen,
+-                std::optional<SkColor> dark = std::nullopt);
++                std::optional<SkColor> dark = std::nullopt,
++                std::optional<SkColor> gradient_to = std::nullopt);
+   // pins H17: collapses or expands the Space's pinned run. Setting the state
+   // it has already writes nothing and tells nobody.
+   void SetPinsCollapsed(const SpaceId& id, bool collapsed);
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+index 33935a24f3495..a00f5f8c64cbf 100644
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -2120,6 +2120,8 @@ source_set("stedding_window_background") {
+     ":vertical_tab_strip_region_view",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/ui:stedding_ui_metrics",
++    # spaces B54 (BACKLOG S-806): the far end of a Space's gradient.
++    "//chrome/browser/ui/color:mixers",
+     "//chrome/browser/ui/browser_window_theme_observer",
+     "//chrome/browser/ui/stedding:private_window",
+     "//chrome/browser/ui/stedding/theme",
+diff --git a/chrome/browser/ui/views/frame/browser_widget.cc b/chrome/browser/ui/views/frame/browser_widget.cc
+index ced0fd5807c08..2db29c1aac59b 100644
+--- a/chrome/browser/ui/views/frame/browser_widget.cc
++++ b/chrome/browser/ui/views/frame/browser_widget.cc
+@@ -580,6 +580,9 @@ ui::ColorProviderKey BrowserWidget::GetColorProviderKey() const {
+     // the rest of the window keeps the baseline palette it has with no Space
+     // colour at all.
+     key.user_color_source = ui::ColorProviderKey::UserColorSource::kBaseline;
++    // Stedding (spaces B54): the colour the ground runs to. An installed app's
++    // window has no Spaces, so the slot is free here.
++    key.app_background_color = space_gradient_to_;
+   } else if (key.user_color_source ==
+              ui::ColorProviderKey::UserColorSource::kBaseline) {
+     // Stedding (spaces B31): with the baseline palette the only colour left
+@@ -634,6 +637,20 @@ ui::ColorProviderKey BrowserWidget::GetColorProviderKey() const {
+   return key;
+ }
+ 
++void BrowserWidget::SetSpaceColors(std::optional<SkColor> color,
++                                   std::optional<SkColor> gradient_to) {
++  if (!color) {
++    gradient_to.reset();
++  }
++  const bool only_the_far_end =
++      color == user_color_override() && gradient_to != space_gradient_to_;
++  space_gradient_to_ = gradient_to;
++  SetUserColorOverride(color);
++  if (only_the_far_end) {
++    ScheduleThemeChanged();
++  }
++}
++
+ void BrowserWidget::OnMenuClosed() {
+   menu_runner_.reset();
+ }
+diff --git a/chrome/browser/ui/views/frame/browser_widget.h b/chrome/browser/ui/views/frame/browser_widget.h
+index 37e5def8be6fa..8dc7de9369465 100644
+--- a/chrome/browser/ui/views/frame/browser_widget.h
++++ b/chrome/browser/ui/views/frame/browser_widget.h
+@@ -138,6 +138,14 @@ class BrowserWidget : public views::Widget,
+     return browser_native_widget_;
+   }
+ 
++  // Stedding (spaces B54, BACKLOG S-806): the Space's colour and the one the
++  // window's ground runs to from it, none for a plain ground.
++  void SetSpaceColors(std::optional<SkColor> color,
++                      std::optional<SkColor> gradient_to);
++  std::optional<SkColor> space_gradient_to() const {
++    return space_gradient_to_;
++  }
++
+   void SetTabDragKind(TabDragKind tab_drag_kind);
+   TabDragKind tab_drag_kind() const { return tab_drag_kind_; }
+ 
+@@ -209,6 +217,9 @@ class BrowserWidget : public views::Widget,
+   // contents for smoother dragging.
+   TabDragKind tab_drag_kind_ = TabDragKind::kNone;
+ 
++  // Stedding (spaces B54).
++  std::optional<SkColor> space_gradient_to_;
++
+   base::RepeatingCallbackList<void(bool is_dragging)>
+       tab_dragging_status_changed_callbacks_;
+ 
+diff --git a/chrome/browser/ui/views/frame/stedding_window_background.cc b/chrome/browser/ui/views/frame/stedding_window_background.cc
+index 91cc21773228e..246541c37bc68 100644
+--- a/chrome/browser/ui/views/frame/stedding_window_background.cc
++++ b/chrome/browser/ui/views/frame/stedding_window_background.cc
+@@ -19,12 +19,14 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window_theme_observer/browser_window_theme_observer.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/color/stedding_color_mixer.h"
+ #include "chrome/browser/ui/stedding/private_window.h"
+ #include "chrome/browser/ui/stedding/theme/page_bar_color_supplier.h"
+ #include "chrome/browser/ui/stedding/theme/page_theme_color_controller.h"
+ #include "chrome/browser/ui/stedding_ui_metrics.h"
+ #include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/browser_widget.h"
+ #include "chrome/browser/ui/views/frame/contents_container_view.h"
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+@@ -59,6 +61,9 @@ constexpr SkColor kLight = SkColorSetRGB(0xCB, 0xD5, 0xE1);
+ constexpr SkColor kDarkFrom = SkColorSetRGB(0x21, 0x26, 0x3A);
+ constexpr SkColor kDarkTo = SkColorSetRGB(0x31, 0x24, 0x3A);
+ 
++// spaces B54: how far across a Space's gradient goes on its way down.
++constexpr float kGradientAcross = 260.0f;
++
+ }  // namespace
+ 
+ SteddingWindowBackground::SteddingWindowBackground(BrowserView* browser_view)
+@@ -184,8 +189,43 @@ void SteddingWindowBackground::Paint(gfx::Canvas* canvas,
+   // sidebar Y69: nor is there one in the high-contrast look, which is opaque
+   // too: a contrast theme of the system's draws no material.
+   const bool contrast = ContrastInk(provider).has_value();
++  // spaces B54 (BACKLOG S-806): a Space of two colours: the ground runs from
++  // one at the top of the sidebar to the other at its foot, as the sidebar is
++  // where the ground is seen. The mixer keeps text readable on both.
++  const BrowserWidget* const window =
++      private_check ? private_check->browser_widget() : nullptr;
++  const std::optional<SkColor> far_end =
++      window && !is_private &&
++              GetWindowLook().space_tint != LookStrength::kNone
++          ? window->space_gradient_to()
++          : std::nullopt;
+   if (contrast) {
+     canvas->DrawColor(frame, SkBlendMode::kSrc);
++  } else if (far_end) {
++    const VerticalTabStripRegionView* const strip =
++        VerticalTabStripRegionView::StripOf(private_check);
++    const bool sidebar = strip && strip->GetVisible();
++    const bool from_right = sidebar && strip->IsOnRight();
++    // One slope whatever the sidebar's width, so it stands still while the
++    // sidebar opens and closes.
++    const float across = sidebar ? kGradientAcross : bounds.width();
++    const SkPoint points[2] = {
++        SkPoint::Make(from_right ? bounds.right() : bounds.x(), bounds.y()),
++        SkPoint::Make(from_right ? bounds.right() - across
++                                 : bounds.x() + across,
++                      bounds.bottom()),
++    };
++    const SkColor4f colors[2] = {
++        SkColor4f::FromColor(SkColorSetA(frame, alpha)),
++        SkColor4f::FromColor(
++            SkColorSetA(SpaceFarGround(GetWindowLook(), dark, *far_end), alpha))};
++    cc::PaintFlags flags;
++    flags.setBlendMode(SkBlendMode::kSrc);
++    // A long run between two near colours shows as bands without it.
++    flags.setDither(true);
++    flags.setShader(cc::PaintShader::MakeLinearGradient(points, colors, nullptr,
++                                                        2, SkTileMode::kClamp));
++    canvas->DrawRect(gfx::RectF(bounds), flags);
+   } else if (!dark || is_private || !gradient) {
+     canvas->DrawColor(SkColorSetA(frame, alpha), SkBlendMode::kSrc);
+   } else {
+diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+index f483e5e0ed627..d1bfb30fb184b 100644
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -557,8 +557,15 @@ class VerticalTabStripRegionView::SpaceTint
+     const bool dark =
+         provider &&
+         color_utils::IsDark(provider->GetColor(ui::kColorPrimaryBackground));
+-    widget->SetUserColorOverride(
+-        tint ? std::optional<SkColor>(active->ColorFor(dark)) : std::nullopt);
++    const std::optional<SkColor> colour =
++        tint ? std::optional<SkColor>(active->ColorFor(dark)) : std::nullopt;
++    // spaces B54: and the colour its ground runs to.
++    if (BrowserWidget* const window = WindowWidget()) {
++      window->SetSpaceColors(colour, active ? active->gradient_to()
++                                            : std::nullopt);
++    } else {
++      widget->SetUserColorOverride(colour);
++    }
+   }
+ 
+   // The slide has ended: the colour it held back, if any. Returns whether the
+@@ -569,8 +576,12 @@ class VerticalTabStripRegionView::SpaceTint
+       return false;
+     }
+     const std::optional<SkColor> before = widget->user_color_override();
++    const BrowserWidget* const window = WindowWidget();
++    const std::optional<SkColor> far_before =
++        window ? window->space_gradient_to() : std::nullopt;
+     Apply();
+-    return widget->user_color_override() != before;
++    return widget->user_color_override() != before ||
++           (window && window->space_gradient_to() != far_before);
+   }
+ 
+   // spaces::SpaceModel::Observer:
+@@ -584,6 +595,13 @@ class VerticalTabStripRegionView::SpaceTint
+   void OnSpaceModelDestroying() override { observation_.Reset(); }
+ 
+  private:
++  // The browser's window, or null while the host is in another widget.
++  BrowserWidget* WindowWidget() const {
++    BrowserView* const view = host_->browser_view();
++    BrowserWidget* const window = view ? view->browser_widget() : nullptr;
++    return window == host_->GetWidget() ? window : nullptr;
++  }
++
+   const raw_ref<spaces::SpaceModel> model_;
+   const raw_ref<VerticalTabStripRegionView> host_;
+   // A colour Apply() held back while a Space slid in.
+diff --git a/chrome/browser/ui/views/spaces/BUILD.gn b/chrome/browser/ui/views/spaces/BUILD.gn
+index 13822d91745ab..d82d16526c4d5 100644
+--- a/chrome/browser/ui/views/spaces/BUILD.gn
++++ b/chrome/browser/ui/views/spaces/BUILD.gn
+@@ -37,6 +37,9 @@ source_set("spaces") {
+     "//chrome/browser/web_applications",
+     "//chrome/common/stedding:web_apps",
+     "//chrome/browser/ui/color:color_headers",
++    # spaces B54 (BACKLOG S-806): Edit Space draws the grounds as they are.
++    "//chrome/browser/ui:stedding_ui_metrics",
++    "//chrome/browser/ui/color:mixers",
+     # sidebar Y69 (BACKLOG S-685): the high-contrast look.
+     "//chrome/browser/ui/views/stedding:contrast_look",
+     "//chrome/browser/ui:layout_constants",
+diff --git a/chrome/browser/ui/views/spaces/edit_space_view.cc b/chrome/browser/ui/views/spaces/edit_space_view.cc
+index f10b09808f6d4..98738b1b9ca9b 100644
+--- a/chrome/browser/ui/views/spaces/edit_space_view.cc
++++ b/chrome/browser/ui/views/spaces/edit_space_view.cc
+@@ -20,12 +20,14 @@
+ #include "cc/paint/paint_flags.h"
+ #include "cc/paint/paint_shader.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/color/stedding_color_mixer.h"
+ #include "chrome/browser/ui/spaces/space.h"
+ #include "chrome/browser/ui/spaces/space_colors.h"
+ #include "chrome/browser/ui/spaces/space_icon.h"
+ #include "chrome/browser/ui/spaces/space_model.h"
+ #include "chrome/browser/ui/spaces/space_registry.h"
+ #include "chrome/browser/ui/stedding/menu_text.h"
++#include "chrome/browser/ui/stedding_ui_metrics.h"
+ #include "chrome/browser/ui/views/spaces/space_dialogs.h"
+ #include "chrome/browser/ui/views/stedding/contrast_look.h"
+ #include "components/constrained_window/constrained_window_views.h"
+@@ -90,13 +92,7 @@ constexpr int kHueHeight = 12;
+ constexpr int kPreviewWidth = 196;
+ constexpr int kPreviewHeight = 64;
+ constexpr int kColourModeGroup = 1;
+-
+-// The sidebar's grounds in each look before a Space tints them, and how much
+-// of the Space's colour each takes (spaces B11: 22% light, 30% dark).
+-constexpr SkColor kLightGround = SkColorSetRGB(0xE4, 0xD8, 0xB4);
+-constexpr SkColor kDarkGround = SkColorSetRGB(0x27, 0x29, 0x3F);
+-constexpr float kLightTint = 0.22f;
+-constexpr float kDarkTint = 0.30f;
++constexpr int kGradientEndGroup = 2;
+ 
+ std::u16string HexOf(SkColor color) {
+   return base::ASCIIToUTF16(base::StringPrintf(
+@@ -297,17 +293,19 @@ class EditSpaceView::LookPreview : public views::View {
+     return true;
+   }
+ 
+-  void Set(SkColor color, std::u16string glyph, std::u16string name) {
++  void Set(SkColor color,
++           std::optional<SkColor> gradient_to,
++           std::u16string glyph,
++           std::u16string name) {
+     color_ = color;
++    gradient_to_ = gradient_to;
+     glyph_ = std::move(glyph);
+     name_ = std::move(name);
+     SchedulePaint();
+   }
+ 
+   SkColor ground() const {
+-    return color_utils::AlphaBlend(
+-        color_, dark_ ? kDarkGround : kLightGround,
+-        static_cast<SkAlpha>((dark_ ? kDarkTint : kLightTint) * 255));
++    return stedding::SpaceGround(stedding::GetWindowLook(), dark_, color_);
+   }
+ 
+   // views::View:
+@@ -321,7 +319,18 @@ class EditSpaceView::LookPreview : public views::View {
+     cc::PaintFlags flags;
+     flags.setAntiAlias(true);
+     flags.setColor(ground());
++    if (gradient_to_) {
++      const SkPoint ends[2] = {{bounds.x(), bounds.y()},
++                               {bounds.x(), bounds.bottom()}};
++      const SkColor4f colors[2] = {
++          SkColor4f::FromColor(ground()),
++          SkColor4f::FromColor(stedding::SpaceFarGround(
++              stedding::GetWindowLook(), dark_, *gradient_to_))};
++      flags.setShader(cc::PaintShader::MakeLinearGradient(
++          ends, colors, nullptr, 2, SkTileMode::kClamp));
++    }
+     canvas->DrawRoundRect(bounds, 10, flags);
++    flags.setShader(nullptr);
+     if (chosen_) {
+       const ui::ColorProvider* const provider = GetColorProvider();
+       cc::PaintFlags ring;
+@@ -370,6 +379,7 @@ class EditSpaceView::LookPreview : public views::View {
+   bool choice_ = false;
+   bool chosen_ = false;
+   SkColor color_ = SK_ColorGRAY;
++  std::optional<SkColor> gradient_to_;
+   std::u16string glyph_;
+   std::u16string name_;
+ };
+@@ -580,8 +590,11 @@ EditSpaceView::EditSpaceView(BrowserWindowInterface* window,
+   CHECK(space);
+   icon_ = opening_icon_ = space->icon();
+   light_ = space->color();
+-  pair_ = space->dark_color().has_value();
++  mode_ = space->gradient_to()  ? ColourMode::kGradient
++          : space->dark_color() ? ColourMode::kPair
++                                : ColourMode::kOne;
+   dark_ = space->dark_color().value_or(space->color());
++  gradient_to_ = space->gradient_to().value_or(space->color());
+   SkScalar hsv[3];
+   SkColorToHSV(light_, hsv);
+   hue_ = hsv[0];
+@@ -723,7 +736,25 @@ void EditSpaceView::BuildColourSection(views::View* section) {
+       u"Light and dark", kColourModeGroup));
+   two_colours_->SetCallback(base::BindRepeating(
+       &EditSpaceView::ChoosePairForTesting, base::Unretained(this), true));
+-
++  gradient_ = mode->AddChildView(
++      std::make_unique<views::RadioButton>(u"Gradient", kColourModeGroup));
++  gradient_->SetCallback(
++      base::BindRepeating(&EditSpaceView::ChooseGradientForTesting,
++                          base::Unretained(this)));
++  // spaces B54: which end the palette colours.
++  ends_ = section->AddChildView(Row(16));
++  top_end_ = ends_->AddChildView(
++      std::make_unique<views::RadioButton>(u"Top", kGradientEndGroup));
++  top_end_->GetViewAccessibility().SetName(u"The gradient's top colour");
++  top_end_->SetCallback(
++      base::BindRepeating(&EditSpaceView::EditFarEndForTesting,
++                          base::Unretained(this), false));
++  bottom_end_ = ends_->AddChildView(
++      std::make_unique<views::RadioButton>(u"Bottom", kGradientEndGroup));
++  bottom_end_->GetViewAccessibility().SetName(u"The gradient's bottom colour");
++  bottom_end_->SetCallback(
++      base::BindRepeating(&EditSpaceView::EditFarEndForTesting,
++                          base::Unretained(this), true));
+ 
+   views::View* const palette = section->AddChildView(Column(kSwatchGap));
+   const std::vector<SkColor> colors = PaletteColors();
+@@ -828,11 +859,22 @@ void EditSpaceView::PressNoIconForTesting() {
+ }
+ 
+ void EditSpaceView::ChoosePairForTesting(bool pair) {
+-  SetPair(pair);
++  SetMode(pair ? ColourMode::kPair : ColourMode::kOne);
++}
++
++void EditSpaceView::ChooseGradientForTesting() {
++  SetMode(ColourMode::kGradient);
++}
++
++void EditSpaceView::EditFarEndForTesting(bool far_end) {
++  SetEditingSecond(far_end);
+ }
+ 
+ void EditSpaceView::EditDarkForTesting(bool dark) {
+-  SetEditingDark(dark);
++  // The two pictures are a choice of look for a pair alone.
++  if (mode_ == ColourMode::kPair) {
++    SetEditingSecond(dark);
++  }
+ }
+ 
+ void EditSpaceView::PressPaletteForTesting(size_t index) {
+@@ -919,11 +961,16 @@ void EditSpaceView::SetIcon(std::string icon) {
+ }
+ 
+ SkColor EditSpaceView::EditedColor() const {
+-  return pair_ && editing_dark_ ? dark_ : light_;
++  if (!editing_second_) {
++    return light_;
++  }
++  return mode_ == ColourMode::kGradient ? gradient_to_ : dark_;
+ }
+ 
+ void EditSpaceView::SetEditedColor(SkColor color, bool from_picker) {
+-  (pair_ && editing_dark_ ? dark_ : light_) = color;
++  (!editing_second_                 ? light_
++   : mode_ == ColourMode::kGradient ? gradient_to_
++                                    : dark_) = color;
+   colour_touched_ = true;
+   if (!from_picker) {
+     SkScalar hsv[3];
+@@ -936,23 +983,25 @@ void EditSpaceView::SetEditedColor(SkColor color, bool from_picker) {
+   Refresh();
+ }
+ 
+-void EditSpaceView::SetPair(bool pair) {
+-  if (pair == pair_) {
++void EditSpaceView::SetMode(ColourMode mode) {
++  if (mode == mode_) {
+     return;
+   }
+-  // A pair starts with the dark look in the one colour there was; the dark
+-  // look is the one to choose next.
+-  if (pair) {
++  // A pair starts with the dark look in the one colour there was, and a
++  // gradient with both its ends in it; the second is the one to choose next.
++  if (mode == ColourMode::kPair) {
+     dark_ = light_;
++  } else if (mode == ColourMode::kGradient) {
++    gradient_to_ = light_;
+   }
+-  pair_ = pair;
+-  editing_dark_ = pair;
++  mode_ = mode;
++  editing_second_ = mode != ColourMode::kOne;
+   colour_touched_ = true;
+   Refresh();
+ }
+ 
+-void EditSpaceView::SetEditingDark(bool dark) {
+-  editing_dark_ = pair_ && dark;
++void EditSpaceView::SetEditingSecond(bool second) {
++  editing_second_ = mode_ != ColourMode::kOne && second;
+   SkScalar hsv[3];
+   SkColorToHSV(EditedColor(), hsv);
+   if (hsv[1] > 0.01f) {
+@@ -976,8 +1025,20 @@ void EditSpaceView::Refresh() {
+     static_cast<EmojiButton*>(emoji_buttons_[i].get())->SetChosen(chosen);
+   }
+ 
+-  one_colour_->SetChecked(!pair_);
+-  two_colours_->SetChecked(pair_);
++  const bool pair = mode_ == ColourMode::kPair;
++  const bool gradient = mode_ == ColourMode::kGradient;
++  one_colour_->SetChecked(mode_ == ColourMode::kOne);
++  two_colours_->SetChecked(pair);
++  gradient_->SetChecked(gradient);
++  if (ends_->GetVisible() != gradient) {
++    ends_->SetVisible(gradient);
++    // The window grows to hold the choice, and gives the room back.
++    if (views::Widget* const widget = GetWidget()) {
++      widget->SetSize(widget->non_client_view()->GetPreferredSize());
++    }
++  }
++  top_end_->SetChecked(!editing_second_);
++  bottom_end_->SetChecked(editing_second_);
+   const SkColor edited = EditedColor();
+   for (const raw_ptr<views::Button>& swatch : swatches_) {
+     auto* const disc = static_cast<Swatch*>(swatch.get());
+@@ -999,10 +1060,12 @@ void EditSpaceView::Refresh() {
+   if (name.empty()) {
+     name = u"Space";
+   }
+-  light_preview_->Set(light_, glyph, name);
+-  dark_preview_->Set(pair_ ? dark_ : light_, glyph, name);
+-  light_preview_->SetChoice(pair_, pair_ && !editing_dark_);
+-  dark_preview_->SetChoice(pair_, pair_ && editing_dark_);
++  const std::optional<SkColor> to =
++      gradient ? std::optional<SkColor>(gradient_to_) : std::nullopt;
++  light_preview_->Set(light_, to, glyph, name);
++  dark_preview_->Set(pair ? dark_ : light_, to, glyph, name);
++  light_preview_->SetChoice(pair, pair && !editing_second_);
++  dark_preview_->SetChoice(pair, pair && editing_second_);
+   InvalidateLayout();
+ }
+ 
+@@ -1028,12 +1091,16 @@ void EditSpaceView::Apply() {
+     model->SetSpaceIcon(id_, icon_);
+   }
+   const std::optional<SkColor> dark =
+-      pair_ ? std::optional<SkColor>(dark_) : std::nullopt;
++      mode_ == ColourMode::kPair ? std::optional<SkColor>(dark_) : std::nullopt;
++  const std::optional<SkColor> gradient_to =
++      mode_ == ColourMode::kGradient ? std::optional<SkColor>(gradient_to_)
++                                     : std::nullopt;
+   if (const Space* const space = model->GetSpace(id_);
+       space && colour_touched_ &&
+       (light_ != space->color() || dark != space->dark_color() ||
++       gradient_to != space->gradient_to() ||
+        !space->color_chosen())) {
+-    model->SetSpaceColors(id_, light_, dark);
++    model->SetSpaceColors(id_, light_, dark, gradient_to);
+   }
+   // sessions S39, S40: the session last, as it is the one that asks.
+   if (session_choice_) {
+diff --git a/chrome/browser/ui/views/spaces/edit_space_view.h b/chrome/browser/ui/views/spaces/edit_space_view.h
+index 1ba4c8961ec5b..fb751ff18b443 100644
+--- a/chrome/browser/ui/views/spaces/edit_space_view.h
++++ b/chrome/browser/ui/views/spaces/edit_space_view.h
+@@ -57,7 +57,11 @@ class EditSpaceView : public views::View, public views::TextfieldController {
+ 
+   // What the window holds now, before Done.
+   const std::string& icon() const { return icon_; }
+-  bool pair() const { return pair_; }
++  bool pair() const { return mode_ == ColourMode::kPair; }
++  std::optional<SkColor> gradient_to() const {
++    return mode_ == ColourMode::kGradient ? std::optional<SkColor>(gradient_to_)
++                                          : std::nullopt;
++  }
+   SkColor light_color() const { return light_; }
+   SkColor dark_color() const { return dark_; }
+ 
+@@ -72,6 +76,9 @@ class EditSpaceView : public views::View, public views::TextfieldController {
+   void PressNoIconForTesting();
+   void ChoosePairForTesting(bool pair);
+   void EditDarkForTesting(bool dark);
++  // spaces B54: the Gradient mode, and which end the palette colours.
++  void ChooseGradientForTesting();
++  void EditFarEndForTesting(bool far_end);
+   // The picture of the sidebar in one look, which a pair makes a choice.
+   views::View* LookForTesting(bool dark);
+   void PressPaletteForTesting(size_t index);
+@@ -114,8 +121,11 @@ class EditSpaceView : public views::View, public views::TextfieldController {
+   // one colour (the light look's).
+   SkColor EditedColor() const;
+   void SetEditedColor(SkColor color, bool from_picker);
+-  void SetPair(bool pair);
+-  void SetEditingDark(bool dark);
++  // spaces B43, B50: one colour, a colour for each look, or one colour running
++  // to another.
++  enum class ColourMode { kOne, kPair, kGradient };
++  void SetMode(ColourMode mode);
++  void SetEditingSecond(bool second);
+   // Redraws what follows the choices: the grids' marks, the picker, the hex
+   // field, the preview.
+   void Refresh();
+@@ -133,10 +143,13 @@ class EditSpaceView : public views::View, public views::TextfieldController {
+   size_t opening_session_row_ = 0;
+   // While a hex code typed in its field is taken.
+   bool typing_hex_ = false;
+-  bool pair_ = false;
+-  bool editing_dark_ = false;
++  ColourMode mode_ = ColourMode::kOne;
++  // The second colour is the one being chosen: the dark look's of a pair, the
++  // far end of a gradient.
++  bool editing_second_ = false;
+   SkColor light_;
+   SkColor dark_;
++  SkColor gradient_to_;
+   // Whether the colour was touched: a Done that changed none leaves the
+   // Space's colour unchosen (spaces B31).
+   bool colour_touched_ = false;
+@@ -155,6 +168,11 @@ class EditSpaceView : public views::View, public views::TextfieldController {
+   std::vector<raw_ptr<views::Button>> emoji_buttons_;
+   raw_ptr<views::RadioButton> one_colour_ = nullptr;
+   raw_ptr<views::RadioButton> two_colours_ = nullptr;
++  raw_ptr<views::RadioButton> gradient_ = nullptr;
++  // The gradient's two ends, a choice of the one the palette colours.
++  raw_ptr<views::View> ends_ = nullptr;
++  raw_ptr<views::RadioButton> top_end_ = nullptr;
++  raw_ptr<views::RadioButton> bottom_end_ = nullptr;
+   std::vector<raw_ptr<views::Button>> swatches_;
+   raw_ptr<SaturationValuePad> pad_ = nullptr;
+   raw_ptr<HueBar> hue_bar_ = nullptr;
+diff --git a/chrome/test/stedding/edit_space_browsertest.cc b/chrome/test/stedding/edit_space_browsertest.cc
+index c1b67375649d5..bf489d67ea598 100644
+--- a/chrome/test/stedding/edit_space_browsertest.cc
++++ b/chrome/test/stedding/edit_space_browsertest.cc
+@@ -401,6 +401,45 @@ IN_PROC_BROWSER_TEST_F(EditSpaceTest, ALightAndDarkPairTintsEachLook) {
+   theme->SetBrowserColorScheme(ThemeService::BrowserColorScheme::kSystem);
+ }
+ 
++// spaces B54 (BACKLOG S-806): a gradient runs from the Space's colour to a
++// second one, in both looks; the window wears both, and one colour or a pair
++// takes the second away.
++IN_PROC_BROWSER_TEST_F(EditSpaceTest, AGradientRunsBetweenTwoColours) {
++  spaces::SpaceModel& model = Model(browser());
++  const spaces::SpaceId id = model.active_id();
++  const SkColor space_end = spaces::kSpaceColors.at(5).color;
++  constexpr SkColor kFar = SkColorSetRGB(0xDD, 0x44, 0x25);
++  views::Widget* const window =
++      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
++  const auto far_worn = [&]() {
++    return window->GetColorProviderKeyForTesting().app_background_color;
++  };
++
++  spaces::EditSpaceView* view = spaces::ShowEditSpaceDialog(browser(), id);
++  ASSERT_TRUE(view);
++  view->ChooseGradientForTesting();
++  view->EditFarEndForTesting(false);
++  view->PressPaletteForTesting(kPaletteRow + 5);
++  view->EditFarEndForTesting(true);
++  view->TypeHexForTesting(u"#dd4425");
++  ASSERT_NO_FATAL_FAILURE(Close(view, /*done=*/true));
++  ASSERT_TRUE(model.GetSpace(id));
++  EXPECT_EQ(space_end, model.GetSpace(id)->color());
++  EXPECT_EQ(std::optional<SkColor>(kFar), model.GetSpace(id)->gradient_to());
++  EXPECT_FALSE(model.GetSpace(id)->dark_color());
++  EXPECT_TRUE(base::test::RunUntil(
++      [&]() { return far_worn() == std::optional<SkColor>(kFar); }));
++
++  SCOPED_TRACE("the window opens on the gradient, and a pair replaces it");
++  view = spaces::ShowEditSpaceDialog(browser(), id);
++  ASSERT_TRUE(view);
++  view->ChoosePairForTesting(true);
++  ASSERT_NO_FATAL_FAILURE(Close(view, /*done=*/true));
++  EXPECT_FALSE(model.GetSpace(id)->gradient_to());
++  EXPECT_TRUE(model.GetSpace(id)->dark_color());
++  EXPECT_TRUE(base::test::RunUntil([&]() { return !far_worn(); }));
++}
++
+ // spaces B44: the pair is kept with the Space through a restart.
+ IN_PROC_BROWSER_TEST_F(EditSpaceTest, PRE_ThePairSurvivesARestart) {
+   spaces::SpaceModel& model = Model(browser());

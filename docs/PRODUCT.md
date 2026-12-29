@@ -103,9 +103,11 @@ The sidebar's layout is in "UI spec" below (`features/sidebar.md` Y44).
   Windows (B35, B39).
 - **Create, rename, reorder, delete** **[1.0]** — deleting asks and moves the tabs; only the
   last Space cannot be deleted (`PLAN.md` decision 7; `features/spaces.md` B5, B27).
-- **Theme and icon** **[1.0]** — any emoji and colour, one per look if wanted
-  (`features/spaces.md` B41–B44). Not built: a two-colour gradient, and the command bar's
-  selected row in the Space's colour.
+- **Theme and icon** **[1.0]** — any emoji and colour, one per look or a gradient of two if
+  wanted (`features/spaces.md` B41–B44, B54). Not built: the command bar's selected row in the
+  Space's colour.
+- **Locked Spaces** **[1.0]** — a Space's tabs hidden until Touch ID, Windows Hello or the
+  account's password; hidden, not encrypted (`features/spaces.md` B55, ADR 0049).
 - **Per-Space sessions** **[1.0]** — a Space's own cookies, cache and site storage, shareable
   by name; off by default. Extensions, settings, history and passwords stay on the profile.
   A `StoragePartition`, not a profile (ADR 0019, ADR 0034; `features/sessions.md`).

@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Tue, 29 Dec 2026 17:29:59 -0500
+Subject: fix: a route to a Space that has not come here yet stays in the file
+ (S-796)
+
+A route added on one computer wrote that computer's whole list, without the
+routes to Spaces it did not have yet, and the others lost them. They are put
+back in their places. A list of routes may be 512 KB; at 64 it stopped
+travelling with no word.
+
+Why: docs/features/sidebar-file.md Sf61
+Removable when: never; the sidebar file is Stedding's own.
+
+Tests: SidebarSyncPartsTest.ARouteAddedHereKeepsTheirsToALaterSpace.
+---
+ .../browser/ui/spaces/sidebar_sync_parts.cc   | 24 ++++++++++++++
+ chrome/browser/ui/spaces/sidebar_sync_parts.h | 10 +++++-
+ .../browser/ui/spaces/sidebar_sync_service.cc | 21 ++++++++++++-
+ .../sidebar_sync_settings_browsertest.cc      | 31 +++++++++++++++++++
+ 4 files changed, 84 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_parts.cc b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+index a7039c5151e04..0ae7da8a74c9b 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_parts.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_parts.cc
+@@ -434,6 +434,30 @@ std::optional<base::Value> SettingToWire(const SettingRule& rule,
+   return std::nullopt;
+ }
+ 
++void KeepRoutes(base::Value& wire,
++                const base::Value& before,
++                base::FunctionRef<bool(const std::string&)> keep) {
++  if (!wire.is_list() || !before.is_list()) {
++    return;
++  }
++  base::ListValue& routes = wire.GetList();
++  // Where the next rule kept goes: after the last one of `before` found.
++  size_t next = 0;
++  for (const base::Value& entry : before.GetList()) {
++    const auto found = std::ranges::find(routes, entry);
++    if (found != routes.end()) {
++      next = static_cast<size_t>(found - routes.begin()) + 1;
++      continue;
++    }
++    const base::DictValue* const rule = entry.GetIfDict();
++    const std::string* const space = rule ? rule->FindString(kSpaceKey) : nullptr;
++    if (space && keep(*space)) {
++      routes.Insert(routes.begin() + next, entry.Clone());
++      ++next;
++    }
++  }
++}
++
+ std::optional<base::Value> SettingFromWire(const SettingRule& rule,
+                                            const base::Value& wire,
+                                            const base::Value& local,
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_parts.h b/chrome/browser/ui/spaces/sidebar_sync_parts.h
+index e7e7a10830b3e..2c75d2cb235a1 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_parts.h
++++ b/chrome/browser/ui/spaces/sidebar_sync_parts.h
+@@ -15,6 +15,7 @@
+ #include <vector>
+ 
+ #include "base/containers/span.h"
++#include "base/functional/function_ref.h"
+ #include "base/values.h"
+ #include "chrome/browser/ui/spaces/sidebar_sync_state.h"
+ 
+@@ -36,7 +37,7 @@ inline constexpr char kExtensionsPartKey[] = "extensions";
+ // A part holds at most this many entries; past it the part is not read.
+ inline constexpr size_t kMaxPartEntries = 1000;
+ // A setting's value, as JSON text, is at most this long.
+-inline constexpr size_t kMaxSettingBytes = 64 * 1024;
++inline constexpr size_t kMaxSettingBytes = 512 * 1024;
+ 
+ // ---------------------------------------------------------------------------
+ // Settings (Sf58-Sf62).
+@@ -143,6 +144,13 @@ struct SpaceMap {
+ std::optional<base::Value> SettingToWire(const SettingRule& rule,
+                                          const base::Value& local,
+                                          const SpaceMap& spaces);
++// Sf61: puts the rules of `before`, the routes as they last travelled, that
++// `keep` says name a Space this computer does not have yet back into `wire`,
++// this computer's routes, each after the rule it followed. An edit here is no
++// word on them: SettingFromWire leaves them out until their Space is here.
++void KeepRoutes(base::Value& wire,
++                const base::Value& before,
++                base::FunctionRef<bool(const std::string&)> keep);
+ // The value to set here for `wire`, given what is here now, or nullopt when
+ // it cannot be applied (it names a Space this computer does not have). The
+ // routes keep this computer's rules to Spaces that are not synced, after the
+diff --git a/chrome/browser/ui/spaces/sidebar_sync_service.cc b/chrome/browser/ui/spaces/sidebar_sync_service.cc
+index 25107e874cb3f..39ee655836e3b 100644
+--- a/chrome/browser/ui/spaces/sidebar_sync_service.cc
++++ b/chrome/browser/ui/spaces/sidebar_sync_service.cc
+@@ -4053,10 +4053,29 @@ void SidebarSyncService::CommitSettings() {
+     if (!rule || !rule->synced()) {
+       continue;
+     }
+-    const std::optional<base::Value> wire = WireNow(*rule, spaces);
++    std::optional<base::Value> wire = WireNow(*rule, spaces);
+     if (!wire) {
+       continue;
+     }
++    const auto last = ledger_->settings.find(path);
++    if (rule->shape == sidebar_sync::SettingShape::kRoutes &&
++        last != ledger_->settings.end()) {
++      // Sf61 (BACKLOG S-796): another computer's rules to a Space that has
++      // not come here, as while its question waits (Sf11, Sf22), are not in
++      // the list here. Sent without them, it was the newer list, and every
++      // computer lost them. A Space deleted since takes its rules with it.
++      if (const std::optional<base::Value> before = base::JSONReader::Read(
++              last->second.json, base::JSON_PARSE_RFC)) {
++        sidebar_sync::KeepRoutes(
++            *wire, *before, [&](const std::string& space) {
++              const std::string shared =
++                  sidebar_sync::Canonical(spaces.resolved, space);
++              return !spaces.to_local.contains(shared) &&
++                     (!ledger_->state.records.contains(shared) ||
++                      ledger_->state.FindAlive(shared));
++            });
++      }
++    }
+     std::string json = sidebar_sync::SettingJson(*wire);
+     if (rule->scope == sidebar_sync::SettingScope::kBrowser) {
+       ledger_->browser_seen[path] = json;
+diff --git a/chrome/test/stedding/sidebar_sync_settings_browsertest.cc b/chrome/test/stedding/sidebar_sync_settings_browsertest.cc
+index 532588689e3e4..15bc4ec482224 100644
+--- a/chrome/test/stedding/sidebar_sync_settings_browsertest.cc
++++ b/chrome/test/stedding/sidebar_sync_settings_browsertest.cc
+@@ -642,6 +642,37 @@ IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest,
+   EXPECT_EQ(later, *routes[0].GetDict().FindString("space"));
+ }
+ 
++// Sf61 (BACKLOG S-796): a route to a Space that has not come here yet stays in
++// this computer's file when a route is added here.
++IN_PROC_BROWSER_TEST_F(SidebarSyncPartsTest, ARouteAddedHereKeepsTheirsToALaterSpace) {
++  const std::string here =
++      spaces::SpaceModel::From(browser())->active_id().ToString();
++  const std::string first = base::Token::CreateRandom().ToString();
++  const std::string later = base::Token::CreateRandom().ToString();
++  const int64_t start = NowMs();
++  WritePeer(PeerState(first, start), 1);
++  Join(sb::JoinParts());
++
++  base::ListValue theirs;
++  theirs.Append(Route("news.example", later));
++  sb::FileParts parts;
++  parts.settings =
++      Setting(p::kSpaceRoutes, base::Value(theirs.Clone()), start + 60'000);
++  WritePeer(PeerState(first, start), 2, parts);
++  Scan();
++  ASSERT_TRUE(prefs()->GetList(p::kSpaceRoutes).empty());
++
++  base::ListValue mine;
++  mine.Append(Route("github.com", here));
++  prefs()->SetList(p::kSpaceRoutes, mine.Clone());
++  service()->CommitSettingsForTesting();
++  base::ListValue both;
++  both.Append(Route("news.example", later));
++  both.Append(Route("github.com", here));
++  EXPECT_TRUE(OwnFileSays(p::kSpaceRoutes,
++                          sb::SettingJson(base::Value(std::move(both)))));
++}
++
+ // Sf61 (review finding): a route this computer made before another computer
+ // paired its Space under a smaller id keeps its Space here, and this
+ // computer's file names the Space by the shared id from then on.

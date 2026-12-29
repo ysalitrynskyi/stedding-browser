@@ -1,0 +1,472 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Tue, 29 Dec 2026 17:21:26 -0500
+Subject: fix: Mac: an extension does not bring Stedding in front of another
+ app (S-809)
+
+Bitwarden ends every passkey request by asking for its window's focus, so a
+page that cancels its request pulled the browser over the app in use.
+
+With another app in front, chrome.windows.update({focused: true}) puts the
+window over Stedding's others and leaves that app in front. It still takes the
+front when the user did something with the extension in the last five seconds,
+or a program that works with the extension wrote to it in that time.
+
+Why: docs/features/windows.md G63
+Removable when: Chromium asks for a user's action before it activates.
+
+Tests: ExtensionFocusTest.AnotherAppStaysInFront,
+ExtensionFocusTest.TheLastFocusedWindowIsTheOneInUse; on a virtual Mac with
+TextEdit in front, two runs of two.
+---
+ chrome/browser/extensions/BUILD.gn            |   4 +
+ .../messaging/native_message_process_host.cc  |  38 ++++++
+ .../messaging/native_message_process_host.h   |   5 +
+ .../extensions/api/tabs/windows_api.cc        |  21 +++
+ chrome/browser/ui/stedding/BUILD.gn           |  12 ++
+ chrome/browser/ui/stedding/app_in_front.cc    |  23 ++++
+ chrome/browser/ui/stedding/app_in_front.h     |  27 ++++
+ .../browser/ui/stedding/app_in_front_mac.mm   |  31 +++++
+ chrome/test/stedding/BUILD.gn                 |   3 +
+ .../stedding/extension_focus_browsertest.cc   | 124 ++++++++++++++++++
+ 10 files changed, 288 insertions(+)
+ create mode 100644 chrome/browser/ui/stedding/app_in_front.cc
+ create mode 100644 chrome/browser/ui/stedding/app_in_front.h
+ create mode 100644 chrome/browser/ui/stedding/app_in_front_mac.mm
+ create mode 100644 chrome/test/stedding/extension_focus_browsertest.cc
+
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+index 565f8d3c5a039..5484723167c51 100644
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -767,6 +767,10 @@ source_set("extensions") {
+       "//chrome/browser/ui:ui_features",
+       "//chrome/browser/ui/interaction",
+ 
++      # Stedding (docs/features/windows.md G63, BACKLOG S-809):
++      # chrome.windows.update leaves another app in front.
++      "//chrome/browser/ui/stedding:app_in_front",
++
+       # Stedding (docs/features/pins.md H31, BACKLOG S-614): chrome.tabs.remove
+       # on a pin sends it home asleep and answers once it is there. H33: a pin
+       # outlives the unloading of the extension whose page it shows.
+diff --git a/chrome/browser/extensions/api/messaging/native_message_process_host.cc b/chrome/browser/extensions/api/messaging/native_message_process_host.cc
+index 14562bbd56465..a45e648ccabad 100644
+--- a/chrome/browser/extensions/api/messaging/native_message_process_host.cc
++++ b/chrome/browser/extensions/api/messaging/native_message_process_host.cc
+@@ -7,6 +7,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include <map>
+ #include <memory>
+ #include <utility>
+ 
+@@ -16,10 +17,14 @@
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/no_destructor.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/process/kill.h"
++#include "base/synchronization/lock.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/task/thread_pool.h"
++#include "base/thread_annotations.h"
++#include "base/time/time.h"
+ #include "base/types/expected.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/extensions/api/messaging/native_messaging_host_manifest.h"
+@@ -65,6 +70,34 @@ base::FilePath GetProfilePathIfEnabled(
+ 
+ namespace extensions {
+ 
++namespace {
++
++// Stedding (docs/features/windows.md G63): when a program last wrote to each
++// extension. Written on the IO thread, read on the UI thread.
++struct ProgramMessages {
++  base::Lock lock;
++  std::map<ExtensionId, base::TimeTicks> last GUARDED_BY(lock);
++};
++
++ProgramMessages& GetProgramMessages() {
++  static base::NoDestructor<ProgramMessages> messages;
++  return *messages;
++}
++
++}  // namespace
++
++// static
++bool NativeMessageProcessHost::AProgramJustWroteTo(
++    const ExtensionId& extension_id) {
++  // As long as a user's own action counts (blink::kActivationLifespan).
++  constexpr base::TimeDelta kLasts = base::Seconds(5);
++  ProgramMessages& messages = GetProgramMessages();
++  base::AutoLock hold(messages.lock);
++  const auto it = messages.last.find(extension_id);
++  return it != messages.last.end() &&
++         base::TimeTicks::Now() - it->second < kLasts;
++}
++
+ NativeMessageProcessHost::NativeMessageProcessHost(
+     const ExtensionId& source_extension_id,
+     const std::string& native_host_name,
+@@ -336,6 +369,11 @@ void NativeMessageProcessHost::ProcessIncomingData(
+         "Extensions.NativeMessaging.MessageSize.NativeApp", message_size, 1,
+         kMaximumNativeMessageSize, 50);
+ 
++    {
++      ProgramMessages& messages = GetProgramMessages();
++      base::AutoLock hold(messages.lock);
++      messages.last[source_extension_id_] = base::TimeTicks::Now();
++    }
+     client_->PostMessageFromNativeHost(
+         incoming_data_.substr(kMessageHeaderSize, message_size));
+ 
+diff --git a/chrome/browser/extensions/api/messaging/native_message_process_host.h b/chrome/browser/extensions/api/messaging/native_message_process_host.h
+index dcc9c5dbcabf5..1e67111ea3cbf 100644
+--- a/chrome/browser/extensions/api/messaging/native_message_process_host.h
++++ b/chrome/browser/extensions/api/messaging/native_message_process_host.h
+@@ -19,6 +19,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/extensions/api/messaging/native_process_launcher.h"
+ #include "extensions/browser/api/messaging/native_message_host.h"
++#include "extensions/common/extension_id.h"
+ #include "net/base/net_errors.h"
+ 
+ #if BUILDFLAG(IS_POSIX)
+@@ -45,6 +46,10 @@ class NativeMessageProcessHost : public NativeMessageHost {
+ 
+   ~NativeMessageProcessHost() override;
+ 
++  // Stedding (docs/features/windows.md G63, BACKLOG S-809): whether a program
++  // outside the browser has written to the extension in the last seconds.
++  static bool AProgramJustWroteTo(const ExtensionId& extension_id);
++
+   // Create using specified `launcher`. Used in tests.
+   static std::unique_ptr<NativeMessageHost> CreateWithLauncher(
+       const std::string& source_extension_id,
+diff --git a/chrome/browser/extensions/api/tabs/windows_api.cc b/chrome/browser/extensions/api/tabs/windows_api.cc
+index 89ad5f7dcfceb..a24f3749a7e0b 100644
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -39,6 +39,7 @@
+ #include "chrome/browser/web_applications/web_app_helpers.h"
+ #include "components/sessions/core/session_id.h"
+ #include "content/public/browser/navigation_handle.h"
++#include "extensions/browser/extension_user_activation_service.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/mojom/api_permission_id.mojom-shared.h"
+ #include "extensions/common/permissions/permissions_data.h"
+@@ -51,9 +52,11 @@
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "base/strings/stringprintf.h"
++#include "chrome/browser/extensions/api/messaging/native_message_process_host.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_init_state.h"
++#include "chrome/browser/ui/stedding/app_in_front.h"
+ #include "chrome/browser/ui/unload_controller.h"
+ #include "chrome/browser/ui/waap/window_creation.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+@@ -1258,7 +1261,25 @@ bool WindowsUpdateFunction::UpdateWindowState(
+ 
+   if (params.update_info.focused) {
+     if (*params.update_info.focused) {
++#if !BUILDFLAG(IS_ANDROID)
++      // Stedding (docs/features/windows.md G63, BACKLOG S-809): with another
++      // app in front the call orders Stedding's windows and leaves that app
++      // where it is, unless the user, or a program that works with the
++      // extension, has just asked something of it. Bitwarden makes this call
++      // at the end of every passkey request, a page's own in the background
++      // too, and each one took the front.
++      if (!stedding::IsAppInFront() && !user_gesture() &&
++          !ExtensionUserActivationService::Get(browser_context())
++               ->HasTransientActivation(extension()->id()) &&
++          !NativeMessageProcessHost::AProgramJustWroteTo(extension()->id())) {
++        stedding::PutFirstBehindTheAppInFront(
++            browser_window->GetNativeWindow());
++      } else {
++        browser_window->Activate();
++      }
++#else
+       browser_window->Activate();
++#endif
+     } else {
+       browser_window->Deactivate();
+     }
+diff --git a/chrome/browser/ui/stedding/BUILD.gn b/chrome/browser/ui/stedding/BUILD.gn
+index 2187a3debdccf..6338df520c67d 100644
+--- a/chrome/browser/ui/stedding/BUILD.gn
++++ b/chrome/browser/ui/stedding/BUILD.gn
+@@ -828,6 +828,18 @@ source_set("sidebar_density") {
+     "//chrome/browser/ui:browser_window_header",
+     "//chrome/browser/ui/browser_window_theme_observer",
+   ]
++
++# docs/features/windows.md G63 (BACKLOG S-809): an extension's call does not
++# bring Stedding in front of another app.
++source_set("app_in_front") {
++  public = [ "app_in_front.h" ]
++  public_deps = [ "//ui/gfx:native_ui_types" ]
++  if (is_mac) {
++    sources = [ "app_in_front_mac.mm" ]
++    frameworks = [ "AppKit.framework" ]
++  } else {
++    sources = [ "app_in_front.cc" ]
++  }
+ }
+ 
+ # docs/features/little.md E8: the mark a little window is made with, read by
+diff --git a/chrome/browser/ui/stedding/app_in_front.cc b/chrome/browser/ui/stedding/app_in_front.cc
+new file mode 100644
+index 0000000000000..a0bf447af00c3
+--- /dev/null
++++ b/chrome/browser/ui/stedding/app_in_front.cc
+@@ -0,0 +1,23 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/stedding/app_in_front.h"
++
++namespace stedding {
++
++namespace {
++std::optional<bool> g_in_front_for_testing;
++}  // namespace
++
++bool IsAppInFront() {
++  return g_in_front_for_testing.value_or(true);
++}
++
++void PutFirstBehindTheAppInFront(gfx::NativeWindow window) {}
++
++void SetAppInFrontForTesting(std::optional<bool> in_front) {
++  g_in_front_for_testing = in_front;
++}
++
++}  // namespace stedding
+diff --git a/chrome/browser/ui/stedding/app_in_front.h b/chrome/browser/ui/stedding/app_in_front.h
+new file mode 100644
+index 0000000000000..21f426cb1f45a
+--- /dev/null
++++ b/chrome/browser/ui/stedding/app_in_front.h
+@@ -0,0 +1,27 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_STEDDING_APP_IN_FRONT_H_
++#define CHROME_BROWSER_UI_STEDDING_APP_IN_FRONT_H_
++
++#include <optional>
++
++#include "ui/gfx/native_ui_types.h"
++
++namespace stedding {
++
++// docs/features/windows.md G63 (BACKLOG S-809): whether Stedding is the app in
++// front. Always so off the Mac, where the system itself keeps a program that
++// is not in front from taking the front.
++bool IsAppInFront();
++
++// Puts `window` over the app's other windows and under the app in front.
++void PutFirstBehindTheAppInFront(gfx::NativeWindow window);
++
++// In place of the system's answer; nullopt puts it back.
++void SetAppInFrontForTesting(std::optional<bool> in_front);
++
++}  // namespace stedding
++
++#endif  // CHROME_BROWSER_UI_STEDDING_APP_IN_FRONT_H_
+diff --git a/chrome/browser/ui/stedding/app_in_front_mac.mm b/chrome/browser/ui/stedding/app_in_front_mac.mm
+new file mode 100644
+index 0000000000000..6270adafd4efc
+--- /dev/null
++++ b/chrome/browser/ui/stedding/app_in_front_mac.mm
+@@ -0,0 +1,31 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/stedding/app_in_front.h"
++
++#import <AppKit/AppKit.h>
++
++namespace stedding {
++
++namespace {
++std::optional<bool> g_in_front_for_testing;
++}  // namespace
++
++bool IsAppInFront() {
++  return g_in_front_for_testing.value_or(NSApp.active);
++}
++
++void PutFirstBehindTheAppInFront(gfx::NativeWindow window) {
++  // -orderFront: does not pass the window with the keyboard of another app.
++  NSWindow* const ns_window = window.GetNativeNSWindow();
++  if (ns_window.visible) {
++    [ns_window orderFront:nil];
++  }
++}
++
++void SetAppInFrontForTesting(std::optional<bool> in_front) {
++  g_in_front_for_testing = in_front;
++}
++
++}  // namespace stedding
+diff --git a/chrome/test/stedding/BUILD.gn b/chrome/test/stedding/BUILD.gn
+index 276e98dbd7f42..723e7963929c6 100644
+--- a/chrome/test/stedding/BUILD.gn
++++ b/chrome/test/stedding/BUILD.gn
+@@ -114,6 +114,7 @@ test("stedding_browser_tests") {
+     "group_spaces_browsertest.cc",
+     "group_style_browsertest.cc",
+     "extension_pages_browsertest.cc",
++    "extension_focus_browsertest.cc",
+     "extension_managed_storage_browsertest.cc",
+     "extension_popup_browsertest.cc",
+     # windows G2, G28, G42-G44 (BACKLOG S-698): Chromium's own tests of the
+@@ -306,6 +307,8 @@ test("stedding_browser_tests") {
+     "//chrome/browser/ui/browser_active_state_manager",
+     # peek P17: whether a window is left out of session restore.
+     "//chrome/browser/ui:browser_init_state",
++    # windows G63 (BACKLOG S-809).
++    "//chrome/browser/ui/stedding:app_in_front",
+     "//chrome/browser/ui/stedding:little_window",
+     "//components/certificate_transparency:proto",
+     "//chrome/browser/ui:stedding_ui_metrics",
+diff --git a/chrome/test/stedding/extension_focus_browsertest.cc b/chrome/test/stedding/extension_focus_browsertest.cc
+new file mode 100644
+index 0000000000000..b5538cb75869b
+--- /dev/null
++++ b/chrome/test/stedding/extension_focus_browsertest.cc
+@@ -0,0 +1,124 @@
++// Copyright 2026 The Stedding Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Stedding (docs/features/windows.md G63, BACKLOG S-809): an extension's
++// chrome.windows.update({focused: true}) leaves another app in front, unless
++// the user has just asked something of the extension.
++
++#include <initializer_list>
++#include <optional>
++
++#include "base/memory/scoped_refptr.h"
++#include "base/strings/stringprintf.h"
++#include "base/test/run_until.h"
++#include "chrome/browser/extensions/chrome_test_extension_loader.h"
++#include "chrome/browser/extensions/extension_tab_util.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/stedding/app_in_front.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "chrome/test/base/ui_test_utils.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "extensions/browser/extension_user_activation_service.h"
++#include "extensions/common/extension.h"
++#include "extensions/test/test_extension_dir.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "ui/base/base_window.h"
++
++namespace {
++
++class ExtensionFocusTest : public InProcessBrowserTest {
++ protected:
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    dir_.WriteManifest(R"({
++        "name": "Brings a window forward", "version": "1",
++        "manifest_version": 3
++    })");
++    dir_.WriteFile(FILE_PATH_LITERAL("page.html"), "<title>page</title>");
++    extension_ =
++        extensions::ChromeTestExtensionLoader(browser()->GetProfile())
++            .LoadExtension(dir_.UnpackedPath());
++    ASSERT_TRUE(extension_);
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(
++        browser(), extension_->GetResourceURL("page.html")));
++  }
++  void TearDownOnMainThread() override {
++    stedding::SetAppInFrontForTesting(std::nullopt);
++    InProcessBrowserTest::TearDownOnMainThread();
++  }
++
++  // The extension's own page asks for the first window, with no gesture.
++  void Ask() {
++    ASSERT_TRUE(content::ExecJs(
++        browser()->GetTabStripModel()->GetActiveWebContents(),
++        base::StringPrintf("chrome.windows.update(%d, {focused: true})",
++                           extensions::ExtensionTabUtil::GetWindowId(
++                               browser())),
++        content::EXECUTE_SCRIPT_NO_USER_GESTURE));
++  }
++
++  extensions::TestExtensionDir dir_;
++  scoped_refptr<const extensions::Extension> extension_;
++};
++
++IN_PROC_BROWSER_TEST_F(ExtensionFocusTest, AnotherAppStaysInFront) {
++  BrowserWindowInterface* const other =
++      CreateBrowser(browser()->GetProfile());
++  ui_test_utils::WaitUntilBrowserBecomeActive(other);
++  // Loading the extension and opening its page may have counted as the
++  // user's doing.
++  extensions::ExtensionUserActivationService* const activation =
++      extensions::ExtensionUserActivationService::Get(
++          browser()->GetProfile());
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return !activation->HasTransientActivation(extension_->id()); }));
++
++  stedding::SetAppInFrontForTesting(false);
++  Ask();
++  EXPECT_FALSE(browser()->GetWindow()->IsActive())
++      << "the call took the front with nobody asking";
++
++  // A click on the extension's notification, its shortcut, its menu row.
++  activation->NotifyUserActivation(extension_->id());
++  Ask();
++  EXPECT_TRUE(base::test::RunUntil(
++      [&] { return browser()->GetWindow()->IsActive(); }));
++
++  // With Stedding in front the call is Chromium's.
++  other->GetWindow()->Activate();
++  ui_test_utils::WaitUntilBrowserBecomeActive(other);
++  stedding::SetAppInFrontForTesting(true);
++  Ask();
++  EXPECT_TRUE(base::test::RunUntil(
++      [&] { return browser()->GetWindow()->IsActive(); }));
++}
++
++// BACKLOG S-810: the window named is the one that has the focus, whichever
++// window asks. Bitwarden offers the logins of the page in it.
++IN_PROC_BROWSER_TEST_F(ExtensionFocusTest, TheLastFocusedWindowIsTheOneInUse) {
++  content::WebContents* const page =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  const auto last_focused = [&] {
++    return content::EvalJs(
++               page, "chrome.windows.getLastFocused().then(w => w.id)")
++        .ExtractInt();
++  };
++  BrowserWindowInterface* const other =
++      CreateBrowser(browser()->GetProfile());
++  for (BrowserWindowInterface* const window :
++       std::initializer_list<BrowserWindowInterface*>{other, browser(),
++                                                      other}) {
++    window->GetWindow()->Activate();
++    ui_test_utils::WaitUntilBrowserBecomeActive(window);
++    EXPECT_EQ(extensions::ExtensionTabUtil::GetWindowId(window),
++              last_focused());
++  }
++}
++
++}  // namespace

@@ -21,7 +21,8 @@ the settings page's file list had outgrown its command line, and goes in a file 
 By hand on Windows, light and dark, with the keyboard: two public feeds made into folders, a post opened, an address
 with no feed, one that is no address and one followed already each refused with the reason, and the sidebar without
 the line with Clear. It found S-815, the Space's name missing from the line under a feed, fixed and looked at again.
-Not run: any of the three on the Mac; the pointer on Windows; the peek's saved passwords by hand.
+The browser tests of the three, and of the live folders before them, pass on a virtual Mac too. Not run: their unit
+tests on the Mac; the pointer on Windows; the peek's saved passwords by hand.
 
 The same day the whole suite ran on `win-asan`, on the series before these three (0001 to 0332): 2,654 browser tests
 and 2,450 unit tests, no memory fault. One unit test failed, the menu table's above. Two browser tests stopped because

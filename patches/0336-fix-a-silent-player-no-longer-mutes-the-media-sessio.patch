@@ -1,0 +1,286 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Wed, 30 Dec 2026 17:33:12 -0500
+Subject: fix: a silent player no longer mutes the media session beside it
+ (S-817)
+
+Chromium keeps one muted flag for a page's media session, and every player
+of the page sets it, those outside the session too. A silent advert that
+started beside a playing video left the session saying "muted" until the
+video itself was muted and unmuted or played again. Stedding's card of what
+is playing then left the sidebar and the video did not pop out. The
+mute button of picture in picture asks the same flag.
+
+Each player's controller now keeps its own state, and the session is muted
+when the players it holds are: the playing ones, or all of them when none
+plays.
+
+Why: docs/features/player.md Mp2, Mp3; BACKLOG S-817
+Removable when: MediaSessionImpl takes its muted state from its own players upstream.
+Tests: browser: AudioStripTest.ASilentAdvertKeepsTheCard, AudioStripTest.*, MiniPlayer*
+---
+ .../test/stedding/audio_strip_browsertest.cc  | 63 +++++++++++++++++++
+ .../media/session/media_session_controller.cc |  8 ++-
+ .../media/session/media_session_controller.h  |  2 +
+ .../media/session/media_session_impl.cc       | 24 ++++++-
+ .../media/session/media_session_impl.h        |  8 +--
+ .../browser/media_session_player_observer.cc  |  4 ++
+ .../browser/media_session_player_observer.h   |  3 +
+ 7 files changed, 104 insertions(+), 8 deletions(-)
+
+diff --git a/chrome/test/stedding/audio_strip_browsertest.cc b/chrome/test/stedding/audio_strip_browsertest.cc
+index 22972716bd50f..d5d55a1357fd9 100644
+--- a/chrome/test/stedding/audio_strip_browsertest.cc
++++ b/chrome/test/stedding/audio_strip_browsertest.cc
+@@ -15,11 +15,13 @@
+ #include <vector>
+ 
+ #include "base/command_line.h"
++#include "base/functional/callback.h"
+ #include "base/run_loop.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/test/run_until.h"
++#include "base/test/test_future.h"
+ #include "base/time/time.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -53,7 +55,9 @@
+ #include "components/tab_groups/tab_group_id.h"
+ #include "components/tab_groups/tab_group_visual_data.h"
+ #include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/media_player_id.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
+ #include "content/public/test/media_start_stop_observer.h"
+@@ -75,6 +79,26 @@ namespace {
+ 
+ constexpr char kVideoPage[] = "/media/session/video-with-metadata.html";
+ 
++// Runs `callback` once a player of the page says it is muted.
++class MutedPlayerObserver : public content::WebContentsObserver {
++ public:
++  MutedPlayerObserver(content::WebContents* contents,
++                      base::RepeatingClosure callback)
++      : content::WebContentsObserver(contents), callback_(callback) {}
++
++  void MediaMutedStatusChanged(const content::MediaPlayerId& id,
++                               bool muted) override {
++    if (muted && !seen_) {
++      seen_ = true;
++      callback_.Run();
++    }
++  }
++
++ private:
++  const base::RepeatingClosure callback_;
++  bool seen_ = false;
++};
++
+ class AudioStripTest
+     : public VerticalTabsBrowserTestMixin<InProcessBrowserTest> {
+  protected:
+@@ -130,6 +154,23 @@ class AudioStripTest
+     started.Wait();
+   }
+ 
++  // A silent video starts beside the page's own, as adverts do, and the browser
++  // has heard that it is muted.
++  void PlayASilentAdvert(tabs::TabInterface* tab) {
++    base::test::TestFuture<void> muted;
++    MutedPlayerObserver observer(tab->GetContents(),
++                                 muted.GetRepeatingCallback());
++    ASSERT_TRUE(content::ExecJs(tab->GetContents(), R"(
++      const advert = document.createElement('video');
++      advert.muted = true;
++      advert.loop = true;
++      advert.src = '../bigbuck.webm';
++      document.body.append(advert);
++      advert.play();
++    )"));
++    ASSERT_TRUE(muted.Wait()) << "the advert never said it is muted";
++  }
++
+   static bool Paused(tabs::TabInterface* tab) {
+     return content::EvalJs(tab->GetContents(),
+                            "document.getElementById('video').paused")
+@@ -357,6 +398,28 @@ IN_PROC_BROWSER_TEST_F(AudioStripTest, NoCardForAMutedOrShownTab) {
+       << "a pane on screen showed a card";
+ }
+ 
++// Mp3 (BACKLOG S-817): a silent advert starting beside the video does not mute
++// the page: the card shows, and the video would pop out. The page muting its
++// own video still counts.
++IN_PROC_BROWSER_TEST_F(AudioStripTest, ASilentAdvertKeepsTheCard) {
++  tabs::TabInterface* const video = Open(kVideoPage);
++  ASSERT_NO_FATAL_FAILURE(Play(video));
++  ASSERT_TRUE(base::test::RunUntil([&]() {
++    return stedding::VideoPopOut::PlaysVideoWithSound(video->GetContents());
++  }));
++  ASSERT_NO_FATAL_FAILURE(PlayASilentAdvert(video));
++  EXPECT_TRUE(stedding::VideoPopOut::PlaysVideoWithSound(video->GetContents()))
++      << "a silent advert keeps the video from popping out";
++  Open("/title1.html");
++  EXPECT_TRUE(base::test::RunUntil([&]() { return CardShows(video); }))
++      << "a silent advert took the card away";
++
++  ASSERT_TRUE(content::ExecJs(video->GetContents(),
++                              "document.getElementById('video').muted = true"));
++  EXPECT_TRUE(base::test::RunUntil([&]() { return NoCard(); }))
++      << "a video its page muted kept its card";
++}
++
+ // Mp3, settings T62: on by default; off, no card; on again, the card.
+ IN_PROC_BROWSER_TEST_F(AudioStripTest, OffShowsNoCard) {
+   PrefService* const prefs = browser()->GetProfile()->GetPrefs();
+diff --git a/content/browser/media/session/media_session_controller.cc b/content/browser/media/session/media_session_controller.cc
+index adbbc03b96e3e..a13763ad65d9d 100644
+--- a/content/browser/media/session/media_session_controller.cc
++++ b/content/browser/media/session/media_session_controller.cc
+@@ -234,7 +234,8 @@ void MediaSessionController::OnMediaPositionStateChanged(
+ }
+ 
+ void MediaSessionController::OnMediaMutedStatusChanged(bool mute) {
+-  media_session_->OnMediaMutedStatusChanged(mute);
++  is_muted_ = mute;
++  media_session_->OnMediaMutedStatusChanged();
+ }
+ 
+ void MediaSessionController::OnPictureInPictureAvailabilityChanged(
+@@ -333,6 +334,11 @@ bool MediaSessionController::IsPaused(int player_id) const {
+   return is_paused_;
+ }
+ 
++bool MediaSessionController::IsMuted(int player_id) const {
++  CHECK_EQ(player_id_, player_id, base::NotFatalUntil::M160);
++  return is_muted_;
++}
++
+ std::string MediaSessionController::GetAudioOutputSinkId(int player_id) const {
+   CHECK_EQ(player_id_, player_id, base::NotFatalUntil::M160);
+   return audio_output_sink_id_;
+diff --git a/content/browser/media/session/media_session_controller.h b/content/browser/media/session/media_session_controller.h
+index 74ff50c7f37b8..e0761e365a15c 100644
+--- a/content/browser/media/session/media_session_controller.h
++++ b/content/browser/media/session/media_session_controller.h
+@@ -85,6 +85,7 @@ class CONTENT_EXPORT MediaSessionController
+   bool HasAudio(int player_id) const override;
+   bool HasVideo(int player_id) const override;
+   bool IsPaused(int player_id) const override;
++  bool IsMuted(int player_id) const override;
+   std::string GetAudioOutputSinkId(int player_id) const override;
+   bool SupportsAudioOutputDeviceSwitching(int player_id) const override;
+   media::MediaContentType GetMediaContentType() const override;
+@@ -152,6 +153,7 @@ class CONTENT_EXPORT MediaSessionController
+   const int player_id_ = player_count_++;
+ 
+   bool is_paused_ = true;
++  bool is_muted_ = false;
+   // Playing or paused, but not ended.
+   bool is_playback_in_progress_ = false;
+   bool has_audio_ = false;
+diff --git a/content/browser/media/session/media_session_impl.cc b/content/browser/media/session/media_session_impl.cc
+index 4d45fb044ca8e..df75927bfb99e 100644
+--- a/content/browser/media/session/media_session_impl.cc
++++ b/content/browser/media/session/media_session_impl.cc
+@@ -1206,7 +1206,7 @@ MediaSessionImpl::GetMediaSessionInfoSync() {
+     info->camera_state = media_session::mojom::CameraState::kUnknown;
+   }
+ 
+-  info->muted = is_muted_;
++  info->muted = GetMuteStatus();
+   info->has_presentation = has_presentation_;
+ 
+   // Disable Remote Playback by passing empty RemotePlaybackMetadata when there
+@@ -1861,11 +1861,29 @@ RenderFrameHost* MediaSessionImpl::ComputeFrameForRouting(bool ensure_service) {
+   return best_frame;
+ }
+ 
+-void MediaSessionImpl::OnMediaMutedStatusChanged(bool mute) {
+-  is_muted_ = mute;
++void MediaSessionImpl::OnMediaMutedStatusChanged() {
+   RebuildAndNotifyMediaSessionInfoChanged();
+ }
+ 
++bool MediaSessionImpl::GetMuteStatus() const {
++  // The playing ones decide; with none playing, all of them.
++  const auto all_muted = [this](bool playing_only) -> std::optional<bool> {
++    std::optional<bool> muted;
++    for (const auto& [player, type] : normal_players_) {
++      if (playing_only && player.observer->IsPaused(player.player_id)) {
++        continue;
++      }
++      muted =
++          muted.value_or(true) && player.observer->IsMuted(player.player_id);
++    }
++    return muted;
++  };
++  if (const std::optional<bool> playing = all_muted(/*playing_only=*/true)) {
++    return *playing;
++  }
++  return all_muted(/*playing_only=*/false).value_or(false);
++}
++
+ void MediaSessionImpl::OnPictureInPictureAvailabilityChanged() {
+   if (normal_players_.size() != 1)
+     return;
+diff --git a/content/browser/media/session/media_session_impl.h b/content/browser/media/session/media_session_impl.h
+index 41ef57c62314b..cb6976d5d0373 100644
+--- a/content/browser/media/session/media_session_impl.h
++++ b/content/browser/media/session/media_session_impl.h
+@@ -344,10 +344,12 @@ class MediaSessionImpl : public MediaSession,
+     return audio_focus_group_id_;
+   }
+ 
+-  void OnMediaMutedStatusChanged(bool mute);
++  void OnMediaMutedStatusChanged();
+ 
+   // Returns the current mute status of the media session.
+-  bool GetMuteStatus() const { return is_muted_; }
++  // Stedding (BACKLOG S-817): of the session's own players. It was whatever any
++  // player of the page said last, so a silent advert muted the video beside it.
++  bool GetMuteStatus() const;
+ 
+   void OnPictureInPictureAvailabilityChanged();
+ 
+@@ -664,8 +666,6 @@ class MediaSessionImpl : public MediaSession,
+   // True if the WebContents associated with this MediaSessionImpl is focused.
+   bool focused_ = false;
+ 
+-  bool is_muted_ = false;
+-
+   // Used to persist audio device selection between navigations on the same
+   // origin.
+   url::Origin origin_;
+diff --git a/content/public/browser/media_session_player_observer.cc b/content/public/browser/media_session_player_observer.cc
+index 9e38398e45e9d..35eeb41fa921b 100644
+--- a/content/public/browser/media_session_player_observer.cc
++++ b/content/public/browser/media_session_player_observer.cc
+@@ -48,6 +48,10 @@ bool MediaSessionPlayerObserver::IsPaused(int player_id) const {
+   return false;
+ }
+ 
++bool MediaSessionPlayerObserver::IsMuted(int player_id) const {
++  return false;
++}
++
+ std::string MediaSessionPlayerObserver::GetAudioOutputSinkId(
+     int player_id) const {
+   return std::string();
+diff --git a/content/public/browser/media_session_player_observer.h b/content/public/browser/media_session_player_observer.h
+index 3dfda5db7f1ac..4c31cbda9215d 100644
+--- a/content/public/browser/media_session_player_observer.h
++++ b/content/public/browser/media_session_player_observer.h
+@@ -107,6 +107,9 @@ class CONTENT_EXPORT MediaSessionPlayerObserver {
+   // Returns true if `player_id` is paused.
+   virtual bool IsPaused(int player_id) const;
+ 
++  // Stedding (BACKLOG S-817): returns true if the player itself is muted.
++  virtual bool IsMuted(int player_id) const;
++
+   // Returns the id of the audio output device used by |player_id|. Returns the
+   // empty string if unavailable.
+   virtual std::string GetAudioOutputSinkId(int player_id) const;

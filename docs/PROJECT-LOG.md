@@ -7,6 +7,23 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-30 -- 0.8.2 in everyday use, on Linux
+
+A release build used by hand with a real pointer and keyboard on a hidden Linux screen: the nine setup screens from
+an empty profile, light and dark; seven public sites, find in page, pins, a restart, peeks, a saved password filled
+in one, Tidy Tabs, Archived and History, downloads with the recent screenshots, an essential's live page, the
+gradient editor, the sidebar on the right, closed to icons and hidden, a split, private and second windows, the light
+look, tabs along the top.
+
+Four faults, each fixed with a test seen to fail without the fix:
+
+- S-817 (patch 0336): on a page with adverts, a silent one took away the card of what is playing. Chromium keeps one
+  muted flag for a page, set by whichever player spoke last. It showed on one page, not at every try; a build
+  that logged each player named the advert.
+- S-816 (patch 0075): a pin's hover card named its site twice.
+- S-818 (patch 0075): a tab just pinned had a card that did not say so. The test of S-816 found it.
+- S-819 (patch 0221): a hidden sidebar slid in had its rows lower and nearer the page than the open one.
+
 ## 2026-12-30 -- three more for 0.8.2
 
 Patches 0333 to 0335: a switch each for the Space's name and the line with Clear (S-814, issue 173), saved passwords

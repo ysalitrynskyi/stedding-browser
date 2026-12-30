@@ -16,8 +16,12 @@ failed on Windows on two rows of the Space lock's menu that its table lacked; th
 
 Run on Linux and on Windows, release build: each change's own tests, the older live folder tests among them, all
 pass. On Linux every new test was seen to fail with the behaviour it holds taken out. Windows did not build at first:
-the settings page's file list had outgrown its command line, and goes in a file now (trap 157). Not run: any of the
-three on the Mac, or by hand.
+the settings page's file list had outgrown its command line, and goes in a file now (trap 157).
+
+By hand on Windows, light and dark, with the keyboard: two public feeds made into folders, a post opened, an address
+with no feed, one that is no address and one followed already each refused with the reason, and the sidebar without
+the line with Clear. It found S-815, the Space's name missing from the line under a feed, fixed and looked at again.
+Not run: any of the three on the Mac; the pointer on Windows; the peek's saved passwords by hand.
 
 The same day the whole suite ran on `win-asan`, on the series before these three (0001 to 0332): 2,654 browser tests
 and 2,450 unit tests, no memory fault. One unit test failed, the menu table's above. Two browser tests stopped because

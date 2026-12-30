@@ -7,6 +7,15 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-30 -- 0.8.2 under DCHECKs, on Windows
+
+The whole browser suite (2,654 tests) and the 1,026 unit tests ran on `win-checks`. One fault of the product: S-813,
+colours of the sidebar under a browser theme, fixed in patch 0330; its test fails without the fix. No other DCHECK
+and no dangling pointer. 233 browser tests had stopped at once, on a scale switch the run passed and pixel tests
+refuse in such a build; without it they pass. The 19 others that failed are Chromium's own tests that `tooling/dev`
+leaves out, where Stedding differs on purpose. After the fix the colour tests ran again on Linux and Windows and
+pass; the rest of the suites did not run again. Not run: ASan, and the new colours on the Mac.
+
 ## 2026-12-29 -- 0.8.2's second half is in the series
 
 Fourteen patches, 0319 to 0332: S-795 to S-809, S-812, and one small fix to a restart that was called off. Nine are

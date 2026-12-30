@@ -35,7 +35,7 @@ has not (`PLAN.md` decision 66). Chromium 160 is a step of its own, after it (de
 3. **Built on 2026-12-29, each with its tests:** the faults of a wider search (S-796 to S-802; decision 68), the
    sidebar's motion as it closes to icons and opens (S-795; decision 70), five features from the comparison with
    other browsers (S-803 to S-807; decision 69), an extension's slow start and its taking the front (S-808,
-   S-809), and more choices in the setup screens (S-812).
+   S-809), and more choices in the setup screens (S-812). The build with DCHECKs ran on 2026-12-30 and found S-813, fixed.
 4. **Then a time of daily use** of a build of it, before the code is frozen.
 5. **Before the release:** S-807's cost to the graphics chip; S-786 with the real pointer on a Mac with a camera housing (issue 172); a look by eye
    at all of it on Windows and Linux; the gates, the builds with DCHECKs and ASan among them; and S-783, read

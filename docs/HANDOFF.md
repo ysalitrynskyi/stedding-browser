@@ -26,7 +26,7 @@ Read the traps for what you are doing, not the whole list. Retired: 10, 18, 28, 
 
 | You are doing | Traps |
 |---|---|
-| Building; build failures; rebuild cost | 1, 9, 13, 14, 16, 19, 21, 23, 54, 57, 70, 73, 74, 83, 90, 100, 123, 144, 149, 156 |
+| Building; build failures; rebuild cost | 1, 9, 13, 14, 16, 19, 21, 23, 54, 57, 70, 73, 74, 83, 90, 100, 123, 144, 149, 156, 157 |
 | Syncing, moving the pin, disk, leftovers | 16, 44, 45, 53, 146, 147 |
 | Folding, porting, editing the series and the tooling | 5, 13, 17, 22, 44, 50, 51, 89, 92, 134, 139, 151 |
 | Writing views and layout code | 6, 8, 20, 24, 25, 26, 33, 35, 41, 42, 43, 60, 72, 75, 92, 101, 108, 109, 135, 148 |
@@ -399,6 +399,8 @@ Each trap is the symptom, the cause and the rule. Code and docs cite traps by nu
 155. **An elevated window in front stops the cursor moving (Windows)**, such as Task Manager or an elevated console: `SetCursorPos` from a normal process fails, often leaving the cursor where test windows open (trap 78). `tooling/win/park-cursor.ps1` then says CURSOR NOT PARKED (exit 2), which fails a `tooling/pc-round` round; minimize that window (which takes an elevated console of its own) and run again.
 
 156. **A script that stops processes by name reaches the real job too.** A trial of `build.ps1` on a made-up checkout stopped the release gate's build on 2026-12-22: both ran `siso` on `out\win-release`, and siso's command line does not say whose. `build.ps1` now also asks for the program's path. Try such a script on a machine with nothing running, or with the stop replaced.
+
+157. **A list of files can outgrow a Windows command line.** Windows takes 32,767 characters; the Mac and Linux take far more, so only the Windows build fails, with "fork/exec ... The filename or extension is too long". The settings page's TypeScript list passed it on 2026-12-30 with one more Stedding card. `tools/typescript/ts_library.gni` now passes the list in a file (patch 0335). For another rule: `response_file_contents` and `{{response_file_name}}` in its `action`, and `siso_failed_commands.bat` in the output folder shows the command and its length.
 
 ## The Windows build
 

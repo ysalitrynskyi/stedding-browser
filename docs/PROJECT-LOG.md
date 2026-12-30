@@ -7,6 +7,23 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-30 -- three more for 0.8.2
+
+Patches 0333 to 0335: a switch each for the Space's name and the line with Clear (S-814, issue 173), saved passwords
+in a peek (S-696), and live folders of RSS and Atom feeds (S-793, ADR 0050). For the last, the rows of a live folder
+moved out of the GitHub folder's service into a class both sources use. `MenuTextTest.NoRowIsMissingFromTheTable`
+failed on Windows on two rows of the Space lock's menu that its table lacked; the menu itself was right (patch 0327).
+
+Run on Linux and on Windows, release build: each change's own tests, the older live folder tests among them, all
+pass. On Linux every new test was seen to fail with the behaviour it holds taken out. Windows did not build at first:
+the settings page's file list had outgrown its command line, and goes in a file now (trap 157). Not run: any of the
+three on the Mac, or by hand.
+
+The same day the whole suite ran on `win-asan`, on the series before these three (0001 to 0332): 2,654 browser tests
+and 2,450 unit tests, no memory fault. One unit test failed, the menu table's above. Two browser tests stopped because
+the computer had no memory left and one failed beside them; all three pass alone. The memory log says why: two tests
+that open tabs until the list is full ran at once, with 231 processes. They share four renderers now (S-783).
+
 ## 2026-12-30 -- 0.8.2 under DCHECKs, on Windows
 
 The whole browser suite (2,654 tests) and the 1,026 unit tests ran on `win-checks`. One fault of the product: S-813,

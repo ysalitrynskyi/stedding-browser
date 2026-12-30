@@ -119,7 +119,8 @@ The sidebar's layout is in "UI spec" below (`features/sidebar.md` Y44).
 - **Focus and Hide Other Spaces** **[1.0]**, Stedding's own (`features/focus.md`,
   `features/share-coat.md`; the rest is `S-61`).
 - **Live Folders** — a pinned folder of the user's open GitHub pull requests, by a read-only token they make.
-  Planned **[post-1.0]**, released early in 0.6.0 (ADR 0036, `features/live-folders.md`).
+  Planned **[post-1.0]**, released early in 0.6.0 (ADR 0036, `features/live-folders.md`). From 0.8.2 also a
+  folder of an RSS or Atom feed's newest posts (ADR 0050).
 - **Live Calendars** **[post-1.0]** — a pinned countdown to the next event, with a Join button. No spec row yet.
 - **Share Space**, **Share Quote** **[needs decision]** — a hosted link: needs hosting we do
   not have, and the sharer cannot delete it. Exporting a Space is §1.

@@ -78,7 +78,7 @@ Everything is where you expect it, sometimes under another name:
 | Auto-archive | The archive | Off until you turn it on |
 | Hidden sidebar | Folding sidebar | ⌘S (Ctrl+S) |
 | Sync | Sidebar sync | Settings → Stedding → Sync and import |
-| Live Folders | Live Folders, for GitHub pull requests | The sidebar's menu → **New Live Folder** |
+| Live Folders | Live Folders, for GitHub pull requests and news feeds (RSS and Atom) | The sidebar's menu → **New Live Folder** |
 
 <details open>
 <summary><b>Questions people ask when they move</b></summary>

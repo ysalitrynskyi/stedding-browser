@@ -448,6 +448,9 @@ still open is a BACKLOG row naming its id.
     the new one fades in, and no icon travels (S-795). A split pinned or unpinned moves to its side of the
     Clear line as one row (S-797). ⌘W on pins and loose tabs together puts the pins to sleep and closes
     the loose tabs (S-798). The setup screens gain the choices of S-812, in 0.8.2.
+71. Decided on 2026-12-30, for 0.8.2: the Space's name and the line with Clear each have a switch of their
+    own (S-814, GitHub issue 173), and whatever else of the backlog can be finished whole goes in too.
+    Whether 0.8.2 moves to Chromium 160 is decided by 2027-01-04, once it is close to everyone.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

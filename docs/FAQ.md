@@ -22,7 +22,7 @@ Element** hides a part of a site for good, and a site can have CSS of your own
 (Settings → Stedding → Boosts). A video in picture in picture can play in a card at the
 sidebar’s foot, with **Play picture in picture in the sidebar** in Settings → Stedding →
 Pages and menus, off until you turn it on. Live Folders came in 0.6.0, for GitHub pull
-requests. Both lists are in the README:
+requests; from 0.8.2 one can follow an RSS or Atom feed. Both lists are in the README:
 [What Arc never had](../README.md#what-arc-never-had) and
 [what Arc has that Stedding does not](../README.md#what-arc-has-that-stedding-does-not).
 
@@ -143,8 +143,8 @@ on a Mac, they stay two rows.
 **How do I change how groups, folders and essentials look?**
 Settings → Stedding → Sidebar → **Tab group style** gives a tab group one filled block, as it
 is at first, a line, or a tint behind its name. **Folder Colour** on a folder’s menu gives the folder
-a colour. The essential whose page is on screen has a ring in the Space’s colour. **Show the
-Space’s name and Clear**, in the same section, takes away the row above the tabs.
+a colour. The essential whose page is on screen has a ring in the Space’s colour. In the same
+section, **Show the Space’s name** and **Show the line with Clear** each take away one row.
 
 **Can the sidebar be see-through on Windows 11?**
 Settings → Stedding → Appearance → **Window material** puts Windows’ own Mica or Acrylic

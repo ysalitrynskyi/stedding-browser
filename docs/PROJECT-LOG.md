@@ -15,7 +15,7 @@ in one, Tidy Tabs, Archived and History, downloads with the recent screenshots, 
 gradient editor, the sidebar on the right, closed to icons and hidden, a split, private and second windows, the light
 look, tabs along the top.
 
-Eleven faults, all but S-822 fixed with a test seen to fail without the fix:
+Twelve faults, all but S-822 and S-827 fixed with a test seen to fail without the fix:
 
 - S-817 (patch 0336): on a page with adverts, a silent one took away the card of what is playing. Chromium keeps one
   muted flag for a page, set by whichever player spoke last. It showed on one page, not at every try; a build
@@ -32,6 +32,8 @@ Eleven faults, all but S-822 fixed with a test seen to fail without the fix:
   test found S-825: a tab made active just after many came at once could stay out of the sidebar's view.
 - S-826 (patch 0323): on the player's card, Next came with the pointer and took Pause's place, so a press meant for
   Pause skipped the track.
+- S-827 (branding): a split's "Choose a tab" wore Chromium's logo in the sidebar. Seen on Windows, where the same day's
+  use went by the keyboard: the command bar, a split, a download, find, History, Downloads, the menu, a second window.
 
 ## 2026-12-30 -- three more for 0.8.2
 

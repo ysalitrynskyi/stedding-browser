@@ -17,7 +17,7 @@ The script runs on macOS (Apple silicon) and Windows. `--check` reports what wou
 | `vector_icons/chrome_product.icon` | `components/omnibox/browser/vector_icons/chrome_product.icon` |
 | `vector_icons/product_refresh.icon` | `components/vector_icons/chromium/product_refresh.icon` |
 | `webui_images/chrome_logo_dark.svg` | `ui/webui/resources/images/chrome_logo_dark.svg` |
-| `favicon/scaled_100/`, `scaled_200/` | `ui/resources/default_{100,200}_percent/common/default_favicon*.png` |
+| `favicon/scaled_100/`, `scaled_200/` | `ui/resources/default_{100,200}_percent/common/default_favicon*.png`; `favicon_ntp.png` to `chrome/app/theme/default_{100,200}_percent/common/` |
 | `win/app.ico`, `win/doc.ico`, `win/pdf.ico` | `chrome/app/theme/chromium/win/chromium.ico`, `chromium_doc.ico`, `chromium_pdf.ico` |
 | `win/Logo.png`, `win/SmallLogo.png` | `chrome/app/theme/chromium/win/tiles/Logo.png` and `SmallLogo.png` |
 | `linux/product_logo_32.xpm`, and `product_logo/product_logo_{24,48,64,128,256}.png` again | `chrome/app/theme/chromium/linux/`: the icons the Linux packages install |
@@ -31,7 +31,7 @@ That scaled file is what `chrome://theme/current-channel-logo` serves. A WebUI t
 
 `chrome_product.icon` replaces `omnibox::kChromeProductIcon`: the chip on a chrome:// page, and rows that draw the same icon, including the default-browser item in the app menu. `product_refresh.icon` replaces `vector_icons::kProductRefreshIcon`. The rounded icons are on in every Stedding build (patch 0042), so an infobar that speaks for the browser uses the refresh icon in light mode and the product icon in dark mode; "Continue where you left off" and the default-browser prompt are two of them.
 
-The favicons are the icon of a page with none of its own: a tab's row, a bookmark, a history entry. The `_dark` files are for a dark ground.
+The favicons are the icon of a page with none of its own: a tab's row, a bookmark, a history entry. The `_dark` files are for a dark ground. `favicon_ntp.png` is the New Tab page's and a split's "Choose a tab".
 
 The Windows `.ico` files are the application, HTML document and PDF document icons: the taskbar, the title bar, Explorer, the Start menu and Alt-Tab. `Logo.png` and `SmallLogo.png` are the Start menu tiles (`Square150x150Logo`, and `Square70x70Logo` with `Square44x44Logo`).
 

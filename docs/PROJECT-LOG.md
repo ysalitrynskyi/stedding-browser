@@ -15,7 +15,7 @@ in one, Tidy Tabs, Archived and History, downloads with the recent screenshots, 
 gradient editor, the sidebar on the right, closed to icons and hidden, a split, private and second windows, the light
 look, tabs along the top.
 
-Eight faults, all but S-822 fixed with a test seen to fail without the fix:
+Eleven faults, all but S-822 fixed with a test seen to fail without the fix:
 
 - S-817 (patch 0336): on a page with adverts, a silent one took away the card of what is playing. Chromium keeps one
   muted flag for a page, set by whichever player spoke last. It showed on one page, not at every try; a build
@@ -28,6 +28,10 @@ Eight faults, all but S-822 fixed with a test seen to fail without the fix:
   slid in by a drag showed another row's hover card (S-822); a quick drag back to the hidden edge slid nothing in
   (S-823). Two browser tests had failed on it since 2026-12-24 on Linux, in runs whose logs were cut to their
   last seventy lines: a run is read from its whole output. The card of S-822 was seen once and no test shows it.
+- S-824 (patch 0338): a live folder's refresh scrolled the sidebar to the active tab, away from where the person had it. Its
+  test found S-825: a tab made active just after many came at once could stay out of the sidebar's view.
+- S-826 (patch 0323): on the player's card, Next came with the pointer and took Pause's place, so a press meant for
+  Pause skipped the track.
 
 ## 2026-12-30 -- three more for 0.8.2
 

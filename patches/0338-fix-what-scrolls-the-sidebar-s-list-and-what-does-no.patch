@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevhen Salitrynskyi <ysalitrynskyi@gmail.com>
+Date: Wed, 30 Dec 2026 19:42:00 -0500
+Subject: fix: what scrolls the sidebar's list, and what does not (S-824,
+ S-825)
+
+Every row added to the strip scrolls the list so that it and the active tab
+are in view. A live folder asks for its feed every 30 minutes, and each new
+post took the list from where the person had scrolled it to the active tab.
+So did a pin made on another device. A row that is added asleep was opened
+by nobody here, and no longer scrolls the list.
+
+A tab made active just after many came at once had its place in the list
+before the list had grown to hold it. The scroll to it was dropped, and the
+row stayed out of view. The request waits for the list now.
+
+Why: docs/features/sidebar.md Y58; BACKLOG S-824, S-825
+Removable when: never; Chromium adds no sleeping rows of its own to the strip.
+Tests: browser: FeedFoldersTest.ANewPostLeavesTheListWhereItIs, SidebarClickTest.TheListScrollsPastItsEndAndACloseShowsTheRightRow
+---
+ .../ui/views/tabs/common/tab_strip_view.cc    | 16 ++++++-
+ .../test/stedding/feed_folders_browsertest.cc | 45 +++++++++++++++++++
+ 2 files changed, 60 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
+index 6b21aa179af1b..7abe5a5d1344b 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
+@@ -64,6 +64,7 @@
+ #include "components/tabs/public/tab_group.h"
+ #include "components/vector_icons/vector_icons.h"
+ #include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/web_contents.h"
+ #include "ui/accessibility/ax_enums.mojom.h"
+ #include "ui/accessibility/platform/assistive_tech.h"
+ #include "ui/accessibility/platform/ax_platform.h"
+@@ -1055,7 +1056,11 @@ void TabStripView::OnChildrenAdded(const tabs::TabCollectionNodes& handles) {
+   for (const auto& handle : handles) {
+     if (const auto* tab_handle = std::get_if<tabs::TabHandle>(&handle)) {
+       tabs::TabInterface* new_tab = tab_handle->Get();
+-      if (new_tab && new_tab != active_tab) {
++      // Stedding (sidebar Y58, BACKLOG S-824): a row that comes asleep -- a
++      // feed's new post, a pin made on another device -- was opened by nobody
++      // here, so it leaves the list where the person scrolled it.
++      if (new_tab && new_tab != active_tab &&
++          !new_tab->GetContents()->WasDiscarded()) {
+         last_new_tab = new_tab;
+       }
+     }
+@@ -1647,6 +1652,15 @@ void TabStripView::EnsureViewsVisibleInViewportPostLayout(
+       target_views_tracker_->SetOnReachedTargetSizeCallback(
+           base::BindOnce(&TabStripView::EnsureViewsVisibleInViewportPostLayout,
+                          base::Unretained(this), scroll_view));
++    } else if (is_vertical && combined_bounds.bottom() >
++                                  scroll_view->GetVisibleRect().bottom()) {
++      // Stedding (sidebar Y58, BACKLOG S-825): the row has its place and the
++      // list has not grown to hold it, which it does in the layout to come.
++      // The request waits for that one. Dropped here, it left the row just made
++      // active out of view after many tabs came at once.
++      scroll_view->RegisterPostLayoutCallback(base::BindRepeating(
++          &TabStripView::EnsureViewsVisibleInViewportPostLayout,
++          base::Unretained(this)));
+     } else {
+       // Always exit with overflow visuals enabled.
+       EnableOverflowVisuals(scroll_view);
+diff --git a/chrome/test/stedding/feed_folders_browsertest.cc b/chrome/test/stedding/feed_folders_browsertest.cc
+index f09550dc0b82f..aef9ab5d1c52e 100644
+--- a/chrome/test/stedding/feed_folders_browsertest.cc
++++ b/chrome/test/stedding/feed_folders_browsertest.cc
+@@ -19,6 +19,7 @@
+ #include "base/test/run_until.h"
+ #include "base/test/test_future.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_tabstrip.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/live_folders/feed_folders_factory.h"
+ #include "chrome/browser/ui/live_folders/feed_list.h"
+@@ -32,7 +33,9 @@
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/tabs/common/folder_view.h"
++#include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
+ #include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
+@@ -50,10 +53,13 @@
+ #include "services/network/public/mojom/url_response_head.mojom.h"
+ #include "services/network/test/test_url_loader_factory.h"
+ #include "services/network/test/test_utils.h"
++#include "ui/gfx/geometry/point_f.h"
+ #include "ui/menus/simple_menu_model.h"
++#include "ui/views/controls/scroll_view.h"
+ #include "ui/views/test/views_test_utils.h"
+ #include "ui/views/widget/widget.h"
+ #include "url/gurl.h"
++#include "url/url_constants.h"
+ 
+ namespace {
+ 
+@@ -233,6 +239,45 @@ IN_PROC_BROWSER_TEST_F(FeedFoldersTest, EachFeedIsAFolderOfItsPosts) {
+       << "one feed's refresh changed another's folder";
+ }
+ 
++// sidebar Y58 (BACKLOG S-824): a post that comes with a refresh leaves the
++// list where the person scrolled it. Each one scrolled it to the active tab.
++IN_PROC_BROWSER_TEST_F(FeedFoldersTest, ANewPostLeavesTheListWhereItIs) {
++  ASSERT_EQ(FeedFailure::kNone, Make(kBlog));
++  const std::string blog = IdOf(0);
++  ASSERT_TRUE(Shows(blog, {u"three", u"two", u"one"}));
++  for (int i = 0; i < 60; ++i) {
++    chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
++                     /*foreground=*/false);
++  }
++  TabStripModel* const strip = browser()->GetTabStripModel();
++  strip->ActivateTabAt(strip->count() - 1);
++  BrowserView* const view = BrowserView::GetBrowserViewForBrowser(browser());
++  views::ScrollView* const list =
++      stedding::test::FindView<TabStripView>(
++          view->vertical_tab_strip_region_view_for_testing())
++          ->unpinned_tabs_scroll_view();
++  const auto settle = [&] {
++    ASSERT_TRUE(stedding::test::WaitForRowsToSettle(view->GetWidget()));
++    views::test::RunScheduledLayout(view->GetWidget());
++    views::test::RunScheduledLayout(view->GetWidget());
++  };
++  ASSERT_NO_FATAL_FAILURE(settle());
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    views::test::RunScheduledLayout(view->GetWidget());
++    return list->GetVisibleRect().y() > 0;
++  })) << "the list did not go to the active tab";
++  list->ScrollToOffset(gfx::PointF());
++  ASSERT_NO_FATAL_FAILURE(settle());
++  ASSERT_EQ(0, list->GetVisibleRect().y());
++
++  answers_[kBlog].body = FeedOf("The Blog", "https://blog.example/",
++                                {"four", "three", "two", "one"});
++  RefreshAndWait(blog);
++  ASSERT_TRUE(Shows(blog, {u"four", u"three", u"two", u"one"}));
++  ASSERT_NO_FATAL_FAILURE(settle());
++  EXPECT_EQ(0, list->GetVisibleRect().y()) << "the new post scrolled the list";
++}
++
+ // Lf14, Lf18: what makes no folder, and why.
+ IN_PROC_BROWSER_TEST_F(FeedFoldersTest, WhatIsNoFeedMakesNoFolder) {
+   EXPECT_EQ(FeedFailure::kAddress, Make("file:///etc/hosts"));

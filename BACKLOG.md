@@ -41,8 +41,10 @@ has not (`PLAN.md` decision 66). Chromium 160 is a step of its own, after it (de
    saved passwords in a peek (S-696) and live folders of feeds (S-793).
 4. **Then a time of daily use** of a build of it, before the code is frozen. Done on 2026-12-30, on Linux by hand and on Windows by
    keyboard: it found S-816 to S-827, fixed.
-5. **Before the release:** S-807's cost to the graphics chip; S-786 with the real pointer on a Mac with a camera housing (issue 172); a look by eye
-   at all of it on Windows and Linux; the gates, the builds with DCHECKs and ASan among them.
+   The code is frozen since 2026-12-31. The gates, DCHECKs and ASan among them, have passed (`docs/PROJECT-LOG.md`);
+   they found S-828 and S-829, fixed.
+5. **Before the release:** the scripts driven by pointer and keyboard on Windows; signing on the Mac; S-807's cost to the graphics chip; S-786 with the real pointer on a Mac with a camera housing (issue 172); a look by eye
+   at all of it on Windows, with the pointer.
 
 **GitHub issues, gone through on 2026-12-28:** 172 (its second half), 174, 175, 176, 177 and 171 are in the
 release above, and each gets its note when it is out. 130, 146 and 152 stay for later.

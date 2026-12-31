@@ -7,6 +7,32 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2026-12-31 -- 0.8.2 through its gates, not released
+
+Two faults came out of the full runs and were fixed: S-828, how a feed's Last-Modified is read, and S-829, the early
+shaders of patch 0317, which crashed the unit tests on the Mac as they closed. S-829's code is for the Mac alone. After it
+the packages for Windows and Linux were made again, so that they come from the released series.
+
+On the final series:
+
+- Windows, `win-release`: 2,461 unit tests pass. One of 2,670 browser tests failed among its neighbours and passed alone
+  twice. The installer's round trip from 0.8.1 passed, an update with two windows and their pins in it. The ARM64
+  installer was built and has not run on ARM64 hardware.
+- Linux, x64: 2,415 unit tests pass. One of 2,365 browser tests ran out of time among its neighbours and passed alone
+  twice. The `.deb`, `.rpm`, tarball and AppImage were made for x64 and ARM64. A second build of the browser
+  for each came out the same, file for file.
+- macOS, `mac-checks` and `release`: the unit tests pass on both. Every browser test passes on `mac-checks`, 221 of them
+  in a second run, because the virtual Mac's disk was full in the first. The acceptance scripts passed there on
+  the release build, and their 87 pictures were looked at.
+
+Run on the series before S-829, and not again: the browser tests on the Mac's release build, `win-checks` and
+`win-asan`. On `win-asan` there was no memory fault; `CommandBarActionsTest.EveryRowRuns` needs 131 seconds there,
+more than the limit, and passes with a longer one. Every failure in those runs passed alone, but for one test that
+expected the wrong place for the sidebar's rows on the Mac, corrected since.
+
+The two tests that failed among others now run one at a time. Not done: the scripts driven by pointer and keyboard on
+Windows, signing on the Mac, and the two checks on a real Mac's screen (S-807, S-786).
+
 ## 2026-12-30 -- 0.8.2 in everyday use, on Linux
 
 A release build used by hand with a real pointer and keyboard on a hidden Linux screen: the nine setup screens from

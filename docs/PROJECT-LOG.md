@@ -15,7 +15,7 @@ in one, Tidy Tabs, Archived and History, downloads with the recent screenshots, 
 gradient editor, the sidebar on the right, closed to icons and hidden, a split, private and second windows, the light
 look, tabs along the top.
 
-Four faults, each fixed with a test seen to fail without the fix:
+Eight faults, all but S-822 fixed with a test seen to fail without the fix:
 
 - S-817 (patch 0336): on a page with adverts, a silent one took away the card of what is playing. Chromium keeps one
   muted flag for a page, set by whichever player spoke last. It showed on one page, not at every try; a build
@@ -23,6 +23,11 @@ Four faults, each fixed with a test seen to fail without the fix:
 - S-816 (patch 0075): a pin's hover card named its site twice.
 - S-818 (patch 0075): a tab just pinned had a card that did not say so. The test of S-816 found it.
 - S-819 (patch 0221): a hidden sidebar slid in had its rows lower and nearer the page than the open one.
+- Patch 0337, four more: in a narrow sidebar "Archived" was cut to "Ar..." (S-820); with a split on screen, dragging
+  another tab's row closed the split to one page and then showed its pages in the wrong panes (S-821); a sidebar
+  slid in by a drag showed another row's hover card (S-822); a quick drag back to the hidden edge slid nothing in
+  (S-823). Two browser tests had failed on it since 2026-12-24 on Linux, in runs whose logs were cut to their
+  last seventy lines: a run is read from its whole output. The card of S-822 was seen once and no test shows it.
 
 ## 2026-12-30 -- three more for 0.8.2
 

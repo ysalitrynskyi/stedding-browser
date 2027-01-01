@@ -168,6 +168,11 @@ main() {
   pc_put "$host" "$work/round.sh" 'stedding-pc-round/round.sh'
   # The job parks the cursor with this checkout's script, not the PC clone's, which may lag.
   pc_put "$host" "$STEDDING_ROOT/tooling/win/park-cursor.ps1" 'stedding-pc-round/park-cursor.ps1'
+  # An earlier round's log goes first: only the job itself empties it, so a job that never
+  # started was reported with the last round's result (BACKLOG S-836).
+  # shellcheck disable=SC2016  # PowerShell expands it on the PC
+  pc_ps "$host" '$round = "$env:TEMP\stedding-pc-round"; Remove-Item "$round\round.log", "$round\*.json" -Force -ErrorAction SilentlyContinue; if (Test-Path "$round\round.log") { exit 1 }' >/dev/null ||
+    die "could not delete the last round's log on the PC: is a round still running there?"
   pc_ps "$host" "& '$repo\\tooling\\win\\run-in-session.ps1' -Script \"\$env:TEMP\\stedding-pc-round\\round.sh\" -Name stedding-pc-round" >/dev/null ||
     die "the PC did not start the round"
   log "round started on the PC; waiting for it (its log: %TEMP%\\stedding-pc-round\\round.log)"
@@ -513,6 +518,11 @@ park() {
 browser_runs() {
   local name="\$1" filter="\$2" n="\$3" i
   split "\$filter"
+  # A mistyped filter, a DISABLED_ test named without --disabled, or a binary that does not
+  # start: nothing would run, and the round would pass.
+  if [ ! -s "\$J/par.txt" ] && [ ! -s "\$J/ser.txt" ]; then
+    echo "== NO TESTS RUN: \$filter"; return
+  fi
   echo "== \$name: \$(wc -l < "\$J/par.txt") parallel, \$(wc -l < "\$J/ser.txt") alone"
   for i in \$(seq 1 "\$n"); do
     if [ -s "\$J/par.txt" ]; then
@@ -535,6 +545,11 @@ gtest_runs() {
     out/$config/\$binary.exe --gtest_filter="\$filter" --test-launcher-jobs=6 \$R \$X \
       --test-launcher-summary-output="\$(cygpath -w "\$J/\$name-\$i.json")" > "\$J/\$name-\$i.out" 2>&1
     echo "== \$name run \$i exit=\$? \$(date +%T)"; summary "\$J/\$name-\$i.out"; results "\$name-\$i.json"
+    # A filter that names no test, or a DISABLED_ one alone: the launcher warns, prints
+    # SUCCESS and exits 0 (BACKLOG S-844).
+    if grep -qa 'No matching tests to run' "\$J/\$name-\$i.out"; then
+      echo "== NO TESTS RUN: \$filter"; return
+    fi
   done
 }
 [ -z '$unit' ] || gtest_runs unit unit_tests '$unit' $repeat
@@ -545,22 +560,31 @@ echo "== ROUND_DONE \$(date +%T)"
 EOF
 }
 
-# Prints the round's progress lines as they come, then its result.
+# Prints the round's progress lines as they come, then its result. The job writes its first
+# line at once: with no log after two minutes, it never started.
 wait_for_round() {
-  local host="$1" seen=0 log=""
+  local host="$1" seen=0 log="" empty=0
   while :; do
     # shellcheck disable=SC2016  # PowerShell expands it on the PC
     log="$(pc_ps "$host" 'Get-Content "$env:TEMP\stedding-pc-round\round.log" -ErrorAction SilentlyContinue' | tr -d '\r')"
+    if [ -z "$log" ]; then
+      [ "$seen" -gt 0 ] || empty=$((empty + 1))
+      [ "$empty" -lt 5 ] || die "the PC never started the round: no log after two minutes"
+      command sleep 30
+      continue
+    fi
     local n; n="$(printf '%s\n' "$log" | wc -l | tr -d ' ')"
     if [ "$n" -gt "$seen" ]; then
       printf '%s\n' "$log" | sed -n "$((seen + 1)),${n}p"
       seen="$n"
     fi
-    printf '%s' "$log" | grep -q '^== ROUND_DONE' && break
+    printf '%s\n' "$log" | matches '^== ROUND_DONE' && break
     # A pause between reads of the PC's log; sleep is a real wait in this script's shell.
     command sleep 30
   done
-  printf '%s' "$log" | grep -qE 'exit=[1-9]|BUILD FAILED|^== CURSOR NOT PARKED' && return 1
+  # Not grep -q: a long log was still being written when it stopped at the first failure, and
+  # pipefail read that as none (BACKLOG S-836).
+  printf '%s\n' "$log" | matches -E 'exit=[1-9]|BUILD FAILED|^== NO TESTS RUN|^== CURSOR NOT PARKED' && return 1
   return 0
 }
 

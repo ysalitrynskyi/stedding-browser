@@ -451,6 +451,8 @@ still open is a BACKLOG row naming its id.
 71. Decided on 2026-12-30, for 0.8.2: the Space's name and the line with Clear each have a switch of their
     own (S-814, GitHub issue 173), and whatever else of the backlog can be finished whole goes in too.
     Whether 0.8.2 moves to Chromium 160 is decided by 2027-01-04, once it is close to everyone.
+72. Decided on 2026-12-31: 0.8.2 waits for one more search for faults in all of the code, and carries the
+    fixes (S-830 to S-851). Its gates run again on the final series.
 The operator's own request in chat comes before any of this and before BACKLOG's order.
 
 ## When an item is done

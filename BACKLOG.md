@@ -41,8 +41,9 @@ has not (`PLAN.md` decision 66). Chromium 160 is a step of its own, after it (de
    saved passwords in a peek (S-696) and live folders of feeds (S-793).
 4. **Then a time of daily use** of a build of it, before the code is frozen. Done on 2026-12-30, on Linux by hand and on Windows by
    keyboard: it found S-816 to S-827, fixed.
-   The code is frozen since 2026-12-31. The gates, DCHECKs and ASan among them, have passed (`docs/PROJECT-LOG.md`);
-   they found S-828 and S-829, fixed.
+   The gates, DCHECKs and ASan among them, passed on 2026-12-31 (`docs/PROJECT-LOG.md`) and found S-828 and S-829, fixed.
+   A review of all the code the same day found S-830 to S-836 and S-839 to S-851, fixed after them (`PLAN.md` decision 72). The last
+   480 random walks, each with a restart, found nothing more, the code is frozen on patch 0339, and the gates run again.
 5. **Before the release:** the scripts driven by pointer and keyboard on Windows; signing on the Mac; S-807's cost to the graphics chip; S-786 with the real pointer on a Mac with a camera housing (issue 172); a look by eye
    at all of it on Windows, with the pointer.
 
@@ -205,6 +206,8 @@ Crashes and broken privacy promises first, then what a user sees.
 | S-755 | Linux without `xdg-utils`: an installed app is not offered under "Open with" | `docs/features/linux.md` X16 | (1) to (5) are fixed for 0.8.0 (sidebar Y62, sidebar-panels Pn9, dark-pages Dk24, toolbar T72, linux X16). Decided on 2026-12-25 (`PLAN.md` decision 60): (6) "New Session…" is a plain row and (7) a tab group's bubble has no line on saved groups; both built for 0.8.0 (sessions S39, menus M22). Left: on a system without `xdg-utils`, an app that opens file types has its launcher and is not offered under "Open with" for those files, since only `xdg-mime` registers them. |
 | S-756 | Reading mode without its model shows less of a PDF or a Google Doc | `docs/features/privacy.md` Q36, Q40; [ADR 0048](docs/decisions/0048-what-the-component-updater-asks-for.md) | Decided on 2026-12-25 (`PLAN.md` decision 60): the voices wait for the first Play; built for 0.8.0 (privacy Q36). Left: how much less Reading mode shows of a PDF or a Google Doc without the model that finds the main part of a page (Q40). |
 | S-757 | On Linux, with the window's buttons at the left and the sidebar closed to icons, Minimize lies half over the page's corner | `docs/features/linux.md` X6; `docs/features/sidebar.md` Y16 | Seen on 2026-12-24 on GNOME, in 0.7.11 too. The Mac's rail is wider for its three buttons; GTK's three are about 115 DIP, twice our rail, and the rail's width is one constant in 20 files. Fixed for 0.8.0: each button is in the colour of what its middle is over, and everything can be pressed. Left, three ways: a rail about 116 DIP wide while the desktop's layout has three buttons at the left; our own narrower buttons there and a rail of about 102; or as it is (the owner's choice). The other three of the same day are fixed: white buttons on a light page (linux X6), Settings cut in a pane (splits J32), the first window narrower than the welcome (windows G61). |
+| S-837 | Translate on this computer: with ten sites asked for, the next site is refused for up to a minute | `docs/features/translate.md` Tr11 | Low. The page says it could not be translated, with Try again. Chromium's `ServiceControllerManager` lets go of the last site of its list only when that one is idle, and an engine counts as running for a minute after its last text. It should let go of the least recently asked one that has nothing pending, which needs `service_controller.h`. Found by reading on 2026-12-31. |
+| S-838 | A site that sends `Permissions-Policy: translator=()` cannot be translated by the browser | `docs/features/translate.md` Tr11 | Low. The policy is the site's word on its own scripts; the browser's Translate runs in the page and is stopped by it. The page says it could not be translated, not that its language is missing. Found by reading on 2026-12-31. |
 
 ### Checks still owed
 

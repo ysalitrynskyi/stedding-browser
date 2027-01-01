@@ -90,6 +90,8 @@ download is for Apple silicon.
 
 **Can it be my default browser?**
 Yes. The welcome flow asks, and so does Settings → Default browser.
+On Linux this needs the `.deb`, the `.rpm` or the Flatpak; the AppImage and the tarball
+cannot be the default browser.
 
 ## Using it
 

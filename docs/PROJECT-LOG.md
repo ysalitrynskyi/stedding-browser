@@ -7,6 +7,35 @@ the "State of the project" section of `AGENTS.md`. Older entries:
 [October and November](history/project-log-2026-10-11.md); work closed before
 2026-10-15 is the table in [docs/history/archive.md](history/archive.md).
 
+## 2027-01-01 -- 0.8.2: a Space that locks, feeds in the sidebar, and a long search for faults
+
+The code was frozen on 2026-12-31 on patch 0339, and the gates ran again on that series.
+
+- Windows, `win-release`: 2,490 unit tests and every browser test pass. The installer's round trip from 0.8.1 passed,
+  and the scripts driven by pointer and keyboard: 39 steps of 39. The ARM64 installer was built and has not run on
+  ARM64 hardware.
+- Windows, `win-checks` and `win-asan`: the unit tests pass, and there was no failed DCHECK, no dangling pointer and no
+  memory fault. Among the browser tests 26 failed on both, alone too: that run had a screen of 1024x768, too small for
+  what they measure, and at that size the same 26 failed on the release build, which had passed them on a larger one.
+  On a screen of 1728x1084 they pass on all three builds, `ThinStripTest.TheNameAndTheMarksStandAlone`
+  in a window of 1280 (S-855).
+- One test fails on `win-asan` each time, and on `win-checks` once in five: `PeekOverPageTest.WhatWaitsForThePeekRunsOverItsTab`.
+  It shows a fault of the product too small to meet in use (S-854): a page's answer to a close, come a moment before a
+  press on Open as Tab has run, closes the page in its new tab. It waits for the next release.
+- Linux, x64: 2,443 unit tests pass. Two browser tests failed among their neighbours and passed alone twice. A second
+  build for each processor came out the same, file for file. 480 random walks,
+  each with a restart, found nothing. On Ubuntu 24.04 in a virtual machine the package updated from 0.8.1 through a signed
+  repository and showed a page under GNOME, under XFCE and with no desktop named; the tarball stopped with its message
+  until its sandbox helper was set up, then started; the AppImage said why it cannot start there. The Flatpak
+  updated from 0.8.1 and showed a page. Ten states of the window were looked at. The ARM64 packages have not run yet: the
+  release's own check runs them on an ARM64 computer of GitHub before they are offered (S-736).
+- macOS: the unit tests pass on `release` and on `mac-checks`. Of the browser tests two failed among others on `release`
+  and one on `mac-checks`, and passed alone twice (S-852, S-853). The image is signed, notarized and was installed in the
+  virtual Mac, where the acceptance scripts passed; their 87 pictures were looked at.
+
+Not done: the two checks on a real Mac's screen, S-807's cost to the graphics chip and S-786 with the real pointer beside
+a camera housing (issue 172).
+
 ## 2026-12-31 -- 0.8.2 through its gates, not released
 
 Two faults came out of the full runs and were fixed: S-828, how a feed's Last-Modified is read, and S-829, the early

@@ -20,35 +20,14 @@ spec rows, patches and `docs/PROJECT-LOG.md` entries it names, and in this file'
 
 ### The next release
 
-0.8.2, the next patch number (`PLAN.md` decision 28), on macOS, Windows and Linux, x64 and ARM64 alike
-(decisions 33, 35 and 37). Planned on 2026-12-28 from the issues, this list and what Arc had and Stedding
-has not (`PLAN.md` decision 66). Chromium 160 is a step of its own, after it (decision 50). In this order:
+0.8.3, the next patch number (`PLAN.md` decision 28), on macOS, Windows and Linux, x64 and ARM64 alike
+(decisions 33, 35 and 37). Chromium 160 is a step of its own, and whether it comes first is the owner's to
+decide (decision 50). First in it: the two checks 0.8.2 left open, S-807's cost to the graphics chip and S-786
+with the real pointer on a Mac with a camera housing (issue 172); the slow start with thousands of tabs in
+folders (S-856, issue 179); then S-854, a page that closes as it is opened as a tab, and the tests that are at
+fault themselves, S-852, S-853 and S-855.
 
-1. **Built, each with its tests, on the three systems:** the side panel beside the page (S-784, issue 174;
-   S-785), the stall as a Space switches (S-372), Linux's Dark (S-790), the clicked History row (S-787, issue
-   177), a page of one's own for an empty Space (S-788, issue 175), the address at the left or the right (S-789,
-   issue 176), an essential's live page (S-660, issue 171), recent screenshots (S-791) and Tidy Tabs (S-792).
-2. **The faults known before, fixed** (`PLAN.md` decision 67): S-714 (a Space or a window of hundreds of
-   tabs), S-773, S-748, S-663, S-691 and S-794, and the fourteen a review of the new patches found.
-   S-628 has one suspect less and waits for a person's fingers; S-775 stays, as only an extension or an agent
-   brings it about.
-3. **Built on 2026-12-29, each with its tests:** the faults of a wider search (S-796 to S-802; decision 68), the
-   sidebar's motion as it closes to icons and opens (S-795; decision 70), five features from the comparison with
-   other browsers (S-803 to S-807; decision 69), an extension's slow start and its taking the front (S-808,
-   S-809), and more choices in the setup screens (S-812). The build with DCHECKs ran on 2026-12-30 and found S-813, fixed; the one with ASan ran
-   the same day, before the three below, and found nothing.
-   On 2026-12-30 (decision 71): a switch each for the Space's name and the line with Clear (S-814, issue 173),
-   saved passwords in a peek (S-696) and live folders of feeds (S-793).
-4. **Then a time of daily use** of a build of it, before the code is frozen. Done on 2026-12-30, on Linux by hand and on Windows by
-   keyboard: it found S-816 to S-827, fixed.
-   The gates, DCHECKs and ASan among them, passed on 2026-12-31 (`docs/PROJECT-LOG.md`) and found S-828 and S-829, fixed.
-   A review of all the code the same day found S-830 to S-836 and S-839 to S-851, fixed after them (`PLAN.md` decision 72). The last
-   480 random walks, each with a restart, found nothing more, the code is frozen on patch 0339, and the gates run again.
-5. **Before the release:** the scripts driven by pointer and keyboard on Windows; signing on the Mac; S-807's cost to the graphics chip; S-786 with the real pointer on a Mac with a camera housing (issue 172); a look by eye
-   at all of it on Windows, with the pointer.
-
-**GitHub issues, gone through on 2026-12-28:** 172 (its second half), 174, 175, 176, 177 and 171 are in the
-release above, and each gets its note when it is out. 130, 146 and 152 stay for later.
+**GitHub issues, gone through on 2026-12-28:** 130, 146 and 152 stay for later.
 
 **What waits for the owner's pick:** S-57's two questions, from captures: whether only the tab on
 screen and the one under the pointer show a close button along the top, and whether the right-click

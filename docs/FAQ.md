@@ -22,7 +22,7 @@ Element** hides a part of a site for good, and a site can have CSS of your own
 (Settings → Stedding → Boosts). A video in picture in picture can play in a card at the
 sidebar’s foot, with **Play picture in picture in the sidebar** in Settings → Stedding →
 Pages and menus, off until you turn it on. Live Folders came in 0.6.0, for GitHub pull
-requests; from 0.8.2 one can follow an RSS or Atom feed. Both lists are in the README:
+requests; one can also follow an RSS or Atom feed. Both lists are in the README:
 [What Arc never had](../README.md#what-arc-never-had) and
 [what Arc has that Stedding does not](../README.md#what-arc-has-that-stedding-does-not).
 
